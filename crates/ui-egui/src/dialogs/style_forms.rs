@@ -949,7 +949,7 @@ fn group_name_problem(lang: &str, groups: &[String], parent: &str, name: &str, o
     }
     let path = join(parent, name);
     if let Err(reason) = designcraft_doc::check_group_path(&path) {
-        return Some(reason);
+        return Some(crate::i18n::tr(lang, &reason).to_owned());
     }
     if own != Some(path.as_str()) && groups.contains(&path) {
         return Some(crate::i18n::tr(lang, "a group `{path}` already exists").replace("{path}", &path));
@@ -1104,7 +1104,7 @@ fn delete_style_group(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
         status_line(ui, d, &lang);
         return None;
     }
-    let Some(name) = names.get(page - 1).cloned() else { return None };
+    let name = names.get(page - 1).cloned()?;
     delete_page(app, ui, d, (kind, std::slice::from_ref(&name)), &names, &format!("delete_group_{page}"));
     let label = crate::i18n::tr(&lang, "Apply to All").to_owned();
     if let Some(on) = toggle(ui, &format!("delete_group_all_{page}"), &label, Some(d.b("applyAll")), true) {
@@ -1350,7 +1350,11 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                 }
                 heading(ui, &tr(app, title));
                 let mut last_group = "";
-                for (at, row) in rows.iter().enumerate() {
+                // Rows of one group sit together under one heading, each group in the file's order within it.
+                let mut order: Vec<usize> = (0..rows.len()).collect();
+                order.sort_by_key(|&i| designcraft_doc::group_of(&rows[i].name));
+                for at in order {
+                    let row = &rows[at];
                     let group = designcraft_doc::group_of(&row.name);
                     let depth = if group.is_empty() { 0 } else { group.matches('/').count() + 1 };
                     if group != last_group && !group.is_empty() {

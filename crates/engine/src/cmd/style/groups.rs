@@ -127,7 +127,8 @@ fn plan_moves(cmd: &str, st: &Styles, kind: StyleKind, names: &[String], groups:
         if depth(&to) + deepest - depth(g) > MAX_GROUP_DEPTH {
             return Err(bad(cmd, format!("group `{g}` would nest more than {MAX_GROUP_DEPTH} levels deep")));
         }
-        for n in list.iter().filter(|n| !kind.is_builtin(n)) {
+        // A style whose own group isn't a valid path sits at the root of the tree, so it is not in `g`.
+        for n in list.iter().filter(|n| !kind.is_builtin(n) && check_group_path(group_of(n)).is_ok()) {
             if let Some(rest) = in_group(n, g) {
                 let new = Styles::unique_name(|x| taken.contains(x), &format!("{to}{rest}"));
                 taken.remove(*n);
@@ -215,8 +216,9 @@ pub(super) fn group(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad(ID, format!("`before` must be a style name, not {v}"))),
     };
     let moves = plan_moves(ID, &s.doc()?.doc.styles, kind, &names, &groups, &target, before)?;
+    let groups: serde_json::Map<String, Value> = moves.trees.iter().map(|(from, to)| (from.clone(), json!(to))).collect();
     let renamed = commit(s, ID, kind, &moves, None)?;
-    Ok(json!({"renamed": renamed}))
+    Ok(json!({"renamed": renamed, "groups": groups}))
 }
 
 /// `style.group.create {kind, name?, parent?, names?}` → `{group, renamed}`.
@@ -230,6 +232,9 @@ pub(super) fn create(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(n)) => Some(n.trim()),
         Some(v) => return Err(bad(ID, format!("`name` must be a group name, not {v}"))),
     };
+    if let Some(n) = name.filter(|n| n.contains('/')) {
+        return Err(bad(ID, format!("`{n}` is a group name, without `/`")));
+    }
     let st = &s.doc()?.doc.styles;
     let existing: HashSet<String> = st.groups_of(kind).into_iter().collect();
     if !parent.is_empty() && !existing.contains(&parent) {
@@ -274,7 +279,7 @@ pub(super) fn rename(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, format!("a group `{new}` already exists")));
     }
     let mut moves = Moves::default();
-    for n in st.names(kind).into_iter().filter(|n| !kind.is_builtin(n)) {
+    for n in st.names(kind).into_iter().filter(|n| !kind.is_builtin(n) && check_group_path(group_of(n)).is_ok()) {
         if let Some(rest) = in_group(n, &group) {
             moves.renames.push((n.to_string(), format!("{new}{rest}")));
         }

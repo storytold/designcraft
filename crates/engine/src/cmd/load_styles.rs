@@ -709,7 +709,6 @@ fn merge(doc: &Document, src: &Document, asked: &Asked, conflicts: &Conflicts, s
     m.cells();
     m.tables();
     m.cjk();
-    m.keep_groups(&doc.styles);
 
     let looped = based_on_loop(&m.styles, &m.loaded);
     // A loaded style keeps its shortcut only while it is a chord a style may hold and no other style holds it.
@@ -911,21 +910,6 @@ impl<'a> Merge<'a> {
             let Some(t) = theirs.mojikumi_tables.iter().find(|t| t.name == name) else { continue };
             todo.push(t.based_on.clone());
             self.styles.mojikumi_tables.push(t.clone());
-        }
-    }
-
-    /// Keeps the group of each loaded style that `before` (the document's styles before the load) has no group of, so
-    /// the group stays when its styles later leave it.
-    fn keep_groups(&mut self, before: &Styles) {
-        for kind in KINDS {
-            let had: HashSet<String> = before.groups_of(kind).into_iter().collect();
-            for (k, name) in &self.loaded {
-                let group = group_of(name);
-                if *k != kind || group.is_empty() || had.contains(group) || self.styles.groups.of(kind).iter().any(|g| g == group) {
-                    continue;
-                }
-                self.styles.groups.of_mut(kind).push(group.to_string());
-            }
         }
     }
 }

@@ -695,7 +695,6 @@ fn style_menu(
 #[cfg(test)]
 mod tests {
     use egui::{Event, Modifiers, PointerButton};
-    use egui_kittest::kittest::NodeT as _;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
 

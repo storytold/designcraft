@@ -91,6 +91,6 @@ pub(super) fn save_styles(s: &mut Session, p: &Value) -> Result<Value> {
             crate::io::write_file(path, &bytes).map_err(|e| bad(CMD, e))?;
             Ok(json!({"path": path, "styles": styles}))
         }
-        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&bytes)})),
+        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&bytes), "styles": styles})),
     }
 }

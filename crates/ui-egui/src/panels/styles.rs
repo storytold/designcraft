@@ -143,16 +143,12 @@ pub(crate) mod framework {
         let Ok(done) = app.run(id, params.clone()) else { return };
         let Some(kind) = params["kind"].as_str().and_then(StyleKind::parse) else { return };
         let groups: Vec<(String, String)> = match id {
-            "style.group" => {
-                let into = params["group"].as_str().unwrap_or_default();
-                params["groups"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(|g| (g.to_owned(), join(into, designcraft_doc::leaf_of(g))))
-                    .collect()
-            }
+            "style.group" => done["groups"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(from, to)| to.as_str().map(|to| (from.clone(), to.to_owned())))
+                .collect(),
             "style.group.rename" => match (params["group"].as_str(), done["group"].as_str()) {
                 (Some(from), Some(to)) => vec![(from.to_owned(), to.to_owned())],
                 _ => Vec::new(),
@@ -387,7 +383,7 @@ pub(crate) mod framework {
 
     /// The temp-data key of the style a panel showed as current last pass.
     fn current_id(kind: StyleKind, identity: (u64, u64)) -> egui::Id {
-        egui::Id::new(("style_panel_current", kind.id(), identity))
+        egui::Id::unique(("style_panel_current", kind.id(), identity))
     }
 
     /// When the current style changed since the last pass, the groups holding it open.
@@ -581,12 +577,12 @@ pub(crate) mod framework {
 
     /// The id of the style list of `kind` in one document's panel.
     pub(in crate::panels) fn list_id(kind: StyleKind, identity: (u64, u64)) -> egui::Id {
-        egui::Id::new(("style-list", kind.id(), identity))
+        egui::Id::unique(("style-list", kind.id(), identity))
     }
 
     /// The temp-data key of the list a dialog was opened from.
     fn opener_id() -> egui::Id {
-        egui::Id::new("style_panel_dialog_opener")
+        egui::Id::unique("style_panel_dialog_opener")
     }
 
     /// Before a panel draws its list: announces a change a style dialog made away from the focus, and gives the list the
