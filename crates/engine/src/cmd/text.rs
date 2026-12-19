@@ -664,6 +664,10 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
         if cell.is_none() {
             d.adjust_text_ranges(sid, a..b, text.len());
         }
+        // A selection in a cell of a nested table the edit deleted goes to the edited text.
+        if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell.is_some() && t.cell != cell && d.text_story(sid, t.cell).is_none()) {
+            t.cell = cell;
+        }
         if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
             let st_text = d.text_story(sid, cell).map(|st| st.text.as_str()).unwrap_or("");
             t.anchor = floor_char_boundary(st_text, t.anchor);

@@ -50,8 +50,8 @@ const INDENT: f32 = 16.0;
 const EXPANDED_CELLS: usize = 400;
 /// Passes a focus move waits for its stop to show and take the focus before it is given up.
 const FOCUS_PASSES: u8 = 60;
-/// The cells of a table in the story's own text that run, or keep their height out of view, as one: a pass makes one
-/// call per run of cells, so a long table costs a pass what its view shows plus one call per run.
+/// The cells of a table that run, or keep their height out of view, as one: a pass makes one call per run of cells, so
+/// a long table costs a pass what its view shows plus one call per run.
 const CHUNK_CELLS: usize = 64;
 
 mod blocks;
@@ -145,18 +145,17 @@ struct PendingFocus {
     passes: u8,
 }
 
-/// How a focus move brings a stop inside a cell of a table in the story's own text into view. The scroll container is
-/// asked once, so that a wheel or drag scroll while the move waits is not undone.
+/// How a focus move brings a stop inside a table cell into view. The places it glides the scroll container to are
+/// counted from the outermost: for the cells from the story down to the stop's own (its path), the run of cells that
+/// holds the first cell is place 1, that cell place 2, the run that holds the second cell place 3, and so on. Each
+/// place is asked for at most once, so that a wheel or drag scroll while the move waits is not undone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reveal {
-    /// Not asked: the pass after one that did not show the stop's cell asks.
+    /// Not asked: the pass after one that did not show a run of cells on the stop's path asks.
     Unasked,
-    /// This pass glides the scroll container to the run of cells that holds the stop's cell, or to the cell itself when
-    /// that run shows.
-    Ask,
-    /// The glide to the run of cells was asked: the first pass that shows the stop's cell glides on to it.
-    Run,
-    /// Asked, or not needed.
+    /// Places up to this one were asked for: a pass asks for the deepest place on the path it shows past it.
+    To(usize),
+    /// The glide reached the stop's own cell, or the move needs none.
     Done,
 }
 
@@ -296,7 +295,7 @@ pub fn reveal_cell(app: &mut DesignApp, cell: CellAddr, caret: usize) {
         app.story_editor_view.tables.entry((target.doc, target.story, id)).or_default().expanded = true;
     }
     let stop = Stop::Cell(CellAddr { table: cell.table, row, col }, place.0);
-    app.story_editor_view.focus = Some(PendingFocus { target, stop, caret: Some(CaretAt::At(place.1)), reveal: Reveal::Ask, passes: FOCUS_PASSES });
+    app.story_editor_view.focus = Some(PendingFocus { target, stop, caret: Some(CaretAt::At(place.1)), reveal: Reveal::To(0), passes: FOCUS_PASSES });
 }
 
 /// The story open in the Story Editor. Story ids are counted per document, so the editor is bound
@@ -348,7 +347,8 @@ struct Field {
     overset: Option<usize>,
     /// The depth ruler's values, as bytes of `text`, while the ruler shows beside it.
     depths: Option<Vec<(usize, f64)>>,
-    /// Its accessible name: `Story Editor` for the story's text, a cell's label line for a cell's.
+    /// Its accessible name: `Story Editor` for the story's text, a cell's label line for a cell's, followed by
+    /// `, after table {number}` in a text block after a table.
     name: String,
     /// The line above the text that names it (a cell's row and column, above the cell's first text block).
     caption: Option<String>,
@@ -489,7 +489,7 @@ fn list_blocks(l: &Lister, h: &HostText) -> Vec<Item> {
     let split = blocks::blocks(h.story);
     let last = split.len().saturating_sub(1);
     let mut items = Vec::with_capacity(split.len());
-    let (mut texts, mut before_len) = (0usize, 0usize);
+    let (mut texts, mut tables, mut before_len) = (0usize, 0usize, 0usize);
     for (i, block) in split.iter().enumerate() {
         match block {
             blocks::Block::Text(range) => {
@@ -500,6 +500,12 @@ fn list_blocks(l: &Lister, h: &HostText) -> Vec<Item> {
                     field.caption = (texts == 0).then(|| name.to_owned());
                     field.indent = INDENT * h.depth.saturating_sub(1) as f32;
                     field.read_only = h.read_only;
+                }
+                // A text block after a table is told apart from the ones before it by the tables it follows.
+                if tables > 0 {
+                    field.name = crate::i18n::tr(l.lang, "{name}, after table {number}")
+                        .replace("{number}", &tables.to_string())
+                        .replace("{name}", &field.name);
                 }
                 items.push(Item::Text(field));
                 texts += 1;
@@ -513,6 +519,7 @@ fn list_blocks(l: &Lister, h: &HostText) -> Vec<Item> {
                 };
                 let fallback = Fallback { before, at: before_len, root: h.root.unwrap_or((block, before_len)) };
                 items.push(Item::Table(table_item(l, h, range, (*table, *para), fallback)));
+                tables += 1;
             }
         }
     }
@@ -708,11 +715,6 @@ fn cell_item(l: &Lister, item: &TableItem, spot: CellSpot) -> Option<CellItem> {
     Some(CellItem::Text(list_blocks(l, &host)))
 }
 
-/// The cells a table block lists, in the order it lists them.
-fn shown_cells(table: &TableItem) -> impl Iterator<Item = CellSpot> + '_ {
-    table.cells.iter().copied()
-}
-
 /// The body's focus stops in focus order, nested tables included: graphic cells take no focus.
 fn stops(l: &Lister, story: &Story) -> Vec<Stop> {
     let mut out = Vec::new();
@@ -803,15 +805,17 @@ struct Changes {
     arrived: bool,
     /// The pending focus move's stop is in a cell the scroll container did not show.
     unshown: bool,
-    /// The pending focus move's cell asked the scroll container to glide to it.
-    marked: bool,
+    /// The deepest place on the pending focus move's path ([`Reveal`]) the pass asked the scroll container to glide to.
+    revealed: usize,
+    /// The pass asked for a glide to the pending focus move's own cell.
+    reached: bool,
 }
 
 /// Applies `changes` to the editor's story: the column width, the table views and the focus moves, then the text edit.
 /// A text block's edit is shifted to its story's (or cell's) text, with the returns that keep tables in paragraphs of
 /// their own.
 fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
-    let Changes { edit, width, expand, arrange, cross, refocus, focused, arrived, unshown, marked } = changes;
+    let Changes { edit, width, expand, arrange, cross, refocus, focused, arrived, unshown, revealed, reached } = changes;
     // The focus first: `app.storyEditorTable` announces a change made away from the table's header row.
     app.story_editor_view.focused = focused.map(|(stop, fallback)| FocusedStop { target: s.target, stop, fallback });
     if let Some(w) = width {
@@ -823,7 +827,7 @@ fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
     if let Some((table, arrange)) = arrange {
         let _ = app.run("app.storyEditorTable", json!({"table": table, "arrange": arrange.name()}));
     }
-    move_focus(&mut app.story_editor_view, s, cross, (arrived, unshown, marked));
+    move_focus(&mut app.story_editor_view, s, cross, (arrived, unshown), (revealed, reached));
     if let Some(stop) = refocus {
         app.story_editor_view.focus = Some(PendingFocus { target: s.target, stop, caret: None, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
     }
@@ -842,16 +846,22 @@ fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
 /// the body no longer shows its stop, or its passes run out. A stop in a cell the scroll container did not show asks
 /// once to be scrolled into view ([`Reveal`]). Then Up or Down out of stop `cross.0` asks for the next stop down (caret
 /// at its start) or the one before (caret at its end).
-fn move_focus(view: &mut EditorView, s: &Snapshot, cross: Option<(Stop, bool)>, (arrived, unshown, marked): (bool, bool, bool)) {
+fn move_focus(
+    view: &mut EditorView,
+    s: &Snapshot,
+    cross: Option<(Stop, bool)>,
+    (arrived, unshown): (bool, bool),
+    (revealed, reached): (usize, bool),
+) {
     if let Some(pending) = view.focus.as_mut() {
         if arrived || pending.target != s.target || pending.passes == 0 || !shows_stop(&s.lister(), s, pending.stop) {
             view.focus = None;
         } else {
             pending.passes -= 1;
             pending.reveal = match pending.reveal {
-                Reveal::Unasked if unshown => Reveal::Ask,
-                Reveal::Ask | Reveal::Run if marked => Reveal::Done,
-                Reveal::Ask => Reveal::Run,
+                Reveal::Unasked if unshown => Reveal::To(0),
+                Reveal::To(_) if reached => Reveal::Done,
+                Reveal::To(asked) => Reveal::To(asked.max(revealed)),
                 other => other,
             };
         }
@@ -928,6 +938,14 @@ fn refocus_lost_stop(view: &mut EditorView, s: &Snapshot) {
             path.extend(cell.map(|(addr, _)| addr));
             if let Some(header) = folded(&l, story, &path) {
                 (header, None)
+            } else if let Some((addr, _)) = cell
+                && !story.find_table(addr.table).is_some_and(|table| {
+                    let arrange = l.view(table, path.len()).arrange;
+                    l.cells(table, arrange).iter().any(|spot| spot.row == addr.row && spot.col == addr.col)
+                })
+            {
+                // The cell's row or column was deleted, or a merge covers it.
+                (Stop::Header(addr.table), None)
             } else if let Some((addr, block)) = cell
                 && let Some(count) = cell_text_blocks(story, addr)
                 && count > 0
@@ -1075,8 +1093,9 @@ fn sync_panel(app: &mut DesignApp, ctx: &egui::Context) {
     let parked = ctx.data(|d| d.get_temp::<Parked>(parked_id()));
     let target = app.story_editor;
     if !visible(app) {
-        // A focus move waits for the body, which does not run while the editor is closed or hidden.
+        // The body, which moves and follows the focus, does not run while the editor is closed or hidden.
         app.story_editor_view.focus = None;
+        app.story_editor_view.focused = None;
     }
     match target {
         None => {
@@ -1362,7 +1381,7 @@ mod framework {
     use super::{
         Arrange, CHUNK_CELLS, CellAddr, CellItem, CellSpot, Changes, Fallback, Field, FieldEdit, Item, LABEL_HEIGHT, LABEL_SIZE, Lister, OVERSET_RED,
         PendingFocus, RULER_WIDTH, Reveal, STYLE_BAR_WIDTH, Snapshot, Stop, TEXT_ROWS, TableItem, View, blocks, caret_byte, caret_edges, cell_item,
-        char_offsets, minimal_edit, paint_ruler, paragraph_start_offsets, shown_cells, start_rows, style_column_width,
+        char_offsets, minimal_edit, paint_ruler, paragraph_start_offsets, start_rows, style_column_width,
     };
     use crate::DesignApp;
     use crate::theme::Tokens;
@@ -2069,11 +2088,11 @@ mod framework {
         header.show(ui)
     }
 
-    /// What every block of a pass reads: the pending focus move, the top-level cell that holds its stop (which the
-    /// scroll container runs and brings into view), and the translator.
+    /// What every block of a pass reads: the pending focus move, the cells from the story down to its stop's (which
+    /// the scroll container runs and brings into view), and the translator.
     struct ShowCx<'a> {
         pending: Option<&'a PendingFocus>,
-        pending_in: Option<CellAddr>,
+        pending_path: Vec<CellAddr>,
         tr: &'a dyn Fn(&str) -> String,
     }
 
@@ -2092,9 +2111,8 @@ mod framework {
     }
 
     /// A table block: a group named like its header, holding the header row, its context menu, the reason line of a
-    /// table whose cells cannot be edited, the cells while it is expanded and the closing rule. The cells of a table in
-    /// the story's own text run in runs of [`CHUNK_CELLS`], each only while it is in view, and out of view keeps the
-    /// height it last had; the cells of a nested table run with the cell that holds them.
+    /// table whose cells cannot be edited, the cells while it is expanded and the closing rule. Its cells run in runs
+    /// ([`cell_runs`]), each only while it is in view; out of view a run keeps the height it last had.
     fn table_block(ui: &mut egui::Ui, s: &Snapshot, table: &TableItem, cx: &ShowCx<'_>, changes: &mut Changes) {
         let view = &s.view;
         let l = s.lister();
@@ -2122,34 +2140,46 @@ mod framework {
                     .id_salt(("story_editor_table_reason", table.id))
                     .show(ui);
             }
-            if table.depth > 1 {
-                for spot in shown_cells(table) {
-                    cell_block(ui, s, &l, table, spot, cx, changes);
-                }
-            } else {
-                let estimate = cell_estimate(view);
-                let held = cx.pending_in.filter(|addr| addr.table == table.id);
-                let reveal = cx.pending.map_or(Reveal::Done, |p| p.reveal);
-                let is_held = |spot: &CellSpot| held.is_some_and(|addr| addr.row == spot.row && addr.col == spot.col);
-                for (at, run) in table.cells.chunks(CHUNK_CELLS).enumerate() {
-                    let holds = run.iter().any(is_held);
-                    let ran = Lazy::new(("story_editor_cells", table.id, table.view.arrange.name(), at), estimate * run.len() as f32)
-                        .reveal(holds && reveal == Reveal::Ask)
-                        .show(ui, |ui| {
-                            for &spot in run {
-                                // The glide goes on from the run to the cell, which a long run can hold out of view.
-                                if is_held(&spot) && matches!(reveal, Reveal::Ask | Reveal::Run) {
-                                    Lazy::new(("story_editor_cell_mark", table.id, spot.row, spot.col), 0.0).reveal(true).mark(ui);
-                                    changes.marked = true;
-                                }
-                                cell_block(ui, s, &l, table, spot, cx, changes);
-                            }
-                        });
-                    changes.unshown |= ran.is_none() && holds;
-                }
-            }
+            cell_runs(ui, s, &l, table, cx, changes);
             BlockRule { common: Common::new(), view, indent: table.indent() }.id_salt(("story_editor_table_rule", table.id)).show(ui);
         });
+    }
+
+    /// The cells of the expanded `table` in runs of [`CHUNK_CELLS`], keyed by the table's id (unique in the story's
+    /// tree). While a focus move waits, the run and the cell on its stop's path glide into view, each place once
+    /// ([`Reveal`]); the cell's own glide matters because a long run can hold it out of view.
+    fn cell_runs(ui: &mut egui::Ui, s: &Snapshot, l: &Lister, table: &TableItem, cx: &ShowCx<'_>, changes: &mut Changes) {
+        let estimate = cell_estimate(&s.view);
+        let depth = table.depth.max(1);
+        let held = cx.pending_path.get(depth - 1).copied().filter(|addr| addr.table == table.id);
+        let own = held.is_some() && cx.pending_path.len() == depth;
+        let asked = match cx.pending.map(|p| p.reveal) {
+            Some(Reveal::To(asked)) => Some(asked),
+            _ => None,
+        };
+        let (run_place, cell_place) = (2 * depth - 1, 2 * depth);
+        let is_held = |spot: &CellSpot| held.is_some_and(|addr| addr.row == spot.row && addr.col == spot.col);
+        for (at, run) in table.cells.chunks(CHUNK_CELLS).enumerate() {
+            let holds = run.iter().any(is_held);
+            let reveal = holds && asked.is_some_and(|asked| run_place > asked);
+            if reveal {
+                changes.revealed = changes.revealed.max(run_place);
+            }
+            let ran = Lazy::new(("story_editor_cells", table.id, table.view.arrange.name(), at), estimate * run.len() as f32).reveal(reveal).show(
+                ui,
+                |ui| {
+                    for &spot in run {
+                        if is_held(&spot) && asked.is_some_and(|asked| cell_place > asked) {
+                            Lazy::new(("story_editor_cell_mark", table.id, spot.row, spot.col), 0.0).reveal(true).mark(ui);
+                            changes.revealed = changes.revealed.max(cell_place);
+                            changes.reached |= own;
+                        }
+                        cell_block(ui, s, l, table, spot, cx, changes);
+                    }
+                },
+            );
+            changes.unshown |= ran.is_none() && holds;
+        }
     }
 
     /// The cell `spot` of `table`: a field for each text block of its text, captioned with the cell's name above the
@@ -2182,16 +2212,18 @@ mod framework {
         }
     }
 
-    /// The top-level cell that holds the pending focus move's stop: the stop's own cell, or the outermost cell around
-    /// the nested table it is in.
-    fn pending_cell(s: &Snapshot, pending: Option<&PendingFocus>) -> Option<CellAddr> {
-        let story = s.doc.story(s.sid)?;
-        let (table, cell) = match pending?.stop {
-            Stop::Text(_) => return None,
-            Stop::Header(id) => (id, None),
-            Stop::Cell(addr, _) => (addr.table, Some(addr)),
+    /// The cells from the story down to the pending focus move's stop: to its own cell, or to the cell that holds the
+    /// table of its header row. Empty for a stop outside every cell.
+    fn pending_path(s: &Snapshot, pending: Option<&PendingFocus>) -> Vec<CellAddr> {
+        let Some(story) = s.doc.story(s.sid) else { return Vec::new() };
+        let (table, cell) = match pending.map(|p| p.stop) {
+            None | Some(Stop::Text(_)) => return Vec::new(),
+            Some(Stop::Header(id)) => (id, None),
+            Some(Stop::Cell(addr, _)) => (addr.table, Some(addr)),
         };
-        blocks::table_path(story, table)?.first().copied().or(cell)
+        let mut path = blocks::table_path(story, table).unwrap_or_default();
+        path.extend(cell);
+        path
     }
 
     /// The editor's body: the story's text with its columns, filling the panel, or, for a story with tables, its blocks
@@ -2205,7 +2237,7 @@ mod framework {
         let tables = s.has_tables();
         Stack::new().id_salt("story_editor_body").fill().show_at(ui, room, |ui, _| {
             if tables {
-                let cx = ShowCx { pending, pending_in: pending_cell(s, pending), tr: &tr };
+                let cx = ShowCx { pending, pending_path: pending_path(s, pending), tr: &tr };
                 Stack::new().id_salt("story_editor_blocks").fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
                     let mut divider = Some(tr("Style name column divider"));
                     let mut texts = 0usize;
