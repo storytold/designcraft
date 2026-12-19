@@ -17166,3 +17166,56 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+#[test]
+fn headers_repeat_where_the_break_mode_and_skip_flags_say() {
+    use designcraft_doc::{Break, RowHeightMode, TableOptions};
+    // Frame 1 has two columns and frame 2 one: the table runs over three fragments, two of them
+    // in frame 1. Rows: one header, 24 body, one footer.
+    fn layout(edit: impl Fn(&mut TableOptions)) -> Vec<TableFrag> {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 190.0), lid, "", ParaFormat::default()).unwrap();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 760.0), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        d.thread(f1, f2).unwrap();
+        let mut t = designcraft_doc::Table::new(77, 24, 1, 1, 1, 100.0);
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        edit(&mut t.options);
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+        let frags: Vec<(usize, TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t.clone()))).collect();
+        assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 0, 1]);
+        frags.into_iter().map(|f| f.1).collect()
+    }
+    let footer = 25;
+    let shows = |frags: &[TableFrag], row: usize| frags.iter().map(|f| f.cell(row, 0).is_some()).collect::<Vec<_>>();
+    let editable = |frags: &[TableFrag], row: usize| frags.iter().map(|f| f.cell(row, 0).is_some_and(|c| !c.repeated)).collect::<Vec<_>>();
+    let count = |v: Vec<bool>| v.into_iter().filter(|&b| b).count();
+
+    let every = layout(|_| {});
+    let per_frame = layout(|o| {
+        o.header_break = Break::OncePerFrame;
+        o.footer_break = Break::OncePerFrame;
+    });
+    // Once per frame shows the header in fewer fragments, and the fragment that starts frame 2 has it.
+    assert!(count(shows(&per_frame, 0)) < count(shows(&every, 0)));
+    assert!(shows(&per_frame, 0)[2]);
+    // The footer likewise; the fragment that ends frame 1 has it, which only the look at the next
+    // column can tell.
+    assert!(count(shows(&per_frame, footer)) < count(shows(&every, footer)));
+    assert!(shows(&per_frame, footer)[1]);
+
+    let skipped = layout(|o| {
+        o.skip_first_header = true;
+        o.skip_last_footer = true;
+    });
+    assert_eq!(shows(&skipped, 0), [false, true, true]);
+    assert_eq!(editable(&skipped, 0), [false, true, false], "the first shown header is the one to edit");
+    assert_eq!(shows(&skipped, footer), [true, true, false]);
+    assert_eq!(editable(&skipped, footer), [false, true, false], "the last shown footer is the one to edit");
+}

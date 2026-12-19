@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use designcraft_doc::{Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, Table, TextFrameOptions, VerticalJustification};
+use designcraft_doc::{Align, Break, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, Table, TextFrameOptions, VerticalJustification};
 use designcraft_geom::{Point, Rect};
 
 use crate::{ComposeOptions, ComposedStory, Cursor, FrameSpec, Line};
@@ -115,6 +115,16 @@ impl TableFrag {
             s.a += v;
             s.b += v;
         }
+    }
+
+    /// Make this fragment's occurrence of `rows` the editable one (not repeated).
+    fn unrepeat(&mut self, rows: std::ops::Range<usize>) {
+        for c in self.cells.iter_mut().filter(|c| rows.contains(&c.row)) {
+            c.repeated = false;
+        }
+        let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.repeated_rows).into_iter().partition(|r| rows.contains(&r.0));
+        self.repeated_rows = kept;
+        self.rows.extend(moved);
     }
 
     /// The placed cell owning grid position (row, col), if it is in this fragment.
@@ -550,7 +560,37 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    place_rows(0..header, &mut y, false, &mut frag_rows);
+    // A frame without a page (pasteboard, parent page) is a page of its own.
+    let same_page_at = |a: usize, b: usize| a == b || (frames[a].page.is_some() && same_page(&frames[a], &frames[b]));
+    // Whether `mode` breaks between a fragment in frame `here` and its neighbour in frame `other`
+    // (None: it has none), so the header rows (neighbour before) or footer rows (after) show.
+    let parted = |mode: Break, here: usize, other: Option<usize>| match (mode, other) {
+        (Break::EveryColumn, _) | (_, None) => true,
+        (Break::OncePerFrame, Some(other)) => other != here,
+        (Break::OncePerPage, Some(other)) => !same_page_at(here, other),
+    };
+    // Whether a fragment in the cursor's column that does not end the body shows the footer rows.
+    // Its neighbour is the column the table would continue into.
+    let footer_in = |cur: &Cursor| {
+        o.repeat_footer
+            && (o.footer_break == Break::EveryColumn || {
+                let mut next = cur.clone();
+                next.next_column(cols);
+                parted(o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
+            })
+    };
+    // The fragment that ends the body shows the footer rows unless Skip Last hides them.
+    let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
+    // The frame of the last emitted fragment; whether one showed the header rows; where the last
+    // footer rows of a fragment that does not end the body went (frame, fragment index).
+    let mut prev_fi: Option<usize> = None;
+    let mut header_shown = false;
+    let mut last_footer: Option<(usize, usize)> = None;
+    let mut header_here = !o.skip_first_header;
+    if header_here {
+        place_rows(0..header, &mut y, false, &mut frag_rows);
+    }
+    let mut footer_here = footer_in(cur);
     // Table rows do not add story footnotes; cell-local notes are composed separately.
     let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
         let note_w = notes.area(&cols[cur.fi], cur.col).map_or(col.width(), |a| a.width());
@@ -563,15 +603,20 @@ pub(crate) fn place_table(
         let bottom = col.y1 - reserve;
         if r >= body_end {
             // A table with no body rows still has to fit its header and footer rows inside the column.
-            if y + footer_h <= bottom + 0.01 {
+            if y + last_footer_h <= bottom + 0.01 {
                 break;
             }
         } else {
             let ge = group_end[r].min(body_end).max(r + 1);
             let gh = sum(r, ge);
-            // A non-final fragment without repeating footers does not emit the footer rows;
-            // every other fragment must keep its footer rows inside the column too.
-            let need_footer = if o.repeat_footer || ge == body_end { footer_h } else { 0.0 };
+            // Room is kept for the footer rows only where they show.
+            let need_footer = if ge == body_end {
+                last_footer_h
+            } else if footer_here {
+                footer_h
+            } else {
+                0.0
+            };
             if y + gh + need_footer <= bottom + 0.01 {
                 place_rows(r..ge, &mut y, false, &mut frag_rows);
                 body_placed += 1;
@@ -581,7 +626,7 @@ pub(crate) fn place_table(
         }
         // Continue in the next column / frame.
         if body_placed > 0 {
-            if o.repeat_footer {
+            if footer_here {
                 place_rows(body_end..nr, &mut y, true, &mut frag_rows);
             }
             let relaid = relaid_for(cur, &frag_rows);
@@ -603,9 +648,13 @@ pub(crate) fn place_table(
                 col,
                 out,
             );
+            if footer_here && footer > 0 {
+                last_footer = Some((cur.fi, out.frames[cur.fi].tables.len() - 1));
+            }
+            header_shown |= header_here && header > 0;
+            prev_fi = Some(cur.fi);
             first_frag = false;
         }
-        let was_first = first_frag;
         cur.next_column(cols);
         if cur.fi >= frames.len() {
             return false;
@@ -616,14 +665,17 @@ pub(crate) fn place_table(
         top = y;
         frag_rows.clear();
         body_placed = 0;
-        // Headers: the first fragment's header moves along; later ones repeat it.
-        if was_first {
-            place_rows(0..header, &mut y, false, &mut frag_rows);
-        } else if o.repeat_header {
-            place_rows(0..header, &mut y, true, &mut frag_rows);
+        // Headers: the first fragment's header moves along with it; later fragments repeat it
+        // where the break mode says. The first one shown is the one to edit.
+        header_here = if first_frag { !o.skip_first_header } else { o.repeat_header && parted(o.header_break, cur.fi, prev_fi) };
+        if header_here {
+            place_rows(0..header, &mut y, header_shown, &mut frag_rows);
         }
+        footer_here = footer_in(cur);
     }
-    place_rows(body_end..nr, &mut y, false, &mut frag_rows);
+    if !o.skip_last_footer {
+        place_rows(body_end..nr, &mut y, false, &mut frag_rows);
+    }
     let relaid = relaid_for(cur, &frag_rows);
     emit(
         table,
@@ -643,6 +695,13 @@ pub(crate) fn place_table(
         col,
         out,
     );
+    // With Skip Last the footer rows' last shown occurrence is the one to edit.
+    if o.skip_last_footer
+        && let Some((fi, i)) = last_footer
+        && let Some(frag) = out.frames.get_mut(fi).and_then(|f| f.tables.get_mut(i))
+    {
+        frag.unrepeat(body_end..nr);
+    }
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
     cur.after_table = true;

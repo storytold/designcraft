@@ -1972,3 +1972,24 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+#[test]
+fn raising_header_rows_inserts_rows_and_keeps_body_text() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 1})).unwrap();
+    s.execute("text.insert", &json!({"text": "First"})).unwrap();
+    let rows = |t: &Value| t["rows"].as_array().map_or(0, Vec::len);
+    let row_of_first =
+        |t: &Value| t["cells"].as_array().and_then(|cells| cells.iter().find(|c| c["text"] == "First")).and_then(|c| c["row"].as_u64());
+    let before = s.execute("table.get", &json!({})).unwrap();
+    s.execute("table.options", &json!({"headerRows": 1})).unwrap();
+    let raised = s.execute("table.get", &json!({})).unwrap();
+    assert!(rows(&raised) > rows(&before));
+    assert!(row_of_first(&raised).is_some_and(|r| Some(r) >= raised["headerRows"].as_u64()), "the old first row is a body row: {raised}");
+    s.execute("table.options", &json!({"headerRows": 0})).unwrap();
+    let lowered = s.execute("table.get", &json!({})).unwrap();
+    assert_eq!(lowered["headerRows"], 0);
+    assert_eq!(rows(&lowered), rows(&raised), "lowering keeps the rows and their text");
+    assert!(row_of_first(&lowered).is_some());
+    check(&s);
+}
