@@ -112,3 +112,8 @@ sync_github_name = true
 real_name = "Mendi Marantz"
 display_name = "Mendi Marantz"
 sync_github_name = false
+
+[people.HackedPress]
+real_name = "David"
+display_name = "David"
+sync_github_name = false
