@@ -336,13 +336,23 @@ fn ends_after_right_indent_tab(glyphs: &[Glyph], item_glyphs: &[usize], from: us
     glyphs[item_glyphs[from]..item_glyphs[to]].iter().rev().find(is_tab).is_some_and(|g| g.ch == designcraft_doc::story::RIGHT_INDENT_TAB)
 }
 
-/// The ratio of the line from item `from` to the break at item `to`: 0 for a line ending in a forced
-/// break that the layout does not stretch (an empty line, or one whose last tab is a right-indent tab).
-fn unjustified_line_ratio(r: f64, forced: bool, items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], (from, to): (usize, usize)) -> f64 {
+/// The rating `(r, feasible)` of the line from item `from` to the break at item `to`, whose spare
+/// width is `d`. A line ending in a forced break that the layout does not stretch (an empty line, or
+/// one whose last tab is a right-indent tab) has no stretch to rate: 0 when it fits. The layout never
+/// shrinks it either, so one that would have to shrink (`d < 0`) is no candidate: it would overflow.
+fn unjustified_line_rating(
+    (r, feasible): (f64, bool),
+    d: f64,
+    forced: bool,
+    items: &[Item],
+    glyphs: &[Glyph],
+    item_glyphs: &[usize],
+    (from, to): (usize, usize),
+) -> (f64, bool) {
     if forced && (is_empty_line(items, glyphs, item_glyphs, from, to) || ends_after_right_indent_tab(glyphs, item_glyphs, from, to)) {
-        0.0
+        (0.0, feasible && d >= 0.0)
     } else {
-        r
+        (r, feasible)
     }
 }
 
@@ -1135,7 +1145,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // A line the layout does not stretch (only spaces and forced breaks, or ending after a
             // right-indent tab) has no stretch to rate: it is never pushed to a later pass for it,
             // and costs nothing.
-            r = unjustified_line_ratio(r, forced, items, glyphs, item_glyphs, (n.pos, b));
+            let (r, feasible) = unjustified_line_rating((r, feasible), d, forced, items, glyphs, item_glyphs, (n.pos, b));
             if !feasible || (r > tol && (!forced || it.rated)) {
                 continue;
             }

@@ -17255,3 +17255,48 @@ fn a_right_indent_tab_on_an_earlier_line_does_not_unrate_a_later_justified_line(
     let line = lines.iter().find(|l| l.contains("kappa")).unwrap();
     assert!(line.split_whitespace().count() > 1, "lone word: {lines:?}");
 }
+
+/// The natural (unjustified) width of `text` on one line.
+fn natural_width(text: &str) -> f64 {
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 4000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    l.end_x - l.x0
+}
+
+/// The layout never shrinks a line that ends after a right-indent tab, so a line that only fits by
+/// shrinking is not a candidate: the breaker wraps it rather than overflowing the measure.
+#[test]
+fn a_right_indent_tab_line_that_would_have_to_shrink_is_wrapped() {
+    let head = "alpha beta gamma delta epsilon zeta eta thetathetatheta";
+    let measure = natural_width(&format!("{head} xi")) * 0.99;
+    let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+    for (text, para) in [
+        (format!("{head}{}xi\u{2028}omicron pi", story::RIGHT_INDENT_TAB), para.clone()),
+        (format!("{head}{}xi", story::RIGHT_INDENT_TAB), ParaAttrs { align: Some(Align::FullyJustified), ..para.clone() }),
+    ] {
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let first = all_lines(&cs)[0];
+        assert!(!text[first.range.clone()].contains("xi"), "the first line overflows the measure: {:?}", &text[first.range.clone()]);
+    }
+}
+
+/// A paragraph whose only way to set a right-indent-tab line is to shrink it still gets set: the
+/// final pass accepts the overfull line. (A right-indent-tab line with room to spare is rated 0 as
+/// before: `a_justified_line_ending_after_a_right_indent_tab_is_not_rated` and
+/// `a_right_indent_tab_on_an_earlier_line_does_not_unrate_a_later_justified_line` cover it.)
+#[test]
+fn a_right_indent_tab_line_with_no_other_option_is_still_set() {
+    for factor in [0.99, 0.9] {
+        let measure = natural_width("alpha beta") * factor;
+        let text = format!("alpha{}beta", story::RIGHT_INDENT_TAB);
+        let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(!lines.is_empty(), "factor {factor}: no lines");
+        // (At 0.9 the layout drops the word set after the tab, as it also does without this change.)
+        assert!(factor < 0.95 || lines.iter().any(|l| text[l.range.clone()].contains("beta")), "factor {factor}: text lost");
+    }
+}
