@@ -530,8 +530,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         unlock_single_pages(d);
                     }
                     // Adjust Layout repaginates first so it can move objects from their repaginated
-                    // pages; otherwise the pages are resized first and repaginated last, which keeps
-                    // each object at its distance from its page's left edge.
+                    // pages. Otherwise the resize leaves items in spread coordinates and the
+                    // final repagination assigns them using the resized page bounds.
                     let item_before = before_state.as_ref().map(|(before, _)| {
                         d.repaginate();
                         shift_page_boxes_for_repagination(d, before)
