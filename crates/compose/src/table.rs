@@ -434,6 +434,10 @@ pub(crate) fn place_table(
     // Row heights.
     let need = |r: usize, c: usize| -> f64 {
         let cell = &table.cells[r * nc + c];
+        if let Some(g) = &cell.graphic {
+            let ins = cell.graphic_box_insets();
+            return ins[0] + graphic_depth(g).max(0.0) + ins[2];
+        }
         layouts[r * nc + c].as_ref().map_or(0.0, |l| l.content_h) + cell.insets[0] + cell.insets[2]
     };
     let mut heights: Vec<f64> = table
@@ -446,7 +450,8 @@ pub(crate) fn place_table(
                 let m = row_max(row);
                 let fits = |c: usize| {
                     let cell = &table.cells[r * nc + c];
-                    capped_need(need(r, c), layouts[r * nc + c].as_ref(), cell.insets[0] + cell.insets[2], m)
+                    let lay = layouts[r * nc + c].as_ref().filter(|_| cell.graphic.is_none());
+                    capped_need(need(r, c), lay, cell.insets[0] + cell.insets[2], m)
                 };
                 let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(fits).fold(0.0, f64::max);
                 content.max(row.height).min(m)
@@ -729,6 +734,16 @@ fn keep_groups(table: &Table, group_end: &[usize], body_end: usize) -> Vec<usize
     keep_end
 }
 
+/// How far a cell's graphic reaches below the top of its content box.
+fn graphic_depth(g: &designcraft_doc::Graphic) -> f64 {
+    g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1)).y1
+}
+
+/// A graphic deeper than its content box is overset, unless it fills the box (Fill crops by design).
+fn graphic_overset(g: &designcraft_doc::Graphic, box_h: f64) -> bool {
+    g.auto_fit != designcraft_doc::Fitting::FillProportionally && graphic_depth(g) > box_h + 0.01
+}
+
 /// The most an At Least row grows to: its maximum, or its height when that is larger.
 fn row_max(row: &designcraft_doc::Row) -> f64 {
     row.max_height.max(row.height)
@@ -834,6 +849,7 @@ fn emit(
             };
             let overset = space < -0.01 || lay.text.is_overset();
             let text = if overset { clip_overset(lay, clip.height()) } else { lay.text.clone() };
+            let overset = cell.graphic.as_ref().map_or(overset, |g| graphic_overset(g, clip.height()));
             // An overset graphic is clipped to the cell whatever its option says.
             let clip_contents = if cell.graphic.is_some() { cell.clip_graphic || overset } else { cell.clip_text };
             cells.push(PlacedCell {
@@ -2118,6 +2134,32 @@ mod height_tests {
         let drawn = frame.notes.iter().map(|n| n.rect.y1).chain(frame.decos.iter().map(|d| d.rect.y1)).filter(|y| y.is_finite());
         for y1 in drawn {
             assert!(placed.origin.y + y1 <= placed.rect.y1 + 0.01, "nothing is drawn below the row");
+        }
+    }
+
+    #[test]
+    fn a_graphic_cell_oversets_a_short_exact_row_unless_it_fills() {
+        for (fit, overset) in [(designcraft_doc::Fitting::FitProportionally, true), (designcraft_doc::Fitting::FillProportionally, false)] {
+            let mut cell = text_cell("", 4.0);
+            cell.graphic = Some(designcraft_doc::Graphic {
+                layer_options: None,
+                asset: designcraft_doc::AssetId(1),
+                size: (80.0, 60.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: fit,
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            let mut table = single_table(cell);
+            table.rows[0].mode = RowHeightMode::Exactly;
+            table.rows[0].height = 30.0;
+            let composed = compose_table(table, 1000.0);
+            let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+            assert!(placed.clip.height() < 60.0, "the row is shorter than the graphic");
+            assert_eq!(placed.overset, overset, "{fit:?}");
         }
     }
 }
