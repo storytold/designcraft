@@ -17,6 +17,7 @@ use vello_cpu::RenderContext;
 use vello_cpu::kurbo;
 use vello_cpu::peniko;
 
+use crate::color::overprints;
 use crate::{Frame, Renderer, color_of, rect_overlaps, screen_color};
 
 /// A text colour: solid, or a gradient swatch laid across the frame (InDesign spans a gradient on
@@ -516,8 +517,21 @@ impl Renderer {
     fn draw_tables(&mut self, ctx: &mut RenderContext, f: &Frame, ft: &FrameText, xf: Affine) {
         let doc = f.doc;
         for t in &ft.tables {
-            for c in &t.cells {
-                if let Some((sw, tint)) = &c.fill {
+            let fill_overprints =
+                |c: &designcraft_compose::PlacedCell| c.fill.as_ref().is_some_and(|(sw, tint)| overprints(f, sw, *tint, c.fill_overprint));
+            // Overprinting fills multiply into what is beneath, all in one layer, so the overlaps
+            // between neighbours don't darken.
+            for multiply in [false, true] {
+                let mut fills = t.cells.iter().filter(|c| c.fill.is_some() && fill_overprints(c) == multiply).peekable();
+                if fills.peek().is_none() {
+                    continue;
+                }
+                ctx.set_transform(f.view * xf);
+                if multiply {
+                    push_multiply(ctx);
+                }
+                for c in fills {
+                    let Some((sw, tint)) = &c.fill else { continue };
                     ctx.set_transform(f.view * xf);
                     let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, ..designcraft_doc::Fill::none() };
                     // Overlap neighbours by half a device pixel so adjacent fills show no seams.
@@ -527,6 +541,9 @@ impl Renderer {
                         ctx.fill_rect(&c.rect.inflate(h, h));
                     }
                     ctx.reset_paint_transform();
+                }
+                if multiply {
+                    ctx.pop_layer();
                 }
             }
             for c in &t.cells {
@@ -575,26 +592,44 @@ fn draw_cell_diagonals(ctx: &mut RenderContext, f: &Frame, xf: Affine, c: &desig
 /// butt-ended fills (stripes, wavy, hash, the gap color) run between.
 fn draw_cell_stroke(ctx: &mut RenderContext, f: &Frame, s: &designcraft_compose::StrokeSeg, capped: (kurbo::Point, kurbo::Point)) {
     let doc = f.doc;
-    let Some(col) = doc.resolve_color(&s.stroke.color, s.stroke.tint) else { return };
+    let st = &s.stroke;
+    let Some(col) = doc.resolve_color(&st.color, st.tint) else { return };
+    let gap_col = doc.resolve_color(&st.gap_color, st.gap_tint);
+    let stroke_op = overprints(f, &st.color, st.tint, st.overprint);
+    let gap_op = overprints(f, &st.gap_color, st.gap_tint, st.gap_overprint);
     for mark in edge_marks(doc, s, capped, 0.05 * f.px) {
+        let (paint, op) = match &mark {
+            EdgeMark::Gap(..) => match &gap_col {
+                Some(g) => (g, gap_op),
+                None => continue,
+            },
+            _ => (&col, stroke_op),
+        };
+        if op {
+            push_multiply(ctx);
+        }
+        ctx.set_paint(color_of(paint, 1.0));
         match mark {
             EdgeMark::Gap(a, b) => {
-                let Some(gap) = doc.resolve_color(&s.stroke.gap_color, s.stroke.gap_tint) else { continue };
-                ctx.set_paint(color_of(&gap, 1.0));
-                ctx.set_stroke(kurbo::Stroke::new(s.stroke.weight).with_caps(kurbo::Cap::Butt));
+                ctx.set_stroke(kurbo::Stroke::new(st.weight).with_caps(kurbo::Cap::Butt));
                 ctx.stroke_path(&kurbo::Line::new(a, b).to_path(0.1));
             }
-            EdgeMark::Fill(outline) => {
-                ctx.set_paint(color_of(&col, 1.0));
-                ctx.fill_path(&outline);
-            }
+            EdgeMark::Fill(outline) => ctx.fill_path(&outline),
             EdgeMark::Line(a, b, line) => {
-                ctx.set_paint(color_of(&col, 1.0));
-                ctx.set_stroke(line.stroke(s.stroke.weight));
+                ctx.set_stroke(line.stroke(st.weight));
                 ctx.stroke_path(&kurbo::Line::new(a, b).to_path(0.1));
             }
         }
+        if op {
+            ctx.pop_layer();
+        }
     }
+}
+
+/// Overprint Preview: what is drawn until the matching `pop_layer` multiplies into what is
+/// beneath, as overprinting frame fills and strokes do.
+fn push_multiply(ctx: &mut RenderContext) {
+    ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Multiply, peniko::Compose::SrcOver)), None, None, None);
 }
 
 /// How a table edge's line is drawn, its stroke type resolved.

@@ -24,6 +24,8 @@ pub struct PlacedCell {
     pub rect: Rect,
     /// Fill swatch and tint (cell fill or alternating fill).
     pub fill: Option<(String, f32)>,
+    /// Overprint Fill, for the cell's own fill only (an alternating fill doesn't overprint).
+    pub fill_overprint: bool,
     /// Where the cell's composed text (its frame 0, in content space) sits in the frame.
     pub origin: Point,
     pub text: Arc<ComposedStory>,
@@ -841,6 +843,7 @@ fn emit(
                 col: c,
                 rect,
                 fill,
+                fill_overprint: cell.has_fill() && cell.fill_overprint,
                 origin: Point::new(clip.x0, clip.y0 + dy),
                 text,
                 source: Arc::from(cell.text.text.as_str()),

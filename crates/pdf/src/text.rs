@@ -404,7 +404,7 @@ impl Exporter<'_> {
                     if let Some(paint) = self.fill_paint(&fill, t.rect)
                         && let Some(path) = to_path(&c.rect.to_path(0.1))
                     {
-                        let op = self.overprints(sw, *tint, false);
+                        let op = self.overprints(sw, *tint, c.fill_overprint);
                         let pushed = self.push_overprint(s, op, false);
                         s.set_stroke(None);
                         s.set_fill(Some(paint_fill(paint)));
@@ -449,7 +449,7 @@ impl Exporter<'_> {
     fn cell_stroke(&mut self, s: &mut Surface, seg: &designcraft_compose::StrokeSeg, capped: (designcraft_geom::Point, designcraft_geom::Point)) {
         let st = &seg.stroke;
         let Some(col) = self.swatch_color(&st.color, st.tint) else { return };
-        let op = self.overprints(&st.color, st.tint, false);
+        let op = self.overprints(&st.color, st.tint, st.overprint);
         let kind = self.doc.stroke_kind(&st.kind);
         let mut bp = BezPath::new();
         bp.move_to(seg.a);
@@ -466,7 +466,7 @@ impl Exporter<'_> {
             && st.gap_color != designcraft_color::swatch::NONE
             && let Some(gap) = self.swatch_color(&st.gap_color, st.gap_tint)
         {
-            let gap_op = self.overprints(&st.gap_color, st.gap_tint, false);
+            let gap_op = self.overprints(&st.gap_color, st.gap_tint, st.gap_overprint);
             let pushed = self.push_overprint(s, gap_op, gap_op);
             s.set_fill(None);
             s.set_stroke(Some(Stroke { paint: gap.into(), width: st.weight as f32, line_cap: krilla::paint::LineCap::Butt, ..Default::default() }));
