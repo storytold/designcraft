@@ -138,23 +138,11 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.storyEditorParagraphMarks" => app.ui.story_editor_paragraph_marks,
         "changes.track" => app.session.active().is_some_and(|d| d.doc.settings.track_changes),
         // Start Row: checked when every body row the command targets starts where the item says.
+        // Rows inside cells merged across rows take no Start Row, as the command skips them. Without
+        // a table target the item is unchecked, so the native menu still builds it checkable.
         "table.setKeepOptions" => {
             let start: designcraft_doc::StartParagraph = serde_json::from_value(params.get("start")?.clone()).ok()?;
-            let st = app.session.active()?;
-            let (story, table, rows) = match (st.selection.cells, st.selection.text) {
-                (Some(c), _) => (c.story, c.table, Some((c.range.r0, c.range.r1))),
-                // Footnote text is addressed as a cell too, but isn't in a table.
-                (None, Some(t)) => match t.cell {
-                    Some(c) if c.footnote_id().is_none() => (t.story, c.table, Some((c.row, c.row))),
-                    Some(_) => return None,
-                    None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?, None),
-                },
-                (None, None) => return None,
-            };
-            let t = st.doc.story(story)?.tables.get(&table)?;
-            let (r0, r1) = rows.unwrap_or((0, t.rows.len().saturating_sub(1)));
-            let mut body = t.rows.get(r0..=r1)?.iter().filter(|r| r.kind == designcraft_doc::RowKind::Body).peekable();
-            body.peek().is_some() && body.all(|r| r.start == start)
+            start_row_checked(app, start).unwrap_or(false)
         }
         // Pressed, as the Bulleted and Numbered List buttons: every paragraph the command applies
         // to (selected text, cells or text frames) has it.
@@ -332,6 +320,30 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
     (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
+}
+
+/// Whether every body row the Start Row command targets, other than rows inside cells merged
+/// across rows, starts at `start`; `None` without a table target.
+fn start_row_checked(app: &DesignApp, start: designcraft_doc::StartParagraph) -> Option<bool> {
+    let st = app.session.active()?;
+    let (story, table, rows) = match (st.selection.cells, st.selection.text) {
+        (Some(c), _) => (c.story, c.table, Some((c.range.r0, c.range.r1))),
+        // Footnote text is addressed as a cell too, but isn't in a table.
+        (None, Some(t)) => match t.cell {
+            Some(c) if c.footnote_id().is_none() => (t.story, c.table, Some((c.row, c.row))),
+            Some(_) => return None,
+            None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?, None),
+        },
+        (None, None) => return None,
+    };
+    let t = st.doc.story(story)?.tables.get(&table)?;
+    let (r0, r1) = rows.unwrap_or((0, t.rows.len().saturating_sub(1)));
+    let groups = t.row_group_starts();
+    let mut body = (r0..=r1)
+        .zip(t.rows.get(r0..=r1)?)
+        .filter(|&(r, row)| row.kind == designcraft_doc::RowKind::Body && groups.get(r).copied().unwrap_or(false))
+        .peekable();
+    Some(body.peek().is_some() && body.all(|(_, row)| row.start == start))
 }
 
 #[cfg(test)]

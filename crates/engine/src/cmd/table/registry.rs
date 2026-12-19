@@ -367,7 +367,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Keep Options",
             [],
             None,
-            "{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped} — Start Row and Keep with Next Row of the target body rows",
+            "{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped} — Start Row and Keep with Next Row of the target body rows; Start Row skips a row inside cells merged across rows, which moves with the row above",
             in_table,
             set_keep_options
         ),
