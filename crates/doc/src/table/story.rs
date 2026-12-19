@@ -93,6 +93,22 @@ impl Story {
         Some(Arc::make_mut(t))
     }
 
+    /// Where a table inserted at the caret `pos` goes. At the captioned edge of another table's
+    /// anchor paragraph (its start with a caption before, its end with one after) that is past the
+    /// caption, so the caption stays next to its table; elsewhere it is `pos`.
+    pub fn table_insert_point(&self, pos: usize) -> usize {
+        let pi = self.para_at(pos);
+        let Some((id, t)) = self.paras.get(pi).and_then(|p| p.table).and_then(|id| Some((id, self.tables.get(&id)?))) else { return pos };
+        let ranges = self.para_ranges();
+        let Some(r) = ranges.get(pi) else { return pos };
+        let run = self.caption_paras(id);
+        match t.options.caption_position {
+            crate::CaptionPosition::Before if pos == r.start => run.first().and_then(|&i| ranges.get(i)).map_or(pos, |c| c.start),
+            crate::CaptionPosition::After if pos == r.end => run.last().and_then(|&i| ranges.get(i)).map_or(pos, |c| c.end),
+            _ => pos,
+        }
+    }
+
     /// Insert `table` at `pos`, giving its anchor its own paragraph. Returns the anchor's byte offset.
     pub fn insert_table(&mut self, pos: usize, table: Table) -> usize {
         let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));

@@ -2049,8 +2049,11 @@ fn a_drawn_table_fits_its_new_frame() {
     let items = |s: &Session| s.doc().unwrap().doc.spreads[0].items.len();
     let before = items(&s);
     assert!(s.execute("table.insert", &json!({})).is_err(), "without a caret or `rect` there is nowhere to put the table");
+    let journal = s.journal.len();
     let made = s.execute("table.insert", &json!({"rect": [100, 100, 400, 260], "rows": 3, "cols": 4, "headerRows": 1})).unwrap();
     assert_eq!(items(&s), before + 1, "one new frame");
+    let journaled: Vec<&str> = s.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(journaled, ["table.insert"], "a replay makes the frame once");
     assert!(made["frame"].as_u64().is_some(), "{made}");
     let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
     let sum = |key: &str, field: &str| t[key].as_array().map_or(0.0, |a| a.iter().filter_map(|x| x[field].as_f64()).sum::<f64>());

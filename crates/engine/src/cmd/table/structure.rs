@@ -106,7 +106,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(sp) = p.get("spread").filter(|v| !v.is_null()) {
                 fp["spread"] = sp.clone();
             }
-            let made = s.execute("frame.create", &fp)?;
+            // Only `table.insert` stays in the journal, so a replay makes the frame once.
+            let journal = s.journal.len();
+            let made = s.execute("frame.create", &fp);
+            s.journal.truncate(journal);
+            let made = made?;
             let (Some(fid), Some(sid)) = (made["id"].as_u64(), made["story"].as_u64()) else {
                 return Err(bad("table.insert", "the table's frame was not made"));
             };
@@ -149,6 +153,13 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let r = t.range();
+        // A caret at another table's captioned edge inserts past that caption.
+        let r = if r.is_empty() {
+            let at = st.table_insert_point(r.start);
+            at..at
+        } else {
+            r
+        };
         let len0 = st.len();
         st.delete(r.clone());
         st.insert_table(r.start, table);

@@ -9,9 +9,23 @@ use serde_json::Value;
 
 /// A press that moves less than this many screen pixels is a click.
 const CLICK_PX: f32 = 4.0;
-/// A clicked table's size per column and per row, in points (spec, open question 6).
+/// A clicked table's size per column and its least height per row, in points (spec, open question 6).
 const CLICK_COLUMN_PT: f64 = 72.0;
 const CLICK_ROW_PT: f64 = 18.0;
+
+/// A clicked table's row height: at least [`CLICK_ROW_PT`], and enough for a default cell's top and bottom insets
+/// and one line of the default paragraph style (the new frame's text), so the rows fit the frame made for them.
+fn click_row_height(doc: &designcraft_doc::Document) -> f64 {
+    let (pp, cp) = doc.styles.resolve_para_style(&doc.styles.default_paragraph);
+    let line = match cp.leading {
+        designcraft_doc::Leading::Auto => cp.size * pp.auto_leading,
+        designcraft_doc::Leading::Points(v) => v,
+    };
+    let insets = designcraft_doc::Cell::default().insets;
+    // A point to spare, so rounding in composition never pushes the last row out.
+    let row = insets[0] + insets[2] + line.max(cp.size) + 1.0;
+    if row.is_finite() { row.ceil().max(CLICK_ROW_PT) } else { CLICK_ROW_PT }
+}
 
 /// The armed table cursor (UI state only).
 #[derive(Clone, Debug)]
@@ -59,6 +73,8 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
     let (pressed, released, origin, latest) = ui.input(|i| {
         (i.pointer.primary_pressed(), i.pointer.primary_released() || !i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos())
     });
+    // A click whose press and release arrive in one pass has no press origin left.
+    let origin = origin.or_else(|| super::input::recent_primary_press(ui));
     // A quarter-turned view's rectangle is unrotated: the visible bounds are the response's.
     let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
     if tc.drag.is_none()
@@ -113,7 +129,7 @@ fn spread_rect(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point), end: P
         let n = |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default).max(0.0);
         let rows = n("rows", 4.0).max(1.0) + n("headerRows", 0.0) + n("footerRows", 0.0);
         let cols = n("cols", 4.0).max(1.0);
-        return Some([a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * CLICK_ROW_PT]);
+        return Some([a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * click_row_height(&st.doc)]);
     }
     let b = layout.to_spread(spread, xf.to_canvas(end));
     Some([a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
