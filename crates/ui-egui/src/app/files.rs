@@ -286,6 +286,11 @@ impl DesignApp {
                 .replace("{count}", &faces.to_string())
                 .replace("{title}", &title),
         );
+        // Font files skipped by the load (damaged, oversized or surplus) are reported, not dropped.
+        if r.get("warnings").and_then(Value::as_array).is_some_and(|w| !w.is_empty()) {
+            let file = if folder.is_empty() { &title } else { &folder };
+            self.show_warnings("Import Warnings", file, &r);
+        }
         // Find Font, if open, lists the fonts again: the missing ones may be found now.
         if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont") {
             d.fields.remove("_fonts");
@@ -2110,6 +2115,28 @@ mod folder_tests {
         let d = app.ui.dialog.as_ref().unwrap();
         assert!(d.id == "findFont" && !d.fields.contains_key("_fonts"), "Find Font stays open and lists the fonts again");
         assert!(!app.session.active().unwrap().is_dirty());
+    }
+
+    /// Font files skipped by a folder's Document Fonts load are reported in an alert, and the
+    /// fonts that do load still reach the document that asked.
+    #[test]
+    fn skipped_document_font_files_show_an_alert() {
+        const FAMILY: &str = "UI Package Warnings Family";
+        let (mut app, _) = app_with_folder(vec![
+            ("Issue/Document Fonts/f.ttf".into(), font(FAMILY)),
+            ("Issue/Document Fonts/broken.ttf".into(), b"not a font".to_vec()),
+        ]);
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        assert!(missing(&mut app, FAMILY));
+        app.pick_folder("documentFonts").unwrap();
+        app.drain_inbox();
+        assert!(!missing(&mut app, FAMILY), "the good font loads");
+        let d = app.ui.dialog.as_ref().expect("the skipped file is reported");
+        assert_eq!(d.id, "alert");
+        assert_eq!(d.s("title"), "Import Warnings");
+        assert!(d.s("message").contains("broken.ttf"), "{}", d.s("message"));
     }
 
     /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
