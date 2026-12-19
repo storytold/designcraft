@@ -47,11 +47,6 @@ impl Kind {
         if self.is_cell() { "cell" } else { "table" }
     }
 
-    /// The built-in style that stands for "no style".
-    fn no_style(self) -> &'static str {
-        if self.is_cell() { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE }
-    }
-
     fn apply(self) -> &'static str {
         if self.is_cell() { "style.cell.apply" } else { "style.table.apply" }
     }

@@ -80,14 +80,13 @@ fn target_look(app: &DesignApp, cell: bool) -> Option<Value> {
     let doc = &st.doc;
     let (story, table, at) = if let Some(c) = st.selection.cells {
         (c.story, c.table, Some((c.range.r0, c.range.c0)))
-    } else if let Some(t) = st.selection.text {
+    } else {
+        let t = st.selection.text?;
         match t.cell {
             Some(c) if c.footnote_id().is_some() => return None,
             Some(c) => (t.story, c.table, Some((c.row, c.col))),
             None => (t.story, doc.story(t.story)?.table_at(t.focus)?, None),
         }
-    } else {
-        return None;
     };
     let t = doc.story(story)?.tables.get(&table)?;
     if cell {
