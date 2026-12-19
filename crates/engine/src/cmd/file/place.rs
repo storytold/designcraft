@@ -1,10 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::EngineError;
 #[cfg(test)]
 use super::bytes::base64_encode;
 use super::bytes::{base64_decode, from_bytes};
 use super::{
-    Affine, Asset, AssetId, Content, Graphic, Item, ItemId, PdfCrop, Rect, Result, Selection, Session, Shape, Value, bad, json, ok, shapes, str_param,
+    Affine, Asset, AssetId, Content, EngineError, Graphic, Item, ItemId, PdfCrop, Rect, Result, Selection, Session, Shape, Value, bad, json, ok,
+    shapes, str_param,
 };
 use crate::cmd::links::{FileLink, give_placed};
 use crate::cmd::native_links::Pending;
