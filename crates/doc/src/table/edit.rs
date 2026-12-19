@@ -1,15 +1,23 @@
-use super::Table;
+use super::{MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, Table};
 use super::cell::{Cell, Column, RowKind};
 
 impl Table {
-    /// Insert `n` rows before row `at` (formatted like the neighbouring row).
+    /// Insert `n` rows before row `at`, formatted like row `at` (the last row when `at` is past
+    /// the end).
     pub fn insert_rows(&mut self, at: usize, n: usize) {
+        let src = if at < self.nrows() { at } else { self.nrows().saturating_sub(1) };
+        self.insert_rows_from(at, n, src);
+    }
+
+    /// Insert `n` rows before row `at`, each a copy of row `src`'s `Row` value (its kind fixed to
+    /// fit the insertion point) with cells formatted like `src`'s and no text.
+    pub fn insert_rows_from(&mut self, at: usize, n: usize, src: usize) {
         let at = at.min(self.nrows());
         if n == 0 {
             return;
         }
         let nc = self.ncols();
-        let src = if at < self.nrows() { at } else { at.saturating_sub(1) };
+        let src = src.min(self.nrows().saturating_sub(1));
         let mut row = self.rows.get(src).cloned().unwrap_or_default();
         // A row inserted between body rows (or after the last header / before the first footer) is a body row.
         if at > 0 && at < self.nrows() && self.rows[at - 1].kind != self.rows[at].kind {
@@ -41,6 +49,23 @@ impl Table {
         let i = at * nc;
         self.cells.splice(i..i, (0..n).flat_map(|_| template.iter().cloned()));
         self.set_regions(&regions);
+    }
+
+    /// Refuses growth by `add_rows` rows and `add_cols` columns that would take the table past
+    /// [`MAX_TABLE_ROWS`], [`MAX_TABLE_COLS`] or [`MAX_TABLE_CELLS`].
+    pub fn check_growth(&self, add_rows: usize, add_cols: usize) -> Result<(), String> {
+        let rows = self.nrows().saturating_add(add_rows);
+        let cols = self.ncols().saturating_add(add_cols);
+        if rows > MAX_TABLE_ROWS {
+            return Err(format!("a table holds at most {MAX_TABLE_ROWS} rows"));
+        }
+        if cols > MAX_TABLE_COLS {
+            return Err(format!("a table holds at most {MAX_TABLE_COLS} columns"));
+        }
+        if rows.saturating_mul(cols) > MAX_TABLE_CELLS {
+            return Err(format!("a table holds at most {MAX_TABLE_CELLS} cells"));
+        }
+        Ok(())
     }
 
     /// Delete rows `at..at+n` (at least one row always remains).
@@ -76,14 +101,22 @@ impl Table {
         self.set_regions(&regions);
     }
 
-    /// Insert `n` columns of `width` before column `at`.
+    /// Insert `n` columns of `width` before column `at`, formatted like column `at` (the last
+    /// column when `at` is past the end).
     pub fn insert_cols(&mut self, at: usize, n: usize, width: f64) {
+        let src = if at < self.ncols() { at } else { self.ncols().saturating_sub(1) };
+        self.insert_cols_from(at, n, width, src);
+    }
+
+    /// Insert `n` columns of `width` before column `at`, their cells formatted like column `src`'s
+    /// and without text.
+    pub fn insert_cols_from(&mut self, at: usize, n: usize, width: f64, src: usize) {
         let at = at.min(self.ncols());
         if n == 0 {
             return;
         }
         let nc = self.ncols();
-        let src = if at < nc { at } else { at.saturating_sub(1) };
+        let src = src.min(nc.saturating_sub(1));
         let regions: Vec<_> = self
             .regions()
             .into_iter()
