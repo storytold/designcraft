@@ -70,15 +70,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     // Compute fitting before the edit: a small EPS can overflow in a huge cell.
     let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let (r, c) = t.owner(g.range.r0, g.range.c0);
-    let cell = t.cell(r, c).ok_or_else(|| bad(ID, "no cell"))?;
-    let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
-    let w: f64 = t.columns.get(c..c.saturating_add(cs).min(t.ncols())).ok_or_else(|| bad(ID, "invalid cell span"))?.iter().map(|x| x.width).sum();
-    let h: f64 = t.rows.get(r..r.saturating_add(rs).min(t.nrows())).ok_or_else(|| bad(ID, "invalid cell span"))?.iter().map(|x| x.height).sum();
-    let ins = cell.insets;
-    let (bw, bh) = ((w - ins[1] - ins[3]).max(1.0), (h - ins[0] - ins[2]).max(1.0));
-    let k = if fill { (bw / nw).max(bh / nh) } else { (bw / nw).min(bh / nh) };
-    let xf = designcraft_geom::Affine::translate(((bw - nw * k) / 2.0, (bh - nh * k) / 2.0)) * designcraft_geom::Affine::scale(k);
-    crate::cmd::file::validate_placement((nw, nh), designcraft_geom::Rect::new(0.0, 0.0, bw, bh), xf, ID)?;
+    let xf = fit_in_cell(t, (r, c), (nw, nh), fill, ID)?;
     let mut asset = designcraft_doc::Asset {
         name: source.name.clone(),
         mime: designcraft_render::image_mime(bytes).to_string(),
@@ -92,23 +84,56 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
         let st = d.story_mut(g.story).ok_or_else(|| bad(ID, "no story"))?;
         let t = st.table_mut(g.table).ok_or_else(|| bad(ID, "no table"))?;
         let cell = t.cell_mut(r, c).ok_or_else(|| bad(ID, format!("no cell {r},{c}")))?;
-        cell.graphic = Some(designcraft_doc::Graphic {
-            layer_options: None,
-            asset: aid,
-            size: (nw, nh),
-            xf,
-            clip: None,
-            auto_fit: if fill { designcraft_doc::Fitting::FillProportionally } else { designcraft_doc::Fitting::FitProportionally },
-            fit_align: 4,
-            crop: [0.0; 4],
-            wrap: Default::default(),
-            fill: Default::default(),
-        });
+        cell.graphic = Some(cell_graphic(aid, (nw, nh), xf, fill));
         clamp_selection(d, sel);
         Ok(json!({"asset": aid.0, "row": r, "col": c}))
     })?;
     crate::cmd::file::prepare_placed(s, pending);
     Ok(placed)
+}
+
+/// The transform that fits a picture of natural size `natural` proportionally into the content box
+/// of the cell at `at` of `t`, centred; with `fill` it fills the box instead. Refuses a cell span the
+/// table doesn't have and a placement that would overflow (a small EPS in a huge cell).
+pub(crate) fn fit_in_cell(
+    t: &designcraft_doc::Table,
+    at: (usize, usize),
+    natural: (f64, f64),
+    fill: bool,
+    cmd: &str,
+) -> Result<designcraft_geom::Affine> {
+    let ((r, c), (nw, nh)) = (at, natural);
+    let cell = t.cell(r, c).ok_or_else(|| bad(cmd, "no cell"))?;
+    let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
+    let w: f64 = t.columns.get(c..c.saturating_add(cs).min(t.ncols())).ok_or_else(|| bad(cmd, "invalid cell span"))?.iter().map(|x| x.width).sum();
+    let h: f64 = t.rows.get(r..r.saturating_add(rs).min(t.nrows())).ok_or_else(|| bad(cmd, "invalid cell span"))?.iter().map(|x| x.height).sum();
+    let ins = cell.insets;
+    let (bw, bh) = ((w - ins[1] - ins[3]).max(1.0), (h - ins[0] - ins[2]).max(1.0));
+    let k = if fill { (bw / nw).max(bh / nh) } else { (bw / nw).min(bh / nh) };
+    let xf = designcraft_geom::Affine::translate(((bw - nw * k) / 2.0, (bh - nh * k) / 2.0)) * designcraft_geom::Affine::scale(k);
+    crate::cmd::file::validate_placement((nw, nh), designcraft_geom::Rect::new(0.0, 0.0, bw, bh), xf, cmd)?;
+    Ok(xf)
+}
+
+/// A cell graphic showing `asset` at `xf` from [`fit_in_cell`], centred, fitting or filling its cell.
+pub(crate) fn cell_graphic(
+    asset: designcraft_doc::AssetId,
+    natural: (f64, f64),
+    xf: designcraft_geom::Affine,
+    fill: bool,
+) -> designcraft_doc::Graphic {
+    designcraft_doc::Graphic {
+        layer_options: None,
+        asset,
+        size: natural,
+        xf,
+        clip: None,
+        auto_fit: if fill { designcraft_doc::Fitting::FillProportionally } else { designcraft_doc::Fitting::FitProportionally },
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    }
 }
 
 pub(super) fn sort_rows(s: &mut Session, p: &Value) -> Result<Value> {

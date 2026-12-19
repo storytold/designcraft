@@ -67,5 +67,13 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     }
     let styles = |names: Vec<String>| names.into_iter().map(|name| ImportedStyle { name, ..Default::default() }).collect();
     let warnings = (parsed.skipped_tags > 0).then(|| format!("{} formatting tag(s) not kept", parsed.skipped_tags)).into_iter().collect();
-    Ok(Imported { story, para_styles: styles(parsed.para_styles), char_styles: styles(parsed.char_styles), default_para: None, warnings })
+    Ok(Imported {
+        story,
+        para_styles: styles(parsed.para_styles),
+        char_styles: styles(parsed.char_styles),
+        default_para: None,
+        warnings,
+        pictures: vec![],
+        colors: vec![],
+    })
 }

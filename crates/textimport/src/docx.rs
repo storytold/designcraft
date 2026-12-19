@@ -792,7 +792,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
     keep(&mut para_styles, &used_p);
     keep(&mut char_styles, &used_c);
     let default_para = (ctx.default_para != BASIC_PARAGRAPH).then(|| ctx.default_para.clone());
-    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings }
+    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings, pictures: vec![], colors: vec![] }
 }
 
 fn add_warning(warnings: &mut Vec<String>, message: String) {
