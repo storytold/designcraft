@@ -4675,7 +4675,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no colour")?.map(|v| v / 255.0);
                 json!({"model": "rgb", "r": r, "g": g, "b": b})
             };
-            app.run("object.color", json!({"color": color, "target": d.s("target"), "text": d.b("text")}))
+            let mut params = json!({"color": color, "target": d.s("target"), "text": d.b("text")});
+            // Opened from the Swatches panel with cells selected in container mode: the colour goes to those cells.
+            if d.b("cells") {
+                params["cells"] = json!(true);
+                params["edges"] = d.fields.get("edges").cloned().unwrap_or(Value::Null);
+            }
+            app.run("object.color", params)
         }
         "layerOptions" => {
             let hidden: Vec<Value> = d

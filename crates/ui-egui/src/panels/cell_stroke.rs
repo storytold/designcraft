@@ -1143,6 +1143,12 @@ mod type_style_sdk_tests {
     fn payload(kind: Value, edges: Edges) -> Value {
         json!({"stroke": {"type": kind, "edges": edges_param(&edges)}})
     }
+    /// The edit the open Cell Options dialog's OK sends: `payload` on the cells it opened for.
+    fn dialog_payload(h: &Harness<'_, State>, kind: Value, edges: Edges) -> Value {
+        let mut p = h.state().app.ui.dialog.as_ref().unwrap().fields["cells"].clone();
+        p["stroke"] = payload(kind, edges)["stroke"].clone();
+        p
+    }
     fn undo_redo(h: &mut Harness<'_, State>, before: &Quiet) {
         let active = before.active.unwrap();
         let after = quiet(&h.state().app);
@@ -1350,9 +1356,10 @@ mod type_style_sdk_tests {
         pick(&mut h, "Dotted");
         assert_quiet(&h.state().app, &before);
         assert!(h.state().app.ui.dialog.is_some(), "picking a row is not dialog confirmation");
+        let expected = dialog_payload(&h, json!("dotted"), [true; 6]);
         click(&mut h, egui::accesskit::Role::Button, "OK");
         assert!(h.state().app.ui.dialog.is_none());
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), [true; 6]));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1372,8 +1379,9 @@ mod type_style_sdk_tests {
         assert_eq!(retained.id, "cellOptions");
         assert_eq!(retained.fields, draft, "real rejected confirmation preserves the complete correction draft");
         pick(&mut h, "Dotted");
+        let expected = dialog_payload(&h, json!("dotted"), [true; 6]);
         click(&mut h, egui::accesskit::Role::Button, "OK");
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), [true; 6]));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1659,9 +1667,10 @@ mod type_style_sdk_tests {
         assert_quiet(&h.state().app, &before);
         pick(&mut h, "Dotted");
         assert_quiet(&h.state().app, &before);
+        let expected = dialog_payload(&h, json!("dotted"), inner);
         click(&mut h, egui::accesskit::Role::Button, "OK");
         assert!(h.state().app.ui.dialog.is_none());
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), inner));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1677,7 +1686,7 @@ mod type_style_sdk_tests {
         click(&mut h, egui::accesskit::Role::ListBoxOption, tr(&lang, "Content In Front"));
         assert_quiet(&h.state().app, &before);
         let fields = h.state().app.ui.dialog.as_ref().unwrap().fields.clone();
-        assert_eq!((&fields["lines"], &fields["inFront"]), (&json!("crossed"), &json!(false)), "picks are draft edits only");
+        assert_eq!((&fields["diagonal"]["lines"], &fields["diagonal"]["inFront"]), (&json!("crossed"), &json!(false)), "picks are draft edits only");
         // OK applies exactly the two changed values to the cells the dialog opened for.
         let mut expected = fields["cells"].clone();
         expected["diagonal"] = json!({"lines": "crossed", "inFront": false});

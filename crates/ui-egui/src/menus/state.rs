@@ -244,7 +244,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "app.justificationDialog" | "app.hyphenationDialog") {
         return enabled(app, "type.para");
     }
-    if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
+    if matches!(
+        id,
+        "app.cellOptionsTextDialog" | "app.cellOptionsGraphicsDialog" | "app.cellOptionsDialog" | "app.cellOptionsRowsDialog" | "app.diagonalLinesDialog"
+    ) {
         return enabled(app, "table.setCell");
     }
     if id == "app.insertIndentToHere" {

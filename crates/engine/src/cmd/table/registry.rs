@@ -1,4 +1,4 @@
-use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
+use super::cell::{get_cell_diagonal, get_cell_options, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
 use super::options::{get, options};
 use super::selection::{go_to_row, move_rc, select, step_cell, toggle_selection};
@@ -331,7 +331,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Cell Options",
             [],
             None,
-            "{fill?: swatch, tint?: 0..1, insets?: n | [t,l,b,r], vj? | verticalJustification?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation; kept and written back to IDML, composed horizontally for now), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns",
+            "{fill?: swatch, tint?: 0..1, fillOverprint?: bool, insets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} (0..8640; an object sets only the sides it names), graphicInsets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} | null (a graphic cell's content-box insets; null follows insets), clipText?: bool, clipGraphic?: bool (Clip Contents to Cell for text and graphic cells), vj? | verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit?: pt 0..8640, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation, clockwise), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, overprint?: bool, gapOverprint?: bool, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint?, overprint?, gapOverprint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, rowOptions?: {height?: 0..10000, mode?: atLeast|exactly, maxHeight?: 0..10000, keepWithNext?: bool, start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage} (the target rows), columnOptions?: {width?: 3..10000} (the target columns), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns; one undo step",
             in_table,
             set_cell
         ),
@@ -340,7 +340,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Get Cell Stroke",
             [],
             None,
-            "{story?, table?, rows?, cols?, edges?} → {weight, color, tint, type, gapColor, gapTint, fill, fillTint, edges: count} of the chosen edges of the target cells; a value that differs between them is null",
+            "{story?, table?, rows?, cols?, edges?} → {weight, color, tint, type, gapColor, gapTint, overprint, gapOverprint, fill, fillTint, edges: count} of the chosen edges of the target cells; a value that differs between them is null",
             in_table_or_ids,
             get_cell_stroke
         ),
@@ -349,9 +349,18 @@ fn table_specs() -> Vec<CommandSpec> {
             "Get Cell Diagonal Lines",
             [],
             None,
-            "{story?, table?, rows?, cols?} → {lines, weight, color, tint, type, gapColor, gapTint, inFront} of the target cells' diagonal lines (a value that differs between them is null), with story, table, rows: [a, b] and cols: [a, b] naming the target cells",
+            "{story?, table?, rows?, cols?} → {lines, weight, color, tint, type, gapColor, gapTint, overprint, gapOverprint, inFront} of the target cells' diagonal lines (a value that differs between them is null), with story, table, rows: [a, b] and cols: [a, b] naming the target cells",
             in_table_or_ids,
             get_cell_diagonal
+        ),
+        cmd!(
+            query "table.getCellOptions",
+            "Get Cell Options",
+            [],
+            None,
+            "{story?, table?, rows?, cols?} → {insets: [t,l,b,r], graphicInsets: [t,l,b,r] (a graphic cell's content-box insets: the text insets where none are set), vj, paragraphSpacingLimit, firstBaseline, firstBaselineMin, rotation, clipText, clipGraphic, fill, fillTint, fillOverprint, graphicCells: count, rowHeight, rowMode, maxHeight, keepWithNext, start, columnWidth, overset: count of target cells that are overset} of the target cells, their rows and their columns (a value that differs between them is null, each inset side on its own), with story, table, rows: [a, b] and cols: [a, b] naming the target cells",
+            in_table_or_ids,
+            get_cell_options
         ),
         cmd!(
             "table.setRowHeight",
