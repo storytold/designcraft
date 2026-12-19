@@ -9,8 +9,9 @@
 //!
 //! Only plain stories are traced ([`plain`]): the features left out carry state between
 //! paragraphs that the trace does not hold, or move lines after they are set. A composition that
-//! goes back over a paragraph (keep options, column balancing, hyphenation across columns)
-//! leaves no trace, and one that does so while it reuses a trace is abandoned for a full pass.
+//! goes back over a paragraph (keep options, column balancing) leaves no trace, and one that does
+//! so while it reuses a trace is abandoned for a full pass. Laying the paragraph just begun again
+//! because a column was not to end in a hyphen is no going back ([`Pass::step`]).
 
 use std::rc::Rc;
 
@@ -233,6 +234,20 @@ fn same_formats<'a>(mut old: impl Iterator<Item = &'a CharRun>, mut new: impl It
     }
 }
 
+/// Bytes the two texts start with alike, compared a block at a time.
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    let blocks = a.as_chunks::<BLOCK>().0.iter().zip(b.as_chunks::<BLOCK>().0).take_while(|(x, y)| x == y).count() * BLOCK;
+    blocks + a.iter().skip(blocks).zip(b.iter().skip(blocks)).take_while(|(x, y)| x == y).count()
+}
+
+/// Bytes the two texts end with alike, compared a block at a time.
+fn common_suffix(a: &[u8], b: &[u8]) -> usize {
+    let blocks = a.rchunks_exact(BLOCK).zip(b.rchunks_exact(BLOCK)).take_while(|(x, y)| x == y).count() * BLOCK;
+    blocks + a.iter().rev().skip(blocks).zip(b.iter().rev().skip(blocks)).take_while(|(x, y)| x == y).count()
+}
+
+const BLOCK: usize = 256;
+
 fn returns(text: &str) -> usize {
     text.bytes().filter(|b| *b == b'\n').count()
 }
@@ -260,7 +275,7 @@ impl Reuse<'_> {
         }
         // The unchanged start: the same text in the same character formats, then whole paragraphs
         // with the same paragraph formats.
-        let mut head = o.iter().zip(n).take_while(|(a, b)| a == b).count().min(same_formats(old.chars.iter(), new.chars.iter()));
+        let mut head = common_prefix(o, n).min(same_formats(old.chars.iter(), new.chars.iter()));
         while !new.text.is_char_boundary(head) {
             head -= 1;
         }
@@ -275,14 +290,7 @@ impl Reuse<'_> {
         }
         // The unchanged end, which the unchanged start does not overlap.
         let room = o.len().min(n.len()).checked_sub(head)?;
-        let mut tail = o
-            .iter()
-            .rev()
-            .zip(n.iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count()
-            .min(same_formats(old.chars.iter().rev(), new.chars.iter().rev()))
-            .min(room);
+        let mut tail = common_suffix(o, n).min(same_formats(old.chars.iter().rev(), new.chars.iter().rev())).min(room);
         while !new.text.is_char_boundary(n.len() - tail) {
             tail -= 1;
         }
@@ -390,6 +398,17 @@ pub(crate) struct Pass<'a> {
     next: usize,
     /// The paragraph the lines copied from before the edit start at.
     rejoined: Option<usize>,
+    /// The counts of re-lays at the previous step.
+    relays: Relays,
+}
+
+/// How often the layout has gone back to lay a paragraph again, by reason: because a column was
+/// not to end in a hyphen, and for any other reason (keep options, balancing, page numbers).
+/// Neither count ever goes down.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Relays {
+    pub hyphen: usize,
+    pub other: usize,
 }
 
 /// Where a composition starts: the paragraph, the cursor, the list numbering and the positions
@@ -414,7 +433,15 @@ impl<'a> Pass<'a> {
         out: &mut ComposedStory,
         styles: &mut Vec<RunStyle>,
     ) -> (Pass<'a>, Start) {
-        let mut pass = Pass { before: None, abandoned: false, traced, styles: Vec::with_capacity(story.paras.len() + 1), next: 0, rejoined: None };
+        let mut pass = Pass {
+            before: None,
+            abandoned: false,
+            traced,
+            styles: Vec::with_capacity(story.paras.len() + 1),
+            next: 0,
+            rejoined: None,
+            relays: Relays::default(),
+        };
         let Some(b) = before else { return (pass, fresh) };
         let resumed = traced.then(|| b.plan(story)).flatten().and_then(|plan| Some((b.restore(&plan, out, styles)?, plan)));
         let Some(((cur, list_counter, info), plan)) = resumed else {
@@ -439,19 +466,30 @@ impl<'a> Pass<'a> {
         out: &mut ComposedStory,
         styles: &mut Vec<RunStyle>,
         info: &mut Vec<ParaInfo>,
+        relays: Relays,
     ) -> bool {
-        self.styles.truncate(pi);
-        self.styles.push(styles.len());
-        if pi != self.next {
-            // The layout went back over a paragraph.
-            self.traced = false;
-            self.abandoned |= self.before.is_some();
+        // The paragraph just begun is laid again, from the state it was laid in first, and only
+        // because a line was not to end a column in a hyphen. Laying it takes the same in every
+        // pass that starts from this state, so the mark taken at its first start holds, and so
+        // does the answer to the rejoin question asked then. Going back for any other reason, or
+        // further, changes what other marks were taken from.
+        let again = pi + 1 == self.next && relays.hyphen > self.relays.hyphen && relays.other == self.relays.other;
+        self.relays = relays;
+        if !again {
+            self.styles.truncate(pi);
+            self.styles.push(styles.len());
+            if pi != self.next {
+                // The layout went back over a paragraph.
+                self.traced = false;
+                self.abandoned |= self.before.is_some();
+            }
+            self.next = pi + 1;
         }
-        self.next = pi + 1;
         if self.abandoned {
             return true;
         }
-        if pi < count
+        if !again
+            && pi < count
             && let (Some((before, plan)), Some(snap)) = (&self.before, snap)
             && pi >= plan.rejoin
             && before.rejoin(plan, pi, snap, out, styles, info)
@@ -513,12 +551,17 @@ mod tests {
     /// A story of `paras` paragraphs of two to five lines, threaded through `frames` frames of 31
     /// lines each.
     fn threaded(paras: usize, frames: usize) -> (Document, StoryId, Vec<ItemId>) {
+        threaded_of(SENTENCE, paras, frames)
+    }
+
+    /// [`threaded`] with paragraphs made of `sentence`.
+    fn threaded_of(sentence: &str, paras: usize, frames: usize) -> (Document, StoryId, Vec<ItemId>) {
         // Reuse counts require stable font inputs: initial catalog publication legitimately
         // invalidates the whole composition. The integration regression covers that transition.
         let _ = designcraft_fonts::FontDb::global().families();
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
-        let text = (0..paras).map(|i| vec![SENTENCE; 2 + i % 4].join(" ")).collect::<Vec<_>>().join("\n");
+        let text = (0..paras).map(|i| vec![sentence; 2 + i % 4].join(" ")).collect::<Vec<_>>().join("\n");
         let rect = |i: usize| Rect::new(i as f64 * 600.0, 0.0, i as f64 * 600.0 + 540.0, 456.0);
         let (first, sid) = d.add_text_frame(SpreadRef::Doc(0), rect(0), lid, &text, ParaFormat::default()).unwrap();
         let mut ids = vec![first];
@@ -551,6 +594,160 @@ mod tests {
         }
         assert!(format!("{cached:?}") == format!("{whole:?}"), "{what}: the composition differs from composing the story whole");
         n
+    }
+
+    #[test]
+    fn an_edit_shares_the_glyphs_of_the_lines_above_it() {
+        let (mut d, sid, _) = threaded(60, 15);
+        let cache = Cache::new();
+        let before = cache.get(&d, sid, None);
+        let len = d.story(sid).unwrap().len();
+        d.story_mut(sid).unwrap().insert(len - 1, "x");
+        let after = cache.get(&d, sid, None);
+        assert!(before.frames[0].lines[0].glyphs.shares(&after.frames[0].lines[0].glyphs));
+    }
+
+    /// Long words set ragged with every hyphen allowed: many columns would end in one.
+    const LONG_WORDS: &str = "Internationalization considerations overwhelm administrative responsibilities, particularly whenever representatives misunderstand extraordinary circumstances.";
+
+    /// Long words, a document that does not let a column end in a hyphen.
+    fn relaid(paras: usize, frames: usize) -> (Document, StoryId, Vec<ItemId>) {
+        let (mut d, sid, ids) = threaded_of(LONG_WORDS, paras, frames);
+        let para = &mut std::sync::Arc::make_mut(&mut d.styles).para_mut(designcraft_doc::BASIC_PARAGRAPH).unwrap().para;
+        para.align = Some(Align::Left);
+        para.hyph_weight = Some(0.0);
+        para.hyph_across_column = Some(false);
+        (d, sid, ids)
+    }
+
+    /// A paragraph laid again so that a column doesn't end in a hyphen (as in documents made
+    /// here) leaves the composition as reusable as any other.
+    #[test]
+    fn re_laying_a_paragraph_keeps_the_composition_reusable() {
+        let (mut d, sid, _) = relaid(240, 120);
+        let cache = Cache::new();
+        let (_, whole) = shaped(|| cache.get(&d, sid, None));
+        assert!(whole > 240, "no paragraph was laid again");
+        let len = d.story(sid).unwrap().len();
+        for at in [10, len / 2, len - 1, len / 2] {
+            d.story_mut(sid).unwrap().insert(at, "x");
+            let n = check(&cache, &d, sid, "typing beside re-laid paragraphs");
+            assert!(n < whole / 4, "{n} paragraphs composed for a character typed at {at}");
+        }
+    }
+
+    /// A paragraph laid again for a hyphen, and others laid again for other reasons (keep
+    /// options, column balancing's neighbours, a start option): every composition after an edit
+    /// is the one a whole pass gives, whether or not it could reuse the one before.
+    #[test]
+    fn edits_beside_paragraphs_laid_again_for_several_reasons_compose_right() {
+        let setups: [(&str, fn(&mut Document, StoryId, &[ItemId])); 3] = [
+            ("hyphens only", |_, _, _| {}),
+            ("hyphens and keep options", |d, sid, _| {
+                let s = d.story_mut(sid).unwrap();
+                s.format_paras(0..s.len(), |p| {
+                    p.para.keep_with_next = Some(1);
+                    p.para.keep_lines_together = Some(true);
+                });
+            }),
+            ("hyphens and a start option", |d, sid, _| {
+                let s = d.story_mut(sid).unwrap();
+                let starts: Vec<_> = s.para_ranges().iter().step_by(7).map(|r| r.start).collect();
+                for at in starts {
+                    s.format_paras(at..at, |p| p.para.start_paragraph = Some(StartParagraph::NextColumn));
+                }
+            }),
+        ];
+        for (what, setup) in setups {
+            let (mut d, sid, frames) = relaid(40, 40);
+            setup(&mut d, sid, &frames);
+            let cache = Cache::new();
+            cache.get(&d, sid, None);
+            let original = d.clone();
+            let texts = ["x", " word", "\n", " several considerations in a row here", "\n\n", "Extraordinary circumstances. "];
+            let mut seed = 0x9e37_79b9_u64;
+            let mut next = |below: usize| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) as usize % below.max(1)
+            };
+            for step in 0..40 {
+                let s = d.story_mut(sid).unwrap();
+                let at = next(s.len() + 1);
+                match next(3) {
+                    0 | 1 => s.insert(at, texts[next(texts.len())]),
+                    _ => s.delete(at..(at + next(150)).min(s.len())),
+                }
+                check(&cache, &d, sid, &format!("{what}, step {step}"));
+            }
+            check(&cache, &original, sid, &format!("{what}, the story before the edits"));
+        }
+    }
+
+    /// Paragraphs laid again because a page number in them is on another page than they began on,
+    /// and for a hyphen as well: after each edit the composition is the one a whole pass gives.
+    #[test]
+    fn edits_beside_paragraphs_laid_again_for_page_numbers_compose_right() {
+        let _ = designcraft_fonts::FontDb::global().families();
+        let pages = 12;
+        let mut d = Document::new(&NewDocument { pages, ..Default::default() });
+        let para = &mut std::sync::Arc::make_mut(&mut d.styles).para_mut(designcraft_doc::BASIC_PARAGRAPH).unwrap().para;
+        (para.align, para.hyph_weight, para.hyph_across_column) = (Some(Align::Left), Some(0.0), Some(false));
+        let lid = d.default_layer();
+        let marker = designcraft_doc::story::PAGE_NUMBER;
+        let text = (0..pages * 30).map(|i| format!("{} page {marker}", vec![LONG_WORDS; 1 + i % 3].join(" "))).collect::<Vec<_>>().join("\n");
+        let mut prev = None;
+        let mut sid = None;
+        for abs in 0..pages {
+            let (si, pi) = d.page_loc(abs).unwrap();
+            let rect = d.spreads[si].pages[pi].margin_rect();
+            let (fid, s) = d.add_text_frame(SpreadRef::Doc(si), rect, lid, if abs == 0 { &text } else { "" }, ParaFormat::default()).unwrap();
+            if let Some(p) = prev {
+                d.thread(p, fid).unwrap();
+            }
+            (prev, sid) = (Some(fid), sid.or(Some(s)));
+        }
+        let sid = sid.unwrap();
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        let mut seed = 0x51ed_270b_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below.max(1)
+        };
+        for step in 0..30 {
+            let s = d.story_mut(sid).unwrap();
+            let mut at = next(s.len() + 1);
+            while !s.text.is_char_boundary(at) {
+                at -= 1;
+            }
+            match next(3) {
+                0 | 1 => s.insert(at, ["x", " word", "\n"][next(3)]),
+                _ => {
+                    let mut to = (at + next(150)).min(s.len());
+                    while !s.text.is_char_boundary(to) {
+                        to -= 1;
+                    }
+                    s.delete(at..to)
+                }
+            }
+            check(&cache, &d, sid, &format!("step {step}"));
+        }
+    }
+
+    #[test]
+    fn the_common_start_and_end_of_two_texts_are_found_across_blocks() {
+        let a: Vec<u8> = (0..3000u32).map(|i| (i * 7 % 251) as u8).collect();
+        for at in [0, 1, 255, 256, 257, 511, 512, 1500, 2999] {
+            let mut b = a.clone();
+            b[at] ^= 0xff;
+            let (prefix, suffix) =
+                (a.iter().zip(&b).take_while(|(x, y)| x == y).count(), a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count());
+            assert_eq!(super::common_prefix(&a, &b), prefix, "prefix, differing at {at}");
+            assert_eq!(super::common_suffix(&a, &b), suffix, "suffix, differing at {at}");
+        }
+        let short = &a[..700];
+        assert_eq!(super::common_prefix(&a, short), 700);
+        assert_eq!(super::common_suffix(&a, short), a.iter().rev().zip(short.iter().rev()).take_while(|(x, y)| x == y).count());
     }
 
     #[test]
