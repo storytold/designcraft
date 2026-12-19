@@ -9,7 +9,8 @@ description = "DesignCraft engine: session, documents, history, selection, comma
 workspace = true
 
 [features]
-# Recovery-writer handshakes for other crates' tests (`designcraft_engine::recovery::testing`).
+# Recovery-writer handshakes for other crates' tests (`designcraft_engine::recovery::testing`), and
+# a preset kind that travels in documents (`designcraft_engine::presets::testing`).
 testing = []
 
 [dependencies]
@@ -62,6 +63,8 @@ tempfile = { workspace = true }
 same-file = { workspace = true }
 
 [dev-dependencies]
+# The integration tests use the `testing` items too.
+designcraft-engine = { workspace = true, features = ["testing"] }
 craft-xls = { workspace = true, features = ["test-support"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
 # Writes password-protected PDFs for the placing tests.

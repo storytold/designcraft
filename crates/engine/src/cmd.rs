@@ -62,6 +62,7 @@ mod place_text;
 pub mod preflight;
 mod prefs;
 mod prepress;
+mod presets;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
@@ -218,6 +219,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(interchange::specs());
         v.extend(export::specs());
         v.extend(export_batch::specs());
+        v.extend(presets::specs());
         v.extend(edit::specs());
         v.extend(history::specs());
         v.extend(paste_image::specs());

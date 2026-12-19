@@ -1,11 +1,12 @@
-//! The preset store: presets older builds kept in the preferences, and the names user presets
-//! may take.
+//! The preset store: presets older builds kept in the preferences, the names user presets may
+//! take, preset files, import conflicts, and presets kept in documents.
 use std::sync::Arc;
 
 use craft_host::MemorySections;
 use designcraft_doc::build::NewDocument;
 use designcraft_engine::cmd::export_batch::ExportJob;
-use designcraft_engine::presets::{self, Place, Source};
+use designcraft_engine::presets::testing::Travelling;
+use designcraft_engine::presets::{self, PresetKind, Place, Source};
 use designcraft_engine::{Prefs, Session};
 use serde_json::{Value, json};
 
@@ -24,8 +25,8 @@ fn user_presets(s: &Session) -> usize {
 
 /// Presets an older build kept in prefs.json move into the store and work by name; the old lists
 /// are written back as they were, so the older build still has its presets. Moving them happens
-/// once: a later start brings back no preset deleted since, and a start whose preferences lost the
-/// flag (an older build rewrote them) replaces no preset edited since.
+/// once: a later start brings back no preset deleted since and replaces no preset edited since,
+/// also when an older build rewrote prefs.json without the keys it doesn't know.
 #[test]
 fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     let legacy = json!({
@@ -62,6 +63,7 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
 
     let s = start(&store, &legacy);
     assert_eq!(presets::get::<ExportJob>(&s, "Client"), Some(edited), "an edited preset is not replaced by its legacy copy");
+    assert!(presets::get::<NewDocument>(&s, "Flyer").is_none(), "a deleted preset stays deleted without the new keys");
 }
 
 /// A user preset can't take a built-in's name in any case or a name in square brackets; a delete
@@ -97,5 +99,183 @@ fn user_presets_keep_clear_of_built_in_names_and_the_name_limit() {
             assert!(kind.get(&s, "test", copy, Some(Source::User)).is_ok(), "{}: `{copy}`", kind.id());
         }
         assert_eq!(count(&s), before + 5, "{}", kind.id());
+    }
+}
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// Every list of every kind, with settings: what a refused import must leave as it was.
+fn every_preset(s: &mut Session) -> Vec<Value> {
+    presets::kinds().iter().map(|k| run(s, "preset.list", json!({"kind": k.id(), "settings": true}))).collect()
+}
+
+fn first_builtin(s: &mut Session, kind: &str) -> (String, Value) {
+    let list = run(s, "preset.list", json!({"kind": kind, "settings": true}));
+    let b = list.as_array().unwrap().iter().find(|l| l["source"] == "builtIn").unwrap().clone();
+    (b["name"].as_str().unwrap().to_owned(), b["settings"].clone())
+}
+
+fn user_settings(s: &mut Session, kind: &str, name: &str) -> Value {
+    run(s, "preset.get", json!({"kind": kind, "name": name, "source": "user"}))["settings"].clone()
+}
+
+fn count(s: &mut Session, kind: &str) -> usize {
+    run(s, "preset.list", json!({"kind": kind})).as_array().unwrap().len()
+}
+
+/// A saved preset of every kind comes back from its exported file with the same settings, the
+/// file naming its kind; `file.new` and `file.exportBatch` use the imported presets by name.
+#[test]
+fn every_kind_comes_back_from_its_preset_file() {
+    let mut s = Session::new();
+    for kind in presets::kinds() {
+        let id = kind.id();
+        let (_, settings) = first_builtin(&mut s, id);
+        run(&mut s, "preset.save", json!({"kind": id, "name": "Round Trip", "settings": settings}));
+        let saved = user_settings(&mut s, id, "Round Trip");
+        let file = run(&mut s, "preset.export", json!({"kind": id, "name": "round trip"}));
+        run(&mut s, "preset.delete", json!({"kind": id, "names": ["Round Trip"]}));
+        assert!(s.execute("preset.get", &json!({"kind": id, "name": "Round Trip", "source": "user"})).is_err(), "{id}");
+
+        let r = run(&mut s, "preset.import", json!({"base64": file["base64"], "name": file["fileName"]}));
+        assert_eq!(r["kind"], id, "the file names its kind");
+        assert_eq!(user_settings(&mut s, id, "Round Trip"), saved, "{id}");
+    }
+
+    run(&mut s, "file.new", json!({"preset": "Round Trip"}));
+    let saved = user_settings(&mut s, "document", "Round Trip");
+    let page_width = s.doc().unwrap().doc.settings.page_width;
+    assert_eq!(Some(page_width), saved["width"].as_f64());
+    let files = run(&mut s, "file.exportBatch", json!({"preset": "Round Trip", "dryRun": true}));
+    assert!(!files["files"].as_array().unwrap().is_empty());
+}
+
+/// An imported preset whose name is taken: a second preset by default, the old one replaced with
+/// `replace`, left with `skip`; the same settings change nothing; a built-in is never replaced.
+#[test]
+fn imports_resolve_taken_names_by_on_conflict() {
+    let mut s = Session::new();
+    let kind = "exportJob";
+    let (builtin, a) = first_builtin(&mut s, kind);
+    let mut b = a.clone();
+    b["combine"] = json!(!a["combine"].as_bool().unwrap_or(false));
+    let file = |s: &mut Session, name: &str, settings: &Value| {
+        run(s, "preset.save", json!({"kind": kind, "name": "Scratch", "settings": settings}));
+        let bytes = run(s, "preset.export", json!({"kind": kind, "name": "Scratch"}))["base64"].clone();
+        run(s, "preset.delete", json!({"kind": kind, "names": ["Scratch"]}));
+        json!({"kind": kind, "base64": bytes, "name": format!("{name}.json")})
+    };
+    run(&mut s, "preset.save", json!({"kind": kind, "name": "Mine", "settings": a}));
+    let same = file(&mut s, "Mine", &a);
+    let other = file(&mut s, "Mine", &b);
+    let with = |f: &Value, on: &str| {
+        let mut f = f.clone();
+        f["onConflict"] = json!(on);
+        f
+    };
+    let a = user_settings(&mut s, kind, "Mine");
+
+    let before = count(&mut s, kind);
+    let r = run(&mut s, "preset.import", other.clone());
+    assert_eq!(count(&mut s, kind), before + 1, "a second preset by default");
+    assert_eq!(user_settings(&mut s, kind, "Mine"), a);
+    let copy = r["renamed"][0]["to"].as_str().unwrap();
+    assert_ne!(user_settings(&mut s, kind, copy), a);
+
+    let before = count(&mut s, kind);
+    run(&mut s, "preset.import", with(&other, "skip"));
+    assert_eq!((count(&mut s, kind), user_settings(&mut s, kind, "Mine")), (before, a.clone()), "skip leaves it");
+
+    let r = run(&mut s, "preset.import", with(&same, "replace"));
+    assert_eq!(r["unchanged"], json!(["Mine"]), "the same settings change nothing");
+    assert_eq!(count(&mut s, kind), before);
+
+    run(&mut s, "preset.import", with(&other, "replace"));
+    assert_eq!(count(&mut s, kind), before);
+    assert_ne!(user_settings(&mut s, kind, "Mine"), a, "replace changes it");
+
+    let builtin_before = run(&mut s, "preset.get", json!({"kind": kind, "name": builtin, "source": "builtIn"}));
+    let builtin_file = file(&mut s, &builtin, &b);
+    let r = run(&mut s, "preset.import", with(&builtin_file, "replace"));
+    assert_eq!(r["renamed"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(count(&mut s, kind), before + 1);
+    assert_eq!(run(&mut s, "preset.get", json!({"kind": kind, "name": builtin, "source": "builtIn"})), builtin_before);
+    assert_eq!(run(&mut s, "preset.get", json!({"kind": kind, "name": builtin}))["source"], "builtIn", "no user preset shadows it");
+}
+
+/// A preset of a travelling kind kept in a document goes with the saved file and comes out of it
+/// again; lookups prefer it to the user preset of that name; undo takes it out again.
+#[test]
+fn presets_kept_in_a_document_travel_with_it() {
+    let mut s = Session::new();
+    let kind = Travelling::ID;
+    run(&mut s, "file.new", json!({}));
+    run(&mut s, "preset.save", json!({"kind": kind, "name": "Shared", "settings": {"amount": 2.0, "label": "kept"}}));
+    let kept = user_settings(&mut s, kind, "Shared");
+    assert!(s.execute("preset.embed", &json!({"kind": "document", "name": "Shared"})).is_err(), "document presets don't travel");
+    run(&mut s, "preset.embed", json!({"kind": kind, "name": "shared"}));
+    run(&mut s, "preset.save", json!({"kind": kind, "name": "Shared", "settings": {"amount": 3.0}}));
+
+    let found = run(&mut s, "preset.get", json!({"kind": kind, "name": "Shared"}));
+    assert_eq!((found["source"].clone(), found["settings"].clone()), (json!("document"), kept.clone()), "the document's preset first");
+
+    let bytes = designcraft_engine::cmd::file_bytes(&s.doc().unwrap().doc).unwrap();
+    let base64 = designcraft_engine::cmd::base64_encode(&bytes);
+    run(&mut s, "preset.delete", json!({"kind": kind, "names": ["Shared"]}));
+    let r = run(&mut s, "preset.import", json!({"kind": kind, "base64": base64, "name": "Shared.designcraft"}));
+    assert_eq!(r["added"], json!(["Shared"]), "a document file's presets import");
+    assert_eq!(user_settings(&mut s, kind, "Shared"), kept);
+
+    run(&mut s, "edit.undo", json!({}));
+    let in_document = |s: &mut Session| {
+        run(s, "preset.list", json!({"kind": kind})).as_array().unwrap().iter().filter(|l| l["source"] == "document").count()
+    };
+    assert_eq!(in_document(&mut s), 0, "undo removes it");
+
+    run(&mut s, "file.openBytes", json!({"name": "Shared.designcraft", "base64": base64}));
+    assert_eq!(in_document(&mut s), 1, "the reopened document keeps it");
+    let found = run(&mut s, "preset.get", json!({"kind": kind, "name": "Shared", "source": "document"}));
+    assert_eq!(found["settings"], kept);
+}
+
+/// Damaged, foreign and oversized preset files are refused, or their entries reported, and leave
+/// every preset as it was.
+#[test]
+fn hostile_preset_files_change_nothing() {
+    let mut s = Session::new();
+    let (_, letter) = first_builtin(&mut s, "document");
+    let (_, job) = first_builtin(&mut s, "exportJob");
+    run(&mut s, "preset.save", json!({"kind": "document", "name": "Keep", "settings": letter}));
+    run(&mut s, "preset.save", json!({"kind": "exportJob", "name": "Job", "settings": job}));
+    let export = |s: &mut Session, kind: &str, name: &str| {
+        designcraft_engine::cmd::base64_decode(run(s, "preset.export", json!({"kind": kind, "name": name}))["base64"].as_str().unwrap())
+    };
+    let good = export(&mut s, "document", "Keep");
+    let foreign = export(&mut s, "exportJob", "Job");
+    let mut newer: Value = serde_json::from_slice(&good).unwrap();
+    newer["version"] = json!(2);
+    let deep = format!(r#"{{"format":"document","version":1,"x":{}{}}}"#, "[".repeat(10_000), "]".repeat(10_000));
+    let big = serde_json::to_vec(&json!({"format": "document", "version": 1, "pad": "a".repeat(1_100_000)})).unwrap();
+    let cases: Vec<(&str, Vec<u8>, Option<&str>)> = vec![
+        ("truncated.json", good[..good.len() / 2].to_vec(), None),
+        ("binary.json", vec![0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28], None),
+        ("newer.json", serde_json::to_vec(&newer).unwrap(), None),
+        ("job.json", foreign, Some("document")),
+        ("deep.json", deep.into_bytes(), None),
+        ("big.json", big, None),
+        ("bad\u{7}name.json", good.clone(), None),
+    ];
+    let before = every_preset(&mut s);
+    for (name, bytes, kind) in cases {
+        let mut p = json!({"base64": designcraft_engine::cmd::base64_encode(&bytes), "name": name});
+        if let Some(kind) = kind {
+            p["kind"] = json!(kind);
+        }
+        if let Ok(r) = s.execute("preset.import", &p) {
+            assert!(r["added"].as_array().is_none_or(Vec::is_empty) && !r["errors"].as_array().is_none_or(Vec::is_empty), "{name}: {r}");
+        }
+        assert_eq!(every_preset(&mut s), before, "{name}");
     }
 }

@@ -8,12 +8,20 @@
 //! ([`kinds`], [`kind`]); Rust callers use the typed functions ([`get`], [`save`], [`names`],
 //! [`saved`], [`default`], [`matches`]).
 
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+mod transfer;
+
+use std::any::Any;
+use std::collections::HashMap;
 use std::marker::PhantomData;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_host::{MemorySections, SectionStore};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_settings::presets::PRESETS_DIR;
 use craft_settings::presets::{MAX_FILE_BYTES, MAX_NAME_CHARS, PresetFolder, PresetFolderError};
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::presets::{PresetEntry, same_name};
@@ -24,6 +32,8 @@ use serde_json::Value;
 use crate::cmd::bad;
 use crate::cmd::export_batch::ExportJob;
 use crate::{EngineError, Result, Session};
+
+pub use transfer::{EntryError, Imported, Incoming, OnConflict, Renamed};
 
 /// Where user presets are kept.
 pub enum Place {
@@ -47,7 +57,7 @@ impl Default for Place {
 /// The type MUST serialise as a map without fields named `format` or `version` (the preset file
 /// envelope uses them), and SHOULD be `#[serde(default)]` so files written before a field was
 /// added still read.
-pub trait PresetKind: Clone + PartialEq + Default + Serialize + DeserializeOwned + 'static {
+pub trait PresetKind: Clone + PartialEq + Default + Serialize + DeserializeOwned + Send + Sync + 'static {
     /// The kind id: the preset folder's name and the files' `format`.
     const ID: &'static str;
     /// English, plural: "Document Presets".
@@ -99,11 +109,8 @@ pub struct Listed {
 }
 
 /// A kind's operations at the JSON level, for commands that name the kind by id. Errors are
-/// `BadParams` of the command id `cmd`.
-///
-/// Track A2 adds here: export and import of preset files (the folder's `export`/`import` and
-/// `to_bytes`/`from_bytes`), embedding user and built-in presets in the active document, and the
-/// document-source edits as undo steps (the `preset.*` commands register them as undoable).
+/// `BadParams` of the command id `cmd`. Edits of document entries go through [`Session::edit`],
+/// so the undoable `preset.*` commands record them as undo steps.
 pub trait KindOps: Sync {
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
@@ -112,8 +119,8 @@ pub trait KindOps: Sync {
     /// The manager's lines for `settings`; `None` when they are not settings of this kind.
     fn summary(&self, settings: &Value) -> Option<Vec<(&'static str, String)>>;
     /// Built-ins in their order, then the active document's entries (travelling kinds) in stored
-    /// order, then user presets sorted ignoring case. Reads every user preset: callers cache by
-    /// [`Session::presets_revision`].
+    /// order, then user presets sorted ignoring case. User presets are read from the place once
+    /// per [`Session::presets_revision`] and shared by every reader.
     fn list(&self, s: &Session, with_settings: bool) -> Vec<Listed>;
     /// One preset with its settings. Without `source`: the document's entry, then the user preset,
     /// then the built-in.
@@ -132,6 +139,18 @@ pub trait KindOps: Sync {
     fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>>;
     /// The kind's default preset, a built-in or a user preset; `None` clears it.
     fn set_default(&self, s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()>;
+    /// One preset as a preset file (`{"format": <kind id>, "version", …settings}`) and its name as
+    /// stored: a user preset's file as it is, a document entry in the same format. Built-ins are
+    /// refused.
+    fn export(&self, s: &Session, cmd: &str, name: &str, source: Source) -> Result<(String, Vec<u8>)>;
+    /// Imports a preset file or a document's entries into the user presets or the active
+    /// document's entries (`into`), resolving names that are taken by `on_conflict`.
+    fn import(&self, s: &mut Session, cmd: &str, incoming: Incoming<'_>, on_conflict: OnConflict, into: Source) -> Result<Imported>;
+    /// Copies user preset `name` into the active document, replacing an entry of that name.
+    /// Returns the name.
+    fn embed(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>) -> Result<String>;
+    /// Removes the active document's entry `name`.
+    fn unembed(&self, s: &mut Session, cmd: &str, name: &str) -> Result<()>;
 }
 
 /// The [`KindOps`] of a [`PresetKind`].
@@ -141,7 +160,10 @@ impl<T> Kind<T> {
     pub const NEW: Self = Kind(PhantomData);
 }
 
+#[cfg(not(any(test, feature = "testing")))]
 static KINDS: &[&dyn KindOps] = &[&Kind::<NewDocument>::NEW, &Kind::<ExportJob>::NEW];
+#[cfg(any(test, feature = "testing"))]
+static KINDS: &[&dyn KindOps] = &[&Kind::<NewDocument>::NEW, &Kind::<ExportJob>::NEW, &Kind::<testing::Travelling>::NEW];
 
 /// Every registered kind.
 pub fn kinds() -> &'static [&'static dyn KindOps] {
@@ -163,6 +185,109 @@ impl Session {
 
     pub(crate) fn presets_changed(&mut self) {
         self.presets_revision = self.presets_revision.wrapping_add(1);
+    }
+}
+
+// ---------- cache ----------
+
+/// The user presets read from the place, per kind, for one presets revision of one place:
+/// `PresetFolder::list` reads every file, and lists are read every frame.
+#[derive(Default)]
+pub struct Cache(Mutex<CacheState>);
+
+#[derive(Default)]
+struct CacheState {
+    key: Option<(u64, PlaceKey)>,
+    /// Kind id to `Arc<Vec<Stored<T>>>` of that kind.
+    kinds: HashMap<&'static str, Box<dyn Any + Send>>,
+}
+
+/// Which place a cache was filled from: `preset_place` is a public field, so a place set without
+/// [`Session::set_preset_place`] must drop the cache too.
+#[derive(PartialEq)]
+enum PlaceKey {
+    #[cfg(not(target_arch = "wasm32"))]
+    Folder(Option<PathBuf>),
+    Sections(usize),
+}
+
+fn place_key(place: &Place) -> PlaceKey {
+    match place {
+        #[cfg(not(target_arch = "wasm32"))]
+        Place::Folder(dir) => PlaceKey::Folder(dir.clone()),
+        Place::Sections(store) => PlaceKey::Sections(Arc::as_ptr(store).cast::<()>() as usize),
+    }
+}
+
+/// A readable user preset: its name as stored and its settings, checked when `usable` (a preset
+/// that fails the kind's check keeps its settings as read and is never applied).
+struct Stored<T> {
+    name: String,
+    value: T,
+    usable: bool,
+}
+
+/// The readable user presets of `T`, sorted ignoring case, from the cache.
+fn stored<T: PresetKind>(s: &Session) -> Arc<Vec<Stored<T>>> {
+    let key = (s.presets_revision, place_key(&s.preset_place));
+    let mut state = s.preset_cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.key.as_ref() != Some(&key) {
+        state.kinds.clear();
+        state.key = Some(key);
+    }
+    if let Some(hit) = state.kinds.get(T::ID).and_then(|b| b.downcast_ref::<Arc<Vec<Stored<T>>>>()) {
+        return Arc::clone(hit);
+    }
+    let folder = folder::<T>(s);
+    let list: Vec<Stored<T>> = folder
+        .list()
+        .into_iter()
+        .filter_map(|name| {
+            let read = folder.load(&name).ok()?;
+            let mut value = read.clone();
+            let usable = value.check().is_ok();
+            Some(Stored { name, value: if usable { value } else { read }, usable })
+        })
+        .collect();
+    let list = Arc::new(list);
+    state.kinds.insert(T::ID, Box::new(Arc::clone(&list)));
+    list
+}
+
+// ---------- migration marker ----------
+
+/// The file beside the preset folders that says the legacy lists were migrated. Not `.json`, so no
+/// preset folder lists it; kept with the presets, not in prefs.json, which an older build rewrites
+/// without the keys it doesn't know.
+#[cfg(not(target_arch = "wasm32"))]
+const MIGRATED_FILE: &str = "legacy-migrated";
+/// The settings section that says the same for presets kept in settings.
+const MIGRATED_SECTION: &str = "presets_migrated";
+
+fn migrated(place: &Place) -> bool {
+    match place {
+        #[cfg(not(target_arch = "wasm32"))]
+        Place::Folder(dir) => dir.as_ref().is_some_and(|d| d.join(PRESETS_DIR).join(MIGRATED_FILE).is_file()),
+        Place::Sections(store) => store.read(MIGRATED_SECTION).is_some(),
+    }
+}
+
+fn mark_migrated(place: &Place) {
+    match place {
+        #[cfg(not(target_arch = "wasm32"))]
+        Place::Folder(dir) => {
+            let Some(dir) = dir else { return };
+            let dir = dir.join(PRESETS_DIR);
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(MIGRATED_FILE), b"")) {
+                log::warn!("presets: could not record that the old preset lists were moved: {e}");
+            }
+        }
+        Place::Sections(store) => {
+            // A `toml::Table` from JSON, so the engine needs no toml dependency of its own.
+            if let Ok(table) = serde_json::from_value(serde_json::json!({"done": true})) {
+                store.write(MIGRATED_SECTION, table);
+            }
+        }
     }
 }
 
@@ -242,14 +367,15 @@ fn user_exists<T: PresetKind>(folder: &PresetFolder<T>, name: &str) -> bool {
 }
 
 /// The stored spelling of user preset `name`.
-fn stored_name<T: PresetKind>(folder: &PresetFolder<T>, name: &str) -> String {
-    folder.list().into_iter().find(|n| same_name(n, name.trim())).unwrap_or_else(|| name.trim().to_owned())
+fn stored_name<T: PresetKind>(s: &Session, name: &str) -> String {
+    let name = name.trim();
+    stored::<T>(s).iter().find(|e| same_name(&e.name, name)).map(|e| e.name.clone()).unwrap_or_else(|| name.to_owned())
 }
 
-fn load_user<T: PresetKind>(folder: &PresetFolder<T>, name: &str) -> Option<T> {
-    let mut v = folder.load(name).ok()?;
-    v.check().ok()?;
-    Some(v)
+/// User preset `name`, checked.
+fn load_user<T: PresetKind>(s: &Session, name: &str) -> Option<T> {
+    let name = name.trim();
+    stored::<T>(s).iter().find(|e| e.usable && same_name(&e.name, name)).map(|e| e.value.clone())
 }
 
 fn decode<T: PresetKind>(settings: &Value) -> Option<T> {
@@ -275,7 +401,7 @@ fn find<T: PresetKind>(s: &Session, name: &str, source: Option<Source>) -> Optio
         }
     }
     if wanted(Source::User)
-        && let Some(v) = load_user(&folder::<T>(s), name)
+        && let Some(v) = load_user::<T>(s, name)
     {
         return Some((name.to_owned(), Source::User, v));
     }
@@ -305,7 +431,7 @@ pub fn save<T: PresetKind>(s: &mut Session, name: &str, mut value: T, replace: b
     if exists && !replace {
         return Err(format!("a preset named `{name}` exists"));
     }
-    if !exists && folder.list().len() >= T::MAX_USER {
+    if !exists && stored::<T>(s).len() >= T::MAX_USER {
         return Err(format!("at most {} saved {} presets", T::MAX_USER, noun::<T>()));
     }
     folder.save(&name, &value).map_err(|e| folder_error::<T>(&name, e))?;
@@ -318,11 +444,10 @@ pub fn names<T: PresetKind>(s: &Session) -> Vec<Listed> {
     list::<T>(s, false)
 }
 
-/// The readable user presets, sorted ignoring case. Reads every one: callers cache by
-/// [`Session::presets_revision`].
+/// The readable user presets, sorted ignoring case. Read from the place once per
+/// [`Session::presets_revision`] and shared by every reader.
 pub fn saved<T: PresetKind>(s: &Session) -> Vec<(String, T)> {
-    let folder = folder::<T>(s);
-    folder.list().into_iter().filter_map(|name| load_user(&folder, &name).map(|v| (name, v))).collect()
+    stored::<T>(s).iter().filter(|e| e.usable).map(|e| (e.name.clone(), e.value.clone())).collect()
 }
 
 /// The kind's default preset (`preset.setDefault`), when it still exists.
@@ -346,14 +471,13 @@ pub fn matches<T: PresetKind>(s: &Session, name: &str, value: &T) -> bool {
 // ---------- operations ----------
 
 fn list<T: PresetKind>(s: &Session, with_settings: bool) -> Vec<Listed> {
-    let folder = folder::<T>(s);
-    let user = folder.list();
+    let user = stored::<T>(s);
     let default = s.prefs.preset_defaults.get(T::ID);
     let is_default = |n: &str| default.is_some_and(|d| same_name(d, n));
     let encode = |v: &T| if with_settings { serde_json::to_value(v).ok() } else { None };
     let mut out = Vec::new();
     for (name, v) in T::builtins() {
-        let overridden = user.iter().any(|u| same_name(u, &name));
+        let overridden = user.iter().any(|u| same_name(&u.name, &name));
         out.push(Listed { is_default: !overridden && is_default(&name), overridden, settings: encode(&v), source: Source::BuiltIn, name });
     }
     if T::TRAVELS {
@@ -365,19 +489,24 @@ fn list<T: PresetKind>(s: &Session, with_settings: bool) -> Vec<Listed> {
             settings: with_settings.then(|| e.settings.clone()),
         }));
     }
-    for name in user {
-        let settings = if with_settings { folder.load(&name).ok().and_then(|v| serde_json::to_value(&v).ok()) } else { None };
-        out.push(Listed { is_default: is_default(&name), name, source: Source::User, overridden: false, settings });
+    for u in user.iter() {
+        out.push(Listed { is_default: is_default(&u.name), name: u.name.clone(), source: Source::User, overridden: false, settings: encode(&u.value) });
     }
     out
 }
 
-/// `<name> copy`, then `<name> copy 2`, `<name> copy 3`…: the first name `taken` refuses, the base
-/// cut at a character boundary so the whole stays within the name limit.
-fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
-    (1..=10_000u32)
+/// The first name `taken` doesn't hold of `<name> <word>`, `<name> <word> 2`, `<name> <word> 3`…
+/// (without a word: `<name> 2`, `<name> 3`…), the base cut at a character boundary so the whole
+/// stays within the name limit.
+fn free_name(name: &str, word: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    let first = if word.is_empty() { 2 } else { 1 };
+    (first..=10_000u32)
         .map(|n| {
-            let suffix = if n == 1 { " copy".to_owned() } else { format!(" copy {n}") };
+            let suffix = match (word.is_empty(), n) {
+                (false, 1) => format!(" {word}"),
+                (false, _) => format!(" {word} {n}"),
+                (true, _) => format!(" {n}"),
+            };
             let base: String = name.trim().chars().take(MAX_NAME_CHARS.saturating_sub(suffix.chars().count())).collect();
             format!("{}{suffix}", base.trim_end())
         })
@@ -387,7 +516,7 @@ fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
 fn duplicate<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String> {
     let (from, from_source, value) = find::<T>(s, name, source).ok_or_else(|| bad(cmd, not_found::<T>(name)))?;
     let folder = folder::<T>(s);
-    let from = if from_source == Source::User { stored_name(&folder, &from) } else { from };
+    let from = if from_source == Source::User { stored_name::<T>(s, &from) } else { from };
     let taken = |n: &str| builtin::<T>(n).is_some() || user_exists(&folder, n);
     let to = match new_name {
         Some(n) => {
@@ -397,7 +526,7 @@ fn duplicate<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, source: Opti
             }
             n
         }
-        None => copy_name(&from, taken).ok_or_else(|| bad(cmd, format!("no free name for a copy of `{from}`")))?,
+        None => free_name(&from, "copy", taken).ok_or_else(|| bad(cmd, format!("no free name for a copy of `{from}`")))?,
     };
     save::<T>(s, &to, value, false).map_err(|e| bad(cmd, e))
 }
@@ -422,7 +551,7 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
     if !same_name(name.trim(), &to) && user_exists(&folder, &to) {
         return Err(bad(cmd, format!("a preset named `{to}` exists")));
     }
-    let from = stored_name(&folder, name);
+    let from = stored_name::<T>(s, name);
     folder.rename(&from, &to).map_err(|e| bad(cmd, folder_error::<T>(&to, e)))?;
     if let Ok(mut v) = folder.load(&to) {
         let before = v.clone();
@@ -521,9 +650,8 @@ fn set_default<T: PresetKind>(s: &mut Session, cmd: &str, name: Option<&str>) ->
             s.prefs.preset_defaults.remove(T::ID);
         }
         Some(name) => {
-            let folder = folder::<T>(s);
-            let stored = if load_user(&folder, name).is_some() {
-                stored_name(&folder, name)
+            let stored = if load_user::<T>(s, name).is_some() {
+                stored_name::<T>(s, name)
             } else {
                 builtin::<T>(name).map(|(n, _)| n).ok_or_else(|| bad(cmd, not_found::<T>(name)))?
             };
@@ -561,7 +689,7 @@ impl<T: PresetKind> KindOps for Kind<T> {
 
     fn get(&self, s: &Session, cmd: &str, name: &str, source: Option<Source>) -> Result<Listed> {
         let (name, source, v) = find::<T>(s, name, source).ok_or_else(|| bad(cmd, not_found::<T>(name)))?;
-        let name = if source == Source::User { stored_name(&folder::<T>(s), &name) } else { name };
+        let name = if source == Source::User { stored_name::<T>(s, &name) } else { name };
         let settings = serde_json::to_value(&v).map_err(|e| bad(cmd, e.to_string()))?;
         let is_default = source != Source::Document && s.prefs.preset_defaults.get(T::ID).is_some_and(|d| same_name(d, &name));
         Ok(Listed { name, source, overridden: false, is_default, settings: Some(settings) })
@@ -593,23 +721,42 @@ impl<T: PresetKind> KindOps for Kind<T> {
     fn set_default(&self, s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()> {
         set_default::<T>(s, cmd, name)
     }
+
+    fn export(&self, s: &Session, cmd: &str, name: &str, source: Source) -> Result<(String, Vec<u8>)> {
+        transfer::export::<T>(s, cmd, name, source)
+    }
+
+    fn import(&self, s: &mut Session, cmd: &str, incoming: Incoming<'_>, on_conflict: OnConflict, into: Source) -> Result<Imported> {
+        transfer::import::<T>(s, cmd, incoming, on_conflict, into)
+    }
+
+    fn embed(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>) -> Result<String> {
+        transfer::embed::<T>(s, cmd, name, source)
+    }
+
+    fn unembed(&self, s: &mut Session, cmd: &str, name: &str) -> Result<()> {
+        transfer::unembed::<T>(s, cmd, name)
+    }
 }
 
 // ---------- migration ----------
 
 /// Copies the preset lists older builds kept in the preferences (`Prefs::document_presets`,
 /// `Prefs::export_presets`) into the store, once: a name a user preset already has is skipped, and
-/// the lists themselves stay as they are so an older build still reads them. A failed write leaves
-/// the migration to the next start.
+/// the lists themselves stay as they are so an older build still reads them. The store records
+/// that it was done, so a preset deleted since stays deleted. A failed write leaves the migration
+/// to the next start.
 pub fn migrate_legacy(s: &mut Session) {
-    if s.prefs.presets_migrated {
+    if migrated(&s.preset_place) {
         return;
     }
     let documents: Vec<Value> = s.prefs.document_presets.iter().filter_map(|p| serde_json::to_value(p).ok()).collect();
     let jobs: Vec<Value> = s.prefs.export_presets.iter().filter_map(|p| serde_json::to_value(p).ok()).collect();
     let documents_done = migrate_kind::<NewDocument>(s, &documents);
     let jobs_done = migrate_kind::<ExportJob>(s, &jobs);
-    s.prefs.presets_migrated = documents_done && jobs_done;
+    if documents_done && jobs_done {
+        mark_migrated(&s.preset_place);
+    }
     s.presets_changed();
 }
 

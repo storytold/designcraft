@@ -63,6 +63,7 @@ How to read an entry:
 - [place](#place)
 - [preflight](#preflight)
 - [prefs](#prefs)
+- [preset](#preset)
 - [script](#script)
 - [select](#select)
 - [selection](#selection)
@@ -3186,6 +3187,104 @@ How to read an entry:
 
 ```text
 {showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents)} → all application preferences
+```
+
+## preset
+
+### `preset.delete`
+
+**Delete Presets**
+
+```text
+{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in
+```
+
+### `preset.duplicate`
+
+**Duplicate Preset**
+
+```text
+{kind, name, source?: builtIn|user|document, newName?} → {name}: copies a preset to a user preset named `newName`, or `<name> copy`, `<name> copy 2`…
+```
+
+### `preset.embed`
+
+**Embed Preset**
+
+```text
+{kind, name, source?: user|builtIn} → {name}: keeps a copy of a user preset in the active document, replacing one of that name (kinds that travel only)
+```
+
+### `preset.export`
+
+**Export Preset**
+
+```text
+{kind, name, source?: user|document = user, path?} → {name, path} after writing the preset file to `path`, or {name, base64, fileName: "<name>.json"}. Built-in presets can't be exported
+```
+
+### `preset.get`
+
+**Preset**
+
+```text
+{kind, name, source?: builtIn|user|document} → {name, source, settings}; without `source`, the active document's preset of that name, then the user's, then the built-in
+```
+
+### `preset.import`
+
+**Import Presets**
+
+```text
+{kind?, path?|base64?, name? (the file name; its stem names the preset), onConflict?: rename|replace|skip = rename, into?: user|document = user} → {kind, added, replaced, renamed: [{from, to}], skipped, unchanged, errors: [{name, message}]}: a preset file (`kind` defaults to the file's), or the presets of `kind` a DesignCraft document keeps. A name a built-in has is always renamed; a preset with the same name and settings is left (`unchanged`). Importing into the document is an undo step
+```
+
+### `preset.kinds`
+
+**Preset Kinds**
+
+```text
+{} → [{kind, label, travels, maxUser}]: the kinds of named presets
+```
+
+### `preset.list`
+
+**Presets**
+
+```text
+{kind, settings?: bool} → [{name, source: builtIn|user|document, overridden?: bool, isDefault: bool, settings? (with `settings: true`)}]: the built-in presets, then the active document's, then the user's (sorted ignoring case)
+```
+
+### `preset.rename`
+
+**Rename Preset**
+
+```text
+{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows
+```
+
+### `preset.save`
+
+**Save Preset**
+
+```text
+{kind, name, settings, replace?: bool = true} → {name}: saves a user preset; `replace: false` refuses a name a user preset has. Built-in names are refused
+```
+
+### `preset.setDefault`
+
+**Set Default Preset**
+
+```text
+{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it
+```
+
+### `preset.unembed`
+
+**Remove Embedded Preset**
+
+```text
+{kind, name} → {}: removes a preset kept in the active document
 ```
 
 ## script
