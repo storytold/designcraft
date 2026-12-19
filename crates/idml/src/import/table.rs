@@ -57,7 +57,17 @@ const MAX_CAPTION_PARAGRAPHS: usize = 20;
 
 /// A `<Table>` count attribute, saturated to `0..=max`.
 fn count_attr(values: &craft_idml::model::Values, key: &str, max: usize) -> usize {
-    values.get(key).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(0, |v| v.clamp(0.0, max as f64) as usize)
+    count_in(values.get(key), max)
+}
+
+fn count_in(v: Option<&str>, max: usize) -> usize {
+    v.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(0, |v| v.clamp(0.0, max as f64) as usize)
+}
+
+/// The number of caption paragraphs a `<Table>` gives (`CaptionParagraphCount`), which the story
+/// marks beside the table's anchor paragraph.
+pub(super) fn caption_paragraph_count(e: &El) -> usize {
+    count_in(e.get("CaptionParagraphCount"), MAX_CAPTION_PARAGRAPHS)
 }
 
 fn break_in(v: Option<&str>) -> designcraft_doc::Break {
@@ -69,9 +79,11 @@ fn break_in(v: Option<&str>) -> designcraft_doc::Break {
 }
 
 /// Repeat modes, skips, stroke order, header columns and caption position of a `<Table>`, which
-/// craft-idml's `table_options` does not read. Returns the caption paragraph count. `ncols` is the
-/// table's column count as read, which bounds the header columns.
-fn read_table_layout_options(values: &craft_idml::model::Values, o: &mut designcraft_doc::TableOptions, ncols: usize) -> usize {
+/// craft-idml's `table_options` does not read. `ncols` is the
+/// table's column count as read, which bounds the header columns. Kept out of line: `table` recurses
+/// through nested cells, and the hostile-input sweep imports them on a small stack.
+#[inline(never)]
+fn read_table_layout_options(values: &craft_idml::model::Values, o: &mut designcraft_doc::TableOptions, ncols: usize) {
     use designcraft_doc::{CaptionPosition, HeaderSide, StrokeOrder};
     o.header_break = break_in(values.get("BreakHeaders"));
     o.footer_break = break_in(values.get("BreakFooters"));
@@ -92,13 +104,11 @@ fn read_table_layout_options(values: &craft_idml::model::Values, o: &mut designc
     };
     o.caption_position =
         if values.get("CaptionPosition").map(str::trim) == Some("BeforeTable") { CaptionPosition::Before } else { CaptionPosition::After };
-    count_attr(values, "CaptionParagraphCount", MAX_CAPTION_PARAGRAPHS)
 }
 
 impl<'r> Importer<'r> {
-    /// `<Table>`: rows, columns and cells (cell `Name` is `column:row`), with the number of caption
-    /// paragraphs the file gives it (`CaptionParagraphCount`), which the story marks beside the anchor.
-    pub(super) fn table(&mut self, e: &El) -> Option<(Table, usize)> {
+    /// `<Table>`: rows, columns and cells (cell `Name` is `column:row`).
+    pub(super) fn table(&mut self, e: &El) -> Option<Table> {
         let model_table = craft_idml::model::Table::from_el(&crate::xml::to_craft(e));
         let table_options = model_table.values.table_options();
         let layout = craft_idml::model::TableLayout::from_table(&model_table);
@@ -181,7 +191,7 @@ impl<'r> Importer<'r> {
         t.options.space_after = table_options.space_after.unwrap_or(t.options.space_after);
         t.options.repeat_header = table_options.repeat_header;
         t.options.repeat_footer = table_options.repeat_footer;
-        let captions = read_table_layout_options(&model_table.values, &mut t.options, nc);
+        read_table_layout_options(&model_table.values, &mut t.options, nc);
         // A local count may enable a pattern disabled by its parent style. Merge before
         // materialization so the parent's colors/tints are still available in that case.
         let mut row_fills = style.row_fills.clone();
@@ -231,7 +241,7 @@ impl<'r> Importer<'r> {
         for rg in regions {
             let _ = t.merge(rg);
         }
-        Some((t, captions))
+        Some(t)
     }
 
     /// A cell's local fill, insets, alignment, rotation and edge strokes.

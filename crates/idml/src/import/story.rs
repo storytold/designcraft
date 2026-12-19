@@ -225,7 +225,9 @@ impl<'r> Importer<'r> {
     fn table_node(&mut self, node: &craft_idml::model::TextNode, b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat) {
         // `None` once the file-wide cell budget is spent: the table is not read at all rather
         // than kept as a 1 x 1 (noted in review).
-        if let Some((t, captions)) = self.table(&crate::xml::from_craft(node.to_el())) {
+        let e = crate::xml::from_craft(node.to_el());
+        let captions = super::table::caption_paragraph_count(&e);
+        if let Some(t) = self.table(&e) {
             b.push_table(t, captions, pf, cf);
         }
     }
