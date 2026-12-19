@@ -265,7 +265,7 @@ fn change_tables(story: &mut Story, pred: &impl Fn(&Table) -> bool, change: &mut
 }
 
 /// [`change_tables`] over every story of the document, bumping the `rev` of each story with a change.
-pub(super) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
+pub(crate) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
         // Checked before `story_mut`, which copies a story still shared with the undo history.
         if !d.story(sid).is_some_and(|st| story_has_table(st, &pred)) {
