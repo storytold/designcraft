@@ -825,7 +825,7 @@ mod tests {
     /// Quick Apply's lists have a page of their own, not the Interface page; OK saves a toggled one.
     #[test]
     fn the_quick_apply_page_holds_the_lists_and_ok_saves_a_toggle() {
-        let mut h = open(with_preferences("interface"));
+        let h = open(with_preferences("interface"));
         assert!(!shows(&h, "Quick Apply Lists"), "Interface no longer lists them");
         let mut h = open(with_preferences("quickApply"));
         assert!(shows(&h, "Quick Apply Lists"));
