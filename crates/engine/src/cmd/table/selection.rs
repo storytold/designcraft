@@ -149,7 +149,7 @@ fn frame_on_spread(
 }
 
 /// Move the caret to the next/previous cell (Tab / Shift-Tab), selecting its text. Tab in the last
-/// cell adds a row.
+/// cell adds a row; Shift-Tab in the first cell wraps to the last one.
 pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| bad("table.nextCell", "no caret"))?;
     let c = t.cell.ok_or_else(|| bad("table.nextCell", "not in a cell"))?;
@@ -159,8 +159,13 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
         (tb.owners(), tb.nrows(), tb.ncols())
     };
     let cur = c.row * nc + c.col;
-    let next =
-        if forward { (cur + 1..nr * nc).find(|&i| owners[i] == (i / nc, i % nc)) } else { (0..cur).rev().find(|&i| owners[i] == (i / nc, i % nc)) };
+    let is_owner = |&i: &usize| owners[i] == (i / nc, i % nc);
+    let next = if forward {
+        (cur + 1..nr * nc).find(is_owner)
+    } else {
+        // Wraps to the last owner cell; a one-cell table wraps onto its own cell.
+        (0..cur).rev().find(is_owner).or_else(|| (cur..nr * nc).rev().find(is_owner))
+    };
     let (row, col) = match next {
         Some(i) => (i / nc, i % nc),
         None if forward => {
