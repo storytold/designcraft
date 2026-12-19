@@ -2039,3 +2039,78 @@ fn converting_a_table_to_text_keeps_its_nested_tables() {
     assert_eq!(st.table_parent(inner), Some(None), "the nested table is anchored in the story's own text");
     assert_eq!(st.tables[&inner].cell(0, 0).unwrap().text.text, "Inner", "with its content");
 }
+
+/// Every table id in `st`'s tree, nested tables included.
+fn tree_table_ids(st: &doc::Story) -> Vec<u64> {
+    st.tables.values().flat_map(|t| std::iter::once(t.id).chain(t.cells.iter().flat_map(|c| tree_table_ids(&c.text)))).collect()
+}
+
+fn caret_in_cell(s: &mut Session, sid: u64, table: u64, row: usize, col: usize) {
+    let cell = Some(doc::CellAddr { table, row, col });
+    let text = doc::TextSel { cell, ..doc::TextSel::caret(doc::StoryId(sid), 0) };
+    s.doc_mut().unwrap().selection = doc::Selection { text: Some(text), ..Default::default() };
+}
+
+/// Copy a table that holds one nested table, whole, then put the caret at the start of a new,
+/// empty story. Returns that story.
+fn copy_a_table_with_a_nested_table(s: &mut Session) -> u64 {
+    let src = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.selectTable", &json!({"table": src})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let sid = s.execute("frame.create", &json!({"rect": [36, 520, 336, 760], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    sid
+}
+
+#[test]
+fn pasting_a_table_twice_into_cells_gives_distinct_ids() {
+    let (mut s, _, _) = session_with_frame();
+    let sid = copy_a_table_with_a_nested_table(&mut s);
+    // In the empty story the copy takes the ids free there. A paste into its own empty cell would
+    // get the same ids from that cell's story if only the cell's story were checked.
+    s.execute("edit.paste", &json!({})).unwrap();
+    let outer = *s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().tables.keys().next().unwrap();
+    caret_in_cell(&mut s, sid, outer, 0, 1);
+    s.execute("edit.paste", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    let mut ids = tree_table_ids(st);
+    let all = ids.len();
+    assert_eq!(all, 6, "the copy in the story and the two in its cell, each with its nested table: {ids:?}");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "every table id in the story's tree is its own");
+    let pasted: Vec<u64> = st.find_table(outer).unwrap().cell(0, 1).unwrap().text.paras.iter().filter_map(|p| p.table).collect();
+    let [first, second] = pasted[..] else { panic!("two tables pasted into the cell: {pasted:?}") };
+
+    let get = |s: &mut Session, table: u64| s.execute("table.get", &json!({"story": sid, "table": table})).unwrap();
+    let (first_before, second_before) = (get(&mut s, first), get(&mut s, second));
+    s.execute("table.setCell", &json!({"story": sid, "table": first, "fill": "[Black]"})).unwrap();
+    assert_ne!(get(&mut s, first), first_before, "the edited copy changed");
+    assert_eq!(get(&mut s, second), second_before, "the other copy did not");
+}
+
+#[test]
+fn a_paste_that_would_nest_too_deep_is_refused() {
+    let (mut s, _, _) = session_with_frame();
+    let sid = copy_a_table_with_a_nested_table(&mut s);
+    // Each table goes into the first cell of the one before: chain[k] is k + 1 deep.
+    let chain: Vec<u64> = (0..7).map(|_| s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    let story = |s: &Session| serde_json::to_value(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap()).unwrap();
+
+    // The copy is two deep, so in a cell of a table 7 deep its nested table would be 9 deep.
+    caret_in_cell(&mut s, sid, chain[6], 0, 1);
+    let before = story(&s);
+    let err = s.execute("edit.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("tables nest at most 8 deep"), "{err}");
+    assert_eq!(story(&s), before, "the refused paste changed nothing");
+
+    // One level up it reaches the limit exactly, which is allowed.
+    caret_in_cell(&mut s, sid, chain[5], 0, 1);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth(), doc::MAX_TABLE_NESTING);
+}
