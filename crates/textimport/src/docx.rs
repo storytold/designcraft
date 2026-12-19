@@ -729,15 +729,13 @@ fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -
         .collect();
     // The cell a vertical merge continues holds no text of its own.
     let owns = |c: &craft_wordmodel::Cell| c.props.vmerge != VMerge::Continue;
-    let grid: Vec<Vec<String>> = starts
-        .iter()
-        .map(|row| row.iter().map(|c| c.filter(|c| owns(c)).map(|c| plain_blocks(&c.blocks)).unwrap_or_default()).collect())
-        .collect();
+    let grid: Vec<Vec<String>> =
+        starts.iter().map(|row| row.iter().map(|c| c.filter(|&c| owns(c)).map(|c| plain_blocks(&c.blocks)).unwrap_or_default()).collect()).collect();
     let mut t = Table::from_strings(id, &grid, 300.0, &ParaFormat::default(), &CharFormat::default());
     // The same cells' runs, to put their character formats back.
     for (r, row) in starts.iter().enumerate() {
         for (g, cell) in row.iter().enumerate() {
-            let Some(cell) = cell.filter(|c| owns(c)) else { continue };
+            let Some(cell) = cell.filter(|&c| owns(c)) else { continue };
             let mut pieces = CellPieces::new();
             plain_pieces(&cell.blocks, ctx.names, &mut pieces);
             if let Some(target) = t.cell_mut(r, g) {
@@ -751,7 +749,7 @@ fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -
     let mut taken = vec![false; nrows * ncols];
     for r in 0..nrows {
         for g in 0..ncols {
-            let Some(cell) = starts[r][g].filter(|c| owns(c)) else { continue };
+            let Some(cell) = starts[r][g].filter(|&c| owns(c)) else { continue };
             if taken[r * ncols + g] {
                 continue;
             }
@@ -759,10 +757,7 @@ fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -
             let cols = (g..(g + span(cell)).min(ncols)).take_while(|&cc| free(r, cc)).count().max(1);
             let mut rows = 1;
             if cell.props.vmerge == VMerge::Restart {
-                while r + rows < nrows
-                    && starts[r + rows][g].is_some_and(|c| !owns(c))
-                    && (g..g + cols).all(|cc| free(r + rows, cc))
-                {
+                while r + rows < nrows && starts[r + rows][g].is_some_and(|c| !owns(c)) && (g..g + cols).all(|cc| free(r + rows, cc)) {
                     rows += 1;
                 }
             }
