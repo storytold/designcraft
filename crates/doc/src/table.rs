@@ -22,7 +22,10 @@ mod grid;
 mod merge;
 mod story;
 
-pub use cell::{AltFills, AltStrokes, Cell, CellDiagonal, CellStroke, Column, DiagonalLines, Row, RowHeightMode, RowKind, TableOptions};
+pub use cell::{
+    AltFills, AltStrokes, Break, CaptionPosition, Cell, CellDiagonal, CellStroke, Column, DiagonalLines, HeaderSide, Row, RowHeightMode, RowKind,
+    StrokeOrder, TableOptions,
+};
 pub use grid::CellRange;
 
 /// Most rows a table holds, as InDesign allows.

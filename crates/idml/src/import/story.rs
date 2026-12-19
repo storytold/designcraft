@@ -186,7 +186,7 @@ impl<'r> Importer<'r> {
         let mut chars = self.char_attrs(&c);
         // A paragraph range inside a tracked change is part of that change.
         chars.change = chars.change.or(cf.over.change);
-        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None };
+        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None, caption_of: None };
         if b.fresh
             && let Some(last) = b.paras.last_mut()
         {
