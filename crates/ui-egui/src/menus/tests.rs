@@ -3554,7 +3554,7 @@ fn reference_workspaces_show_exactly_their_panels() {
                     &["objectStyles", "effects"],
                     &["paragraph", "paragraphStyles"],
                     &["character", "characterStyles"],
-                    &["table"],
+                    &["table", "tableStyles", "cellStyles"],
                     &["story"],
                     &["dataMerge", "scripts"],
                 ],
