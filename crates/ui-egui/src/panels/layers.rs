@@ -1161,7 +1161,7 @@ mod framework {
         let mut selection = shown_selection(&panel, &lines, picked, memory.lead);
         let before = selection.clone();
         let reveal = reveal.then(|| reveal_key(&panel, &lines)).flatten();
-        let list_id = egui::Id::new(("layers_list", panel.identity));
+        let list_id = egui::Id::unique(("layers_list", panel.identity));
         let mut names = NameSelect::load(ui.ctx(), list_id, &panel.language);
         let held = names.before(ui, memory.list_rect.unwrap_or(Rect::NOTHING), list_id);
         let mut listed = list(ui, &panel, &lines, &mut selection, Shows { id: list_id, names: &names, reveal });

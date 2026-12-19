@@ -33,7 +33,6 @@ mod framework {
     use std::borrow::Cow;
 
     use craft_behavior::{DisplayOrder, ItemSource, keyed};
-    use craft_ui_panels::sections::FooterAction;
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
@@ -56,9 +55,6 @@ mod framework {
     const SELECT_ONE_TO_DELETE: &str = "Select one style to delete it";
     /// The reason Duplicate Style is off while several object style rows are selected.
     const SELECT_ONE_TO_DUPLICATE: &str = "Select one style to duplicate it";
-
-    /// The folder icon of a style group's row.
-    static FOLDER: FooterAction = FooterAction::Group;
 
     /// What a pass of a panel asks for.
     enum Act {
@@ -210,7 +206,7 @@ mod framework {
 
     /// The temp-data key of a style group's open state in one document's panel.
     fn group_open_id(para: bool, identity: (u64, u64), group: &str) -> egui::Id {
-        egui::Id::new(("style_group_open", para, identity, group))
+        egui::Id::unique(("style_group_open", para, identity, group))
     }
 
     pub(super) fn list(app: &mut DesignApp, ui: &mut egui::Ui, para: bool) {
@@ -308,11 +304,7 @@ mod framework {
                     .show_items(ui, &lines, &mut |_, icx| {
                         let Some(line) = lines.0.get(icx.at) else { return ListRow::spacer() };
                         match &line.key {
-                            StyleRow::Group(_) => ListRow::new(line.text.clone())
-                                .depth(0)
-                                .state(icx.row.clone())
-                                .group(line.open == Some(true))
-                                .icon(IconSpec::glyph(&FOLDER)),
+                            StyleRow::Group(_) => ListRow::new(line.text.clone()).depth(0).state(icx.row.clone()).group(line.open == Some(true)),
                             StyleRow::Style(n) => {
                                 let plus = state.0 == Some(n.as_str()) && state.1;
                                 let row =
@@ -1035,9 +1027,8 @@ mod tests {
     }
 
     /// `event` in a pass with `mods` held.
-    fn text_style_event_mods(h: &mut Harness<'_, DesignApp>, event: egui::Event, mods: egui::Modifiers) {
+    fn text_style_event(h: &mut Harness<'_, DesignApp>, event: egui::Event) {
         let mut raw = std::mem::take(h.input_mut());
-        raw.modifiers = mods;
         raw.events.push(event);
         let ctx = h.ctx.clone();
         h.state_mut().raw_input_hook(&ctx, &mut raw);
@@ -1048,13 +1039,13 @@ mod tests {
     /// A press and release of `button` on the style list's row `name` with `mods` held.
     fn text_style_row_press(h: &mut Harness<'_, DesignApp>, name: &str, button: egui::PointerButton, mods: egui::Modifiers) {
         let at = style_row(h, name).center();
-        text_style_event_mods(h, egui::Event::ModifiersChanged(mods), mods);
-        text_style_event_mods(h, egui::Event::PointerMoved(at), mods);
+        text_style_event(h, egui::Event::ModifiersChanged(mods));
+        text_style_event(h, egui::Event::PointerMoved(at));
         for pressed in [true, false] {
-            text_style_event_mods(h, egui::Event::PointerButton { pos: at, button, pressed, modifiers: mods }, mods);
+            text_style_event(h, egui::Event::PointerButton { pos: at, button, pressed, modifiers: mods });
             text_style_steps(h, 2);
         }
-        text_style_event_mods(h, egui::Event::ModifiersChanged(egui::Modifiers::NONE), egui::Modifiers::NONE);
+        text_style_event(h, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         text_style_steps(h, 2);
     }
 

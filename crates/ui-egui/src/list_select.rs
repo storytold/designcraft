@@ -8,7 +8,7 @@
 use std::hash::Hash;
 
 use craft_behavior::Selection;
-use craft_ui_widgets::contract::{CollectionEvent, Politeness, SelectMode, Show as _, Sizing};
+use craft_ui_widgets::contract::{CollectionEvent, Politeness, Props as _, SelectMode, Show as _, Sizing};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::list::List;
 use craft_ui_widgets::runtime::focus::{self, FocusTarget};
@@ -352,7 +352,7 @@ impl NameSelect {
 }
 
 fn armed_memory() -> egui::Id {
-    egui::Id::new("list_select::armed")
+    egui::Id::unique("list_select::armed")
 }
 
 /// Whether an armed list holds the keyboard focus: typed letters and Escape are the list's, so the app's shortcuts
