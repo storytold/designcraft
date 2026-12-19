@@ -129,10 +129,18 @@ impl NewDocument {
     }
 }
 
+/// Horizontal distance to a page is zero inside it and grows into gaps and the pasteboard.
+fn nearest_page_at_x(pages: &[Page], x: f64) -> Option<usize> {
+    let gap = |p: &Page| (p.x - x).max(x - (p.x + p.width)).max(0.0);
+    (0..pages.len()).min_by(|a, b| gap(&pages[*a]).total_cmp(&gap(&pages[*b])))
+}
+
 /// Take the objects off `sp` into `out`, each with the page it is on and placed relative to it.
 fn lift_items(sp: &mut Spread, out: &mut Vec<(PageId, Arc<Item>)>) {
     for mut it in std::mem::take(&mut sp.items) {
-        let page = sp.page_at_x(it.bounds().center().x).and_then(|i| sp.pages.get(i));
+        let x = it.bounds().center().x;
+        // At a shared edge both distances are zero. Keep the page starting there.
+        let page = sp.pages.iter().find(|p| x >= p.x && x < p.x + p.width).or_else(|| nearest_page_at_x(&sp.pages, x).map(|i| &sp.pages[i]));
         let Some((id, x)) = page.map(|p| (p.id, p.x)) else { continue };
         let m = Arc::make_mut(&mut it);
         m.xf = Affine::translate((-x, 0.0)) * m.xf;
@@ -1013,10 +1021,7 @@ impl Document {
         }
         let mut per: Vec<Vec<Arc<Item>>> = vec![Vec::new(); sp.pages.len()];
         for it in std::mem::take(&mut sp.items) {
-            let cx = it.bounds().center().x;
-            // On a page, else the page nearest to it (the pasteboard and the gaps between pages).
-            let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
-            let pi = (0..sp.pages.len()).min_by(|a, b| gap(&sp.pages[*a]).total_cmp(&gap(&sp.pages[*b]))).unwrap_or(0);
+            let pi = nearest_page_at_x(&sp.pages, it.bounds().center().x).unwrap_or(0);
             per[pi].push(it);
         }
         // A spread guide is stored on the spread's first page whatever it crosses: a vertical one goes
@@ -1756,9 +1761,6 @@ mod tests {
         assert!(d.page(1).unwrap().guides.is_empty());
     }
 
-    /// Spreads that don't shuffle hold several pages, so page and spread indices differ. Every
-    /// move keeps the pages in the asked order, each spread laid out for the binding and each
-    /// object on its page.
     #[test]
     fn move_page_keeps_a_split_page_alone_with_its_side() {
         let mut d = Document::new(&NewDocument { pages: 5, facing_pages: true, ..Default::default() });
@@ -1789,6 +1791,27 @@ mod tests {
         assert_eq!(d.spreads[1].items.iter().map(|it| it.id).collect::<Vec<_>>(), ids);
     }
 
+    #[test]
+    fn move_page_leaves_gap_artwork_with_the_nearer_left_page() {
+        let mut d = Document::new(&NewDocument { pages: 5, facing_pages: true, ..Default::default() });
+        let sp = Arc::make_mut(&mut d.spreads[1]);
+        sp.allow_shuffle = false;
+        let left = sp.pages[0].id;
+        let edge = sp.pages[0].x + sp.pages[0].width;
+        sp.pages[1].x = edge + 100.0;
+        let rect = designcraft_geom::Rect::new(edge + 10.0, 10.0, edge + 30.0, 40.0);
+        let (id, _) = d.add_text_frame(crate::SpreadRef::Doc(1), rect, d.default_layer(), "t", Default::default()).unwrap();
+
+        d.move_page(2, 4).unwrap();
+        let (si, _) = d.page_loc(1).unwrap();
+        assert_eq!(d.page(1).unwrap().id, left);
+        assert_ne!(si, d.page_loc(4).unwrap().0);
+        assert!(d.spreads[si].items.iter().any(|it| it.id == id));
+    }
+
+    /// Spreads that don't shuffle hold several pages, so page and spread indices differ. Every
+    /// move keeps the pages in the asked order, each spread laid out for the binding and each
+    /// object on its page.
     #[test]
     fn moving_pages_among_multi_page_spreads_moves_that_page_and_its_items() {
         // (pages joined to a spread, spreads that stop shuffling)
