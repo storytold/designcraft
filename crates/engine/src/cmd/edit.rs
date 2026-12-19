@@ -251,18 +251,11 @@ fn paste_text_or_html(s: &mut Session, text: Option<&str>, html: Option<&str>) -
     let own = s.text_clipboard.as_ref().is_some_and(|(_, p, _)| text.is_none_or(|x| x.replace("\r\n", "\n") == *p));
     let html = html.filter(|_| t.cell.is_none() && !own && s.prefs.paste_from_other_apps == crate::PasteFrom::Formatted);
     let Some(html) = html else { return paste_text(s, text.map(str::to_string), true) };
-    match designcraft_textimport::import("clipboard.html", html.as_bytes()) {
-        Ok(imp) if !imp.story.tables.is_empty() => paste_imported(s, t, imp),
-        Ok(_) => paste_text(s, text.map(str::to_string), true),
-        Err(e) => {
-            log::warn!("paste: the clipboard's HTML could not be read: {e}");
-            let mut r = paste_text(s, text.map(str::to_string), true)?;
-            if let Some(o) = r.as_object_mut() {
-                o.insert("warnings".into(), json!(["the copied formatting could not be read; pasted as text"]));
-            }
-            Ok(r)
-        }
+    let imp = designcraft_textimport::import_html(html);
+    if imp.story.tables.is_empty() {
+        return paste_text(s, text.map(str::to_string), true);
     }
+    paste_imported(s, t, imp)
 }
 
 /// An imported story pasted at the insertion point `t` as formatted text: the styles it names that

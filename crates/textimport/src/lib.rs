@@ -103,9 +103,6 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
     if markdown::is_markdown(name) {
         return markdown::import(bytes);
     }
-    if html::is_html(name) {
-        return html::import(bytes);
-    }
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
         Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => return xls::import(bytes),
@@ -119,6 +116,12 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
         _ => {}
     }
     Ok(plain(&tagged::decode(bytes)))
+}
+
+/// HTML from the system clipboard, already decoded (the markup's own charset is not applied
+/// again): tables with their merged cells, and text with its emphasis.
+pub fn import_html(text: &str) -> Imported {
+    html::import(text)
 }
 
 /// Plain text: line breaks become paragraphs (CRLF / CR normalised). The private-use characters
@@ -234,7 +237,7 @@ mod tests {
         let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(5_000));
         let unclosed = "<table><tr><td>a<td>b<tr><td>c".to_string();
         for html in [nested, wide, unclosed] {
-            let i = import("clipboard.html", html.as_bytes()).unwrap();
+            let i = import_html(&html);
             assert!(!i.story.tables.is_empty(), "{}", &html[..40.min(html.len())]);
             for t in i.story.tables.values() {
                 assert!(t.ncols() <= craft_wordmodel::table::MAX_COLS && t.nrows() <= craft_wordmodel::table::MAX_ROWS);
