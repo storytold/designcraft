@@ -812,10 +812,12 @@ impl Document {
             }
         }
         self.repaginate();
-        // Pages inserted with a parent take their resolved parent page's size once repagination
-        // has settled their side and spread position.
+        // Pages inserted with a parent other than the page they follow take their resolved parent
+        // page's size once repagination has settled their side and spread position; pages that
+        // continue that page's parent keep its size (alternate layouts, locally resized pages).
         if let Some(parent_spread) = parent.and_then(|id| self.parent_index(id)).and_then(|i| self.parents.get(i)).cloned()
             && !parent_spread.pages.is_empty()
+            && template.as_ref().is_none_or(|t| t.parent != parent)
         {
             let new_ids: HashSet<PageId> = ids.iter().copied().collect();
             for sp_arc in &mut self.spreads {
@@ -2334,6 +2336,40 @@ mod tests {
         assert_eq!(d.page(1).map(|p| (p.width, p.height)), Some((280.0, 400.0)));
         // Inserting with `[None]` parent keeps the previous page's size.
         d.insert_pages(Some(0), 1, None).unwrap();
+        assert_eq!(d.page(1).map(|p| (p.width, p.height)), Some((480.0, 792.0)));
+        d.check().unwrap();
+    }
+
+    #[test]
+    fn insert_pages_keeps_left_pasteboard_item_and_same_parent_page_size() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, width: 612.0, height: 792.0, ..Default::default() });
+        let lid = d.default_layer();
+        // Object on the pasteboard left of page 2 (centre x = -50 < 0).
+        let left_pb = ItemId(d.alloc());
+        d.insert_item(
+            SpreadRef::Doc(1),
+            Item::new(
+                left_pb,
+                lid,
+                crate::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(-80.0, 40.0, -20.0, 100.0)),
+            ),
+            None,
+        )
+        .unwrap();
+        let b = d.add_parent_with_pages("B", "Narrow", 2, (300.0, 420.0), Columns::default(), Margins::uniform(20.0));
+
+        // New leading page shrinks 612 -> 300; page 2 moves left by 312, while the left pasteboard
+        // item stays anchored to the spread's left edge instead of shifting with page 2.
+        d.insert_pages(Some(0), 1, Some(b)).unwrap();
+        assert_eq!(d.page(1).map(|p| (p.width, p.height)), Some((300.0, 420.0)));
+        assert!((d.page(2).unwrap().x - 300.0).abs() < 1e-6);
+        assert!((d.item(left_pb).unwrap().bounds().x0 - (-80.0)).abs() < 1e-6);
+
+        // Continuing the followed page's own parent keeps its locally resized size.
+        let a = d.page(0).unwrap().parent;
+        Arc::make_mut(&mut d.spreads[0]).pages[0].width = 480.0;
+        d.insert_pages(Some(0), 1, a).unwrap();
         assert_eq!(d.page(1).map(|p| (p.width, p.height)), Some((480.0, 792.0)));
         d.check().unwrap();
     }

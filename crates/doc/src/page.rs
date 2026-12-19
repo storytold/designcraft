@@ -559,14 +559,16 @@ impl Spread {
         }
     }
     /// Like [`Self::relayout`], and moves each spread item along with the page that owned it before
-    /// the layout change. Pages where `can_own` returns `false` (such as newly inserted empty
-    /// pages) are skipped when resolving item ownership.
+    /// the layout change. Items on the outer pasteboard stay with their adjacent outer page (as
+    /// [`Self::page_at_x`] does); inside the spread, pages where `can_own` returns `false` (such
+    /// as newly inserted empty pages) are skipped when resolving item ownership.
     pub fn relayout_with_items(&mut self, can_own: impl Fn(&Page) -> bool) {
         if self.items.is_empty() {
             self.relayout();
             return;
         }
         let old_x: Vec<f64> = self.pages.iter().map(|p| p.x).collect();
+        let outer = self.outer_page_indices();
         let owners: Vec<Option<usize>> = self
             .items
             .iter()
@@ -574,6 +576,14 @@ impl Spread {
                 let cx = it.bounds().center().x;
                 if !cx.is_finite() {
                     return None;
+                }
+                if let Some((l, r)) = outer {
+                    if cx < self.pages[l].x {
+                        return Some(l);
+                    }
+                    if cx >= self.pages[r].x + self.pages[r].width {
+                        return Some(r);
+                    }
                 }
                 self.pages
                     .iter()

@@ -142,3 +142,25 @@ fn create_alternate_layout_keeps_items_aligned_on_rtl_facing_pages_with_resized_
     );
     d.check().unwrap();
 }
+
+#[test]
+fn inserting_without_changing_parent_keeps_alternate_layout_and_resized_page_size() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612.0, "height": 792.0})).unwrap();
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": 500.0, "height": 650.0})).unwrap();
+    s.execute("layout.createAlternate", &json!({"name": "Tablet H", "width": 1024.0, "height": 768.0, "rule": "off"})).unwrap();
+
+    // Add Page after the alternate-layout page (no `parent` -> continues A-Parent): keeps 1024x768.
+    s.execute("layout.pages.insert", &json!({"after": 1, "count": 1})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page(2).map(|p| (p.width, p.height)), Some((1024.0, 768.0)));
+
+    // Add Page after the locally resized first page (no `parent` -> continues A-Parent): keeps 500x650.
+    s.execute("layout.pages.insert", &json!({"after": 0, "count": 1})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page(1).map(|p| (p.width, p.height)), Some((500.0, 650.0)));
+
+    // Choosing a different parent after the alternate-layout page still applies that parent's size.
+    let b = s.execute("layout.parents.new", &json!({"prefix": "B", "width": 320.0, "height": 480.0})).unwrap()["id"].as_u64().unwrap();
+    s.execute("layout.pages.insert", &json!({"after": 3, "count": 1, "parent": b})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page(4).map(|p| (p.width, p.height)), Some((320.0, 480.0)));
+    s.doc().unwrap().doc.check().unwrap();
+}
