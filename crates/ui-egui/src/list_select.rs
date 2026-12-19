@@ -153,9 +153,15 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
         if self.contains(row) { self.order.iter().filter_map(kind).collect() } else { kind(row).into_iter().collect() }
     }
 
-    /// The keys in pick order when `doc` is the document shown, else none: for reports, without switching documents.
+    /// The keys of `doc` in pick order, also when they are kept while the panel last showed another document; none for
+    /// any other document. For reports, without switching documents.
     pub fn keys_of(&self, doc: Option<DocKey>) -> &[K] {
-        if doc.is_some() && self.doc == doc { &self.order } else { &[] }
+        match (doc, &self.kept) {
+            (None, _) => &[],
+            (Some(_), _) if self.doc == doc && !self.order.is_empty() => &self.order,
+            (Some(doc), Some((kept, _, order))) if *kept == doc => order,
+            _ => &[],
+        }
     }
 
     /// The pick order after the list changed the items: keys still selected keep their place, new ones follow in the
@@ -199,19 +205,26 @@ pub struct ListSelections {
     pub layers: ListSelection<LayerId>,
     /// The engine's object selection when the layer rows were picked: the Layers list shows them until it changes.
     pub layers_over: Vec<u64>,
+    /// The active layer once the pick's activation ran: the picked rows go when it changes.
+    pub layers_active: Option<LayerId>,
 }
 
 impl ListSelections {
-    /// `ui.inspect`'s `listSelections`: the keys of `doc` in pick order (style and swatch names, layer ids).
-    pub fn report(&self, doc: Option<DocKey>) -> Value {
-        let styles =
-            |list: &ListSelection<StyleRow>| -> Vec<String> { list.keys_of(doc).iter().filter_map(|row| row.style().map(str::to_owned)).collect() };
+    /// `ui.inspect`'s `listSelections`: the rows of `doc` in pick order (style and swatch names, layer ids) that the
+    /// document still has, also while their panel is hidden.
+    pub fn report(&self, doc: Option<(DocKey, &designcraft_doc::Document)>) -> Value {
+        let Some((key, d)) = doc else {
+            return json!({"paragraphStyles": [], "characterStyles": [], "objectStyles": [], "swatches": [], "layers": []});
+        };
+        let styles = |list: &ListSelection<StyleRow>, has: &dyn Fn(&str) -> bool| -> Vec<String> {
+            list.keys_of(Some(key)).iter().filter_map(StyleRow::style).filter(|name| has(name)).map(str::to_owned).collect()
+        };
         json!({
-            "paragraphStyles": styles(&self.paragraph_styles),
-            "characterStyles": styles(&self.character_styles),
-            "objectStyles": self.object_styles.keys_of(doc),
-            "swatches": self.swatches.keys_of(doc).iter().filter_map(RowKey::swatch).collect::<Vec<_>>(),
-            "layers": self.layers.keys_of(doc).iter().map(|id| id.0).collect::<Vec<_>>(),
+            "paragraphStyles": styles(&self.paragraph_styles, &|name| d.styles.para(name).is_some()),
+            "characterStyles": styles(&self.character_styles, &|name| d.styles.char_style(name).is_some()),
+            "objectStyles": self.object_styles.keys_of(Some(key)).iter().filter(|name| d.styles.object_style(name).is_some()).collect::<Vec<_>>(),
+            "swatches": self.swatches.keys_of(Some(key)).iter().filter_map(RowKey::swatch).filter(|name| d.swatch(name).is_some()).collect::<Vec<_>>(),
+            "layers": self.layers.keys_of(Some(key)).iter().filter(|id| d.layer(**id).is_some()).map(|id| id.0).collect::<Vec<_>>(),
         })
     }
 }
@@ -287,15 +300,18 @@ impl NameSelect {
             }
             self.disarm(ctx);
         }
+        // The runtime keeps Escape from egui's input for its own routing: its record of the pass's presses says.
+        let escape = escape || !craft_ui_widgets::runtime::keys::escape_places(ctx).is_empty();
         if self.holding {
             self.holding = down;
+            if escape {
+                self.disarm(ctx);
+            }
             return true;
         }
         if !self.armed {
             return false;
         }
-        // The runtime keeps Escape from egui's input for its own routing: its record of the pass's presses says.
-        let escape = escape || !craft_ui_widgets::runtime::keys::escape_places(ctx).is_empty();
         if escape && focus::has(ctx, list) {
             self.disarm(ctx);
             return true;

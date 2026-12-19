@@ -997,30 +997,31 @@ mod framework {
         }
         // Shift and Cmd clicks only select; a plain click or Enter applies.
         let applying = applies(ui.ctx());
-        let several = app.ui.lists.swatches.of(identity).keys().iter().filter(|key| key.swatch().is_some()).count() > 1;
+        let several = app.ui.lists.swatches.of(identity).len() > 1;
         let menu_id = list_id.with("row-menu");
         let mut actions = Vec::new();
         // The renames the pass committed.
         let mut renames = Vec::new();
         for event in &out.events {
             match event {
-                CollectionEvent::Activate(RowKey::Group(name)) => {
+                // Shift and Cmd clicks, single or double, only select.
+                CollectionEvent::Activate(RowKey::Group(name)) if applying => {
                     // A double click's first click folded the group: it stays as it was.
                     if out.activation_clicks >= 2 {
                         actions.push(Action::Run("app.colorGroupOptionsDialog", json!({"name": name})));
-                    } else if applying {
+                    } else {
                         let open = ui.data(|d| d.get_temp::<bool>(open_id(name))).unwrap_or(true);
                         ui.data_mut(|d| d.insert_temp(open_id(name), !open));
                     }
                 }
-                CollectionEvent::Activate(RowKey::Swatch { name, .. }) => {
+                CollectionEvent::Activate(RowKey::Swatch { name, .. }) if applying => {
                     if out.activation_clicks >= 2 {
                         // Double-click: Swatch Options (the first click has applied the swatch).
                         actions.push(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
-                    } else if applying && out.activation_clicks == 0 && several {
+                    } else if out.activation_clicks == 0 && several {
                         // Enter with several rows selected: which one to apply is unclear.
                         app.status(tr(&lang, SELECT_ONE_TO_APPLY));
-                    } else if applying {
+                    } else {
                         let stroke = app.ui.stroke_front;
                         let _ = crate::panels::apply_swatch(app, stroke, name, None);
                     }
@@ -1141,8 +1142,9 @@ mod framework {
                     picked_action = Some(Action::ApplyStroke(name.clone()));
                 }
                 if doc.swatch(name).is_some_and(|sw| !sw.locked) {
-                    // Special swatches stay where they are.
-                    let mut targets = swatch_names(&picked.targets(key, |k| Some(k.clone())));
+                    let selected = swatch_names(&picked.targets(key, |k| Some(k.clone())));
+                    // Special swatches stay where they are; Delete refuses them, as the footer does.
+                    let mut targets = selected.clone();
                     targets.retain(|name| doc.swatch(name).is_some_and(|sw| !sw.locked));
                     let _ = Menu::submenu_row(ui, tr(lang, "Move to Color Group").to_owned(), |ui, _| {
                         if MenuItem::new(tr(lang, "(Top Level)").to_owned()).id_salt("top-level").show(ui).ran {
@@ -1158,13 +1160,13 @@ mod framework {
                         picked_action = Some(Action::Run("swatch.newColorGroup", json!({"swatches": [name]})));
                     }
                     Divider::horizontal().show(ui);
-                    let delete = MenuItem::new(delete_label(lang, targets.len())).id_salt("Delete Swatch");
-                    let delete = match undeletable(lang, doc, &targets) {
+                    let delete = MenuItem::new(delete_label(lang, selected.len())).id_salt("Delete Swatch");
+                    let delete = match undeletable(lang, doc, &selected) {
                         Some(reason) => delete.disabled_reason(reason),
                         None => delete,
                     };
                     if delete.show(ui).ran {
-                        picked_action = Some(Action::Run("swatch.delete", json!({"names": targets})));
+                        picked_action = Some(Action::Run("swatch.delete", json!({"names": selected})));
                     }
                 }
                 picked_action

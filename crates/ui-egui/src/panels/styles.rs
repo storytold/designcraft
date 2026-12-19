@@ -76,7 +76,18 @@ mod framework {
         for act in acts {
             match act {
                 Act::Run(id, params) => {
-                    let _ = app.run(id, params);
+                    let kind = params.get("kind").and_then(Value::as_str).map(str::to_owned);
+                    // Styles moved into a group are renamed: the selection follows the names the engine gave them.
+                    if let Ok(r) = app.run(id, params)
+                        && id == "style.group"
+                        && let (Some(kind), Some(renamed)) = (kind, r.get("renamed").and_then(Value::as_object))
+                    {
+                        for (from, to) in renamed {
+                            if let Some(to) = to.as_str() {
+                                crate::list_select::style_renamed(app, &kind, from, to);
+                            }
+                        }
+                    }
                 }
                 Act::Options(para, name) => {
                     crate::dialogs::open_style_options(app, para, &name);
@@ -340,7 +351,7 @@ mod framework {
                                 if editable {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
-                            } else if out.activation_clicks == 0 && store.keys().iter().filter(|k| k.style().is_some()).count() > 1 {
+                            } else if out.activation_clicks == 0 && store.len() > 1 {
                                 acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
                             } else {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
@@ -476,35 +487,36 @@ mod framework {
             if is_current && item(ui, "break", tr("Break Link to Style"), true) {
                 acts.push(Act::Run("style.breakLink", json!({"kind": kind})));
             }
+            // Built-in styles stay put, but a menu opened on one still moves the other selected styles.
+            if !targets.is_empty() {
+                let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
+                    if targets.iter().any(|t| t.contains('/')) && item(ui, "no_group", tr("[No Group]"), true) {
+                        acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": ""})));
+                    }
+                    for g in m.groups {
+                        let all_in = targets.iter().all(|t| t.rsplit_once('/').map(|(x, _)| x) == Some(g.as_str()));
+                        if !all_in && item(ui, &format!("group:{g}"), g.clone(), true) {
+                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": g})));
+                        }
+                    }
+                    Divider::horizontal().show(ui);
+                    let id = ui.make_persistent_id(("new_style_group", para));
+                    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                    let hint = tr("New group…");
+                    let out = TextField::new(hint.clone(), Bind::bound(&mut name))
+                        .id_salt(("new_style_group", para))
+                        .placeholder(hint)
+                        .limit(None)
+                        .submits()
+                        .show(ui);
+                    if out.events.committed().is_some() && !name.trim().is_empty() {
+                        acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": name.trim()})));
+                        name.clear();
+                    }
+                    ui.data_mut(|d| d.insert_temp(id, name));
+                });
+            }
             if !n.starts_with('[') {
-                if !targets.is_empty() {
-                    let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
-                        if targets.iter().any(|t| t.contains('/')) && item(ui, "no_group", tr("[No Group]"), true) {
-                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": ""})));
-                        }
-                        for g in m.groups {
-                            let all_in = targets.iter().all(|t| t.rsplit_once('/').map(|(x, _)| x) == Some(g.as_str()));
-                            if !all_in && item(ui, &format!("group:{g}"), g.clone(), true) {
-                                acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": g})));
-                            }
-                        }
-                        Divider::horizontal().show(ui);
-                        let id = ui.make_persistent_id(("new_style_group", para));
-                        let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                        let hint = tr("New group…");
-                        let out = TextField::new(hint.clone(), Bind::bound(&mut name))
-                            .id_salt(("new_style_group", para))
-                            .placeholder(hint)
-                            .limit(None)
-                            .submits()
-                            .show(ui);
-                        if out.events.committed().is_some() && !name.trim().is_empty() {
-                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": name.trim()})));
-                            name.clear();
-                        }
-                        ui.data_mut(|d| d.insert_temp(id, name));
-                    });
-                }
                 Divider::horizontal().show(ui);
                 let (dialog, label) =
                     if para { ("deleteParagraphStyle", "Delete Paragraph Style…") } else { ("deleteCharacterStyle", "Delete Character Style…") };
@@ -1058,7 +1070,7 @@ mod tests {
     fn picked_paragraph_styles(h: &Harness<'_, DesignApp>) -> Vec<String> {
         let app = h.state();
         let st = app.session.active().unwrap();
-        let report = app.ui.lists.report(Some((st.uid, st.identity_epoch)));
+        let report = app.ui.lists.report(Some(((st.uid, st.identity_epoch), &*st.doc)));
         report["paragraphStyles"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     }
 
