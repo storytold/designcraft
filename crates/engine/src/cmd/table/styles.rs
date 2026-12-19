@@ -395,7 +395,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Every use of the cell style `from` takes the name `to`: the style itself, the styles based
 /// on it, the table styles naming it in a region and the cells using it.
-fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
+pub(crate) fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
     let st = d.styles_mut();
     for c in &mut st.cell {
         if c.name == from {
@@ -569,7 +569,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Every use of the table style `from` takes the name `to`: the style itself, the styles based
 /// on it and the tables using it.
-fn rename_table_style(d: &mut Document, from: &str, to: &str) {
+pub(crate) fn rename_table_style(d: &mut Document, from: &str, to: &str) {
     for t in &mut d.styles_mut().table {
         if t.name == from {
             t.name = to.to_string();
