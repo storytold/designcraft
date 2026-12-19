@@ -150,16 +150,6 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
 #[cfg(target_arch = "wasm32")]
 fn agents_section(_: &mut DesignApp, _: &mut Ui, _: &str) {}
 
-/// The height both panes keep, so a lower section's options stay in view.
-const PANE_HEIGHT: f32 = 440.0;
-/// What the dialog's title, footer and padding take of the window's height: the panes stay within what is left, and scroll.
-const CHROME_HEIGHT: f32 = 150.0;
-
-/// The height of the section list and the options pane: [`PANE_HEIGHT`], or what a small window leaves of it.
-fn pane_height(ui: &Ui) -> f32 {
-    (super::framework::main_window_rect(ui.ctx()).height() - CHROME_HEIGHT).clamp(120.0, PANE_HEIGHT)
-}
-
 /// The value after a control's `events`, when they changed `before`.
 fn edited<T: Bindable>(events: EditEvents<T>, before: T) -> Option<T> {
     let mut next = before.clone();
@@ -185,7 +175,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     Row::new().id_salt("preferences_form").fill_width().show(ui, |ui, _| {
         // The sections read as navigation, as the native window's selectable list did: one Tab stop, the arrow keys
         // move through it and pick, and the picked row is highlighted. The column scrolls to the sections past the fold.
-        Stack::new().id_salt("preferences_sections").scroll(Scroll::vertical()).room_height(pane_height(ui)).show(ui, |ui, _| {
+        Stack::new().id_salt("preferences_sections").scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
             let captions: Vec<(&str, String)> = sections.iter().map(|(id, label)| (*id, tr(label))).collect();
             if let Some(next) = crate::dialogs::framework::section_list(ui, "preferences", tr("Preferences"), &captions, current) {
                 d.fields.insert("section".into(), json!(next));
@@ -198,7 +188,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             .id_salt(("preferences_options", current))
             .fill_width()
             .scroll(Scroll::vertical())
-            .room_height(pane_height(ui))
+            .room_height(super::framework::body_room(ui))
             .pad(Pad::Control)
             .gap(Gap::Section)
             .show(ui, |ui, _| {
