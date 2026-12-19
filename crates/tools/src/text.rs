@@ -745,10 +745,7 @@ impl TypeTool {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
             let moved = start.is_some_and(|a| (ev.pos - a).hypot() >= cx.tol(3.0));
             return if moved {
-                vec![Action::Exec(
-                    "table.dropCells".into(),
-                    json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y], "copy": ev.mods.alt}),
-                )]
+                vec![Action::Exec("table.dropCells".into(), json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y], "copy": ev.mods.alt}))]
             } else {
                 vec![Action::Exec("text.placeCaret".into(), json!({"frame": fid, "point": [from.x, from.y]}))]
             };

@@ -40,9 +40,9 @@ mod successor_pending_tests;
 #[cfg(test)]
 mod successor_tests;
 mod table_forms;
-pub(crate) mod table_sort_form;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_sort_form;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};

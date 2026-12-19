@@ -12,7 +12,10 @@ use crate::EngineError;
 enum Change {
     None,
     /// `n` new tracks after `index`: one of `size`, or (`size` is `None`) copies of track `index`.
-    Add { n: usize, size: Option<f64> },
+    Add {
+        n: usize,
+        size: Option<f64>,
+    },
     /// The last `n` tracks go (before the rows or columns that must stay are counted).
     Remove(usize),
 }

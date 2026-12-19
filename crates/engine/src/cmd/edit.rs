@@ -121,7 +121,11 @@ pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_
 
 /// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
 /// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
-pub(crate) fn adopt_tracks(d: &mut designcraft_doc::Document, table: designcraft_doc::Table, src: &designcraft_doc::Document) -> designcraft_doc::Table {
+pub(crate) fn adopt_tracks(
+    d: &mut designcraft_doc::Document,
+    table: designcraft_doc::Table,
+    src: &designcraft_doc::Document,
+) -> designcraft_doc::Table {
     let id = table.id;
     let mut slice = track_slice(table);
     adopt_text(d, &mut slice, src);

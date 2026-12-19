@@ -1,9 +1,8 @@
 use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
 use super::options::{get, options};
-use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
 use super::paste::{has_track_copy, paste_after, paste_before};
-use super::tracks::drag_tracks;
+use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
 use super::sizing::{distribute_cols, distribute_rows, resize_border, resize_table, set_col_width, set_row_height};
 use super::structure::{
     can_convert_rows, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
@@ -14,6 +13,7 @@ use super::styles::{
     table_style_delete, table_style_duplicate, table_style_edit,
 };
 use super::target::{edit_table, in_cell, in_table, in_table_or_ids, target};
+use super::tracks::drag_tracks;
 use super::{CommandSpec, RowKind, cmd, has_doc, has_text, json, ok};
 
 pub fn specs() -> Vec<CommandSpec> {

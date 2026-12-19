@@ -1,6 +1,6 @@
-use super::{MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, Table};
 use super::cell::{Cell, Column, Row, RowKind};
 use super::grid::CellRange;
+use super::{MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, Table};
 
 impl Table {
     /// Insert `n` rows before row `at`, formatted like row `at` (the last row when `at` is past
