@@ -114,7 +114,7 @@ fn sort_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 .enabled(then)
                 .show(ui, |ui, _| radios(ui, d, "thenOrder", &order, &orders, then));
         });
-        Text::new(scope).shade(Shade::Muted).show(ui);
+        Text::new(scope.clone()).shade(Shade::Muted).show(ui);
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             Text::new(crate::i18n::tr(&app.ui.language, status).to_owned()).show(ui);
         }

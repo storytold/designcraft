@@ -158,8 +158,8 @@ fn insert_tracks(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                 }
             });
         });
-        if let Some(message) = status {
-            Text::new(message).shade(Shade::Muted).show(ui);
+        if let Some(message) = &status {
+            Text::new(message.clone()).shade(Shade::Muted).show(ui);
         }
     });
     None

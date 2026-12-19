@@ -20,7 +20,7 @@ fn fill(s: &mut Session, table: u64, row: u64, col: u64) -> Value {
 }
 
 fn doc(s: &Session) -> Document {
-    s.doc().unwrap().doc.clone()
+    Document::clone(&s.doc().unwrap().doc)
 }
 
 #[test]
