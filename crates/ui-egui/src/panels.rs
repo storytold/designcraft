@@ -454,7 +454,7 @@ pub fn swatch_picker(
     Some(resp)
 }
 
-/// A font family combo box showing `current` by its menu name, with the Font menu
+/// A font family combo box `size` big showing `current` by its menu name, with the Font menu
 /// ([`font_menu_header`]) as its menu.
 /// Returns the font picked.
 pub fn font_combo(
@@ -462,9 +462,9 @@ pub fn font_combo(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     current: &str,
-    width: f32,
+    size: egui::Vec2,
 ) -> Option<FontPick> {
-    font_menu::framework::combo(app, ui, id_salt, current, width)
+    font_menu::framework::combo(app, ui, id_salt, current, size)
 }
 
 /// The Font menu ([`font_menu_header`]) in a menu under `field` (a font field the caller draws in
@@ -529,9 +529,10 @@ pub fn style_shown(current: &str) -> String {
     }
 }
 
-pub fn font_style_picker(app: &mut DesignApp, ui: &mut egui::Ui, family: &str, current: &str, width: f32) {
+/// The text's font style select, `size` big in the flow (on the line of a row it is in).
+pub fn font_style_picker(app: &mut DesignApp, ui: &mut egui::Ui, family: &str, current: &str, size: egui::Vec2) {
     let id = ui.scope_id().with("font_style");
-    let (at, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
+    let at = craft_ui_widgets::layout::place_in_flow(ui, size);
     if let Some(s) = crate::framework_transform::font_style_select(app, ui, Some(at), id, family, current) {
         let _ = app.run("type.char", json!({"attrs": {"fontStyle": s}}));
     }

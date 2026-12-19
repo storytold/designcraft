@@ -372,7 +372,7 @@ mod framework {
             let fam = chars["fontFamily"].as_str().unwrap_or("").to_string();
             let sty = chars["fontStyle"].as_str().unwrap_or("").to_string();
             cell(ui, rect, 0.0, 0, 170.0, true, |ui, _| panels::font_family_picker(app, ui, &fam, 170.0));
-            cell(ui, rect, 0.0, 1, 170.0, true, |ui, _| panels::font_style_picker(app, ui, &fam, &sty, 170.0));
+            cell(ui, rect, 0.0, 1, 170.0, true, |ui, _| panels::font_style_picker(app, ui, &fam, &sty, egui::vec2(170.0, crate::widgets::FIELD_H)));
         });
         separator(ui);
         // Size and leading, each with the list of common values.
