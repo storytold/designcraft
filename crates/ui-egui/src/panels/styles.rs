@@ -368,7 +368,7 @@ pub(crate) mod framework {
         }
 
         /// Whether a selected row still exists.
-        pub(in crate::panels) fn exists(&self, key: &StyleRow) -> bool {
+        pub(in crate::panels) fn shows(&self, key: &StyleRow) -> bool {
             match key {
                 StyleRow::Style(n) => self.names.contains(n),
                 StyleRow::Group(g) => self.groups.contains(g),
@@ -690,7 +690,7 @@ pub(crate) mod framework {
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);
                 names_sel.after(ui, held, before, store.bound(), &mut events);
-                store.settle(|key| kit.exists(key));
+                store.settle(|key| kit.shows(key));
                 let changes = group_events(&ctx, &kit, &open, &events, (out.activation_clicks >= 2, out.activation_clicks == 0));
                 if !changes.is_empty() {
                     acts.push(Act::Open(kind, changes));
@@ -925,7 +925,7 @@ pub(crate) mod framework {
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);
                 names_sel.after(ui, held, before, store.bound(), &mut events);
-                store.settle(|key| kit.exists(key));
+                store.settle(|key| kit.shows(key));
                 let changes = group_events(&ctx, &kit, &open, &events, (out.activation_clicks >= 2, out.activation_clicks == 0));
                 if !changes.is_empty() {
                     acts.push(Act::Open(kind, changes));

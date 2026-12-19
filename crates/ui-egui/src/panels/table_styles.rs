@@ -440,7 +440,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
             keep_rect(ui, list_id, out.response.rect);
             let mut events = std::mem::take(&mut out.events);
             names_sel.after(ui, held, before, store.bound(), &mut events);
-            store.settle(|key| kit.exists(key));
+            store.settle(|key| kit.shows(key));
             let changes = group_events(&ctx, &kit, &open, &events, (out.activation_clicks >= 2, out.activation_clicks == 0));
             if !changes.is_empty() {
                 steps.push(Step::Framework(Act::Open(style_kind, changes)));
