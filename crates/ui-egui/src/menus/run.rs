@@ -1464,6 +1464,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.pending_urls.push(url.clone());
             Ok(json!({"url": url}))
         }
+        "window.preferences" => set_interface_preferences(app, p),
         "window.toolsDoubleColumn" => {
             app.ui.tools_double_column = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.tools_double_column);
             Ok(json!(app.ui.tools_double_column))
@@ -1576,6 +1577,50 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
 
 /// `links.editOriginal` (the linked file in its default application) or, with `reveal`, `links.reveal` (the file in
 /// the file manager), for asset `asset` or else the selected placed image's.
+/// `window.preferences`: the interface keys Preferences holds that have no command of their own. Every key is
+/// checked before any is set, so a refused call changes nothing.
+fn set_interface_preferences(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let empty = Map::new();
+    let keys = match p {
+        Value::Null => &empty,
+        Value::Object(m) => m,
+        _ => return Err("window.preferences: expected an object of preferences".to_owned()),
+    };
+    let (mut spelling, mut size, mut collapse) = (None, None, None);
+    for (key, v) in keys {
+        match key.as_str() {
+            "dynamicSpelling" => spelling = Some(v.as_bool().ok_or("window.preferences: dynamicSpelling must be true or false")?),
+            "autoCollapseIconicPanels" => {
+                collapse = Some(v.as_bool().ok_or("window.preferences: autoCollapseIconicPanels must be true or false")?)
+            }
+            // A size that isn't finite is saved as `null`, and ui.json then fails to load.
+            "storyEditorSize" => {
+                size = Some(
+                    v.as_f64()
+                        .filter(|n| n.is_finite())
+                        .ok_or("window.preferences: storyEditorSize must be a finite number of points")?
+                        .clamp(8.0, 36.0) as f32,
+                )
+            }
+            _ => return Err(format!("unknown preference {key}")),
+        }
+    }
+    if let Some(on) = spelling {
+        app.ui.dynamic_spelling = on;
+    }
+    if let Some(size) = size {
+        app.ui.story_editor_size = size;
+    }
+    if let Some(on) = collapse {
+        app.ui.dock_auto_collapse = on;
+    }
+    Ok(json!({
+        "dynamicSpelling": app.ui.dynamic_spelling,
+        "storyEditorSize": app.ui.story_editor_size,
+        "autoCollapseIconicPanels": app.ui.dock_auto_collapse,
+    }))
+}
+
 fn open_link(app: &mut DesignApp, p: &Value, reveal: bool) -> Result<Value, String> {
     let cmd = if reveal { "links.reveal" } else { "links.editOriginal" };
     let st = app.session.active().ok_or_else(|| format!("{cmd}: no document is open"))?;

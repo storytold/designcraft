@@ -4969,14 +4969,9 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Err(e) = app.run("prefs.set", prefs) {
                 return refuse_preferences(app, d, e);
             }
-            app.ui.dynamic_spelling = d.b("dynamicSpelling");
             if d.fields.contains_key("userWords") {
                 let words: Vec<String> = d.s("userWords").lines().map(str::to_string).collect();
                 app.run("spelling.setWords", json!({"words": words}))?;
-            }
-            // The slider's range. A size that isn't finite is saved as `null`, and ui.json then fails to load.
-            if let Some(size) = d.n("storyEditorSize").filter(|v| v.is_finite()) {
-                app.ui.story_editor_size = size.clamp(8.0, 36.0) as f32;
             }
             // Highlight options change the screen view only.
             app.canvas.shown = None;
@@ -5002,9 +4997,6 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if d.fields.contains_key("quickApply.commands") {
                 app.run("window.quickApplyTypes", json!({ "types": quick_apply }))?;
             }
-            if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
-                app.ui.dock_auto_collapse = on;
-            }
             if d.fields.contains_key("snap.alignEdges") {
                 let mut snap = json!({
                     "alignEdges": d.b("snap.alignEdges"),
@@ -5018,9 +5010,17 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 app.run("view.snapPreferences", snap)?;
             }
             let out = if document.is_empty() { Value::Null } else { app.run("document.preferences", Value::Object(document))? };
-            if !page.ui.is_empty() {
-                app.run("window.preferences", Value::Object(page.ui))?;
+            // One call: the central keys, then the pages' (a page owns a key it sets).
+            let mut interface = serde_json::Map::new();
+            interface.insert("dynamicSpelling".to_owned(), json!(d.b("dynamicSpelling")));
+            if let Some(size) = d.n("storyEditorSize").filter(|v| v.is_finite()) {
+                interface.insert("storyEditorSize".to_owned(), json!(size));
             }
+            if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
+                interface.insert("autoCollapseIconicPanels".to_owned(), json!(on));
+            }
+            interface.extend(page.ui);
+            app.run("window.preferences", Value::Object(interface))?;
             for (id, params) in page.then {
                 app.run(&id, params)?;
             }

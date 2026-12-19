@@ -4811,3 +4811,21 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
 }
+
+#[test]
+fn window_preferences_refuses_a_bad_value_and_leaves_state_unchanged() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (spelling, size, collapse) = (app.ui.dynamic_spelling, app.ui.story_editor_size, app.ui.dock_auto_collapse);
+    // A non-finite number reaches the command as `null` (serde_json writes NaN and infinity that way) or as text.
+    for bad in [Value::Null, json!("NaN"), Value::from(f64::NAN)] {
+        let r = app.run("window.preferences", json!({"dynamicSpelling": !spelling, "storyEditorSize": bad}));
+        assert!(r.unwrap_err().starts_with("window.preferences: storyEditorSize"));
+    }
+    let r = app.run("window.preferences", json!({"storyEditorSize": 20, "dynamicSpelling": "yes"}));
+    assert!(r.unwrap_err().starts_with("window.preferences: dynamicSpelling"));
+    assert!(app.run("window.preferences", json!({"noSuchKey": true})).unwrap_err().contains("unknown preference noSuchKey"));
+    assert_eq!((app.ui.dynamic_spelling, app.ui.story_editor_size, app.ui.dock_auto_collapse), (spelling, size, collapse));
+    // A size outside the slider's range clamps.
+    let r = app.run("window.preferences", json!({"storyEditorSize": 1000})).unwrap();
+    assert!(r["storyEditorSize"].as_f64().unwrap() > f64::from(size));
+}
