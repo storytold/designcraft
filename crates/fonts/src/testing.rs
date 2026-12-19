@@ -427,3 +427,199 @@ pub fn variable_font(family: &str) -> Option<Vec<u8>> {
     }
     with_tables(&base, vec![(*b"fvar", fvar)])
 }
+
+/// A CFF1 INDEX with 4-byte offsets (`count == 0` writes just the 2-byte count).
+fn cff_index(items: &[&[u8]]) -> Option<Vec<u8>> {
+    let count = u16::try_from(items.len()).ok()?;
+    let mut out = count.to_be_bytes().to_vec();
+    if count == 0 {
+        return Some(out);
+    }
+    out.push(4);
+    let mut offset = 1u32;
+    out.extend_from_slice(&offset.to_be_bytes());
+    for item in items {
+        offset = offset.checked_add(u32::try_from(item.len()).ok()?)?;
+        out.extend_from_slice(&offset.to_be_bytes());
+    }
+    for item in items {
+        out.extend_from_slice(item);
+    }
+    Some(out)
+}
+
+/// Push a CFF1 5-byte integer operand (`29` + 4-byte BE i32) so DICT lengths stay fixed.
+fn cff_i32(out: &mut Vec<u8>, v: i32) {
+    out.push(29);
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+/// Minimal `post` version 3.0 table (carries no PostScript glyph names).
+fn post_v3() -> Vec<u8> {
+    let mut post = vec![0u8; 32];
+    post[1] = 3;
+    post
+}
+
+/// `font` with its `post` table replaced by version 3.0 (no glyph names). `None` if unreadable.
+pub fn with_post_v3(font: &[u8]) -> Option<Vec<u8>> {
+    with_tables(font, vec![(*b"post", post_v3())])
+}
+
+/// `font` with a `post` version 2.0 table carrying `indices` (one per glyph) and raw Pascal-string
+/// payloads `custom` (indexed from 258). Allows injecting non-ASCII or empty strings in tests.
+#[cfg(test)]
+pub(crate) fn with_post_v2(font: &[u8], indices: &[u16], custom: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut post = vec![0u8; 32];
+    post[1] = 2;
+    post.extend_from_slice(&u16::try_from(indices.len()).ok()?.to_be_bytes());
+    for &idx in indices {
+        post.extend_from_slice(&idx.to_be_bytes());
+    }
+    for s in custom {
+        post.push(u8::try_from(s.len()).ok()?);
+        post.extend_from_slice(s);
+    }
+    with_tables(font, vec![(*b"post", post)])
+}
+
+/// `font` made into a synthetic CID-keyed CFF font: adds a minimal `CFF ` table (ROS
+/// Adobe-Identity-0, FDArray, FDSelect, Format 0 charset) and a `post` v3.0 table. Each glyph
+/// `gid >= 1` receives its CID from `overrides`, or `gid` when omitted. `None` if unreadable.
+pub fn with_cid_cff(font: &[u8], overrides: &[(u16, u16)]) -> Option<Vec<u8>> {
+    use skrifa::raw::TableProvider;
+    let num_glyphs = skrifa::FontRef::new(font).ok()?.maxp().ok()?.num_glyphs().max(1);
+    let mut charset = Vec::with_capacity(1 + usize::from(num_glyphs.saturating_sub(1)) * 2);
+    charset.push(0); // Format 0
+    for gid in 1..num_glyphs {
+        let cid = overrides.iter().find(|&&(g, _)| g == gid).map_or(gid, |&(_, c)| c);
+        charset.extend_from_slice(&cid.to_be_bytes());
+    }
+    build_cid_cff(font, num_glyphs, &charset)
+}
+
+/// [`with_cid_cff`] with an explicit raw CFF charset payload (e.g. Format 1 or 2 ranges) and
+/// explicit `num_glyphs` charstrings.
+#[cfg(test)]
+pub(crate) fn with_cid_cff_raw_charset(font: &[u8], num_glyphs: u16, charset: &[u8]) -> Option<Vec<u8>> {
+    build_cid_cff(font, num_glyphs.max(1), charset)
+}
+
+fn build_cid_cff(font: &[u8], num_glyphs: u16, charset: &[u8]) -> Option<Vec<u8>> {
+    let name_idx = cff_index(&[b"SyntheticCID"])?;
+    let str_idx = cff_index(&[b"Adobe", b"Identity"])?;
+    let gsubr_idx = cff_index(&[])?;
+    let endchar: &[u8] = &[14];
+    let charstring_items = vec![endchar; usize::from(num_glyphs)];
+    let cs_idx = cff_index(&charstring_items)?;
+    let fd_select = [3u8, 0, 1, 0, 0, 0, (num_glyphs >> 8) as u8, num_glyphs as u8];
+
+    // Top DICT layout with fixed 5-byte integer operands (3 + 1 + 1 + 1 + 1 = 7 ints, 8 op bytes).
+    let make_top_dict = |charset_off: i32, cs_off: i32, fda_off: i32, fds_off: i32| {
+        let mut d = Vec::with_capacity(43);
+        // ROS: SID 391 ("Adobe"), SID 392 ("Identity"), supplement 0
+        cff_i32(&mut d, 391);
+        cff_i32(&mut d, 392);
+        cff_i32(&mut d, 0);
+        d.extend_from_slice(&[12, 30]);
+        cff_i32(&mut d, charset_off);
+        d.push(15);
+        cff_i32(&mut d, cs_off);
+        d.push(17);
+        cff_i32(&mut d, fda_off);
+        d.extend_from_slice(&[12, 36]);
+        cff_i32(&mut d, fds_off);
+        d.extend_from_slice(&[12, 37]);
+        d
+    };
+    let top_idx_len = cff_index(&[&make_top_dict(0, 0, 0, 0)])?.len();
+    let charset_off = 4 + name_idx.len() + top_idx_len + str_idx.len() + gsubr_idx.len();
+    let cs_off = charset_off + charset.len();
+    let fda_off = cs_off + cs_idx.len();
+    let make_fd = |priv_off: i32| {
+        let mut d = Vec::with_capacity(11);
+        cff_i32(&mut d, 0);
+        cff_i32(&mut d, priv_off);
+        d.push(18);
+        d
+    };
+    let fda_len = cff_index(&[&make_fd(0)])?.len();
+    let fds_off = fda_off + fda_len;
+    let priv_off = fds_off + fd_select.len();
+    let top_idx = cff_index(&[&make_top_dict(
+        i32::try_from(charset_off).ok()?,
+        i32::try_from(cs_off).ok()?,
+        i32::try_from(fda_off).ok()?,
+        i32::try_from(fds_off).ok()?,
+    )])?;
+    let fda_idx = cff_index(&[&make_fd(i32::try_from(priv_off).ok()?)])?;
+
+    let mut cff = vec![1u8, 0, 4, 4];
+    cff.extend_from_slice(&name_idx);
+    cff.extend_from_slice(&top_idx);
+    cff.extend_from_slice(&str_idx);
+    cff.extend_from_slice(&gsubr_idx);
+    cff.extend_from_slice(charset);
+    cff.extend_from_slice(&cs_idx);
+    cff.extend_from_slice(&fda_idx);
+    cff.extend_from_slice(&fd_select);
+    with_tables(font, vec![(*b"CFF ", cff), (*b"post", post_v3())])
+}
+
+/// `font` with a minimal name-keyed `CFF ` table and `post` v3.0: each glyph `gid >= 1` listed in
+/// `overrides` gets that PostScript name via the CFF String INDEX, others get standard SID 1
+/// (`"space"`). `None` if unreadable.
+pub fn with_name_cff(font: &[u8], overrides: &[(u16, &str)]) -> Option<Vec<u8>> {
+    use skrifa::raw::TableProvider;
+    let num_glyphs = skrifa::FontRef::new(font).ok()?.maxp().ok()?.num_glyphs().max(1);
+    let strings: Vec<&[u8]> = overrides.iter().map(|&(_, s)| s.as_bytes()).collect();
+    let mut charset = Vec::with_capacity(1 + usize::from(num_glyphs.saturating_sub(1)) * 2);
+    charset.push(0); // Format 0
+    for gid in 1..num_glyphs {
+        let sid = overrides.iter().position(|&(g, _)| g == gid).and_then(|i| u16::try_from(391 + i).ok()).unwrap_or(1);
+        charset.extend_from_slice(&sid.to_be_bytes());
+    }
+    build_name_cff(font, num_glyphs, &strings, &charset)
+}
+
+/// [`with_name_cff`] with explicit custom strings and a raw CFF charset payload (e.g. Format 1 or
+/// 2 ranges).
+#[cfg(test)]
+pub(crate) fn with_name_cff_raw_charset(font: &[u8], num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Option<Vec<u8>> {
+    build_name_cff(font, num_glyphs.max(1), strings, charset)
+}
+
+fn build_name_cff(font: &[u8], num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Option<Vec<u8>> {
+    let name_idx = cff_index(&[b"SyntheticCFF"])?;
+    let str_idx = cff_index(strings)?;
+    let gsubr_idx = cff_index(&[])?;
+    let endchar: &[u8] = &[14];
+    let charstring_items = vec![endchar; usize::from(num_glyphs)];
+    let cs_idx = cff_index(&charstring_items)?;
+
+    let make_top_dict = |charset_off: i32, cs_off: i32, priv_off: i32| {
+        let mut d = Vec::with_capacity(23);
+        cff_i32(&mut d, charset_off);
+        d.push(15);
+        cff_i32(&mut d, cs_off);
+        d.push(17);
+        cff_i32(&mut d, 0);
+        cff_i32(&mut d, priv_off);
+        d.push(18);
+        d
+    };
+    let top_idx_len = cff_index(&[&make_top_dict(0, 0, 0)])?.len();
+    let charset_off = 4 + name_idx.len() + top_idx_len + str_idx.len() + gsubr_idx.len();
+    let cs_off = charset_off + charset.len();
+    let priv_off = cs_off + cs_idx.len();
+    let top_idx = cff_index(&[&make_top_dict(i32::try_from(charset_off).ok()?, i32::try_from(cs_off).ok()?, i32::try_from(priv_off).ok()?)])?;
+
+    let mut cff = vec![1u8, 0, 4, 4];
+    cff.extend_from_slice(&name_idx);
+    cff.extend_from_slice(&top_idx);
+    cff.extend_from_slice(&str_idx);
+    cff.extend_from_slice(&gsubr_idx);
+    cff.extend_from_slice(charset);
+    cff.extend_from_slice(&cs_idx);
+    with_tables(font, vec![(*b"CFF ", cff), (*b"post", post_v3())])
+}
