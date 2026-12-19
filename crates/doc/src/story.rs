@@ -105,11 +105,15 @@ pub struct ParaFormat {
     /// The table anchored in this paragraph (key into [`Story::tables`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<u64>,
+    /// The table (key into [`Story::tables`]) this paragraph is a caption of. Valid only while the paragraph is
+    /// in the contiguous run beside that table's anchor paragraph; `fix_tables` clears it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_of: Option<u64>,
 }
 
 impl Default for ParaFormat {
     fn default() -> Self {
-        ParaFormat { style: BASIC_PARAGRAPH.into(), para: ParaAttrs::default(), chars: CharAttrs::default(), table: None }
+        ParaFormat { style: BASIC_PARAGRAPH.into(), para: ParaAttrs::default(), chars: CharAttrs::default(), table: None, caption_of: None }
     }
 }
 

@@ -17166,3 +17166,162 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+#[test]
+fn stroke_order_decides_which_segment_draws_last_at_a_crossing() {
+    use designcraft_doc::StrokeOrder;
+    // A 2 × 2 table whose middle row line is heavy and whose middle column line stays thin.
+    let mut t = filled(2, 2, 0, 200.0);
+    for c in 0..2 {
+        for (r, side) in [(0, 2), (1, 0)] {
+            let cell = t.cell_mut(r, c).unwrap();
+            cell.strokes[side].weight = 4.0;
+            cell.stroke_defined[side] = true;
+        }
+    }
+    // Whether the heavy row segment draws after (on top of) the thin column segment at the crossing.
+    let row_on_top = |t: &designcraft_doc::Table| {
+        let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 1000.0), t.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let strokes = &cs.frames[0].tables[0].strokes;
+        let vertical = |s: &StrokeSeg| s.a.x == s.b.x;
+        let xs: Vec<f64> = strokes.iter().filter(|&s| vertical(s)).map(|s| s.a.x).collect();
+        let (lo, hi) = xs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        let row = strokes.iter().position(|s| !vertical(s) && s.stroke.weight > 3.0).expect("the heavy row segment");
+        let column = strokes.iter().position(|s| vertical(s) && s.a.x > lo && s.a.x < hi).expect("the middle column segment");
+        row > column
+    };
+    let with = |order: StrokeOrder| {
+        let mut t = t.clone();
+        t.options.stroke_order = order;
+        row_on_top(&t)
+    };
+    assert!(with(StrokeOrder::BestJoins), "best joins: the heavier stroke on top");
+    assert!(with(StrokeOrder::RowsInFront));
+    assert!(!with(StrokeOrder::ColumnsInFront));
+    // A table saved before the option existed draws columns in front, as it always did.
+    let mut saved = serde_json::to_value(&t.options).unwrap();
+    saved.as_object_mut().unwrap().remove("strokeOrder");
+    let mut old = t.clone();
+    old.options = serde_json::from_value(saved).unwrap();
+    assert!(!row_on_top(&old), "an old table keeps columns in front");
+}
+
+/// A repeated header row is locked: only the repeated hit finds it, while its source cell in the
+/// first frame stays an ordinary hit.
+#[test]
+fn a_repeated_cell_is_hit_only_by_the_repeated_hit() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 150.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 350.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(0, filled(9, 2, 1, 300.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let repeat = cs.frames[1].tables[0].cell(0, 0).unwrap();
+    assert!(repeat.repeated, "the header repeats in the second frame");
+    let at = repeat.rect.center();
+    assert!(hit_cell(&cs, 1, at).is_none(), "the repeated cell takes no caret");
+    assert_eq!(table::hit_repeated_cell(&cs, 1, at), Some((77, 0, 0)));
+    let source = cs.frames[0].tables[0].cell(0, 0).unwrap();
+    assert!(!source.repeated);
+    assert_eq!(hit_cell(&cs, 0, source.rect.center()).map(|(t, r, c, _)| (t, r, c)), Some((77, 0, 0)));
+    assert!(table::hit_repeated_cell(&cs, 0, source.rect.center()).is_none());
+}
+
+#[test]
+fn headers_repeat_where_the_break_mode_and_skip_flags_say() {
+    use designcraft_doc::{Break, RowHeightMode, TableOptions};
+    // Frame 1 has two columns and frame 2 one: the table runs over three fragments, two of them
+    // in frame 1. Rows: one header, 24 body, one footer.
+    fn layout(edit: impl Fn(&mut TableOptions)) -> Vec<TableFrag> {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 190.0), lid, "", ParaFormat::default()).unwrap();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 760.0), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        d.thread(f1, f2).unwrap();
+        let mut t = designcraft_doc::Table::new(77, 24, 1, 1, 1, 100.0);
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        edit(&mut t.options);
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+        let frags: Vec<(usize, TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t.clone()))).collect();
+        assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 0, 1]);
+        frags.into_iter().map(|f| f.1).collect()
+    }
+    let footer = 25;
+    let shows = |frags: &[TableFrag], row: usize| frags.iter().map(|f| f.cell(row, 0).is_some()).collect::<Vec<_>>();
+    let editable = |frags: &[TableFrag], row: usize| frags.iter().map(|f| f.cell(row, 0).is_some_and(|c| !c.repeated)).collect::<Vec<_>>();
+    let count = |v: Vec<bool>| v.into_iter().filter(|&b| b).count();
+
+    let every = layout(|_| {});
+    let per_frame = layout(|o| {
+        o.header_break = Break::OncePerFrame;
+        o.footer_break = Break::OncePerFrame;
+    });
+    // Once per frame shows the header in fewer fragments, and the fragment that starts frame 2 has it.
+    assert!(count(shows(&per_frame, 0)) < count(shows(&every, 0)));
+    assert!(shows(&per_frame, 0)[2]);
+    // The footer likewise; the fragment that ends frame 1 has it, which only the look at the next
+    // column can tell.
+    assert!(count(shows(&per_frame, footer)) < count(shows(&every, footer)));
+    assert!(shows(&per_frame, footer)[1]);
+
+    let skipped = layout(|o| {
+        o.skip_first_header = true;
+        o.skip_last_footer = true;
+    });
+    assert_eq!(shows(&skipped, 0), [false, true, true]);
+    assert_eq!(editable(&skipped, 0), [false, true, false], "the first shown header is the one to edit");
+    assert_eq!(shows(&skipped, footer), [true, true, false]);
+    assert_eq!(editable(&skipped, footer), [false, true, false], "the last shown footer is the one to edit");
+}
+
+#[test]
+fn table_numbers_count_up_through_the_story_and_repeat_with_the_header() {
+    use designcraft_doc::{NumberedList, RowHeightMode};
+    // A named list numbers a caption paragraph and each table's header cell.
+    let attrs = ParaAttrs { list_name: Some("Tables".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
+    let (mut d, sid, f1) = doc_with("Caption", Rect::new(0.0, 0.0, 300.0, 300.0), attrs.clone());
+    d.settings.lists.push(NumberedList { name: "Tables".into(), continue_across_stories: false });
+    let lid = d.default_layer();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 600.0, 500.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for (id, rows) in [(77, 2), (78, 2), (79, 10)] {
+        let mut t = filled(rows, 1, 1, 100.0);
+        t.id = id;
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        t.cell_mut(0, 0).unwrap().text.paras[0].para = attrs.clone();
+        let st = d.story_mut(sid).unwrap();
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    // The anchor paragraphs are plain: a numbered one takes a number of its own.
+    for p in d.story_mut(sid).unwrap().paras.iter_mut().filter(|p| p.table.is_some()) {
+        p.para = ParaAttrs::default();
+    }
+    // Story order: the caption, then the three tables, so the numbers rise in that order.
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let caption: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(caption, ["1."], "the caption comes before every table");
+    let headers: Vec<(u64, bool, Vec<String>)> = cs
+        .frames
+        .iter()
+        .flat_map(|f| &f.tables)
+        .map(|frag| {
+            let cell = frag.cell(0, 0).expect("each fragment shows the header");
+            (frag.table, cell.repeated, list_labels(&cell.text, LABEL_CHARS))
+        })
+        .collect();
+    let want = |t, repeated, n: &str| (t, repeated, vec![n.to_string()]);
+    assert_eq!(headers, [want(77, false, "2."), want(78, false, "3."), want(79, false, "4."), want(79, true, "4.")]);
+}

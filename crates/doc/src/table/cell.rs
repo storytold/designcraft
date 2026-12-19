@@ -292,7 +292,7 @@ impl Cell {
     /// A cell with this cell's formatting and no text (new rows / columns, unmerged cells).
     pub fn blank_like(&self) -> Cell {
         let mut c = Cell { row_span: 1, col_span: 1, ..self.clone() };
-        let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, ..p }).unwrap_or_default();
+        let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
         let fmt = self.text.chars.first().map(|r| r.format.clone()).unwrap_or_default();
         c.text = Story::new(StoryId(0));
         c.text.paras[0] = para;
@@ -370,6 +370,107 @@ pub struct TableOptions {
     pub row_strokes: Option<AltStrokes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_strokes: Option<AltStrokes>,
+    /// Which continuation fragments repeat the header rows (when `repeat_header` is set).
+    #[serde(skip_serializing_if = "Break::is_every_column")]
+    pub header_break: Break,
+    /// Which continuation fragments repeat the footer rows (when `repeat_footer` is set).
+    #[serde(skip_serializing_if = "Break::is_every_column")]
+    pub footer_break: Break,
+    /// The header rows do not show in the table's first fragment.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_first_header: bool,
+    /// The footer rows do not show in the table's last fragment.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_last_footer: bool,
+    /// Columns at the `header_cols_side` edge that are row headers (export structure only).
+    #[serde(rename = "headerColumns", skip_serializing_if = "is_zero")]
+    pub header_cols: u32,
+    #[serde(rename = "headerColumnsSide", skip_serializing_if = "HeaderSide::is_left")]
+    pub header_cols_side: HeaderSide,
+    /// Absent in a file reads as `ColumnsInFront`, the order tables drew in before the option existed;
+    /// new tables take `BestJoins` from [`TableOptions::default`].
+    #[serde(default = "StrokeOrder::legacy_default", skip_serializing_if = "StrokeOrder::is_legacy_default")]
+    pub stroke_order: StrokeOrder,
+    /// Where the paragraphs flagged with `ParaFormat::caption_of` sit relative to the anchor paragraph.
+    #[serde(skip_serializing_if = "CaptionPosition::is_after")]
+    pub caption_position: CaptionPosition,
+}
+
+/// Which continuation fragments of a table repeat its header or footer rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Break {
+    /// Every fragment (every text column the table continues into).
+    #[default]
+    EveryColumn,
+    /// Headers: the first fragment in each frame; footers: the last one.
+    OncePerFrame,
+    /// Headers: the first fragment on each page; footers: the last one.
+    OncePerPage,
+}
+
+impl Break {
+    fn is_every_column(&self) -> bool {
+        *self == Break::EveryColumn
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HeaderSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl HeaderSide {
+    fn is_left(&self) -> bool {
+        *self == HeaderSide::Left
+    }
+}
+
+/// Which strokes draw on top where row and column strokes cross.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StrokeOrder {
+    /// The heavier stroke on top; equal weights as `ColumnsInFront`.
+    #[default]
+    BestJoins,
+    RowsInFront,
+    ColumnsInFront,
+    /// Draws as `RowsInFront`; kept apart so it round-trips through IDML.
+    Legacy,
+}
+
+impl StrokeOrder {
+    fn legacy_default() -> Self {
+        StrokeOrder::ColumnsInFront
+    }
+    fn is_legacy_default(&self) -> bool {
+        *self == StrokeOrder::ColumnsInFront
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionPosition {
+    Before,
+    #[default]
+    After,
+}
+
+impl CaptionPosition {
+    fn is_after(&self) -> bool {
+        *self == CaptionPosition::After
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn no_borders(borders: &[Option<CellStroke>; 4]) -> bool {
@@ -396,6 +497,14 @@ impl Default for TableOptions {
             alt_cols: None,
             row_strokes: None,
             column_strokes: None,
+            header_break: Break::EveryColumn,
+            footer_break: Break::EveryColumn,
+            skip_first_header: false,
+            skip_last_footer: false,
+            header_cols: 0,
+            header_cols_side: HeaderSide::Left,
+            stroke_order: StrokeOrder::BestJoins,
+            caption_position: CaptionPosition::After,
         }
     }
 }

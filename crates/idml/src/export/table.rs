@@ -34,7 +34,24 @@ impl<'a> Ex<'a> {
             .attr("SpaceBefore", num(t.options.space_before))
             .attr("SpaceAfter", num(t.options.space_after))
             .attr("HeaderBehavior", if t.options.repeat_header { "RepeatOnEachTextColumn" } else { "RepeatOnce" })
-            .attr("FooterBehavior", if t.options.repeat_footer { "RepeatOnEachTextColumn" } else { "RepeatOnce" });
+            .attr("FooterBehavior", if t.options.repeat_footer { "RepeatOnEachTextColumn" } else { "RepeatOnce" })
+            .attr("BreakHeaders", break_out(t.options.header_break))
+            .attr("BreakFooters", break_out(t.options.footer_break))
+            .attr("SkipFirstHeader", bool_s(t.options.skip_first_header))
+            .attr("SkipLastFooter", bool_s(t.options.skip_last_footer))
+            .attr(
+                "StrokeOrder",
+                match t.options.stroke_order {
+                    designcraft_doc::StrokeOrder::BestJoins => "BestJoins",
+                    designcraft_doc::StrokeOrder::RowsInFront => "RowOnTop",
+                    designcraft_doc::StrokeOrder::ColumnsInFront => "ColumnOnTop",
+                    designcraft_doc::StrokeOrder::Legacy => "InDesign2Compatibility",
+                },
+            );
+        if t.options.header_cols > 0 {
+            el.set("NumHeaderColumns", t.options.header_cols);
+            el.set("HeaderColumnsPosition", if t.options.header_cols_side == designcraft_doc::HeaderSide::Right { "Right" } else { "Left" });
+        }
         for (i, side) in ["Top", "Left", "Bottom", "Right"].iter().enumerate() {
             self.cell_stroke_attrs(&mut el, &format!("{side}Border"), t.options.border_for(i));
         }
@@ -170,6 +187,17 @@ impl<'a> Ex<'a> {
         el
     }
 
+    /// `CaptionParagraphCount` and `CaptionPosition` of the table anchored in paragraph `anchor` of
+    /// `s`: the run of paragraphs flagged as its caption on the side its options name.
+    pub(super) fn caption_attrs(el: &mut El, s: &designcraft_doc::Story, t: &designcraft_doc::Table) {
+        let before = t.options.caption_position == designcraft_doc::CaptionPosition::Before;
+        let count = s.caption_paras(t.id).len();
+        if count > 0 {
+            el.set("CaptionParagraphCount", count);
+            el.set("CaptionPosition", if before { "BeforeTable" } else { "AfterTable" });
+        }
+    }
+
     /// The frame of a table cell's graphic: an inline `Rectangle` around the shown image, or `None`
     /// when the graphic's asset is missing.
     fn cell_graphic_el(&mut self, g: &designcraft_doc::Graphic) -> Option<El> {
@@ -182,5 +210,13 @@ impl<'a> Ex<'a> {
         el.set("Self", self.fresh());
         el.push(El::new("AnchoredObjectSetting").attr("AnchoredPosition", "InlinePosition").attr("AnchorYoffset", "0"));
         Some(el)
+    }
+}
+
+fn break_out(b: designcraft_doc::Break) -> &'static str {
+    match b {
+        designcraft_doc::Break::EveryColumn => "InAllTextColumns",
+        designcraft_doc::Break::OncePerFrame => "OncePerTextFrame",
+        designcraft_doc::Break::OncePerPage => "OncePerPage",
     }
 }

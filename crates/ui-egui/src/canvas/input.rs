@@ -414,6 +414,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     if ruler_drags(app, ui, resp, rect, &xf, space, menu_open) {
         return;
     }
+    if super::table_cursor::handle(app, ui, resp, rect, &xf) {
+        return;
+    }
     let m = ui.input(|i| mods(i, space));
     let vi = app.view_info();
     let pos = |p: Pos2| xf.to_canvas(p);
