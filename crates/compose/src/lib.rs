@@ -2888,6 +2888,7 @@ fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
 struct LineFitInput<'a> {
     doc: &'a Document,
     story: &'a Story,
+    frames: &'a [FrameSpec],
     cols: &'a [Vec<Rect>],
     opts: &'a ComposeOptions,
     out: &'a mut ComposedStory,
@@ -2935,10 +2936,38 @@ enum LineFit {
     NextColumn,
 }
 
+/// The story's frames and their columns, for a look at the columns after the one being filled.
+struct LaterColumns<'a> {
+    doc: &'a Document,
+    frames: &'a [FrameSpec],
+    cols: &'a [Vec<Rect>],
+    opts: &'a ComposeOptions,
+}
+
+impl LaterColumns<'_> {
+    /// Whether a column after column `at` (frame, column) could hold a line that ends `depth` below its column's top
+    /// (as it would at the top of this one) with its footnotes `line_notes` and their space before, as that column's
+    /// frame sets them.
+    fn hold(&self, notes: &mut Notes, at: (usize, usize), depth: f64, line_notes: &[usize]) -> bool {
+        let later =
+            self.cols.iter().enumerate().skip(at.0).flat_map(|(fi, cs)| (0..cs.len()).filter(move |&c| fi > at.0 || c > at.1).map(move |c| (fi, c)));
+        for (fi, c) in later {
+            let (Some(frame), Some(area)) = (self.frames.get(fi), notes.area(&self.cols[fi], fi, c)) else { continue };
+            let col = self.cols[fi][c];
+            let column = NoteColumn { frame_index: fi, column_index: c, width: area.width(), frame };
+            if col.y0 + depth <= col.y1 - notes.reserve(self.doc, column, line_notes, self.opts) + 0.01 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let LineFitInput {
         doc,
         story,
+        frames,
         cols,
         opts,
         out,
@@ -2983,7 +3012,18 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let col_w = notes.area(&cols[cur.fi], cur.fi, cur.col).map_or(0.0, |r| r.width());
     let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
     let reserve = notes.reserve(doc, note_column, &line_notes, opts);
-    let reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
+    // A column's first line keeps room for its own footnotes and the space before them where they fit. Where they
+    // don't, it moves on only to a later column that holds it with them: else it sets here all the same, as nothing
+    // else would hold it (a footnote doesn't split), and its footnotes go below it.
+    let reserve = if cur.last_baseline.is_none()
+        && !line_notes.is_empty()
+        && baseline + desc > col.y1 - reserve + 0.01
+        && !(LaterColumns { doc, frames, cols, opts }).hold(notes, (cur.fi, cur.col), baseline + desc - col.y0, &line_notes)
+    {
+        notes.reserve(doc, note_column, &[], opts)
+    } else {
+        reserve
+    };
     let fit_descent =
         if f.opts.path.is_some() || f.vertical || reserve > 0.0 || line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom)) {
             desc
@@ -3415,6 +3455,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             let line_notes = match fit_line(LineFitInput {
                 doc,
                 story,
+                frames,
                 cols,
                 opts,
                 out,

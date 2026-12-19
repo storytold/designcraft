@@ -17199,3 +17199,34 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+/// A frame's minimum space before the first footnote holds for a column's first line too: where its footnote and that
+/// space don't fit, the line moves on to a later frame that holds them. Where none does, it still sets (a footnote
+/// doesn't split, see `footnote_line_at_column_top_still_sets`).
+#[test]
+fn a_first_line_keeps_its_frames_minimum_before_its_footnote() {
+    let own = Some(designcraft_doc::FrameFootnotes { span_columns: false, min_spacing: 300.0, space_between: 4.0 });
+    for threaded in [true, false] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (a, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), lid, "Short text.", ParaFormat::default()).unwrap();
+        d.item_mut(a).unwrap().text_frame_mut().unwrap().options.footnotes = own;
+        if threaded {
+            let (b, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(250.0, 0.0, 450.0, 600.0), lid, "", ParaFormat::default()).unwrap();
+            d.item_mut(b).unwrap().text_frame_mut().unwrap().options.footnotes = own;
+            d.thread(a, b).unwrap();
+        }
+        d.story_mut(sid).unwrap().insert_note(5, "A note of a line or two.", ParaFormat::default());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let held = cs.frames.iter().position(|f| !f.lines.is_empty()).expect("the line sets");
+        let ft = &cs.frames[held];
+        let (l, note) = (&ft.lines[0], &ft.notes[0]);
+        let gap = note.rect.y0 - (l.baseline + l.descent);
+        if threaded {
+            assert_eq!(held, 1, "the 200 pt frame can't keep 300 pt above the note: the line moves to the next frame");
+            assert!(gap >= 300.0 - 0.01, "{gap} pt between the line and its note");
+        } else {
+            assert_eq!((held, ft.notes.len()), (0, 1), "with nowhere else to go, the line and its note still set");
+        }
+    }
+}

@@ -827,6 +827,30 @@ mod tests {
         assert_eq!(frame_options(&h, id).footnotes, before.footnotes);
     }
 
+    /// The control channel turning the frame's own options back on from another page, then setting a spacing, keeps
+    /// that spacing: the frame's draft comes back when the option is set, not over later writes at OK.
+    #[test]
+    fn text_frame_options_footnotes_turned_on_by_the_control_channel_keep_later_writes() {
+        let (mut app, id) = app_with_text_frame();
+        app.run("footnote.options", json!({"spaceBefore": 12, "spaceBetween": 6, "spanColumns": false})).unwrap();
+        let p = json!({"ids": [id.0], "footnotes": {"spanColumns": false, "minSpacing": 20, "spaceBetween": 4}});
+        app.run("object.textFrameOptions", p).unwrap();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        click(&mut h, Role::ListItem, "Footnotes");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        click(&mut h, Role::ListItem, "General");
+        let set = |h: &mut Harness<'_, DesignApp>, k: &str, v: Value| {
+            h.state_mut().ui.dialog.as_mut().unwrap().set_field(k, v);
+            h.run();
+        };
+        set(&mut h, "frameFootnotes", json!(true));
+        set(&mut h, "footnoteMinSpacing", json!("30 pt"));
+        click(&mut h, Role::Button, "OK");
+        let own = frame_options(&h, id).footnotes.expect("the frame keeps its own footnote options");
+        assert_eq!((own.min_spacing, own.space_between), (30.0, 4.0), "the spacing written, and the frame's own other value");
+    }
+
     /// Text Frame Options keeps one size: OK and Cancel stay where they are on every page, the first time each page is
     /// shown and every time after.
     #[test]

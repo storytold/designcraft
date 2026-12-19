@@ -258,6 +258,11 @@ impl Dialog {
             self.announce_status = false;
         }
         self.fields.insert(key.into(), value);
+        // Text Frame Options: the footnote fields show what applies as soon as the option is set, so the values set
+        // after it (by the control channel, from any page) are the ones OK takes.
+        if self.id == "textFrameOptions" && key == "frameFootnotes" {
+            show_effective_footnotes(self);
+        }
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
         })
