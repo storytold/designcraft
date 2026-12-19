@@ -9,7 +9,7 @@ use craft_ui::patterns::preferences::{
     PageSpec, PrefValue, PreferencesDraft, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow,
 };
 use craft_ui_widgets::choice::{Checkbox, Swatch};
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, Politeness, Props as _, Show as _, ShowContainer as _, announce};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::Field;
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -41,12 +41,12 @@ pub(crate) struct Section {
     pub load: Option<fn(&DesignApp, Source, &mut Map<String, Value>)>,
     /// Adds the page's own changes to `Apply`, after the dialog's checks and before anything changes.
     pub apply: Option<fn(&mut DesignApp, &Dialog, &mut Apply) -> Result<(), String>>,
-    /// The draft keys, or "prefix." prefixes, Reset Page sets back to their factory values.
+    /// The draft keys, or "prefix." prefixes, Reset Section sets back to their factory values.
     pub fields: &'static [&'static str],
     pub shown: fn(&DesignApp, &Dialog) -> bool,
 }
 
-/// Where a draft's values come from: the app as it is, or the factory values (Reset Page).
+/// Where a draft's values come from: the app as it is, or the factory values (Reset Section).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Source {
     Current,
@@ -193,7 +193,7 @@ pub(crate) const SECTIONS: &[Section] = &[
     // The shared Agents page of the Craft apps, listed while this window takes agents. Without the suite's `AI-MCP` flag
     // it shows Let AI agents use this window, Allow Agent Control and Control Port; with it the launcher's rows (the
     // ArtCraft Launcher's switch decides; the page has no switch of its own). Its settings are saved as they change, so
-    // Reset Page has nothing to set.
+    // Reset Section has nothing to set.
     Section {
         shown: agents_section_shown,
         ..page(
@@ -321,6 +321,8 @@ struct Host<'a> {
     enabled: bool,
     /// OK applied the draft or Cancel dropped it: the dialog is closed.
     done: bool,
+    /// What the live region says once the window has drawn, after Reset Section.
+    announcement: Option<String>,
 }
 
 impl<'a> Host<'a> {
@@ -334,13 +336,16 @@ impl<'a> Host<'a> {
                 (section, crate::i18n::tr(&lang, section.label).to_owned(), keywords.join(" "))
             })
             .collect();
-        Host { app, d, opened, pages, footer, enabled, done: false }
+        Host { app, d, opened, pages, footer, enabled, done: false, announcement: None }
     }
 }
 
 impl PreferencesModel for Host<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        self.pages.iter().map(|(section, label, keywords)| PageSpec::custom(section.id, label).keywords(keywords).resettable(false)).collect()
+        self.pages
+            .iter()
+            .map(|(section, label, keywords)| PageSpec::custom(section.id, label).keywords(keywords).resettable(!section.fields.is_empty()))
+            .collect()
     }
 
     // Every page is the app's own (`custom_page`), so the window reports no row edits.
@@ -366,7 +371,23 @@ impl PreferencesModel for Host<'_> {
         self.d.fields != before
     }
 
-    fn reset_page(&mut self, _: &str) {}
+    /// Puts the factory values of the page's `fields` into the draft; nothing applies before OK. The rest of the draft
+    /// keeps its values, the interface language, the Appearance group and the user dictionary words among them.
+    fn reset_page(&mut self, page: &str) {
+        let Some((section, label)) = self.pages.iter().find(|(section, ..)| section.id == page).map(|(section, label, _)| (*section, label.clone()))
+        else {
+            return;
+        };
+        let owned = |key: &str| section.fields.iter().any(|&field| key == field || (field.ends_with('.') && key.starts_with(field)));
+        let factory = crate::menus::run::preferences_draft(self.app, Source::Defaults);
+        for (key, value) in factory {
+            if owned(&key) {
+                self.d.fields.insert(key, value);
+            }
+        }
+        let said = crate::i18n::tr(&self.app.ui.language, "{page} reset to defaults. Press OK to keep it.");
+        self.announcement = Some(said.replace("{page}", &label));
+    }
 }
 
 impl PreferencesDraft for Host<'_> {
@@ -449,7 +470,10 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
             },
         );
     });
-    let Host { app, mut d, opened, done, .. } = host;
+    let Host { app, mut d, opened, done, announcement, .. } = host;
+    if let Some(said) = announcement {
+        announce(ctx, said, Politeness::Polite);
+    }
     if done {
         if app.ui.dialog.is_none() {
             super::framework::closed(ctx);
@@ -1175,6 +1199,29 @@ mod tests {
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().session.prefs.scale_strokes, !before);
+    }
+
+    /// Reset Section puts back the factory values of the shown page's settings only: after a reset on Grids and OK, the
+    /// document's grid is the factory one, and a change made on General before the reset is saved.
+    #[test]
+    fn reset_section_restores_only_the_shown_pages_settings() {
+        let mut h = open(with_preferences("general"));
+        let scale = !h.state().session.prefs.scale_strokes;
+        click(&mut h, Role::CheckBox, "Include Stroke Weight");
+        click(&mut h, Role::ListItem, "Grids");
+        let factory = designcraft_doc::DocSettings::default().grid.subdivisions;
+        let subdivisions = factory + 2;
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grid.subdivisions".into(), json!(subdivisions));
+        steps(&mut h, 2);
+        h.get_by_role_and_label(Role::Button, "Reset Section").scroll_to_me();
+        steps(&mut h, 2);
+        click(&mut h, Role::Button, "Reset Section");
+        assert_ne!(dialog(&h).fields["grid.subdivisions"], json!(subdivisions), "the reset reaches the draft");
+        assert_eq!(dialog(&h).b("scaleStrokes"), scale, "General's change stays in the draft");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.doc().unwrap().doc.settings.grid.subdivisions, factory, "Grids are factory");
+        assert_eq!(h.state().session.prefs.scale_strokes, scale, "General keeps the change");
     }
 
     /// Quick Apply's lists have a page of their own, not the Interface page; OK saves a toggled one.

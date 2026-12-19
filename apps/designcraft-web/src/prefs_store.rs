@@ -43,7 +43,6 @@ mod tests {
         assert_eq!(decode(Some(&json)).unwrap().save_format, SaveFormat::Idml);
     }
 
-
     #[test]
     fn stored_interface_preferences_come_back_and_bad_ones_give_defaults() {
         let ui = designcraft_ui_egui::UiState { language: "de".into(), ..Default::default() };

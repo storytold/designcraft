@@ -174,10 +174,9 @@ fn set_document_defaults(stored: &Map<String, Value>, given: &Value) -> Result<M
     let settings = merged_settings(&merged_settings(&factory, &kept).map_err(refuse)?, &changes).map_err(refuse)?;
     // Compared in serialized form, so a value matches the factory's however it was written
     // (`72` or `72.0`).
-    let (Value::Object(now), Value::Object(fresh)) = (
-        serde_json::to_value(&settings).map_err(|e| refuse(e.to_string()))?,
-        serde_json::to_value(&factory).map_err(|e| refuse(e.to_string()))?,
-    ) else {
+    let (Value::Object(now), Value::Object(fresh)) =
+        (serde_json::to_value(&settings).map_err(|e| refuse(e.to_string()))?, serde_json::to_value(&factory).map_err(|e| refuse(e.to_string()))?)
+    else {
         return Ok(Map::new());
     };
     Ok(now.into_iter().filter(|(k, v)| DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) && fresh.get(k) != Some(v)).collect())

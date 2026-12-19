@@ -805,7 +805,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
 
 /// The Preferences draft: the application preferences, the open document's settings (with none open, the ones new
 /// documents start with, and `defaults`), the interface's, then each shown page's own `load`. `Source::Defaults`
-/// builds it from the factory values (Reset Page) without reading the open document or the window's state, except
+/// builds it from the factory values (Reset Section) without reading the open document or the window's state, except
 /// what follows the window rather than a preference: whether a document is open, the language Preferences opened with
 /// and the CJK and right-to-left features' starting state.
 pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<String, Value> {
