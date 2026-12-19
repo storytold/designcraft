@@ -56,9 +56,9 @@ pub(crate) fn open_options(app: &mut DesignApp, cell: bool, name: &str) {
 
 /// New Cell Style (`cell`) or New Table Style: the options form in new mode, named with the first free "Cell Style N"
 /// or "Table Style N". With a target cell (table) it holds that cell's (table's) look, each attribute set; without one
-/// every attribute is on "(Ignore)".
-pub fn open_new(app: &mut DesignApp, cell: bool) {
-    let Some(st) = app.session.active() else { return };
+/// every attribute is on "(Ignore)". Whether it opened: not without a document.
+pub fn open_new(app: &mut DesignApp, cell: bool) -> bool {
+    let Some(st) = app.session.active() else { return false };
     let styles = &st.doc.styles;
     let taken = |n: &str| if cell { styles.cell.iter().any(|s| s.name == n) } else { styles.table.iter().any(|s| s.name == n) };
     let stem = if cell { "Cell Style" } else { "Table Style" };
@@ -71,6 +71,7 @@ pub fn open_new(app: &mut DesignApp, cell: bool) {
     let mut d = Dialog::new(id, fields);
     d.document = active_document(app);
     app.ui.dialog = Some(d);
+    true
 }
 
 /// The look of the target as a style: the cell the selection starts in (its owner when merged), or the table at the
@@ -115,44 +116,10 @@ fn cell_look(c: &designcraft_doc::Cell) -> CellStyle {
     }
 }
 
-/// A table style holding `t`'s border (the top side's, one for all sides as the commands take it), alternating fills
-/// and strokes, and space before and after.
+/// A table style holding `t`'s look as `fromSelection` stores it, with the border as one stroke for all sides (the top
+/// side's), as the border form edits it.
 fn table_look(t: &designcraft_doc::Table) -> TableStyle {
-    let o = &t.options;
-    let fills =
-        |f: &Option<designcraft_doc::AltFills>| f.as_ref().and_then(|f| serde_json::to_value(f).ok()).and_then(|v| serde_json::from_value(v).ok());
-    let strokes = |s: &Option<designcraft_doc::AltStrokes>| {
-        s.as_ref().map(|s| AltStrokesAttrs {
-            first: Some(s.first),
-            next: Some(s.next),
-            first_stroke: stroke_attrs(&s.first_stroke),
-            next_stroke: stroke_attrs(&s.next_stroke),
-            skip_first: Some(s.skip_first),
-            skip_last: Some(s.skip_last),
-        })
-    };
-    TableStyle {
-        border: Some(o.border_for(0).clone()),
-        row_fills: fills(&o.alt_rows).unwrap_or_default(),
-        column_fills: fills(&o.alt_cols).unwrap_or_default(),
-        row_strokes: strokes(&o.row_strokes).unwrap_or_default(),
-        column_strokes: strokes(&o.column_strokes).unwrap_or_default(),
-        space_before: Some(o.space_before),
-        space_after: Some(o.space_after),
-        ..Default::default()
-    }
-}
-
-/// Every attribute of `s`, set.
-fn stroke_attrs(s: &CellStroke) -> CellStrokeAttrs {
-    CellStrokeAttrs {
-        weight: Some(s.weight),
-        color: Some(s.color.clone()),
-        tint: Some(s.tint),
-        kind: Some(s.kind.clone()),
-        gap_color: Some(s.gap_color.clone()),
-        gap_tint: Some(s.gap_tint),
-    }
+    TableStyle { border: Some(t.options.border_for(0).clone()), borders: Default::default(), ..TableStyle::from_table(&t.options) }
 }
 
 /// The delete dialog of cell style (`cell`) or table style `name`.
@@ -640,14 +607,7 @@ fn pattern_values(s: &TableStyle) -> [Value; 4] {
 fn pattern_start(p: &Pattern) -> Value {
     if p.strokes {
         let s = designcraft_doc::AltStrokes { first: 1, next: 1, ..Default::default() };
-        strokes_value(&AltStrokesAttrs {
-            first: Some(s.first),
-            next: Some(s.next),
-            first_stroke: stroke_attrs(&s.first_stroke),
-            next_stroke: stroke_attrs(&s.next_stroke),
-            skip_first: Some(s.skip_first),
-            skip_last: Some(s.skip_last),
-        })
+        strokes_value(&AltStrokesAttrs::from_strokes(&s))
     } else {
         serde_json::to_value(designcraft_doc::AltFills::default()).unwrap_or_default()
     }
@@ -771,10 +731,11 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                                 d.fields.remove(*key);
                                 d.fields.insert(k.clone(), json!(true));
                             }
+                            // Taking the region out of the style takes its Same as Body flag with it.
                             _ if picked == IGNORE => {
                                 d.fields.insert((*key).into(), Value::Null);
                                 if let Some(k) = &same_key {
-                                    d.fields.insert(k.clone(), json!(false));
+                                    d.fields.remove(k);
                                 }
                             }
                             _ => {

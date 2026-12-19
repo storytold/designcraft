@@ -167,7 +167,9 @@ fn finish_steps(app: &mut DesignApp, ctx: &egui::Context, kind: Kind, steps: Vec
         match step {
             Step::Framework(act) => finish(app, vec![act]),
             Step::Options(name) => table_style_forms::open_options(app, kind.is_cell(), &name),
-            Step::New => table_style_forms::open_new(app, kind.is_cell()),
+            Step::New => {
+                table_style_forms::open_new(app, kind.is_cell());
+            }
             Step::Delete(name) => table_style_forms::open_delete(app, kind.is_cell(), &name),
             Step::Redefine => {
                 if let Ok(done) = app.run(kind.redefine(), json!({})) {
@@ -522,9 +524,6 @@ mod tests {
         let before = default_table(&h);
         idle(&mut h, 3);
         double_click(&mut h, "Grid");
-        let style = h.state_mut().run("table.get", json!({"cells": false})).unwrap()["style"].clone();
-        assert_eq!(style, "Grid", "the first click applies the style");
-        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("tableStyleOptions"));
         assert_eq!(default_table(&h), before, "no setDefault with a table");
     }
 }

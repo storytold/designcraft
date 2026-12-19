@@ -97,24 +97,23 @@ pub(crate) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (StyleKin
     }
 }
 
-/// Clears the shortcut of each paragraph or character style in `loaded` (`true` for a paragraph style) that a style
-/// may not hold: one the keymap can't read or that `checked` refuses, or one another style of any kind already holds.
-/// Styles the document had keep theirs, and loaded styles claim chords in load order, the first keeping it. Returns a
-/// sentence for each shortcut cleared.
-pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) -> Vec<String> {
-    let kind_of = |para: bool| if para { StyleKind::Paragraph } else { StyleKind::Character };
-    let is_loaded = |kind: StyleKind, name: &str| loaded.iter().any(|(p, n)| kind_of(*p) == kind && n == name);
+/// Clears the shortcut of each style in `loaded` that a style may not hold: one the keymap can't read or that
+/// `checked` refuses, or one another style of any kind already holds. Styles the document had keep theirs, and loaded
+/// styles claim chords in load order, the first keeping it. Returns a sentence for each shortcut cleared.
+pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(StyleKind, String)]) -> Vec<String> {
+    let is_loaded = |kind: StyleKind, name: &str| loaded.iter().any(|(k, n)| *k == kind && n == name);
     let mut held: Vec<(Chord, StyleKind, String)> = shortcuts(styles)
         .filter(|&(kind, name, _)| !is_loaded(kind, name))
         .filter_map(|(kind, name, sc)| folded(sc).map(|c| (c, kind, name.to_string())))
         .collect();
     let mut dropped = Vec::new();
-    for (para, name) in loaded {
-        let kind = kind_of(*para);
-        let shortcut = if *para {
-            styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
-        } else {
-            styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
+    for (kind, name) in loaded {
+        let kind = *kind;
+        let shortcut = match kind {
+            StyleKind::Paragraph => styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Character => styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Cell => styles.cell.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Table => styles.table.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
         };
         let Some(sc) = shortcut else { continue };
         if sc.trim().is_empty() {
