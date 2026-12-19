@@ -361,9 +361,12 @@ fn row_patterns_alternate_body_lines_and_column_patterns_reach_the_header() {
         cell.strokes = std::array::from_fn(|_| CellStroke::default());
     }
     table.options.row_strokes = Some(row_pattern(1, 1, 3.0, 0.5));
-    table.options.column_strokes = Some(uniform_pattern(2.0));
+    let column = uniform_pattern(2.0);
+    let column_weight = column.first_stroke.weight;
+    table.options.column_strokes = Some(column);
     // Body row 1 (source row 2) supplies its bottom edge in column 0.
-    set_rule(&mut table, 2, 0, 2, 5.0, 0);
+    let supplied = 5.0;
+    set_rule(&mut table, 2, 0, 2, supplied, 0);
     let composed = compose_table(table);
     let fragment = &composed.frames[0].tables[0];
     let rect = |r: usize, c: usize| fragment.cell(r, c).unwrap().rect;
@@ -371,10 +374,10 @@ fn row_patterns_alternate_body_lines_and_column_patterns_reach_the_header() {
     assert!(below(1, 1) > below(2, 1), "the first run is heavier than the next");
     assert_eq!(below(3, 1), below(1, 1), "the third body line starts the pattern again");
     assert_eq!(below(0, 1), CellStroke::default().weight, "the header/body line keeps the cell stroke");
-    assert_eq!(below(2, 0), 5.0, "a cell that supplies the edge wins over the pattern");
+    assert_eq!(below(2, 0), supplied, "a cell that supplies the edge wins over the pattern");
     let header = rect(0, 0);
     let in_header = |s: &&StrokeSeg| s.a.x == header.x1 && s.b.x == header.x1 && s.a.y <= header.y0 && s.b.y >= header.y1;
-    assert_eq!(fragment.strokes.iter().find(in_header).map(|s| s.stroke.weight), Some(2.0), "the column pattern draws in the header row");
+    assert_eq!(fragment.strokes.iter().find(in_header).map(|s| s.stroke.weight), Some(column_weight), "the column pattern draws in the header row");
     assert_no_overlapping_rules(fragment);
 }
 

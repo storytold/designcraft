@@ -92,7 +92,7 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
                 || !cell.text.tables.is_empty();
             let mut format = co::CellFormat::default();
             if let Some((swatch, tint)) = table.drawn_fill(r, c) {
-                let fill = Fill { swatch: swatch.to_string(), tint, ..Fill::none() };
+                let fill = Fill { swatch: swatch.to_string(), tint, gradient_angle: cell.gradient_angle.filter(|_| cell.has_fill()), ..Fill::none() };
                 format.fills.extend(w.fill_paint(&fill, table_box));
             }
             let mut side = |s: usize, lost: &mut bool| {
@@ -373,7 +373,7 @@ pub(super) fn table_in(r: &mut Reader, t: &co::Table, id: u64) -> Option<Table> 
             if !drawn_gradient(r, &fill, table_box) {
                 r.drop(Feature::Gradient);
             }
-            (cell.fill, cell.fill_tint) = (fill.swatch, fill.tint);
+            (cell.fill, cell.fill_tint, cell.gradient_angle) = (fill.swatch, fill.tint, fill.gradient_angle);
         }
         // The edges craft-objects draws along a side: the neighbours' where there are some, as
         // the cell below or to the right wins; none where they differ.
