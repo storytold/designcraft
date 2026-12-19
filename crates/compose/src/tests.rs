@@ -17166,3 +17166,150 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+/// A justified line that ends in a forced line break (or a Fully Justified paragraph's last line)
+/// is set justified, so the breaker rates its stretch like any other line: nine words that fill
+/// the measure and a tenth alone before the break are not chosen, as the layout would spread
+/// that lone word across the whole measure ("k a p p a"; issue #4159).
+#[test]
+fn a_justified_line_before_a_forced_break_is_not_left_a_lone_word() {
+    let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let width_of = |text: &str| {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        l.end_x - l.x0
+    };
+    // Just wide enough for the first nine words, so the tenth cannot join them.
+    let measure = width_of(&words[..words.rfind(' ').unwrap()]) * 1.01;
+    for (align, text) in [(Align::LeftJustified, format!("{words}\u{2028}next line after break")), (Align::FullyJustified, words.to_string())] {
+        let para = ParaAttrs { align: Some(align), hyphenate: Some(false), ..Default::default() };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 400.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let at = text.find("kappa").unwrap();
+        let line = all_lines(&cs).into_iter().find(|l| l.range.contains(&at)).unwrap();
+        let on_line = text[line.range.clone()].split_whitespace().count();
+        assert!(on_line > 1, "{align:?}: the line holds one word: {:?}", &text[line.range.clone()]);
+    }
+}
+
+/// The justified lines of `text` (a forced-break paragraph set at `measure`), each as its text.
+fn justified_line_texts(text: &str, measure: f64) -> Vec<String> {
+    let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 800.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    all_lines(&cs).into_iter().map(|l| text[l.range.clone()].to_string()).collect()
+}
+
+/// A measure that holds about eight of the words below.
+fn eight_word_measure() -> f64 {
+    let (d, sid, _) = doc_with(
+        "alpha beta gamma delta epsilon zeta eta theta",
+        Rect::new(0.0, 0.0, 2000.0, 100.0),
+        ParaAttrs { align: Some(Align::Left), ..Default::default() },
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    (l.end_x - l.x0) * 1.03
+}
+
+const GREEK: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau";
+
+#[test]
+fn an_empty_justified_line_does_not_unbalance_the_paragraph() {
+    let measure = eight_word_measure();
+    let single = justified_line_texts(&format!("{GREEK}\u{2028}{GREEK}"), measure);
+    let double = justified_line_texts(&format!("{GREEK}\u{2028}\u{2028}{GREEK}"), measure);
+    // The empty line sits between the two halves; each half breaks as it does without it.
+    assert_eq!(double.len(), single.len() + 1, "{double:?}");
+    assert_eq!(double[..3], single[..3], "first half");
+    assert_eq!(double[4..], single[3..], "second half");
+}
+
+/// A line that ends in a hyphen and fills the measure, then a forced line break, is one line: the
+/// hyphen is a break opportunity, but breaking there leaves the forced break alone on a line of its
+/// own. That line is not a doubled line break, so it must not be exempt from the rating as an
+/// empty line (which made the break after the hyphen free and added an empty line).
+#[test]
+fn a_justified_line_ending_in_a_hyphen_before_a_forced_break_leaves_no_empty_line() {
+    let measure = eight_word_measure() * 0.79;
+    let head = GREEK.split(' ').take(14).collect::<Vec<_>>().join(" ");
+    let lines = justified_line_texts(&format!("{head}-\u{2028}{GREEK}"), measure);
+    assert!(lines.iter().all(|l| !l.trim_matches('\u{2028}').is_empty()), "an empty line: {lines:?}");
+    assert!(lines.iter().any(|l| l.ends_with("-\u{2028}")), "the hyphen keeps its forced break: {lines:?}");
+}
+
+#[test]
+fn a_justified_line_ending_after_a_right_indent_tab_is_not_rated() {
+    let measure = eight_word_measure();
+    // The line layout does not justify a line whose last tab is a right-indent tab, so its end
+    // is ragged: the breaks are the ragged ones, not the balanced ones of a justified last line.
+    let with_tab = justified_line_texts(&format!("{GREEK}{}x\u{2028}{GREEK}", story::RIGHT_INDENT_TAB), measure);
+    assert_eq!(with_tab[0], "alpha beta gamma delta epsilon zeta eta theta ", "{with_tab:?}");
+    assert_eq!(with_tab[1], "iota kappa lambda mu nu xi omicron pi rho ", "{with_tab:?}");
+}
+
+#[test]
+fn a_right_indent_tab_on_an_earlier_line_does_not_unrate_a_later_justified_line() {
+    let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let width_of = |text: &str| {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        l.end_x - l.x0
+    };
+    // Just wide enough for the first nine words, so the tenth cannot join them.
+    let measure = width_of(&words[..words.rfind(' ').unwrap()]) * 1.01;
+    // The right-indent tab sits on an earlier wrapped line; the line before the forced break has
+    // no tab, so the layout justifies it and it must not be left a lone word.
+    let head = words.split(' ').take(8).collect::<Vec<_>>().join(" ");
+    let text = format!("{head}{}x {words}\u{2028}next line after break", story::RIGHT_INDENT_TAB);
+    let lines = justified_line_texts(&text, measure);
+    let line = lines.iter().find(|l| l.contains("kappa")).unwrap();
+    assert!(line.split_whitespace().count() > 1, "lone word: {lines:?}");
+}
+
+/// The natural (unjustified) width of `text` on one line.
+fn natural_width(text: &str) -> f64 {
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 4000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    l.end_x - l.x0
+}
+
+/// The layout never shrinks a line that ends after a right-indent tab, so a line that only fits by
+/// shrinking is not a candidate: the breaker wraps it rather than overflowing the measure.
+#[test]
+fn a_right_indent_tab_line_that_would_have_to_shrink_is_wrapped() {
+    let head = "alpha beta gamma delta epsilon zeta eta thetathetatheta";
+    let measure = natural_width(&format!("{head} xi")) * 0.99;
+    let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+    for (text, para) in [
+        (format!("{head}{}xi\u{2028}omicron pi", story::RIGHT_INDENT_TAB), para.clone()),
+        (format!("{head}{}xi", story::RIGHT_INDENT_TAB), ParaAttrs { align: Some(Align::FullyJustified), ..para.clone() }),
+    ] {
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let first = all_lines(&cs)[0];
+        assert!(!text[first.range.clone()].contains("xi"), "the first line overflows the measure: {:?}", &text[first.range.clone()]);
+    }
+}
+
+/// A paragraph whose only way to set a right-indent-tab line is to shrink it still gets set: the
+/// final pass accepts the overfull line. (A right-indent-tab line with room to spare is rated 0 as
+/// before: `a_justified_line_ending_after_a_right_indent_tab_is_not_rated` and
+/// `a_right_indent_tab_on_an_earlier_line_does_not_unrate_a_later_justified_line` cover it.)
+#[test]
+fn a_right_indent_tab_line_with_no_other_option_is_still_set() {
+    for factor in [0.99, 0.9] {
+        let measure = natural_width("alpha beta") * factor;
+        let text = format!("alpha{}beta", story::RIGHT_INDENT_TAB);
+        let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(!lines.is_empty(), "factor {factor}: no lines");
+        // (At 0.9 the layout drops the word set after the tab, as it also does without this change.)
+        assert!(factor < 0.95 || lines.iter().any(|l| text[l.range.clone()].contains("beta")), "factor {factor}: text lost");
+    }
+}
