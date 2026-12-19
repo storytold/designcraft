@@ -655,7 +655,7 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad("style.paragraph.create", format!("no style `{n}`")));
         }
-        super::shortcut::check_free("style.paragraph.create", &d.styles, &shortcut, (true, &name))?;
+        super::shortcut::check_free("style.paragraph.create", &d.styles, &shortcut, (super::shortcut::StyleKind::Paragraph, &name))?;
         d.styles_mut().paragraph.push(ParagraphStyle { name: name.clone(), based_on, next_style: next, para, chars, shortcut });
         // Minimum ≤ Desired ≤ Maximum holds over what the style resolves to.
         let (resolved, _) = d.styles.resolve_para_style(&name);
@@ -746,7 +746,7 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("style.paragraph.edit", format!("no style `{n}`")));
         }
         if let Some(sc) = &shortcut {
-            super::shortcut::check_free("style.paragraph.edit", &d.styles, sc, (true, &name))?;
+            super::shortcut::check_free("style.paragraph.edit", &d.styles, sc, (super::shortcut::StyleKind::Paragraph, &name))?;
         }
         // Reset To Base: what the style set of its own goes before the edits apply.
         if reset {
@@ -1101,7 +1101,7 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("style.character.create", format!("no character style `{b}`")));
         }
         let name = Styles::unique_name(|n| d.styles.char_style(n).is_some(), &base);
-        super::shortcut::check_free("style.character.create", &d.styles, &shortcut, (false, &name))?;
+        super::shortcut::check_free("style.character.create", &d.styles, &shortcut, (super::shortcut::StyleKind::Character, &name))?;
         d.styles_mut().character.push(CharacterStyle { name: name.clone(), based_on, chars, shortcut });
         Ok(json!({"name": name}))
     })
@@ -1149,7 +1149,7 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         if let Some(sc) = &shortcut {
-            super::shortcut::check_free("style.character.edit", &d.styles, sc, (false, &name))?;
+            super::shortcut::check_free("style.character.edit", &d.styles, sc, (super::shortcut::StyleKind::Character, &name))?;
         }
         let st = d.styles_mut().char_style_mut(&name).ok_or_else(|| bad("style.character.edit", format!("no character style `{name}`")))?;
         st.chars.merge(&chars);

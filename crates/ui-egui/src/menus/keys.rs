@@ -103,7 +103,7 @@ struct Keys {
     /// Presentation keys in order: `None` leaves Presentation, `Some(step)` moves through the spreads.
     presentation: Vec<Option<isize>>,
     hits: Vec<craft_keymap::Hit>,
-    /// The text styles whose shortcuts were pressed.
+    /// The styles whose shortcuts were pressed.
     styles: Vec<StylePress>,
     /// An Esc press that nothing took.
     escape: bool,
@@ -141,18 +141,30 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) ->
     Keys { presentation, hits, styles, escape }
 }
 
-/// Takes the presses of paragraph and character style shortcuts out of `input` while the
-/// active document has a text caret or selection. A chord an app command holds is never a style's.
+/// Takes the presses of style shortcuts out of `input`: paragraph and character style shortcuts while the active
+/// document has a text caret or selection, cell and table style shortcuts while it has a target table (the caret in a
+/// table, or a cell selection). A chord an app command holds is never a style's.
 fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Vec<StylePress> {
     let platform = app.keymap.platform();
-    let Some(st) = app.session.active().filter(|st| st.selection.text.is_some()) else { return Vec::new() };
+    // Where Apply Cell Style is enabled, a cell or table style has cells to apply to.
+    let in_table = designcraft_engine::find_command("style.cell.apply").is_some_and(|c| (c.enabled)(&app.session).is_ok());
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let in_text = st.selection.text.is_some();
     let document = (st.uid, st.identity_epoch);
     let styles = &st.doc.styles;
-    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
-    let held: Vec<(craft_keymap::Chord, bool, String)> = paragraphs
-        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
+    let mut kinds: Vec<(StyleKind, &String, &String)> = Vec::new();
+    if in_text {
+        kinds.extend(styles.paragraph.iter().map(|s| (StyleKind::Paragraph, &s.name, &s.shortcut)));
+        kinds.extend(styles.character.iter().map(|s| (StyleKind::Character, &s.name, &s.shortcut)));
+    }
+    if in_table {
+        kinds.extend(styles.cell.iter().map(|s| (StyleKind::Cell, &s.name, &s.shortcut)));
+        kinds.extend(styles.table.iter().map(|s| (StyleKind::Table, &s.name, &s.shortcut)));
+    }
+    let held: Vec<(craft_keymap::Chord, StyleKind, String)> = kinds
+        .into_iter()
         .filter(|(_, _, sc)| !sc.is_empty())
-        .filter_map(|(para, name, sc)| Some((craft_keymap::Chord::parse(sc).ok()?.effective(platform), para, name.clone())))
+        .filter_map(|(kind, name, sc)| Some((craft_keymap::Chord::parse(sc).ok()?.effective(platform), kind, name.clone())))
         .collect();
     if held.is_empty() {
         return Vec::new();
@@ -165,15 +177,24 @@ fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -
         if candidates.iter().any(|c| !keymap.holders(c).is_empty()) {
             return None;
         }
-        let (_, paragraph, name) =
+        let (_, kind, name) =
             candidates.iter().filter(|c| keymap.typing_rule().fires(c, platform)).find_map(|c| held.iter().find(|(h, _, _)| h == c))?;
-        Some(StylePress { paragraph: *paragraph, name: name.clone(), document })
+        Some(StylePress { kind: *kind, name: name.clone(), document })
     })
 }
 
-/// A press of a text style's shortcut: the style, and the document `(uid, identity epoch)` it was pressed in.
+/// The kinds of style whose shortcut a press can fire.
+#[derive(Clone, Copy)]
+enum StyleKind {
+    Paragraph,
+    Character,
+    Cell,
+    Table,
+}
+
+/// A press of a style's shortcut: the style, and the document `(uid, identity epoch)` it was pressed in.
 struct StylePress {
-    paragraph: bool,
+    kind: StyleKind,
     name: String,
     document: (u64, u64),
 }
@@ -218,8 +239,23 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
         if app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
             continue;
         }
-        let id = if press.paragraph { "style.paragraph.apply" } else { "style.character.apply" };
-        activate(app, id, &json!({"name": press.name}));
+        let params = json!({"name": press.name});
+        let (id, applied) = match press.kind {
+            StyleKind::Paragraph => ("style.paragraph.apply", None),
+            StyleKind::Character => ("style.character.apply", None),
+            StyleKind::Cell => ("style.cell.apply", Some("Applied cell style {name}")),
+            StyleKind::Table => ("style.table.apply", Some("Applied table style {name}")),
+        };
+        match applied {
+            None => activate(app, id, &params),
+            // The cells change away from the keyboard focus, so screen readers hear what changed.
+            Some(applied) => {
+                if app.run(id, params).is_ok() {
+                    let message = crate::i18n::tr(&app.ui.language, applied).replace("{name}", &press.name);
+                    craft_ui::runtime::access::announce(ctx, message, craft_ui::runtime::access::Politeness::Polite);
+                }
+            }
+        }
     }
     // Esc with no shortcut of its own goes back to the Selection tool.
     if keys.escape && !typing && app.session.tool_id() != "selection" && !app.session.tool_busy() && app.ui.flyout.is_none() {
