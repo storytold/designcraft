@@ -231,6 +231,116 @@ mod application_inheritance_tests {
         assert_eq!(attrs(&mut s)["chars"]["size"], 20.0);
     }
 
+    /// Clear Overrides clears local formatting in every selected paragraph but keeps each
+    /// paragraph's own paragraph style; a character style stays applied (#4051).
+    #[test]
+    fn clear_overrides_keeps_each_paragraphs_own_style() {
+        let (mut s, story) = setup("Heading\nBody text");
+        s.execute("style.paragraph.create", &json!({"name": "Heading", "para": {"spaceAfter": 12}, "chars": {"size": 18}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body", "para": {"spaceAfter": 6}, "chars": {"size": 10}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Emphasis", "chars": {"underline": true}})).unwrap();
+        select(&mut s, &story, 0, 7);
+        s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+        s.execute("type.para", &json!({"align": "center"})).unwrap();
+        select(&mut s, &story, 8, 17);
+        s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Emphasis"})).unwrap();
+        s.execute("type.char", &json!({"size": 14})).unwrap();
+        s.execute("type.para", &json!({"spaceAfter": 20})).unwrap();
+
+        // The whole story selected: every paragraph keeps its style, all local overrides go.
+        let before = s.doc().unwrap().doc.clone();
+        let undo = s.doc().unwrap().history.undo.len();
+        select(&mut s, &story, 0, 17);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+        select(&mut s, &story, 0, 7);
+        let a = attrs(&mut s);
+        assert_eq!(a["paragraphStyle"], "Heading");
+        assert_eq!(a["para"]["spaceAfter"], 12.0);
+        assert_eq!(a["chars"]["size"], 18.0);
+        assert_eq!(a["paraOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
+        select(&mut s, &story, 8, 17);
+        let a = attrs(&mut s);
+        assert_eq!(a["paragraphStyle"], "Body");
+        assert_eq!(a["characterStyle"], "Emphasis");
+        assert_eq!(a["chars"]["underline"], true);
+        assert_eq!(a["para"]["spaceAfter"], 6.0);
+        assert_eq!(a["chars"]["size"], 10.0);
+        assert_eq!(a["paraOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
+        assert_eq!(a["characterStyleOverrides"], 0);
+        // One undo step puts it all back.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before);
+
+        // A partial selection clears only the overrides inside it.
+        select(&mut s, &story, 8, 17);
+        s.execute("type.char", &json!({"size": 22})).unwrap();
+        select(&mut s, &story, 8, 12);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        let head = attrs(&mut s);
+        assert_eq!(head["chars"]["size"], 10.0, "the selection is back to its style");
+        select(&mut s, &story, 13, 17);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 22.0, "overrides outside the selection stay");
+    }
+
+    /// A partial Clear Overrides keeps paragraph-level character values on the unselected text.
+    #[test]
+    fn partial_clear_overrides_keeps_paragraph_characters_on_unselected_text() {
+        let (mut s, story) = setup("First Second");
+        s.execute("style.paragraph.create", &json!({"name": "Head", "para": {"spaceAfter": 6}, "chars": {"size": 24}})).unwrap();
+        select(&mut s, &story, 0, 12);
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "paragraph"})).unwrap();
+        assert_eq!(attrs(&mut s)["chars"]["size"], 24.0);
+
+        select(&mut s, &story, 0, 5);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        let selected = attrs(&mut s);
+        assert_eq!(selected["paragraphStyle"], designcraft_doc::styles::NO_PARA_STYLE);
+        assert_ne!(selected["chars"]["size"], 24.0, "the selected text is back to its style");
+        select(&mut s, &story, 6, 12);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 24.0, "unselected text keeps the paragraph's size");
+    }
+
+    /// A partial Clear Overrides keeps explicit character overrides on the unselected text even
+    /// when their value matches the resolved style, so a later character style edit does not
+    /// change that text.
+    #[test]
+    fn partial_clear_overrides_keeps_explicit_character_overrides_on_unselected_text() {
+        let (mut s, story) = setup("First Second");
+        s.execute("style.paragraph.create", &json!({"name": "Head", "para": {"spaceAfter": 6}, "chars": {"size": 24}})).unwrap();
+        select(&mut s, &story, 0, 12);
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "paragraph"})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Em", "chars": {"size": 12}})).unwrap();
+        select(&mut s, &story, 6, 12);
+        s.execute("style.character.apply", &json!({"name": "Em"})).unwrap();
+        s.execute("type.char", &json!({"size": 12})).unwrap();
+
+        select(&mut s, &story, 0, 5);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        s.execute("style.character.edit", &json!({"name": "Em", "chars": {"size": 20}})).unwrap();
+        select(&mut s, &story, 6, 12);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 12.0, "the unselected text keeps its explicit override");
+    }
+
+    /// Clearing overrides in a final empty paragraph still increments the story revision, so a
+    /// linked copy becomes out of date.
+    #[test]
+    fn clear_overrides_in_an_empty_final_paragraph_updates_linked_stories() {
+        let (mut s, story) = setup("A\n");
+        select(&mut s, &story, 2, 2);
+        s.execute("type.para", &json!({"spaceAfter": 20})).unwrap();
+        s.execute("story.placeAndLink", &json!({"story": story, "rect": [36, 340, 300, 420]})).unwrap();
+        assert_eq!(s.execute("story.links", &json!({})).unwrap()[0]["outOfDate"], false);
+        select(&mut s, &story, 2, 2);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        assert_eq!(s.execute("story.links", &json!({})).unwrap()[0]["outOfDate"], true);
+    }
+
     #[test]
     fn paragraph_selection_excludes_the_next_paragraph_at_its_start() {
         let (mut s, story) = setup("é\nNext");
@@ -463,6 +573,65 @@ fn apply_para_in_story(
 pub(crate) fn apply_para_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>, clear: bool) {
     let (style_para, style_chars) = styles.resolve_para_style(name);
     apply_para_in_story(st, r, name, clear, (&style_para, &style_chars), styles);
+}
+
+/// Clear Overrides in the Properties panel: the local paragraph and character overrides of the
+/// selected paragraphs go, while each paragraph keeps its own paragraph style and character
+/// styles. A partial selection clears only the overrides inside it.
+pub(super) fn clear_para_overrides(s: &mut Session, _p: &Value) -> Result<Value> {
+    let targets = crate::cmd::text::format_targets_pub(s);
+    s.edit(|d, _| {
+        let styles = d.styles.clone();
+        for t in &targets {
+            let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
+            let len = st.len();
+            let end = if t.range.is_empty() { t.range.start } else { t.range.end.saturating_sub(1) };
+            let (first, last) = (st.para_at(t.range.start), st.para_at(end));
+            let para_ranges = st.para_ranges();
+            // Paragraph-level character values apply to the whole paragraph. For a partial
+            // selection, keep them on the unselected text as local overrides before the
+            // paragraph reset removes them.
+            let mut keep = Vec::new();
+            if !t.range.is_empty() {
+                for (pi, range) in para_ranges.iter().enumerate().take(last.saturating_add(1)).skip(first) {
+                    let full_end = range.end.saturating_add(1).min(len);
+                    let sel_start = range.start.max(t.range.start);
+                    let sel_end = full_end.min(t.range.end);
+                    let whole = sel_start <= range.start && sel_end >= full_end;
+                    let Some(pf) = st.paras.get(pi) else { continue };
+                    if !whole && !pf.chars.is_empty() {
+                        let old_base = styles.resolve_para(pf).1;
+                        let new_base = styles.resolve_para_style(&pf.style).1;
+                        keep.push((range.start..full_end, old_base, new_base));
+                    }
+                }
+            }
+            for (range, old_base, new_base) in keep {
+                st.format_chars(range, |f| {
+                    let inherited =
+                        styles.resolve_char(&new_base, &designcraft_doc::CharFormat { style: f.style.clone(), over: CharAttrs::default() });
+                    let old = styles.resolve_char(&old_base, f);
+                    let mut over = inherited.delta(&old);
+                    over.merge(&f.over);
+                    f.over = over;
+                });
+            }
+            st.format_paras(para_ranges[first].start..para_ranges[last].end, |pf| {
+                pf.para = ParaAttrs::default();
+                pf.chars = CharAttrs::default();
+            });
+            let chars = if t.range.is_empty() {
+                let range = &para_ranges[first];
+                range.start..range.end.saturating_add(1).min(len)
+            } else {
+                t.range.start.min(len)..t.range.end.min(len)
+            };
+            if !chars.is_empty() {
+                st.format_chars(chars, |f| f.over = CharAttrs::default());
+            }
+        }
+        ok()
+    })
 }
 
 pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {

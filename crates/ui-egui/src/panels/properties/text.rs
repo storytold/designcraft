@@ -322,11 +322,8 @@ pub(crate) mod framework {
             show_panel(app, panel);
         }
         let id = cid(ui, "style-clear");
-        if icon_button(ui, sub(b, end - 2.0 * 23.0 - 12.0, 0.0, 23.0, 21.0), id, "style-clear", &tr("Clear overrides"), false)
-            && tab == 0
-            && !cur.is_empty()
-        {
-            let _ = app.run("style.paragraph.apply", json!({"name": cur, "clearOverrides": true}));
+        if icon_button(ui, sub(b, end - 2.0 * 23.0 - 12.0, 0.0, 23.0, 21.0), id, "style-clear", &tr("Clear overrides"), false) && tab == 0 {
+            let _ = app.run("style.paragraph.clearOverrides", json!({}));
         }
         let id = cid(ui, "style-new");
         if icon_button(ui, sub(b, end - 23.0, 0.0, 23.0, 21.0), id, "style-new", &tr("Create new style"), false) {
