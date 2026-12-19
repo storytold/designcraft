@@ -185,6 +185,18 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.convertTableToTextDialog", "Convert Table to Text…", None, "{} — Convert Table to Text dialog (column and row separators)"),
     (
+        "app.alternatingRowStrokesDialog",
+        "Alternating Row Strokes…",
+        None,
+        "{} — Table Options › Alternating Row Strokes of the table at the selection: pattern preset, first and next runs (count and stroke), skip first/last, Preserve Local Formatting (table.options {rowStrokes, preserveLocal})",
+    ),
+    (
+        "app.alternatingColumnStrokesDialog",
+        "Alternating Column Strokes…",
+        None,
+        "{} — Table Options › Alternating Column Strokes of the table at the selection: pattern preset, first and next runs (count and stroke), skip first/last, Preserve Local Formatting (table.options {columnStrokes, preserveLocal})",
+    ),
+    (
         "app.alternatingFillsDialog",
         "Alternating Fills…",
         None,

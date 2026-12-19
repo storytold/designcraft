@@ -463,6 +463,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.convertTableToTextDialog",
             "-",
             ">Table Options",
+            "ui:app.alternatingRowStrokesDialog",
+            "ui:app.alternatingColumnStrokesDialog",
             "ui:app.alternatingFillsDialog",
             "<",
             ">Cell Options",
