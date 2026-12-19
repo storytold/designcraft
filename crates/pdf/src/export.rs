@@ -43,7 +43,7 @@ use graphics::CoverageImage;
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
-use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, is_grey, is_grey_icc};
 pub(crate) use metadata::civil;
 #[cfg(test)]
 pub(crate) use pipeline::export_pdf_with_cms;
@@ -231,22 +231,26 @@ impl GreyImage {
             return None;
         }
         let img = craft_image_codecs::decode(data).ok()?;
+        Self::from_decoded(&img)
+    }
+
+    pub(super) fn from_decoded(img: &craft_image_codecs::Image) -> Option<Self> {
         if !img.layout().is_gray() {
             return None;
         }
-        let img = img.convert(craft_image_codecs::ChannelLayout::GrayA, craft_image_codecs::SampleType::U8);
-        let size = (img.width(), img.height());
+        let converted = img.convert(craft_image_codecs::ChannelLayout::GrayA, craft_image_codecs::SampleType::U8);
+        let size = (converted.width(), converted.height());
         let pixels = usize::try_from(size.0).ok()?.checked_mul(usize::try_from(size.1).ok()?)?;
         if pixels == 0 {
             return None;
         }
         let (mut grey, mut alpha) = (Vec::with_capacity(pixels), Vec::with_capacity(pixels));
-        for p in img.data().as_chunks::<2>().0 {
+        for p in converted.data().as_chunks::<2>().0 {
             grey.push(p[0]);
             alpha.push(p[1]);
         }
         let alpha = alpha.iter().any(|a| *a < 255).then(|| Arc::new(alpha));
-        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
+        let icc = img.icc.as_deref().filter(|p| is_grey_icc(p)).map(|p| Arc::new(p.to_vec()));
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
 }

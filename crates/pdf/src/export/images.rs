@@ -78,7 +78,7 @@ pub(super) struct RasterMode {
 
 /// The ICC profile embedded in an image file, if it has one.
 pub(super) fn embedded_icc(data: &[u8]) -> Option<Vec<u8>> {
-    designcraft_images::embedded_icc(data)
+    craft_image_codecs::embedded_icc(data).ok().flatten()
 }
 
 /// Whether an ICC profile describes RGB (its colour space signature, header bytes 16 to 20).
@@ -250,6 +250,51 @@ pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode) -> Option<OrientedImage> 
 thread_local! {
     /// Rasters `recompress` has decoded on this thread.
     static RECOMPRESS_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// JPEG XL rasters `jxl` has decoded on this thread.
+    static JXL_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// JPEG XL raster → PDF image in a single bounded decode (`MAX_RGBA_BYTES`).
+/// With `compress_images`, opaque images recompress to JPEG; transparent images (or when
+/// `compress_images` is false) reuse the same decoded image losslessly without decoding again.
+pub(super) fn jxl(data: &[u8], compress_images: bool, mode: RasterMode) -> Option<OrientedImage> {
+    if designcraft_images::too_large_to_decode(data) {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        JXL_DECODES.with(|n| n.set(n.get() + 1));
+    }
+    let img = designcraft_images::decode_image(data)?;
+    if compress_images && let Some(jpeg) = recompress_decoded(&img, mode) {
+        return Some(OrientedImage::upright(jpeg));
+    }
+    lossless_decoded(&img, mode).map(OrientedImage::upright)
+}
+
+/// Lossless PDF image from an already-decoded raster (used by [`jxl`] so ICC extraction and
+/// pixel conversion never trigger a second decode).
+fn lossless_decoded(img: &craft_image_codecs::Image, mode: RasterMode) -> Option<Image> {
+    if img.layout().is_gray() {
+        let grey = GreyImage::from_decoded(img)?;
+        return Image::from_custom(grey, mode.interpolate).ok();
+    }
+    let rgba = image::RgbaImage::from_raw(img.width(), img.height(), img.to_rgba8())?;
+    let display = designcraft_images::colour::DisplayColour::active();
+    if mode.tag_rgb {
+        let rgba = match img.icc.as_deref() {
+            Some(icc) if needs_srgb_conversion(icc) => designcraft_images::colour::convert_rgb_to_srgb(rgba, icc, &display)?,
+            Some(icc) => designcraft_images::colour::to_display_rgba(designcraft_images::colour::Pixels::Rgb(rgba), Some(icc), &display)?,
+            None => rgba,
+        };
+        return SrgbImage::new(rgba).and_then(|srgb| Image::from_custom(srgb, mode.interpolate).ok());
+    }
+    let rgba = match img.icc.as_deref() {
+        Some(icc) => designcraft_images::colour::to_display_rgba(designcraft_images::colour::Pixels::Rgb(rgba), Some(icc), &display)?,
+        None => rgba,
+    };
+    let (w, h) = rgba.dimensions();
+    Some(Image::from_rgba8(rgba.into_raw(), w, h))
 }
 
 /// Opaque raster → JPEG (quality 90). `None` when the image has transparency, is too large or
@@ -263,7 +308,11 @@ pub(super) fn recompress(data: &[u8], mode: RasterMode) -> Option<Image> {
     {
         RECOMPRESS_DECODES.with(|n| n.set(n.get() + 1));
     }
-    let img = designcraft_images::decode_image(data)?;
+    let img = craft_image_codecs::decode(data).ok()?;
+    recompress_decoded(&img, mode)
+}
+
+fn recompress_decoded(img: &craft_image_codecs::Image, mode: RasterMode) -> Option<Image> {
     let rgba = img.to_rgba8();
     if img.layout().has_alpha() && rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
         return None;
@@ -736,5 +785,63 @@ mod recompress_tests {
         srgb_v44[8] = 4;
         srgb_v44[9] = 0x40;
         assert!(jpeg(bad_scan.into(), || Some(srgb_v44), mode).is_some());
+    }
+
+    #[test]
+    fn placed_jxl_decodes_once_per_pdf_export_including_alpha_and_pdfx4() {
+        let encode_jxl = |w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>| {
+            let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
+            craft_image_codecs::encode(&img, craft_image_codecs::Format::Jxl, &Default::default()).unwrap()
+        };
+        let opaque = encode_jxl(4, 3, craft_image_codecs::ChannelLayout::Rgb, [40u8, 120, 210].repeat(12));
+        let alpha = encode_jxl(4, 3, craft_image_codecs::ChannelLayout::Rgba, [220u8, 50, 40, 128].repeat(12));
+        let grey = encode_jxl(4, 3, craft_image_codecs::ChannelLayout::Gray, [96u8].repeat(12));
+
+        let jxl_decodes = || JXL_DECODES.with(std::cell::Cell::get);
+        let recompress_decodes = || RECOMPRESS_DECODES.with(std::cell::Cell::get);
+
+        for (label, bytes) in [("opaque", &opaque), ("alpha", &alpha), ("grey", &grey)] {
+            let mut doc = Document::new(&designcraft_doc::build::NewDocument::default());
+            let aid = AssetId(doc.alloc());
+            doc.assets.insert(
+                aid,
+                Arc::new(designcraft_doc::Asset {
+                    id: aid,
+                    name: format!("{label}.jxl"),
+                    mime: "image/jxl".into(),
+                    data: designcraft_doc::AssetData::embedded(bytes.clone()),
+                    pixels: Some((4, 3)),
+                    ..Default::default()
+                }),
+            );
+            let mut item = Item::new(
+                designcraft_doc::ItemId(doc.alloc()),
+                doc.default_layer(),
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 50.0, 40.0)),
+            );
+            item.content = Content::Graphic(designcraft_doc::Graphic {
+                asset: aid,
+                size: (40.0, 30.0),
+                xf: Affine::translate((10.0, 10.0)),
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            doc.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+
+            for (compress_images, standard) in [(false, Standard::None), (true, Standard::None), (false, Standard::PdfX4), (true, Standard::PdfX4)] {
+                let j0 = jxl_decodes();
+                let r0 = recompress_decodes();
+                let report = export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { compress_images, standard, ..Default::default() }).unwrap();
+                assert!(report.warnings.is_empty(), "{label} compress={compress_images} {standard:?}: {:?}", report.warnings);
+                assert_eq!(jxl_decodes(), j0 + 1, "expected single JXL decode for {label} compress={compress_images} {standard:?}");
+                assert_eq!(recompress_decodes(), r0, "JXL should not go through non-JXL recompress");
+            }
+        }
     }
 }

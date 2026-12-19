@@ -94,7 +94,8 @@ fn story_export_doc<'a>(
 }
 
 /// HTML and reflowable EPUB read embedded bytes only: every used linked asset gets its output
-/// bytes embedded, and EPS its preview. The session's own assets stay as they are.
+/// bytes embedded, EPS gets its preview, and JPEG XL is converted to PNG (EPUB 3 core media type
+/// and broad browser support). The session's own assets stay as they are.
 fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Document>, Vec<String>) {
     // Match the exporter's reading order and visible story content (including Article exclusions),
     // not every asset in the document: unused or hidden graphics must not prevent an export.
@@ -115,9 +116,11 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
         };
         let bytes = got.bytes;
         let eps = designcraft_images::is_eps(&bytes);
+        let effective_mime = if got.proxied { a.proxy.as_ref().map_or(a.mime.as_str(), |p| p.mime.as_str()) } else { a.mime.as_str() };
+        let jxl = !eps && !bytes.is_empty() && (designcraft_images::is_jxl(&bytes) || effective_mime == "image/jxl");
         // Embedded bytes the writers read as they are; a linked asset's bytes are read here
-        // (the writers only see embedded data), and EPS is replaced by its preview.
-        if !eps && !linked {
+        // (the writers only see embedded data), and EPS / JPEG XL are converted to PNG.
+        if !eps && !jxl && !linked {
             continue;
         }
         warnings.extend(got.warning);
@@ -127,12 +130,19 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
                 warnings.push(format!("{}: unusable EPS preview; graphic omitted", a.name));
             }
             png.unwrap_or_default()
+        } else if jxl {
+            let png = designcraft_images::decode_rgba(&bytes)
+                .and_then(|rgba| designcraft_images::png_from_rgba(rgba.width(), rgba.height(), rgba.into_raw()));
+            if png.is_none() {
+                warnings.push(format!("{}: unusable JPEG XL image; graphic omitted", a.name));
+            }
+            png.unwrap_or_default()
         } else {
             bytes.as_ref().clone()
         };
         if let Some(a) = out.to_mut().assets.get_mut(&id) {
             let a = Arc::make_mut(a);
-            if eps {
+            if eps || jxl {
                 a.mime = "image/png".into();
             } else if got.proxied
                 && let Some(proxy) = &a.proxy
@@ -802,6 +812,90 @@ mod pptx_tests {
             !pre_nonprinting["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "jxlPdfConversion"),
             "nonprinting host frame should suppress anchored jxlPdfConversion in {pre_nonprinting}"
         );
+    }
+
+    #[test]
+    fn placed_jxl_exports_as_png_in_epub_and_html_and_warns_when_unusable() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "width": 100, "height": 80})).unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [10, 10, 90, 70]})).unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [rect["id"]]})).unwrap();
+        let page_jxl = s.execute("file.exportJxl", &json!({"page": 0, "scale": 1.0})).unwrap();
+
+        let mut s2 = Session::new();
+        s2.execute("file.new", &json!({"pages": 1, "width": 200, "height": 200})).unwrap();
+        s2.execute("file.place", &json!({"base64": page_jxl["base64"], "name": "hero.jxl", "x": 10, "y": 10, "width": 80})).unwrap();
+
+        let epub = s2.execute("file.exportEpub", &json!({})).unwrap();
+        let epub_bytes = crate::cmd::file::base64_decode(epub["base64"].as_str().unwrap());
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(epub_bytes)).unwrap();
+        let mut opf = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("OEBPS/content.opf").unwrap(), &mut opf).unwrap();
+        assert!(opf.contains("media-type=\"image/png\""), "expected PNG manifest entry in {opf}");
+        assert!(!opf.contains("image/jxl"), "EPUB manifest must not emit non-core image/jxl: {opf}");
+        let png_name = zip
+            .file_names()
+            .filter_map(std::result::Result::ok)
+            .find(|n| n.ends_with(".png"))
+            .expect("expected converted PNG file inside EPUB")
+            .into_owned();
+        let mut png_bytes = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(&png_name).unwrap(), &mut png_bytes).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG"), "expected PNG payload for {png_name}");
+
+        let html = s2.execute("file.exportHtml", &json!({})).unwrap();
+        let html_text = html["text"].as_str().unwrap();
+        assert!(html_text.contains("data:image/png;base64,"), "expected PNG data URI in HTML");
+        assert!(!html_text.contains("image/jxl"), "HTML must not embed raw image/jxl");
+
+        // An unreadable asset tagged as image/jxl is omitted with a warning rather than emitted raw.
+        let mut s3 = Session::new();
+        s3.execute("file.new", &json!({"pages": 1, "width": 200, "height": 200})).unwrap();
+        {
+            let d = std::sync::Arc::make_mut(&mut s3.doc_mut().unwrap().doc);
+            let aid = designcraft_doc::AssetId(d.alloc());
+            d.assets.insert(
+                aid,
+                std::sync::Arc::new(designcraft_doc::Asset {
+                    id: aid,
+                    name: "broken.jxl".into(),
+                    mime: "image/jxl".into(),
+                    data: designcraft_doc::AssetData::embedded(vec![0xFF, 0x0A, 0x00]),
+                    ..Default::default()
+                }),
+            );
+            let id = designcraft_doc::ItemId(d.alloc());
+            let mut item = designcraft_doc::Item::new(
+                id,
+                d.default_layer(),
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(10.0, 10.0, 60.0, 50.0)),
+            );
+            item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+                asset: aid,
+                size: (50.0, 40.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            d.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+        }
+        let broken_epub = s3.execute("file.exportEpub", &json!({})).unwrap();
+        let warns = broken_epub["warnings"].as_array().unwrap();
+        assert!(
+            warns.iter().any(|w| w.as_str().is_some_and(|s| s.contains("broken.jxl") && s.contains("JPEG XL"))),
+            "expected warning for unusable JXL in {warns:?}"
+        );
+        let broken_bytes = crate::cmd::file::base64_decode(broken_epub["base64"].as_str().unwrap());
+        let mut broken_zip = zip::ZipArchive::new(std::io::Cursor::new(broken_bytes)).unwrap();
+        let mut broken_opf = String::new();
+        std::io::Read::read_to_string(&mut broken_zip.by_name("OEBPS/content.opf").unwrap(), &mut broken_opf).unwrap();
+        assert!(!broken_opf.contains("image/jxl"), "corrupt JXL must not leak into EPUB manifest: {broken_opf}");
     }
 }
 

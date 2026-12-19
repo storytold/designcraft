@@ -1,7 +1,7 @@
 //! File › Export Layouts and Versions: the document's alternate layouts, one file per layout or
-//! all in one, in several versions at once (a press PDF with marks and bleed, a screen PDF, PNG or
-//! JPEG images…), each version in a folder of its own, named from a template. A job can be saved
-//! as a preset and run again.
+//! all in one, in several versions at once (a press PDF with marks and bleed, a screen PDF, PNG,
+//! JPEG or JPEG XL images…), each version in a folder of its own, named from a template. A job can
+//! be saved as a preset and run again.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,11 +68,11 @@ pub struct ExportVersion {
     pub marks: VersionMarks,
     /// PDF: none | x4 | a2b.
     pub standard: String,
-    /// PDF: spreads rather than pages.
+    /// PDF / PNG / JPEG / JPEG XL: spreads rather than pages.
     pub spreads: bool,
     /// PDF: downsample and compress images.
     pub compress_images: bool,
-    /// PNG / JPEG: pixels per inch.
+    /// PNG / JPEG / JPEG XL: pixels per inch.
     pub ppi: f64,
     /// JPEG: quality, 1–100.
     pub quality: u8,
@@ -172,7 +172,7 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.exportBatch", "Export Layouts and Versions…", ["File"], None,
-            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
+            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg|jxl, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads? (PDF and image versions: spreads rather than pages), compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
             has_doc, export_batch),
         cmd!(query "file.exportPresets", "Export Presets", [], None,
             "{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]}", super::always, |s, _| {
@@ -307,7 +307,7 @@ struct Planned {
 }
 
 /// The files `job` writes, in order: for each version, a PDF per layout (or one for all), or an
-/// image per page.
+/// image per page or spread.
 fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
     let d = &s.doc()?.doc;
     let groups = layout_pages(ID, d, &job.layouts)?;

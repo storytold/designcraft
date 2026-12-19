@@ -2141,6 +2141,7 @@ fn jxl_container_exif_resolution_uses_codestream_orientation_and_reads_brob() {
     let plain = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlc", &codestream)]);
     assert!(is_jxl(&plain));
     assert_eq!(mime(&plain), "image/jxl");
+    assert_eq!(embedded_icc(&plain), None);
     assert_eq!(raster_resolution(&plain), Some((300.0, 150.0)));
     let (nw, nh) = natural_size(&plain).expect("plain container natural size");
     assert!((nw - 144.0 * 72.0 / 300.0).abs() < 1e-6 && (nh - 72.0 * 72.0 / 150.0).abs() < 1e-6, "{nw} × {nh}");

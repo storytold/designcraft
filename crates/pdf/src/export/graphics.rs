@@ -1,6 +1,6 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress, upright_placement,
+    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, jxl, lossless, recompress, upright_placement,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -146,6 +146,7 @@ impl Exporter<'_> {
                     lossless(&data, fmt, mode)
                 }
             },
+            Some(craft_image_codecs::Format::Jxl) => jxl(&data, self.opts.compress_images, mode),
             _ if self.opts.compress_images => recompress(&data, mode).map(OrientedImage::upright).or_else(|| lossless(&data, fmt, mode)),
             _ => lossless(&data, fmt, mode),
         };
