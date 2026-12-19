@@ -360,6 +360,27 @@ fn corners_param(
     Ok(Some(Some(c)))
 }
 
+/// Every use of object style `from` takes the name `to`: the style itself, the styles based on
+/// it, the default frame styles and the items using it. Callers go through
+/// [`super::kinds::rename_style_of`], which checks the names.
+pub(super) fn rename_object_style(d: &mut designcraft_doc::Document, from: &str, to: &str) {
+    let st = d.styles_mut();
+    for o in &mut st.object {
+        if o.name == from {
+            o.name = to.to_string();
+        }
+        if o.based_on.as_deref() == Some(from) {
+            o.based_on = Some(to.to_string());
+        }
+    }
+    for n in [&mut st.default_text_frame, &mut st.default_graphic_frame] {
+        if n == from {
+            *n = to.to_string();
+        }
+    }
+    d.update_placed_items(|it| it.object_style == from, |it| it.object_style = to.to_string());
+}
+
 pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.object.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(CMD, "missing name"))?.to_string();
@@ -400,7 +421,10 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rename = str_param(p, "rename").map(str::trim).filter(|r| *r != name).map(str::to_string);
     if let Some(r) = &rename {
-        if designcraft_doc::is_builtin_object_style(&name) || r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
+        if designcraft_doc::is_builtin_object_style(&name) {
+            return Err(bad(CMD, format!("`{name}` is built in and can't be renamed")));
+        }
+        if r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
             return Err(bad(CMD, format!("`{name}` can't be renamed to `{r}`")));
         }
         if s.doc()?.doc.styles.object_style(r).is_some() {
@@ -412,24 +436,14 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"name": name, "updated": 0, "restyled": 0}));
     }
     s.edit(|d, _| {
-        let Some(os) = d.styles_mut().object.iter_mut().find(|o| o.name == name) else {
+        // Every use follows the rename first, then the style takes its new definition.
+        if let Some(r) = &rename {
+            super::kinds::rename_style_of(d, designcraft_doc::StyleKind::Object, &name, r).map_err(|e| bad(CMD, e))?;
+        }
+        let Some(os) = d.styles_mut().object.iter_mut().find(|o| o.name == new.name) else {
             return Err(bad(CMD, format!("no object style `{name}`")));
         };
         *os = new.clone();
-        if let Some(r) = &rename {
-            let st = d.styles_mut();
-            for o in &mut st.object {
-                if o.based_on.as_deref() == Some(name.as_str()) {
-                    o.based_on = Some(r.clone());
-                }
-            }
-            for n in [&mut st.default_text_frame, &mut st.default_graphic_frame] {
-                if *n == name {
-                    *n = r.clone();
-                }
-            }
-            d.update_placed_items(|it| it.object_style == name, |it| it.object_style = r.clone());
-        }
         // An item follows each attribute the style sets while it has the style's value. When the
         // style didn't set it before, items with the default follow (the default styles are on
         // most frames). An attribute the style no longer sets stays as it is on the items.

@@ -4,12 +4,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId, SpreadRef, Story, StoryId};
+use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId, SpreadRef, Story, StoryId, StyleKind};
 use designcraft_geom::Vec2;
 
 use super::registry::{apply_parent_pages, distinct_pages};
 use super::{CommandSpec, Result, Session, Value, bad, cmd, json};
-use crate::cmd::style::shortcut::StyleKind;
 
 const MOVE: &str = "layout.pages.moveToDocument";
 const COPY: &str = "layout.pages.copyFromDocument";

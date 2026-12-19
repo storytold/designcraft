@@ -245,7 +245,7 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     cell_style_fields(&mut cs, p, stroke, edges, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
-        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
+        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (designcraft_doc::StyleKind::Cell, &name))?;
         cs.name = name.clone();
         cs.shortcut = shortcut;
         d.styles_mut().cell.push(cs);
@@ -469,18 +469,18 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
     );
 }
 
-/// The `rename` of a style edit: the new name when it differs, checked. Built-in styles
-/// (`built_in`) keep their name, and no style takes a name in brackets.
-fn rename_param(p: &Value, name: &str, cmd: &str, kind: &str, built_in: &str, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
+/// The `rename` of a style edit: the new name when it differs, checked. Built-in styles keep
+/// their name (custom styles in brackets can be renamed), and no style takes a name in brackets.
+fn rename_param(p: &Value, name: &str, cmd: &str, kind: designcraft_doc::StyleKind, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
     let Some(new) = str_param(p, "rename").map(str::trim).filter(|n| *n != name) else { return Ok(None) };
-    if name == built_in {
-        return Err(bad(cmd, "built-in styles can't be renamed"));
+    if kind.is_builtin(name) {
+        return Err(bad(cmd, format!("`{name}` is built in and can't be renamed")));
     }
     if new.is_empty() || new.starts_with('[') {
         return Err(bad(cmd, format!("can't rename to `{new}`")));
     }
     if taken(new) {
-        return Err(bad(cmd, format!("a {kind} style named `{new}` already exists")));
+        return Err(bad(cmd, format!("a {} style named `{new}` already exists", kind.label())));
     }
     Ok(Some(new.to_string()))
 }
@@ -592,11 +592,11 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let rename = rename_param(&p, &name, ID, "cell", designcraft_doc::NO_CELL_STYLE, |n| d.styles.cell.iter().any(|c| c.name == n))?;
+        let rename = rename_param(&p, &name, ID, designcraft_doc::StyleKind::Cell, |n| d.styles.cell.iter().any(|c| c.name == n))?;
         check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         if let Some(sc) = &shortcut {
-            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
+            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (designcraft_doc::StyleKind::Cell, &name))?;
         }
         let before = Arc::clone(&d.styles);
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
@@ -609,7 +609,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Last: the cells just restyled carry the old name.
         if let Some(new) = &rename {
-            rename_cell_style(d, &name, new);
+            crate::cmd::style::kinds::rename_style_of(d, designcraft_doc::StyleKind::Cell, &name, new).map_err(|e| bad(ID, e))?;
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })
@@ -838,7 +838,7 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     table_style_fields(&mut ts, p, strokes, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|c| c.name == n), &base);
-        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
+        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (designcraft_doc::StyleKind::Table, &name))?;
         ts.name = name.clone();
         ts.shortcut = shortcut;
         d.styles_mut().table.push(ts);
@@ -879,11 +879,11 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let rename = rename_param(&p, &name, ID, "table", designcraft_doc::BASIC_TABLE, |n| d.styles.table.iter().any(|t| t.name == n))?;
+        let rename = rename_param(&p, &name, ID, designcraft_doc::StyleKind::Table, |n| d.styles.table.iter().any(|t| t.name == n))?;
         check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         if let Some(sc) = &shortcut {
-            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
+            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (designcraft_doc::StyleKind::Table, &name))?;
         }
         let before = Arc::clone(&d.styles);
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
@@ -898,7 +898,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Last: the tables just restyled carry the old name.
         if let Some(new) = &rename {
-            rename_table_style(d, &name, new);
+            crate::cmd::style::kinds::rename_style_of(d, designcraft_doc::StyleKind::Table, &name, new).map_err(|e| bad(ID, e))?;
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })

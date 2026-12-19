@@ -9,8 +9,12 @@ use crate::attrs::{CharAttrs, CharProps, ParaAttrs, ParaProps};
 use crate::item::{Effects, Fill, Item, Stroke, TextFrameOptions};
 use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
 
+mod groups;
+mod settings;
 mod table_attrs;
 mod table_levels;
+pub use groups::{MAX_GROUP_DEPTH, StyleGroupNode, StyleGroups, StyleKind, check_group_path, group_of, leaf_of, path_under};
+pub use settings::style_settings;
 pub use table_attrs::{CellAttr, TableAttr};
 pub use table_levels::{CellChain, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
 
@@ -193,6 +197,10 @@ pub struct Styles {
     pub cell: Vec<CellStyle>,
     #[serde(default)]
     pub table: Vec<TableStyle>,
+    /// Style groups kept even with no style in them, per kind. Other groups come from style names
+    /// (`Group/Name`); [`Styles::groups_of`] gives both.
+    #[serde(default, skip_serializing_if = "StyleGroups::is_empty")]
+    pub groups: StyleGroups,
     /// Default styles for new text/frames (the style selected with nothing selected).
     pub default_paragraph: String,
     pub default_character: String,
@@ -274,6 +282,7 @@ impl Default for Styles {
             ],
             cell: vec![CellStyle { name: NO_CELL_STYLE.into(), ..Default::default() }],
             table: vec![TableStyle { name: BASIC_TABLE.into(), ..Default::default() }],
+            groups: StyleGroups::default(),
             default_paragraph: BASIC_PARAGRAPH.into(),
             default_character: NO_CHAR_STYLE.into(),
             default_text_frame: BASIC_TEXT_FRAME.into(),
