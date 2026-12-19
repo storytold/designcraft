@@ -275,6 +275,9 @@ pub struct Line {
     /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
     /// included; 0 for every other line.
     pub cap_indent: f64,
+    /// For a line fitted on a vertical frame grid's row by its em box: that box's bottom below the
+    /// baseline, which the line was fitted with in place of `descent`.
+    pub row_fit: Option<f64>,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -2646,7 +2649,37 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let mut baseline = *carry_baseline;
     let mut natural = baseline;
     let mut grid_end = None;
-    let mut row_bottom = None;
+    // An empty line has no glyph to measure: in a frame grid its em box is its paragraph mark's,
+    // where a glyph of the mark's face has its own ([`em_box`]; InDesign gives an empty 36 pt
+    // paragraph the rows a 36 pt em box needs).
+    let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
+        (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
+            .then(|| em_box(&mark_em.face, mark_em.height, asc, desc))
+            .filter(|(top, bottom)| top.is_finite() && bottom.is_finite())
+    };
+    let mark_box = mark_box_of(line_glyphs, asc, desc);
+    // Where the mark's face puts its roman baseline and ICF in that em box, for the rows'
+    // reference points: the ones a character of that face would take.
+    let mark_cell = mark_box.map(|(top, bottom)| {
+        let (icf_top, icf_bottom) = icf_insets(&mark_em.face);
+        (-top / (bottom - top).max(1e-9), icf_top, 1.0 - icf_bottom)
+    });
+    // A line's reference point below its baseline: an empty line's is on its mark's em box.
+    let offset_of = |line: &[Glyph], mark_box: Option<(f64, f64)>, r: designcraft_doc::cjk::CharacterAlignment| {
+        use designcraft_doc::cjk::CharacterAlignment as R;
+        match mark_box {
+            Some((top, bottom)) => match r {
+                R::Baseline => 0.0,
+                R::EmTop => top,
+                R::EmCenter => (top + bottom) / 2.0,
+                R::EmBottom => bottom,
+                R::IcfTop => top + 0.05 * (bottom - top),
+                R::IcfBottom => bottom - 0.05 * (bottom - top),
+            },
+            None => grid::reference_offset(line, r),
+        }
+    };
+    let reference_offset = |r: designcraft_doc::cjk::CharacterAlignment| offset_of(line_glyphs, mark_box, r);
     if let Some(i) = carry.iter().position(holds) {
         continues = i == 0;
         grid_end = *carry_grid;
@@ -2661,37 +2694,6 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         // A frame grid's first line, under an Ascent or Em Box Height first baseline, starts with
         // its own em box at the column top, so it goes on the first row whatever the face's
         // ascender (InDesign, observed black-box: Ascent sets as Em Box Height there).
-        // An empty line has no glyph to measure: in a frame grid its em box is its paragraph mark's,
-        // where a glyph of the mark's face has its own ([`em_box`]; InDesign gives an empty 36 pt
-        // paragraph the rows a 36 pt em box needs).
-        let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
-            (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
-                .then(|| em_box(&mark_em.face, mark_em.height, asc, desc))
-                .filter(|(top, bottom)| top.is_finite() && bottom.is_finite())
-        };
-        let mark_box = mark_box_of(line_glyphs, asc, desc);
-        // Where the mark's face puts its roman baseline and ICF in that em box, for the rows'
-        // reference points: the ones a character of that face would take.
-        let mark_cell = mark_box.map(|(top, bottom)| {
-            let (icf_top, icf_bottom) = icf_insets(&mark_em.face);
-            (-top / (bottom - top).max(1e-9), icf_top, 1.0 - icf_bottom)
-        });
-        // A line's reference point below its baseline: an empty line's is on its mark's em box.
-        let offset_of = |line: &[Glyph], mark_box: Option<(f64, f64)>, r: designcraft_doc::cjk::CharacterAlignment| {
-            use designcraft_doc::cjk::CharacterAlignment as R;
-            match mark_box {
-                Some((top, bottom)) => match r {
-                    R::Baseline => 0.0,
-                    R::EmTop => top,
-                    R::EmCenter => (top + bottom) / 2.0,
-                    R::EmBottom => bottom,
-                    R::IcfTop => top + 0.05 * (bottom - top),
-                    R::IcfBottom => bottom - 0.05 * (bottom - top),
-                },
-                None => grid::reference_offset(line, r),
-            }
-        };
-        let reference_offset = |r: designcraft_doc::cjk::CharacterAlignment| offset_of(line_glyphs, mark_box, r);
         let em_start = (f.frame_grid.is_some()
             && cur.last_baseline.is_none()
             && matches!(f.opts.first_baseline, FirstBaseline::Ascent | FirstBaseline::EmboxHeight))
@@ -2711,9 +2713,6 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             None => f.grid,
         }
         .filter(|&(g_start, inc)| aligned && inc > 0.0 && inc.is_finite() && g_start.is_finite() && countable(g_start, inc));
-        if grid.is_some() && f.frame_grid.is_some() {
-            row_bottom = Some(reference_offset(designcraft_doc::cjk::CharacterAlignment::EmBottom)).filter(|b| b.is_finite());
-        }
         if let Some((g_start, inc)) = grid {
             let n = pp.grid_gyoudori.min(grid::MAX_GYOUDORI);
             match para_block.filter(|(at, _)| line_no > 0 && *at == (cur.fi, cur.col)) {
@@ -2835,6 +2834,11 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         *carry_baseline = baseline;
         *carry_grid = grid_end;
     }
+    // A line on a frame grid's row has a grid end, a segment carried beside an object like the
+    // one that took the row: each is fitted by its own em box.
+    let row_bottom = (grid_end.is_some() && f.frame_grid.is_some())
+        .then(|| reference_offset(designcraft_doc::cjk::CharacterAlignment::EmBottom))
+        .filter(|b| b.is_finite());
     LinePosition { x0, x1, baseline, natural, grid_end, row_bottom, continues }
 }
 
@@ -2936,7 +2940,8 @@ struct LineFitInput<'a> {
 }
 
 enum LineFit {
-    Ready(Vec<usize>),
+    /// The line's notes, and its em box's bottom when it was fitted by that ([`Line::row_fit`]).
+    Ready(Vec<usize>, Option<f64>),
     Restart(usize),
     NextSub,
     NextColumn,
@@ -2992,14 +2997,22 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
     let reserve = notes.reserve(doc, note_column, &line_notes, opts);
     let reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
-    let fit_descent = if f.opts.path.is_some() || reserve > 0.0 || line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom)) {
-        desc
-    } else if f.vertical {
-        // A line on a vertical frame grid's row fits when its em box does, so a frame as wide as
-        // its rows holds a line on every one: the face's descender may pass the last row's edge.
-        row_bottom.map_or(desc, |bottom| bottom.min(desc))
-    } else {
-        0.0
+    // A line on a vertical frame grid's row fits when its em box does, so a frame as wide as its
+    // rows holds a line on every one: the face's descender may pass the last row's edge.
+    let row_fit = row_bottom.filter(|_| {
+        f.vertical && f.opts.path.is_none() && reserve <= 0.0 && !line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom))
+    });
+    let row_fit = row_fit.map(|bottom| bottom.min(desc));
+    let fit_descent = match row_fit {
+        Some(bottom) => bottom,
+        None if f.opts.path.is_some()
+            || f.vertical
+            || reserve > 0.0
+            || line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom)) =>
+        {
+            desc
+        }
+        None => 0.0,
     };
     // A text area with no height (insets that fill the frame) holds no line, even one whose first
     // baseline is on its top.
@@ -3016,7 +3029,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         return LineFit::Restart(pi);
     }
     if fits {
-        return LineFit::Ready(line_notes);
+        return LineFit::Ready(line_notes, row_fit);
     }
     if cur.can_next_sub() {
         cur.next_sub();
@@ -3423,7 +3436,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 moved = true;
                 break;
             }
-            let line_notes = match fit_line(LineFitInput {
+            let (line_notes, row_fit) = match fit_line(LineFitInput {
                 doc,
                 story,
                 cols,
@@ -3467,7 +3480,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 carry: &mut carry,
             }) {
                 // The line goes in this frame: its page numbers show this frame's page.
-                LineFit::Ready(_)
+                LineFit::Ready(..)
                     if page_relays.record(
                         story,
                         opts,
@@ -3481,7 +3494,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     rewind(pi, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
                     return LinePlacement::Restart(pi);
                 }
-                LineFit::Ready(line_notes) => line_notes,
+                LineFit::Ready(line_notes, row_fit) => (line_notes, row_fit),
                 LineFit::Restart(j) => return LinePlacement::Restart(j),
                 LineFit::NextSub => {
                     g0 = s;
@@ -3588,6 +3601,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 drop_cap: drop_box,
                 pinned_to_start,
                 cap_indent: beside.unwrap_or(0.0),
+                row_fit,
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -8003,21 +8017,10 @@ fn vertical_justify(
                 _ => false,
             }
         };
-        // How far under its baseline a line has to stay inside the text area. A line on a vertical
-        // frame grid's row is held by its em box, as when the lines are fitted, so the last row
-        // can be taken although the face's descender passes its edge.
-        let row_lines = f.vertical && f.frame_grid.is_some();
-        let fit_descent = |i: usize| {
-            let l = &ft.lines[i];
-            let em_bottom = l.glyphs.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.sy.abs().total_cmp(&b.sy.abs())).map(|g| {
-                let (asc, desc) = g.face.vertical_metrics();
-                g.y + em_box(&g.face, g.face.units_per_em() * g.sy.abs(), asc, desc).1
-            });
-            match em_bottom {
-                Some(bottom) if row_lines && on_grid(i) && bottom.is_finite() => bottom.min(l.descent),
-                _ => l.descent,
-            }
-        };
+        // How far under its baseline a line has to stay inside the text area: what it was fitted
+        // with, so a line on a vertical frame grid's row can take the last row although the face's
+        // descender passes its edge.
+        let fit_descent = |i: usize| ft.lines[i].row_fit.unwrap_or(ft.lines[i].descent);
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + fit_descent(i)).fold(tables, f64::max);
         // Segments of one line (beside an object) share a row and move together.
         let rows: Vec<usize> = idx

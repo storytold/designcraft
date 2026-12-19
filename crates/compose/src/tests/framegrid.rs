@@ -641,4 +641,80 @@ mod vertical {
         assert_eq!(lines.len(), 9, "{at:?}");
         assert!(close(at[1], 3.0) && close(at[5], 3.0), "the columns start on row 3: {at:?}");
     }
+
+    /// A vertical frame grid story of 12 pt cells 18 pt apart whose rows run `extent` pt, after `edit`.
+    fn composed(text: &str, extent: f64, vj: designcraft_doc::VerticalJustification, edit: impl FnOnce(&mut Document, StoryId)) -> Vec<Line> {
+        let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, extent, 400.0), aligned(R::EmCenter));
+        let st = d.story_mut(sid).unwrap();
+        st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        st.vertical = true;
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.vertical_justification = vj;
+        edit(&mut d, sid);
+        all_lines(&compose_story(&d, sid, &ComposeOptions::default())).into_iter().cloned().collect()
+    }
+
+    /// Justification holds a line by what it was fitted with: an empty paragraph by its mark's em
+    /// box, so it reaches the row a typed one does (noted in review).
+    #[test]
+    fn an_empty_last_paragraph_is_justified_as_a_typed_one() {
+        use designcraft_doc::VerticalJustification::{Bottom, Center};
+        for vj in [Bottom, Center] {
+            for extent in (280..=320).step_by(2).map(f64::from) {
+                let first = |text: &str| composed(text, extent, vj, |_, _| {})[0].baseline;
+                assert!(close(first("AB\n"), first("AB\nX")), "{vj:?}, {extent} pt: empty {} typed {}", first("AB\n"), first("AB\nX"));
+            }
+        }
+    }
+
+    /// The em box a line is justified by is the one its row was chosen by, its largest character's:
+    /// with faces of different units per em the largest glyph scale is another glyph's, and the
+    /// line went a row too far (noted in review).
+    #[test]
+    fn a_justified_line_of_two_faces_keeps_its_em_box_in_the_frame() {
+        for extent in (560..=640).map(|e| f64::from(e) / 2.0) {
+            let lines = composed("AB\nCD", extent, designcraft_doc::VerticalJustification::Bottom, |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                st.format_chars(3..4, |f| {
+                    f.over.font_family = Some("Inter".into());
+                    f.over.size = Some(20.0);
+                });
+                st.format_chars(4..5, |f| f.over.font_family = Some("Source Sans 3".into()));
+            });
+            // The larger character's em box, by its size in points.
+            let l = lines.last().unwrap();
+            let em_of = |g: &PlacedGlyph| g.face.units_per_em() * g.sy.abs();
+            let g = l.glyphs.iter().max_by(|a, b| em_of(a).total_cmp(&em_of(b))).unwrap();
+            let (asc, desc) = g.face.vertical_metrics();
+            let top = g.face.ideographic_em_box().map_or(em_of(g) * asc / (asc + desc), |e| e.0 / g.face.units_per_em() * em_of(g));
+            let left = l.baseline + g.y - top + em_of(g);
+            assert!(left <= extent + EPS, "{extent} pt: the em box ends at {left}");
+        }
+    }
+
+    /// A line beside an object is in segments on one row, and each is fitted by its em box: the
+    /// last row holds the segment after the object as it holds the one before it (noted in review).
+    #[test]
+    fn a_line_beside_an_object_takes_the_last_row_on_both_sides() {
+        let text = ["AB"; 400].join(" ");
+        let lines = |wrap: bool| {
+            composed(&text, 300.0, designcraft_doc::VerticalJustification::Top, |d, _| {
+                if wrap {
+                    // Over the last rows (the frame's left edge), halfway along the lines.
+                    let (id, lid) = (ItemId(d.alloc()), d.default_layer());
+                    let path = designcraft_geom::shapes::rectangle(Rect::new(-10.0, 180.0, 60.0, 220.0));
+                    let mut it = designcraft_doc::Item::new(id, lid, designcraft_doc::Shape::Rectangle, path);
+                    it.wrap.mode = WrapMode::BoundingBox;
+                    it.wrap.side = WrapSide::BothSides;
+                    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+                }
+            })
+        };
+        let (plain, wrapped) = (lines(false), lines(true));
+        let last = plain.last().unwrap().baseline;
+        let on_last: Vec<&Line> = wrapped.iter().filter(|l| close(l.baseline, last)).collect();
+        assert_eq!(on_last.len(), 2, "segments on the last row, of {} lines", wrapped.len());
+        assert!(on_last[0].x1 < on_last[1].x0, "one on each side of the object");
+    }
 }
