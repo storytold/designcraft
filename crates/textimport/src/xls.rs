@@ -135,7 +135,10 @@ pub(crate) fn sheets(bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
     let book = &read.workbook;
     let mut out = SheetsInfo { format: "xls", formatting: true, pictures: true, hidden_cells: true, ..SheetsInfo::default() };
     for s in &book.sheets {
-        let filled = s.cells.iter().filter(|(_, c)| !matches!(&c.value, craft_xls::Value::Empty) && !matches!(&c.value, craft_xls::Value::Text(t) if t.is_empty()));
+        let filled = s
+            .cells
+            .iter()
+            .filter(|(_, c)| !matches!(&c.value, craft_xls::Value::Empty) && !matches!(&c.value, craft_xls::Value::Text(t) if t.is_empty()));
         out.sheets.push(SheetInfo {
             name: s.name.clone(),
             hidden: !matches!(s.visibility, craft_xls::Visibility::Visible),

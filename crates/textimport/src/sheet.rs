@@ -7,9 +7,7 @@ use std::collections::{HashMap, HashSet};
 use craft_xlsx::{BorderStyle, CellRef, HAlign, Range, VAlign};
 use designcraft_doc::attrs::Align;
 use designcraft_doc::color::Color;
-use designcraft_doc::{
-    CellStroke, CharFormat, MAX_TABLE_ROWS, ParaFormat, RowHeightMode, Story, StoryId, StrokeType, Table, VerticalJustification,
-};
+use designcraft_doc::{CellStroke, CharFormat, MAX_TABLE_ROWS, ParaFormat, RowHeightMode, Story, StoryId, StrokeType, Table, VerticalJustification};
 
 use crate::{ImportError, Imported, ImportedPicture, SheetAlign, SheetImport, SheetTable};
 
@@ -335,10 +333,8 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
     }
 
     if opts.table == SheetTable::TabbedText {
-        let text: Vec<String> = grid
-            .chunks(nc)
-            .map(|row| row.iter().map(|c| c.text.replace(['\r', '\n', '\t'], " ")).collect::<Vec<_>>().join("\t"))
-            .collect();
+        let text: Vec<String> =
+            grid.chunks(nc).map(|row| row.iter().map(|c| c.text.replace(['\r', '\n', '\t'], " ")).collect::<Vec<_>>().join("\t")).collect();
         let story = Story::with_text(StoryId(0), &text.join("\n"), ParaFormat::default());
         return imported(story, warnings, vec![], vec![]);
     }
@@ -694,7 +690,8 @@ mod tests {
     fn a_range_name_scoped_to_another_sheet_places_that_sheet_s_range() {
         let rows: String = (1..=4)
             .map(|r| {
-                let cells: String = ["A", "B", "C", "D"].iter().map(|c| format!(r#"<c r="{c}{r}" t="inlineStr"><is><t>{c}{r}v</t></is></c>"#)).collect();
+                let cells: String =
+                    ["A", "B", "C", "D"].iter().map(|c| format!(r#"<c r="{c}{r}" t="inlineStr"><is><t>{c}{r}v</t></is></c>"#)).collect();
                 format!("<row>{cells}</row>")
             })
             .collect();

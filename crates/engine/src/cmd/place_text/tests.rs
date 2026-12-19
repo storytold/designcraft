@@ -867,8 +867,7 @@ fn placing_with_a_caret_in_a_cell_fills_that_cell() {
     s.execute("table.setCell", &json!({"row": 0, "col": 0, "text": "Cell"})).unwrap();
     let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
     let end = "Cell".len();
-    s.doc_mut().unwrap().selection =
-        designcraft_doc::Selection::text(TextSel { story: sid, anchor: end, focus: end, frame: None, cell: Some(cell) });
+    s.doc_mut().unwrap().selection = designcraft_doc::Selection::text(TextSel { story: sid, anchor: end, focus: end, frame: None, cell: Some(cell) });
     let stories = s.doc().unwrap().doc.stories.len();
 
     let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx"})).unwrap();

@@ -8,10 +8,7 @@ pub(super) const GRAPHIC_CELL: &str = "a graphic cell holds no text; use Table â
 /// Does the text selection sit in a table cell that holds a graphic?
 pub(super) fn in_graphic_cell(d: &Document, t: &TextSel) -> bool {
     t.cell.filter(|c| c.footnote_id().is_none()).is_some_and(|c| {
-        d.story(t.story)
-            .and_then(|s| s.tables.get(&c.table))
-            .and_then(|tb| tb.cell(c.row, c.col))
-            .is_some_and(|x| x.graphic.is_some())
+        d.story(t.story).and_then(|s| s.tables.get(&c.table)).and_then(|tb| tb.cell(c.row, c.col)).is_some_and(|x| x.graphic.is_some())
     })
 }
 

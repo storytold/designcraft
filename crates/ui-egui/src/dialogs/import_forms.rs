@@ -174,10 +174,7 @@ pub(crate) fn is_cell_range(text: &str) -> bool {
     fn cell(c: &str) -> bool {
         let letters = c.bytes().take_while(u8::is_ascii_alphabetic).count();
         let digits = &c[letters..];
-        (1..=3).contains(&letters)
-            && (1..=7).contains(&digits.len())
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && !digits.starts_with('0')
+        (1..=3).contains(&letters) && (1..=7).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0')
     }
     let text = text.replace('$', "");
     let mut parts = text.trim().split(':');
@@ -205,8 +202,7 @@ fn spreadsheet_import_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) 
         .enumerate()
         .filter_map(|(i, n)| Some(Entry::new(i.to_string(), format!("{} ({})", n["name"].as_str()?, n["range"].as_str().unwrap_or_default()))))
         .collect();
-    let mut styles: Vec<String> =
-        app.session.active().map(|s| s.doc.styles.table.iter().map(|t| t.name.clone()).collect()).unwrap_or_default();
+    let mut styles: Vec<String> = app.session.active().map(|s| s.doc.styles.table.iter().map(|t| t.name.clone()).collect()).unwrap_or_default();
     if !styles.iter().any(|n| n == designcraft_doc::BASIC_TABLE) {
         styles.insert(0, designcraft_doc::BASIC_TABLE.to_owned());
     }

@@ -146,6 +146,7 @@ fn every_command_that_reads_a_path_is_refused_outside_the_read_root() {
         ("file.place", json!({"path": outside("pic.png")})),
         ("place.load", json!({"path": outside("pic.png")})),
         ("place.styles", json!({"path": outside("tags.xml")})),
+        ("place.sheets", json!({"path": outside("book.xlsx")})),
         ("links.relink", json!({"asset": asset, "path": outside("pic.png")})),
         ("links.relinkFolder", json!({"dir": s(&base.join("outside"))})),
         ("media.options", json!({"poster": {"path": outside("pic.png")}})),
