@@ -198,7 +198,7 @@ fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &
 
 /// What a stroke field edits: the selected cells' edges, or a stroke the table keeps (a Table Options pattern), which
 /// needs no cell selection.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum StrokeOwner {
     Cells,
     Table,
