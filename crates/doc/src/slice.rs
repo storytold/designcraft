@@ -48,13 +48,19 @@ impl Story {
         out.fix_notes();
         out.fix_endnotes();
         out.fix_marks();
-        for p in &out.paras {
-            if let Some(id) = p.table
-                && let Some(t) = self.tables.get(&id)
-                && out.text.contains(TABLE_ANCHOR)
-            {
-                out.tables.insert(id, t.clone());
-            }
+        // Keep a paragraph's table reference only when its table is copied too; a selection
+        // without the anchor would otherwise point at a table it does not hold.
+        let has_anchor = out.text.contains(TABLE_ANCHOR);
+        let tables = &mut out.tables;
+        for p in &mut out.paras {
+            p.table = p.table.and_then(|id| {
+                if !has_anchor {
+                    return None;
+                }
+                let t = self.tables.get(&id)?;
+                tables.insert(id, t.clone());
+                Some(id)
+            });
         }
         out.fix_tables();
         out
@@ -261,6 +267,16 @@ mod tests {
         text.insert_story(a, &Story::with_text(StoryId(2), "Hello\nWorld", ParaFormat::default()));
         text.check().unwrap();
         assert_eq!(text.table_anchor(5), Some(a + "Hello\nWorld".len()));
+    }
+
+    #[test]
+    fn extracting_without_the_table_anchor_drops_the_table_reference() {
+        let mut s = Story::with_text(StoryId(1), "x", ParaFormat::default());
+        let a = s.insert_table(1, crate::Table::new(5, 1, 1, 0, 0, 10.0));
+        let slice = s.extract(a + TABLE_ANCHOR.len_utf8()..s.len());
+        slice.check().unwrap();
+        assert!(slice.tables.is_empty());
+        assert!(slice.paras.iter().all(|p| p.table.is_none()));
     }
 
     #[test]

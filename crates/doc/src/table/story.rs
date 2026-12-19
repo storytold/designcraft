@@ -9,17 +9,32 @@ pub(super) fn append_story(s: &mut Story, other: &Story) {
     }
     let base = s.len();
     s.insert(base, "\n");
-    // Copy other's runs with their formats.
+    // Copy other's runs with their formats. Fix the tables once at the end.
     for (r, f) in other.runs() {
         let at = s.len();
-        s.insert_with(at, &other.text[r], f.clone());
+        s.insert_with_raw(at, &other.text[r], f.clone());
+    }
+    // Copy nested tables with fresh ids so the copied anchors keep their tables.
+    let mut ids = std::collections::HashMap::new();
+    let mut next = crate::ids::next_local_id(s.tables.keys().copied());
+    for (&old, t) in &other.tables {
+        let mut t = (**t).clone();
+        t.id = next;
+        ids.insert(old, next);
+        s.tables.insert(next, Arc::new(t));
+        next = next.checked_add(1).unwrap_or(1);
+        while s.tables.contains_key(&next) {
+            next = next.checked_add(1).unwrap_or(1);
+        }
     }
     let first_new = s.paras.len() - other.paras.len();
     for (k, p) in other.paras.iter().enumerate() {
         if let Some(dst) = s.paras.get_mut(first_new + k) {
             *dst = p.clone();
+            dst.table = p.table.and_then(|id| ids.get(&id).copied());
         }
     }
+    s.fix_tables();
 }
 
 // ---------- tables in stories ----------
@@ -132,7 +147,9 @@ impl Story {
     /// table takes the first unclaimed anchor of its paragraph. Returns the byte offsets, before
     /// the fix-up, where it inserted paragraph returns.
     pub(crate) fn fix_tables_with(&mut self, claims: &[(usize, u64)]) -> Vec<usize> {
-        if self.tables.is_empty() && self.paras.iter().all(|p| p.table.is_none()) {
+        // A story with no tables has no paragraph that points at one (check_tables enforces
+        // this), so checking every paragraph here only made every append quadratic (#1588).
+        if self.tables.is_empty() {
             return Vec::new();
         }
         let mut owner = std::collections::BTreeMap::new();

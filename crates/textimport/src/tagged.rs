@@ -69,3 +69,22 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let warnings = (parsed.skipped_tags > 0).then(|| format!("{} formatting tag(s) not kept", parsed.skipped_tags)).into_iter().collect();
     Ok(Imported { story, para_styles: styles(parsed.para_styles), char_styles: styles(parsed.char_styles), default_para: None, warnings })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use designcraft_doc::ParaFormat;
+
+    /// Many paragraphs import as one story (#1588).
+    #[test]
+    fn many_paragraphs_import() {
+        let input = vec!["para"; 10_000].join("\n");
+        let doc = Document::new(&designcraft_doc::build::NewDocument::default());
+        let source = Story::with_text(StoryId(1), &input, ParaFormat::default());
+        let text = tagged_text(&doc, &source);
+        let st = import(text.as_bytes()).unwrap().story;
+        st.check().unwrap();
+        assert_eq!(st.paras.len(), 10_000);
+        assert_eq!(st.text, input);
+    }
+}
