@@ -2879,7 +2879,7 @@ mod framework_tests {
     #[test]
     fn select_all_and_delete_before_a_table_keeps_the_table() {
         let (mut h, table) = open_with_table();
-        h.get_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput && n.value().as_deref() == Some("Before")).focus();
+        h.get_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput && !n.is_hidden() && n.value().as_deref() == Some("Before")).focus();
         steps(&mut h, 2);
         for pressed in [true, false] {
             event(&mut h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
@@ -2929,7 +2929,7 @@ mod framework_tests {
     fn down_arrow_crosses_from_text_to_the_table_header_and_into_its_cells() {
         use egui::accesskit::Role;
         let (mut h, _) = open_with_table();
-        h.get_by(|n| n.role() == Role::MultilineTextInput && n.value().as_deref() == Some("Before")).focus();
+        h.get_by(|n| n.role() == Role::MultilineTextInput && !n.is_hidden() && n.value().as_deref() == Some("Before")).focus();
         steps(&mut h, 2);
         key(&mut h, Key::ArrowDown);
         steps(&mut h, 3);
