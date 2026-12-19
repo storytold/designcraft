@@ -2249,10 +2249,9 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let budget = *restores < (4 * paragraph_count + 64) * (*balance_runs + 1);
     if !placed {
         // A chain replayed ahead of its table that left the table no room: give the replay up, so
-        // the chain stays where it was and the table is set from there.
-        if let Some(h) = replayed
-            && budget
-        {
+        // the chain stays where it was and the table is set from there. This needs no budget: it
+        // turns the head's budgeted replay into `Stay`, which is never replayed again.
+        if let Some(h) = replayed {
             *restores += 1;
             keep_chain_in_place(h, force_to, force_col, line_cap);
             rewind(h, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
@@ -4755,10 +4754,9 @@ fn compose_run(
             }
             LinePlacement::Overset => {
                 // A Keep with Next chain sent on with its table that runs out of frames itself goes
-                // back where it was, which held it, and the table is set from there.
-                if let Some(h) = replay_holding(story, &info, &deleted, &force_to, pi)
-                    && restores < (4 * np + 64) * (balance_runs + 1)
-                {
+                // back where it was, which held it, and the table is set from there. Unbudgeted,
+                // as giving up a replay in `place_table_paragraph`.
+                if let Some(h) = replay_holding(story, &info, &deleted, &force_to, pi) {
                     restores += 1;
                     keep_chain_in_place(h, &mut force_to, &mut force_col, &mut line_cap);
                     rewind(h, &snaps, &note_snaps, &mut notes, &mut out, &mut cur, &mut list_counter, &mut force_col, &mut line_cap, &mut no_hyph);
