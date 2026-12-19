@@ -1,7 +1,10 @@
 //! `style.sort` (Sort By Name in the style panels' menus) and `style.group` for cell and table
 //! styles.
 
-use designcraft_doc::{Document, Styles};
+use designcraft_doc::{
+    BASIC_GRAPHICS_FRAME, BASIC_PARAGRAPH, BASIC_TABLE, BASIC_TEXT_FRAME, Document, NO_CELL_STYLE, NO_CHAR_STYLE, NO_OBJECT_STYLE, NO_PARA_STYLE,
+    NO_TABLE_STYLE, Styles,
+};
 
 use super::{Result, Session, Value, bad, json, str_param};
 use crate::cmd::table::{rename_cell_style, rename_table_style};
@@ -15,6 +18,19 @@ enum Kind {
     Table,
 }
 
+/// Whether `name` is one of the built-in styles of kind `k`. A loaded document may hold other
+/// names in brackets; those are ordinary styles.
+fn is_built_in(k: Kind, name: &str) -> bool {
+    let built_in: &[&str] = match k {
+        Kind::Paragraph => &[NO_PARA_STYLE, BASIC_PARAGRAPH],
+        Kind::Character => &[NO_CHAR_STYLE],
+        Kind::Object => &[NO_OBJECT_STYLE, BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME],
+        Kind::Cell => &[NO_CELL_STYLE],
+        Kind::Table => &[BASIC_TABLE, NO_TABLE_STYLE],
+    };
+    built_in.contains(&name)
+}
+
 fn names(st: &Styles, k: Kind) -> Vec<&str> {
     match k {
         Kind::Paragraph => st.paragraph.iter().map(|x| x.name.as_str()).collect(),
@@ -25,11 +41,11 @@ fn names(st: &Styles, k: Kind) -> Vec<&str> {
     }
 }
 
-/// The sorted order as indices into `names`: built-ins (`[…]`) first in their current order, then
-/// ungrouped styles, then each group (`Group/Name`) with its styles among themselves. Names compare
-/// lowercased, ties by bytes.
-fn sorted(names: &[&str]) -> Vec<usize> {
-    let (mut order, mut rest): (Vec<usize>, Vec<usize>) = (0..names.len()).partition(|&i| names[i].starts_with('['));
+/// The sorted order as indices into `names` of kind `k`: built-ins first in their current order,
+/// then ungrouped styles, then each group (`Group/Name`) with its styles among themselves. Names
+/// compare lowercased, ties by bytes.
+fn sorted(k: Kind, names: &[&str]) -> Vec<usize> {
+    let (mut order, mut rest): (Vec<usize>, Vec<usize>) = (0..names.len()).partition(|&i| is_built_in(k, names[i]));
     rest.sort_by_cached_key(|&i| {
         let name = names[i];
         let (group, base) = name.rsplit_once('/').unwrap_or(("", name));
@@ -59,7 +75,7 @@ pub(super) fn sort(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad(ID, format!("unknown kind `{v}`"))),
         None => return Err(bad(ID, "missing kind")),
     };
-    let order = sorted(&names(&s.doc()?.doc.styles, kind));
+    let order = sorted(kind, &names(&s.doc()?.doc.styles, kind));
     if order.iter().enumerate().all(|(i, &j)| i == j) {
         return Ok(json!({"order": names(&s.doc()?.doc.styles, kind)}));
     }
@@ -80,9 +96,9 @@ pub(super) fn sort(s: &mut Session, p: &Value) -> Result<Value> {
 /// use follows the rename (cell style regions of table styles, cells, tables).
 pub(super) fn group_table_styles(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.group";
-    let cell = match str_param(p, "kind") {
-        Some("cell") => true,
-        Some("table") => false,
+    let (cell, kind) = match str_param(p, "kind") {
+        Some("cell") => (true, Kind::Cell),
+        Some("table") => (false, Kind::Table),
         k => return Err(bad(ID, format!("unknown kind `{}`", k.unwrap_or("")))),
     };
     let names: Vec<String> =
@@ -98,7 +114,7 @@ pub(super) fn group_table_styles(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let mut renamed = serde_json::Map::new();
         for n in &names {
-            if n.starts_with('[') {
+            if is_built_in(kind, n) {
                 return Err(bad(ID, format!("`{n}` is built in")));
             }
             if !taken(d, n) {

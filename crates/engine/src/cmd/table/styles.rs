@@ -963,20 +963,30 @@ fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String,
     Ok((name, repl, strip))
 }
 
-/// Deleting with Preserve Formatting off: the attributes `style` (resolved) sets and `cell` does
-/// not override go back to a new cell's values, and the cell loses the style name. Paragraphs
-/// keep their paragraph style.
-fn strip_cell_style(style: &designcraft_doc::CellStyle, cell: &mut designcraft_doc::Cell) {
-    let overridden = style.differs(cell);
-    let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
-    style.reset_only(cell, &attrs);
+/// Deleting with Preserve Formatting off: the attributes the styles of `chain` (resolved, in the
+/// order they were applied) set go back to a new cell's values, except those where `cell`
+/// overrides the value the chain gave it, and the cell loses the style name. Paragraphs keep their
+/// paragraph style.
+fn strip_cell_styles(chain: &[designcraft_doc::CellStyle], cell: &mut designcraft_doc::Cell) {
+    // Overrides count against the winning value of each attribute, before anything is reset: a
+    // lower style whose value equals the cell's own must not reset what the cell set over a
+    // higher one.
+    let mut effective = designcraft_doc::CellStyle::default();
+    for style in chain {
+        effective.merge(style);
+    }
+    let overridden = effective.differs(cell);
+    for style in chain {
+        let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
+        style.reset_only(cell, &attrs);
+    }
     cell.style.clear();
 }
 
 /// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
 /// not override go back to a new table's values, cells still holding a region style `style`
 /// names lose it and the other region styles their place gives them, as in
-/// [`strip_cell_style`], and the table loses the style name.
+/// [`strip_cell_styles`], and the table loses the style name.
 fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
     let overridden = style.differs(t);
     let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
@@ -992,15 +1002,12 @@ fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_d
     for r in 0..t.rows.len() {
         for c in 0..nc {
             let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()).filter(|h| names.contains(&h)) else { continue };
-            // The cell holds the highest-precedence style it got, and the lower ones under it:
-            // strip from the top, so a lower style's value for an attribute the top one set reads
-            // as overridden and stays reset.
-            let mut order = vec![held.clone()];
-            order.extend(style.region_styles(t, r, c).into_iter().rev().filter(|n| *n != held));
+            // The cell holds the highest-precedence style it got, applied over the lower ones.
+            let mut chain: Vec<_> = style.region_styles(t, r, c).into_iter().filter(|n| *n != held).collect();
+            chain.push(held);
+            let chain: Vec<_> = chain.iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
             if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                for region in &order {
-                    strip_cell_style(&designcraft_doc::resolve_cell_style(cells, region), cell);
-                }
+                strip_cell_styles(&chain, cell);
             }
         }
     }
@@ -1055,7 +1062,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
                 |t| {
                     for cell in t.cells.iter_mut().filter(|c| c.style == name) {
                         if strip {
-                            strip_cell_style(&gone, cell);
+                            strip_cell_styles(std::slice::from_ref(&gone), cell);
                         }
                         cell.style.clear();
                     }
@@ -1115,10 +1122,14 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `style.table.setDefault`: the table style `table.insert` and `table.convertFromText` apply when
-/// they name none; [Basic Table] resets it to no style.
+/// they name none; [Basic Table] resets it to no style, and [No table style] is refused.
 pub(super) fn set_default(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.setDefault";
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    // [No table style] marks a broken link, not a style a new table can take.
+    if name == designcraft_doc::NO_TABLE_STYLE {
+        return Err(bad(ID, format!("`{name}` can't be the default table style")));
+    }
     let styles = &s.doc()?.doc.styles;
     if name != designcraft_doc::BASIC_TABLE && !styles.table.iter().any(|t| t.name == name) {
         return Err(bad(ID, format!("no table style `{name}`")));

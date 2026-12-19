@@ -228,6 +228,12 @@ fn edge_differs(attrs: &CellStrokeAttrs, stroke: &CellStroke) -> bool {
     !same_stroke(&want, stroke)
 }
 
+/// The paragraph style all of `cell`'s paragraphs use, when they share one.
+fn uniform_paragraph_style(cell: &Cell) -> Option<&str> {
+    let (first, rest) = cell.text.paras.split_first()?;
+    rest.iter().all(|p| p.style == first.style).then_some(first.style.as_str())
+}
+
 impl CellStrokeAttrs {
     /// The attributes set here, holding the values of `stroke`.
     fn taken_from(&self, stroke: &CellStroke) -> Self {
@@ -462,6 +468,17 @@ impl CellStyle {
         CellAttr::ALL.into_iter().filter(|&a| self.differs_in(a, cell)).collect()
     }
 
+    /// The attributes of [`Self::differs`] that Redefine can take from `cell`: the paragraph
+    /// style only when all the cell's paragraphs share one, since no single style removes a
+    /// mixed override.
+    pub fn redefinable(&self, cell: &Cell) -> Vec<CellAttr> {
+        let mut out = self.differs(cell);
+        if uniform_paragraph_style(cell).is_none() {
+            out.retain(|&a| a != CellAttr::ParagraphStyle);
+        }
+        out
+    }
+
     /// [`Self::apply_to`] restricted to `attrs`; the cell keeps its style name.
     pub fn apply_only(&self, cell: &mut Cell, attrs: &[CellAttr]) {
         for &a in attrs {
@@ -568,9 +585,8 @@ impl CellStyle {
                     self.strokes[i].merge(&taken);
                 }
                 CellAttr::ParagraphStyle => {
-                    let want = resolved.paragraph_style.as_deref();
-                    if let Some(p) = cell.text.paras.iter().find(|p| Some(p.style.as_str()) != want) {
-                        self.paragraph_style = Some(p.style.clone());
+                    if let Some(ps) = uniform_paragraph_style(cell) {
+                        self.paragraph_style = Some(ps.to_owned());
                     }
                 }
             }

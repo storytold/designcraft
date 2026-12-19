@@ -211,21 +211,26 @@ fn delete_without_preserve_formatting_strips_every_region_style_a_cell_got() {
     let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
     let sid = r["story"].as_u64().unwrap();
     s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
-    s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
     // A header cell gets the body style first, then the header style over it.
-    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
-    s.execute("style.cell.create", &json!({"name": "Head", "vj": "center"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 9})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "vj": "center", "fill": "[Paper]"})).unwrap();
     s.execute("style.table.create", &json!({"name": "Grid", "body": "Body", "header": "Head"})).unwrap();
     s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
-    let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables.values().next().unwrap().cell(0, 0).unwrap().clone();
+    // The other header cell's fill, set by hand, overrides the header style with the body style's value.
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 1, "fill": "[Black]"})).unwrap();
+    let at = |s: &Session, c| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, c).unwrap().clone();
+    let header = |s: &Session| at(s, 0);
     let blank = Cell::default();
     let styled = header(&s);
     assert_eq!(styled.style, "Head");
-    assert!(styled.fill != blank.fill && styled.vj != blank.vj, "the header cell has both styles' attributes");
+    assert!(styled.insets != blank.insets && styled.vj != blank.vj, "the header cell has both styles' attributes");
 
     s.execute("style.table.delete", &json!({"name": "Grid", "preserveFormatting": false})).unwrap();
     let stripped = header(&s);
     assert_eq!(stripped.vj, blank.vj, "the header style's attribute goes");
-    assert_eq!(stripped.fill, blank.fill, "and so does the body style's");
+    assert_eq!(stripped.insets, blank.insets, "and so does the body style's");
+    assert_eq!(stripped.fill, blank.fill, "and the fill both set");
     assert!(stripped.style.is_empty());
+    assert_eq!(at(&s, 1).fill, "[Black]", "a fill set over the header style stays, though it equals the body style's");
 }
