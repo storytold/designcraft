@@ -1,4 +1,4 @@
-use super::target::{column_width, count, edit_table, in_cell, para_direction, target};
+use super::target::{clamp_selection, column_width, count, edit_table, in_cell, para_direction, target};
 use super::{CellAddr, Result, RowKind, Selection, Session, Table, TextSel, Value, bad, json, ok, str_param};
 
 /// The most body rows, columns, and header or footer rows `table.insert` makes (the Insert Table
@@ -220,19 +220,35 @@ pub(super) fn insert_row(s: &mut Session, p: &Value, above: Option<bool>) -> Res
     let n = count(p, "table.insertRow")?;
     // The new rows copy the target's first row above it, its last below it.
     let (at, src) = if above { (g.range.r0, g.range.r0) } else { (g.range.r1 + 1, g.range.r1) };
-    let r = edit_table(s, &g, "table.insertRow", |t| {
+    edit_table_inserting(s, &g, "table.insertRow", (at, n, true), |t| {
         t.check_growth(n, 0).map_err(|e| bad("table.insertRow", e))?;
         t.insert_rows_from(at, n, src);
         Ok(json!({"rows": t.nrows()}))
-    })?;
-    shift_selection(s, g.table, at, n, true);
-    Ok(r)
+    })
+}
+
+/// [`edit_table`] for an edit that inserts `n` rows (`rows`) or columns at `at`: selections at or
+/// after it follow their cells before they are clamped, so a caret keeps its offset in its own cell.
+pub(super) fn edit_table_inserting<T>(
+    s: &mut Session,
+    g: &super::target::Tgt,
+    cmd: &str,
+    (at, n, rows): (usize, usize, bool),
+    f: impl FnOnce(&mut Table) -> Result<T>,
+) -> Result<T> {
+    s.edit(|d, sel| {
+        let st = d.story_mut(g.story).ok_or_else(|| bad(cmd, "no story"))?;
+        let t = st.table_mut(g.table).ok_or_else(|| bad(cmd, "no table"))?;
+        let r = f(t)?;
+        shift_selection(sel, g.table, at, n, rows);
+        clamp_selection(d, sel);
+        Ok(r)
+    })
 }
 
 /// After inserting rows/columns at `at`, selections at or after it follow their cells.
-pub(super) fn shift_selection(s: &mut Session, table: u64, at: usize, n: usize, rows: bool) {
-    let Ok(st) = s.doc_mut() else { return };
-    if let Some(t) = st.selection.text.as_mut()
+fn shift_selection(sel: &mut Selection, table: u64, at: usize, n: usize, rows: bool) {
+    if let Some(t) = sel.text.as_mut()
         && let Some(c) = t.cell.as_mut()
         && c.table == table
     {
@@ -241,7 +257,7 @@ pub(super) fn shift_selection(s: &mut Session, table: u64, at: usize, n: usize, 
             *v += n;
         }
     }
-    if let Some(ts) = st.selection.cells.as_mut()
+    if let Some(ts) = sel.cells.as_mut()
         && ts.table == table
     {
         let (a, b) = if rows { (&mut ts.range.r0, &mut ts.range.r1) } else { (&mut ts.range.c0, &mut ts.range.c1) };
@@ -267,14 +283,12 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
     // In logical order: the new columns copy the target's first column before it, its last after it.
     let (at, src) = if left != rtl { (g.range.c0, g.range.c0) } else { (g.range.c1 + 1, g.range.c1) };
     let width = p.get("width").and_then(Value::as_f64);
-    let r = edit_table(s, &g, "table.insertColumn", |t| {
+    edit_table_inserting(s, &g, "table.insertColumn", (at, n, false), |t| {
         t.check_growth(0, n).map_err(|e| bad("table.insertColumn", e))?;
         let w = width.unwrap_or_else(|| t.columns[src.min(t.ncols() - 1)].width);
         t.insert_cols_from(at, n, w, src);
         Ok(json!({"columns": t.ncols()}))
-    })?;
-    shift_selection(s, g.table, at, n, false);
-    Ok(r)
+    })
 }
 
 pub(super) fn delete_rows(s: &mut Session, p: &Value) -> Result<Value> {

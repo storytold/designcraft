@@ -32,6 +32,8 @@ fn tr(app: &DesignApp, s: &str) -> String {
 /// Opens the Sort dialog on the target table: Sort By starts at the caret's column, and the dialog keeps the table and
 /// the target rows, which decide whether the selected body rows or all of them are sorted (as `table.sortRows` does).
 pub fn open(app: &mut DesignApp) {
+    // A previewing dialog's interaction would otherwise stay open, and the rows read here would be the preview's.
+    super::end_open_dialog_preview(app);
     let Ok(t) = app.run("table.get", json!({"cells": false})) else { return };
     let count = |v: &Value, k: &str| v[k].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
     let (h, f) = (count(&t, "headerRows"), count(&t, "footerRows"));
@@ -40,10 +42,11 @@ pub fn open(app: &mut DesignApp) {
     let headers = header_texts(app, &t, h > 0, nc);
     let body_end = nr.saturating_sub(f);
     let selected = r1.min(body_end.saturating_sub(1)) > r0.max(h);
-    app.ui.dialog = Some(Dialog::new(
+    let dialog = Dialog::new(
         ID,
         json!({
             "uid": app.session.active().map(|doc| doc.uid),
+            "epoch": app.session.active().map(|doc| doc.identity_epoch),
             "story": t["story"],
             "table": t["table"],
             "rows": [r0, r1],
@@ -55,7 +58,8 @@ pub fn open(app: &mut DesignApp) {
             "thenBy": NONE,
             "thenOrder": "ascending",
         }),
-    ));
+    );
+    super::replace_dialog(app, dialog);
 }
 
 /// Each column's text in the first header row, on one line, when the table has header rows; empty strings otherwise.
@@ -155,11 +159,14 @@ fn radios(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, entries: &[(Strin
 /// announced.
 pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     // The table belongs to the document the dialog was opened for: that document becomes active first, and when it
-    // has closed, nothing is sorted.
-    let uid = d.fields.get("uid").and_then(Value::as_u64);
-    if uid.is_some() && uid != app.session.active().map(|doc| doc.uid) {
-        let Some(i) = app.session.documents().iter().position(|doc| Some(doc.uid) == uid) else { return Ok(Value::Null) };
-        app.run("file.activate", json!({"index": i}))?;
+    // has closed, nothing is sorted. A reverted document is refused.
+    let has_uid = d.fields.get("uid").and_then(Value::as_u64).is_some();
+    match super::table_forms::draft_document(app, &d)? {
+        Some(i) if app.session.active_index() != Some(i) => {
+            app.run("file.activate", json!({"index": i}))?;
+        }
+        None if has_uid => return Ok(Value::Null),
+        _ => {}
     }
     let column = |key: &str| d.s(key).parse::<u64>().map_or(Value::Null, |c| json!(c));
     let p = json!({

@@ -2,7 +2,7 @@
 //! dragged inward on the table's bottom or end edge, removes trailing ones.
 
 use super::sizing::{MAX_TRACK, MIN_TRACK, check_border_frame, composed_row_heights};
-use super::structure::shift_selection;
+use super::structure::edit_table_inserting;
 use super::target::{edit_table, target};
 use super::{Document, Result, RowKind, Session, StoryId, Value, bad, json, str_param};
 use crate::EngineError;
@@ -78,7 +78,7 @@ pub(super) fn drag_tracks(s: &mut Session, p: &Value) -> Result<Value> {
             let (rows, cols) = if column { (0, n) } else { (n, 0) };
             t.check_growth(rows, cols).map_err(|e| bad(ID, e))?;
             let at = index + 1;
-            edit_table(s, &g, ID, |t| {
+            edit_table_inserting(s, &g, ID, (at, n, !column), |t| {
                 if column {
                     let width = size.unwrap_or_else(|| t.columns.get(index).map_or(MIN_TRACK, |c| c.width));
                     t.insert_cols_from(at, n, width, index);
@@ -94,7 +94,6 @@ pub(super) fn drag_tracks(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             })?;
-            shift_selection(s, g.table, at, n, !column);
             Ok(json!({"added": n}))
         }
         Change::Remove(n) => {
@@ -160,7 +159,16 @@ pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
     let it = st.interaction.as_ref()?;
     let (cmd, p) = it.preview.as_ref()?;
     match cmd.as_str() {
-        "table.resizeTable" => Some(TableGesture::ResizedTable),
+        "table.resizeTable" => {
+            let story = StoryId(p.get("story")?.as_u64()?);
+            let table = p.get("table")?.as_u64()?;
+            // A refused preview restores a copy of the document, so compare the sizes, not the documents.
+            let sizes = |d: &Document| {
+                let t = d.story(story)?.tables.get(&table)?;
+                Some((t.columns.iter().map(|c| c.width).collect::<Vec<f64>>(), t.rows.iter().map(|r| r.height).collect::<Vec<f64>>()))
+            };
+            (sizes(&st.doc)? != sizes(&it.doc)?).then_some(TableGesture::ResizedTable)
+        }
         "table.dragTracks" => {
             let column = str_param(p, "axis")? == "column";
             let story = StoryId(p.get("story")?.as_u64()?);

@@ -129,6 +129,12 @@ fn paste_before_pads_a_short_copy_and_refuses_a_long_one() {
     assert_eq!(text(&after, pasted, 1), text(&copied, 0, 1));
     assert!(text(&after, pasted, 2).is_empty(), "the cell the copy lacks is empty");
 
+    s.execute("table.merge", &json!({"story": wide_sid, "table": wide, "rows": [0, 1], "col": 0})).unwrap();
+    let merged = table(&s, wide_sid, wide);
+    let inside = json!({"story": wide_sid, "table": wide, "rows": [1, 1]});
+    assert!(s.execute("table.pasteBefore", &inside).is_err(), "a paste inside a merged area is refused");
+    assert_eq!(table(&s, wide_sid, wide), merged, "and changes nothing");
+
     select(&mut s, wide_sid, wide, "row", 0);
     s.execute("edit.copy", &json!({})).unwrap();
     select(&mut s, narrow_sid, narrow, "row", 0);

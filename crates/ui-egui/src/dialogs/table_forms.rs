@@ -77,6 +77,8 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
 /// tracks, or above or before them when they are one track that starts the table. The draft names the document, the table and the target
 /// tracks as the dialog opened, so OK inserts beside those tracks.
 pub(crate) fn open_insert_tracks(app: &mut DesignApp, rows: bool) {
+    // A previewing dialog's interaction would otherwise stay open, and the target read here would be the preview's.
+    super::end_open_dialog_preview(app);
     let Ok(t) = app.run("table.get", json!({"cells": false})) else { return };
     let range = &t["range"];
     let (first, last) = if rows { ("r0", "r1") } else { ("c0", "c1") };
@@ -89,28 +91,43 @@ pub(crate) fn open_insert_tracks(app: &mut DesignApp, rows: bool) {
         let rtl = t["options"]["direction"] == "rightToLeft";
         if at_start != rtl { "left" } else { "right" }
     };
-    app.ui.dialog = Some(Dialog::new(
+    let dialog = Dialog::new(
         if rows { INSERT_ROWS_ID } else { INSERT_COLUMNS_ID },
         json!({
             "uid": app.session.active().map(|doc| doc.uid),
+            "epoch": app.session.active().map(|doc| doc.identity_epoch),
             "story": t["story"],
             "table": t["table"],
             "tracks": [range[first], range[last]],
             "where": side,
             "count": 1
         }),
-    ));
+    );
+    super::replace_dialog(app, dialog);
+}
+
+/// The open document a table dialog's draft was opened in (its `uid`, and its `epoch` when given), by index; `None`
+/// when it has closed. A document that was reverted or replaced keeps its uid but not its epoch: its draft is refused.
+pub(super) fn draft_document(app: &DesignApp, d: &Dialog) -> Result<Option<usize>, String> {
+    let (uid, epoch) = (d.fields.get("uid").and_then(Value::as_u64), d.fields.get("epoch").and_then(Value::as_u64));
+    let docs = app.session.documents();
+    let Some(i) = uid.map_or(app.session.active_index(), |uid| docs.iter().position(|doc| doc.uid == uid)) else { return Ok(None) };
+    if epoch.is_some_and(|e| docs.get(i).is_some_and(|doc| doc.identity_epoch != e)) {
+        return Err("the document the dialog opened in was reverted".into());
+    }
+    Ok(Some(i))
 }
 
 /// Insert Rows' or Insert Columns' OK: `table.insertRow` or `table.insertColumn` beside the tracks the dialog opened on,
 /// in the document it opened in. A refusal keeps the dialog open with the reason as its status line, announced.
 pub(crate) fn confirm_insert_tracks(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    let uid = d.fields.get("uid").and_then(Value::as_u64);
-    if uid.is_some() && uid != app.session.active().map(|doc| doc.uid) {
-        let Some(i) = app.session.documents().iter().position(|doc| Some(doc.uid) == uid) else {
-            return Err("the document the dialog opened in was closed".into());
-        };
-        app.run("file.activate", json!({"index": i}))?;
+    let has_uid = d.fields.get("uid").and_then(Value::as_u64).is_some();
+    match draft_document(app, &d)? {
+        Some(i) if app.session.active_index() != Some(i) => {
+            app.run("file.activate", json!({"index": i}))?;
+        }
+        None if has_uid => return Err("the document the dialog opened in was closed".into()),
+        _ => {}
     }
     let (cmd, tracks) = if d.id == INSERT_ROWS_ID { ("table.insertRow", "rows") } else { ("table.insertColumn", "cols") };
     let mut p = json!({"story": d.fields.get("story"), "table": d.fields.get("table"), "where": d.s("where")});
@@ -134,7 +151,7 @@ fn insert_tracks(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
     let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
     let rows = d.id == INSERT_ROWS_ID;
     let sides = if rows { [("above", tr("Above")), ("below", tr("Below"))] } else { [("left", tr("Left")), ("right", tr("Right"))] };
-    let (title, number, insert) = (super::dialog_title(app, d), tr("Number:"), tr("Insert:"));
+    let (title, number, insert) = (super::dialog_title(app, d), crate::i18n::tr_context(&lang, "Number:", "count").to_owned(), tr("Insert:"));
     let status = d.fields.get("status").and_then(Value::as_str).map(str::to_owned);
     Stack::new().id_salt(("insert_tracks_form", rows)).fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).id_salt(("insert_tracks_fields", rows)).show(ui, |ui, _| {

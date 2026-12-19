@@ -75,12 +75,13 @@ pub fn text_from_objects_bundle(bytes: &[u8]) -> Option<TextClip> {
 pub type TextClip = (Arc<designcraft_doc::Story>, String, Arc<Document>);
 
 /// What a copy made in this process leaves with the system clipboard, by which Paste knows the
-/// clipboard still holds that copy: an object copy's snapshot, or a text copy's slice (the
-/// [`TextClip`]'s).
+/// clipboard still holds that copy: an object copy's snapshot, a text copy's slice (the
+/// [`TextClip`]'s), or a copy of whole rows or columns (the [`TrackCopy`]'s table).
 #[derive(Clone, Debug)]
 pub enum OwnCopy {
     Objects(Arc<ClipSnapshot>),
     Text(Arc<designcraft_doc::Story>),
+    Tracks(Arc<designcraft_doc::Table>),
 }
 
 impl OwnCopy {
@@ -89,6 +90,7 @@ impl OwnCopy {
         match (self, other) {
             (OwnCopy::Objects(a), OwnCopy::Objects(b)) => Arc::ptr_eq(a, b),
             (OwnCopy::Text(a), OwnCopy::Text(b)) => Arc::ptr_eq(a, b),
+            (OwnCopy::Tracks(a), OwnCopy::Tracks(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }

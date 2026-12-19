@@ -229,6 +229,9 @@ mod framework {
         };
         let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| covers(c, r0, c0))).cloned().unwrap_or(Value::Null);
         let mut commands = Commands::new();
+        // Rows or columns the Rows or Columns field adds: the command, its target key and side, the
+        // last track and how many.
+        let mut grow: Option<(&str, &str, &str, usize, usize)> = None;
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
         let mut style_dialogs: Vec<(bool, StyleAction, String)> = Vec::new();
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
@@ -304,8 +307,7 @@ mod framework {
                 if let Some(v) = rows_pair.inner.flatten() {
                     let n = v.round().max(1.0) as usize;
                     if n > rows.len() {
-                        let last = rows.len() - 1;
-                        run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}), true);
+                        grow = Some(("table.insertRow", "rows", "below", rows.len() - 1, n - rows.len()));
                     } else if n < rows.len() {
                         run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [n, rows.len() - 1]}), false);
                     }
@@ -318,8 +320,7 @@ mod framework {
                 if let Some(v) = cols_pair.inner.flatten() {
                     let n = v.round().max(1.0) as usize;
                     if n > cols.len() {
-                        let last = cols.len() - 1;
-                        run("table.insertColumn", json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}), true);
+                        grow = Some(("table.insertColumn", "cols", "right", cols.len() - 1, n - cols.len()));
                     } else if n < cols.len() {
                         run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [n, cols.len() - 1]}), false);
                     }
@@ -437,6 +438,18 @@ mod framework {
                 && report
             {
                 app.status_error("Table", e);
+            }
+        }
+        // A command adds at most 1000 tracks: larger counts go in steps, each after the last.
+        if let Some((id, key, side, mut last, mut left)) = grow {
+            while left > 0 {
+                let k = left.min(1000);
+                if let Err(e) = app.run(id, json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": k})) {
+                    app.status_error("Table", e);
+                    break;
+                }
+                last += k;
+                left -= k;
             }
         }
         for (cell, action, name) in style_dialogs {

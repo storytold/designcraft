@@ -153,18 +153,23 @@ pub(super) fn sort_rows(s: &mut Session, p: &Value) -> Result<Value> {
     let desc = p.get("descending").and_then(Value::as_bool).unwrap_or(false);
     let then = sort_column(p, "thenBy")?.map(|c| (c, p.get("thenDescending").and_then(Value::as_bool).unwrap_or(false)));
     let range = g.range;
+    {
+        let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let (nr, nc) = (t.nrows(), t.ncols());
+        if let Some(c) = std::iter::once(col).chain(then.map(|(c, _)| c)).find(|&c| c >= nc) {
+            return Err(bad(ID, format!("no column {c}")));
+        }
+        let (h, body_end) = (t.header_rows(), nr.saturating_sub(t.footer_rows()));
+        let (lo, hi) = sort_scope(h, body_end, range.r0, range.r1);
+        // One body row or none is already in order: nothing to edit, so no undo step.
+        if hi < lo + 1 {
+            return Ok(json!({"sorted": body_end.saturating_sub(h)}));
+        }
+    }
     edit_table(s, &g, ID, |t| {
         let (nr, nc) = (t.nrows(), t.ncols());
-        for c in std::iter::once(col).chain(then.map(|(c, _)| c)) {
-            if c >= nc {
-                return Err(bad(ID, format!("no column {c}")));
-            }
-        }
         let (h, f) = (t.header_rows(), t.footer_rows());
         let (lo, hi) = sort_scope(h, nr.saturating_sub(f), range.r0, range.r1);
-        if hi < lo + 1 {
-            return Err(bad(ID, "select two or more body rows, or place the insertion point in a table with two or more body rows"));
-        }
         let spans_into = |r: usize, span: u32| r <= hi && r + span as usize > lo;
         if (0..nr).any(|r| (0..nc).any(|c| t.cell(r, c).is_some_and(|x| x.row_span > 1 && spans_into(r, x.row_span)))) {
             return Err(bad(ID, "unmerge cells that span rows first"));

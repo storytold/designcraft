@@ -334,7 +334,7 @@ impl Table {
             let at = (a0 - r0) * tnc + (b0 - c0);
             if (a0, b0) != (r, c) {
                 // The owner stays behind: the cut part keeps its formatting, not its content.
-                t.cells[at] = self.cells[r * nc + c].blank_like();
+                t.cells[at] = Cell { graphic: None, ..self.cells[r * nc + c].blank_like() };
             }
             regions.push((a0 - r0, b0 - c0, a1 - a0 + 1, b1 - b0 + 1));
         }
@@ -350,9 +350,8 @@ impl Table {
     /// Copied tracks shorter than this table's are padded with cells formatted like `nb`'s; longer
     /// ones are refused. New rows take `nb`'s kind, so sections stay contiguous. Rows keep their
     /// `Row` values and columns their widths; turned tracks take `nb`'s height or width. Merged
-    /// areas inside `src` keep their spans where they don't meet a merged area of this table
-    /// (an insertion inside one extends it as [`Table::insert_rows`] does). Returns the number of
-    /// tracks inserted.
+    /// areas inside `src` keep their spans. An insertion point inside a merged area of this table
+    /// is refused. Returns the number of tracks inserted.
     pub fn insert_track_table(&mut self, cols: bool, at: usize, nb: usize, src: &Table, turned: bool) -> Result<usize, String> {
         let src_cols = cols != turned;
         let (n, m) = if src_cols { (src.ncols(), src.nrows()) } else { (src.nrows(), src.ncols()) };
@@ -367,9 +366,16 @@ impl Table {
         if n == 0 {
             return Ok(0);
         }
+        let at = at.min(if cols { self.ncols() } else { self.nrows() });
+        let splits = |(r, c, rs, cs): (usize, usize, usize, usize)| {
+            let (a, span) = if cols { (c, cs) } else { (r, rs) };
+            a < at && a + span > at
+        };
+        if self.regions().into_iter().any(splits) {
+            return Err("unmerge the cells at the insertion point first".into());
+        }
         let growth = if cols { self.check_growth(0, n) } else { self.check_growth(n, 0) };
         growth?;
-        let at = at.min(if cols { self.ncols() } else { self.nrows() });
         if cols {
             let nb = nb.min(self.ncols().saturating_sub(1));
             let width = self.columns[nb].width;
@@ -391,17 +397,12 @@ impl Table {
         // Where track `k`'s `j`-th cell goes, and the copied cell that goes there.
         let dest = |k: usize, j: usize| if cols { (j, at + k) } else { (at + k, j) };
         let from = |k: usize, j: usize| if src_cols { src.cell(j, k) } else { src.cell(k, j) };
-        let owners = self.owners();
-        // New positions an extended merged area of this table covers stay as inserted.
-        let free = |(r, c): (usize, usize)| owners.get(r * nc + c) == Some(&(r, c));
         let mut regions = self.regions();
         let mut copied: Vec<((usize, usize), Cell)> = Vec::new();
         for k in 0..n {
             for j in 0..m {
                 let d = dest(k, j);
-                if free(d)
-                    && let Some(cell) = from(k, j)
-                {
+                if let Some(cell) = from(k, j) {
                     let mut cell = cell.clone();
                     cell.row_span = 1;
                     cell.col_span = 1;
@@ -414,8 +415,7 @@ impl Table {
             let (k0, j0, kn, jn) = if src_cols { (c, r, cs, rs) } else { (r, c, rs, cs) };
             let (dr, dc) = dest(k0, j0);
             let (drs, dcs) = if cols { (jn, kn) } else { (kn, jn) };
-            let inside = (dr..dr + drs).all(|rr| (dc..dc + dcs).all(|cc| rr < self.nrows() && cc < nc && free((rr, cc))));
-            if inside {
+            if dr + drs <= self.nrows() && dc + dcs <= nc {
                 regions.push((dr, dc, drs, dcs));
             }
         }

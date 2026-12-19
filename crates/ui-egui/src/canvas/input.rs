@@ -522,17 +522,30 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
             && app.session.active().is_some_and(|st| st.interaction.is_none())
         {
             let (msg, n) = match g {
-                TableGesture::Tracks { column, change } => (
-                    match (change > 0, column) {
-                        (true, false) => "Added {n} rows",
-                        (true, true) => "Added {n} columns",
-                        (false, false) => "Removed {n} rows",
-                        (false, true) => "Removed {n} columns",
-                    },
-                    change.unsigned_abs(),
-                ),
+                TableGesture::Tracks { column, change } => {
+                    let n = change.unsigned_abs();
+                    let msg = match (change > 0, column, n == 1) {
+                        (true, false, true) => "Added 1 row",
+                        (true, false, false) => "Added {n} rows",
+                        (true, true, true) => "Added 1 column",
+                        (true, true, false) => "Added {n} columns",
+                        (false, false, true) => "Removed 1 row",
+                        (false, false, false) => "Removed {n} rows",
+                        (false, true, true) => "Removed 1 column",
+                        (false, true, false) => "Removed {n} columns",
+                    };
+                    (msg, n)
+                }
                 TableGesture::ResizedTable => ("Resized table", 0),
-                TableGesture::Duplicated { column, n } => (if column { "Duplicated {n} columns" } else { "Duplicated {n} rows" }, n),
+                TableGesture::Duplicated { column, n } => (
+                    match (column, n == 1) {
+                        (true, true) => "Duplicated 1 column",
+                        (true, false) => "Duplicated {n} columns",
+                        (false, true) => "Duplicated 1 row",
+                        (false, false) => "Duplicated {n} rows",
+                    },
+                    n,
+                ),
             };
             let text = crate::i18n::tr(&app.ui.language, msg).replace("{n}", &n.to_string());
             craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);

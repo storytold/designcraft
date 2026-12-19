@@ -217,6 +217,12 @@ pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (fx.clamp(wlo, whi), fy.clamp(hlo, hhi))
     };
+    if fx == 1.0 && fy == 1.0 {
+        // Nothing changes: no edit, so no undo step and the document stays clean.
+        let width: f64 = t.columns.iter().map(|c| c.width).sum();
+        let height: f64 = t.rows.iter().map(|r| r.height).sum();
+        return Ok(json!({"width": width, "height": height}));
+    }
     edit_table(s, &g, ID, |t| {
         if fx != 1.0 {
             for (c, w) in t.columns.iter_mut().zip(&widths) {
