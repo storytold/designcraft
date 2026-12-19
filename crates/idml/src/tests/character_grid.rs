@@ -17,9 +17,14 @@ fn grid_doc(frame_type: &str, grid: &str) -> Document {
 
 /// [`grid_doc`] with `prefs` added to its preferences.
 fn grid_doc_with(frame_type: &str, grid: &str, prefs: &str) -> Document {
+    grid_doc_in(frame_type, grid, prefs, "")
+}
+
+/// [`grid_doc_with`] with `map` added to its designmap.
+fn grid_doc_in(frame_type: &str, grid: &str, prefs: &str, map: &str) -> Document {
     let designmap = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Document {NS} Self="d" StoryList="s1" Name="grid.indd"><idPkg:Graphic src="Resources/Graphic.xml"/><idPkg:Styles src="Resources/Styles.xml"/><idPkg:Preferences src="Resources/Preferences.xml"/><Layer Self="L1" Name="Layer 1" Visible="true" Locked="false"/><idPkg:Spread src="Spreads/Spread_sp1.xml"/><idPkg:Story src="Stories/Story_s1.xml"/></Document>"#
+<Document {NS} Self="d" StoryList="s1" Name="grid.indd"><idPkg:Graphic src="Resources/Graphic.xml"/><idPkg:Styles src="Resources/Styles.xml"/><idPkg:Preferences src="Resources/Preferences.xml"/><Layer Self="L1" Name="Layer 1" Visible="true" Locked="false"/><idPkg:Spread src="Spreads/Spread_sp1.xml"/><idPkg:Story src="Stories/Story_s1.xml"/>{map}</Document>"#
     );
     let prefs =
         format!(r#"<idPkg:Preferences {NS}><DocumentPreference PageWidth="400" PageHeight="600" FacingPages="false"/>{prefs}</idPkg:Preferences>"#);
@@ -137,4 +142,34 @@ fn the_documents_frame_grid_round_trips() {
     assert_eq!(zip_text(&export_idml(&back), "Resources/Preferences.xml"), xml);
     // Without one, the document keeps ours.
     assert_eq!(*grid_doc("TextFrameType", "").settings.frame_grid, FrameGrid::default());
+}
+
+/// A grid's font is a font like the text's: a composite font is a reference to it, and any other
+/// is listed in the package's fonts (noted in review).
+#[test]
+fn a_grids_font_is_a_composite_font_or_a_listed_one() {
+    let plain = r#"<AppliedFont type="string">Test Mincho</AppliedFont>"#;
+    let reference = r#"<AppliedFont type="object">CompositeFont/opaque%3a17</AppliedFont>"#;
+    assert!(GRID.contains(plain));
+    let composite = r#"<CompositeFont Self="CompositeFont/opaque%3a17" Name="Mixed"><CompositeFontEntry Name="Base" FontStyle="Regular"><Properties><AppliedFont type="string">Source Serif 4</AppliedFont></Properties></CompositeFontEntry></CompositeFont>"#;
+    let documents = |grid: &str| grid.replace("GridDataInformation", "StoryGridDataInformation");
+    let story_grid = GRID.replace(plain, reference);
+    let d = grid_doc_in("FrameGridType", &story_grid, &documents(&story_grid), composite);
+    let mixed = &d.styles.composite_fonts[0];
+    for g in [&grid_of(&d).unwrap(), &*d.settings.frame_grid] {
+        assert_eq!(d.styles.composite_font(g.format.font.as_deref().unwrap()), Some(mixed), "{g:?}");
+    }
+    let out = export_idml(&d);
+    for part in ["Stories/", "Resources/Preferences.xml"] {
+        let xml = zip_text(&out, part);
+        assert!(xml.contains(r#"<AppliedFont type="object">CompositeFont/Mixed</AppliedFont>"#), "{part}: {xml}");
+    }
+    let back = import_idml(&out).unwrap();
+    assert_eq!((grid_of(&back), &back.settings.frame_grid), (grid_of(&d), &d.settings.frame_grid));
+
+    // A font only a grid names, the story's or the document's.
+    let own = |family: &str| GRID.replace("Test Mincho", family);
+    let d = grid_doc_with("FrameGridType", &own("Story Grid Only"), &documents(&own("Document Grid Only")));
+    let fonts = zip_text(&export_idml(&d), "Resources/Fonts.xml");
+    assert!(fonts.contains("Story Grid Only") && fonts.contains("Document Grid Only"), "{fonts}");
 }

@@ -109,7 +109,7 @@ impl<'r> Importer<'r> {
             link: None,
             file_link: None,
         };
-        read_frame_grid(&mut st, &source);
+        self.read_frame_grid(&mut st, &source);
         st.fix_notes();
         st.fix_marks();
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
@@ -603,50 +603,56 @@ impl StoryBuilder {
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
 
-/// Gives `st` the frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`:
-/// its `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid
-/// Format copies), with our defaults for what it leaves out. Other stories have none.
-///
-/// Its own call, so the grid's locals stay out of `story_from_model`, which runs once for each
-/// level of nested tables and notes.
-#[inline(never)]
-fn read_frame_grid(st: &mut Story, source: &craft_idml::model::Story) {
-    if source.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
-        return;
+impl<'r> Importer<'r> {
+    /// Gives `st` the frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`:
+    /// its `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid
+    /// Format copies), with our defaults for what it leaves out. Other stories have none.
+    ///
+    /// Its own call, so the grid's locals stay out of `story_from_model`, which runs once for each
+    /// level of nested tables and notes.
+    #[inline(never)]
+    fn read_frame_grid(&self, st: &mut Story, source: &craft_idml::model::Story) {
+        if source.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
+            return;
+        }
+        let data = source.children.iter().find_map(|c| match c {
+            craft_idml::model::TextNode::Other(e) if e.local() == "GridDataInformation" => Some(crate::xml::from_craft(e.clone())),
+            _ => None,
+        });
+        st.frame_grid = Some(self.grid_data_in(data.as_ref()));
     }
-    let data = source.children.iter().find_map(|c| match c {
-        craft_idml::model::TextNode::Other(e) if e.local() == "GridDataInformation" => Some(crate::xml::from_craft(e.clone())),
-        _ => None,
-    });
-    st.frame_grid = Some(grid_data_in(data.as_ref()));
-}
 
-/// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
-/// frame grids), with our defaults for what it leaves out.
-pub(super) fn grid_data_in(gd: Option<&El>) -> designcraft_doc::FrameGrid {
-    let mut g = designcraft_doc::FrameGrid::default();
-    if let Some(gd) = gd {
-        let set = |v: &mut f64, k: &str, scale: f64| {
-            if let Some(n) = gd.num(k) {
-                *v = n / scale;
+    /// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
+    /// frame grids), with our defaults for what it leaves out. Its font is read as the text's is: a
+    /// composite font by its reference.
+    pub(super) fn grid_data_in(&self, gd: Option<&El>) -> designcraft_doc::FrameGrid {
+        let mut g = designcraft_doc::FrameGrid::default();
+        if let Some(gd) = gd {
+            let set = |v: &mut f64, k: &str, scale: f64| {
+                if let Some(n) = gd.num(k) {
+                    *v = n / scale;
+                }
+            };
+            set(&mut g.size, "PointSize", 1.0);
+            set(&mut g.h_scale, "HorizontalScale", 100.0);
+            set(&mut g.v_scale, "VerticalScale", 100.0);
+            set(&mut g.char_aki, "CharacterAki", 1.0);
+            set(&mut g.line_aki, "LineAki", 1.0);
+            g.format.font = gd.prop("AppliedFont").and_then(|f| {
+                let family = f.split('\t').next().unwrap_or(&f).trim_matches(['\n', '\r']);
+                self.composite_names.get(family.trim()).cloned().or_else(|| names::font_family_in(family))
+            });
+            g.format.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
+            if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {
+                g.format.line_alignment = v;
             }
-        };
-        set(&mut g.size, "PointSize", 1.0);
-        set(&mut g.h_scale, "HorizontalScale", 100.0);
-        set(&mut g.v_scale, "VerticalScale", 100.0);
-        set(&mut g.char_aki, "CharacterAki", 1.0);
-        set(&mut g.line_aki, "LineAki", 1.0);
-        g.format.font = gd.prop("AppliedFont").and_then(|f| names::font_family_in(&f));
-        g.format.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
-        if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {
-            g.format.line_alignment = v;
+            if let Some(v) = gd.get("GridAlignment") {
+                g.format.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
+            }
+            if let Some(v) = gd.get("CharacterAlignment").and_then(crate::cjk::grid_character_alignment_in) {
+                g.format.character_alignment = v;
+            }
         }
-        if let Some(v) = gd.get("GridAlignment") {
-            g.format.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
-        }
-        if let Some(v) = gd.get("CharacterAlignment").and_then(crate::cjk::grid_character_alignment_in) {
-            g.format.character_alignment = v;
-        }
+        g.sanitized()
     }
-    g.sanitized()
 }

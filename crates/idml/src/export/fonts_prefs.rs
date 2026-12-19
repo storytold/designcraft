@@ -163,7 +163,7 @@ impl<'a> Ex<'a> {
                 .to_el(),
         ));
         // The grid new frame grids get.
-        root.push(super::story::grid_data_el("StoryGridDataInformation", &self.d.settings.frame_grid));
+        root.push(self.grid_data_el("StoryGridDataInformation", &self.d.settings.frame_grid));
         document(&root)
     }
 }

@@ -492,7 +492,6 @@ impl<'r> Importer<'r> {
                     }
                 }
                 TopKind::GridPreference => self.grid_prefs(&e),
-                TopKind::Other if e.local() == "StoryGridDataInformation" => *self.settings.frame_grid = story::grid_data_in(Some(&e)),
                 TopKind::PasteboardPreference => {
                     if let Some(v) = e.get("PasteboardMargins").map(nums)
                         && v.len() == 2
@@ -504,6 +503,13 @@ impl<'r> Importer<'r> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The document's grid, after the composite fonts its font may be one of.
+    fn read_document_grid(&mut self, top: &[TopLevelNode]) {
+        if let Some(e) = top_els_of(top, TopKind::Other).find(|e| e.local() == "StoryGridDataInformation") {
+            *self.settings.frame_grid = self.grid_data_in(Some(&e));
         }
     }
 
@@ -618,6 +624,7 @@ impl<'r> Importer<'r> {
     fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
         self.read_preferences(top);
         self.read_composite_fonts(top);
+        self.read_document_grid(top);
         self.read_cjk_tables(top)?;
         self.graphics(top);
         self.styles(top);
