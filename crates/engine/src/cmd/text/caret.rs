@@ -277,22 +277,19 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     s.edit(|d, sel| {
-        let (piece_len, at, r) = {
+        let (piece_len, at) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-            let piece = st.extract(r.clone());
-            let links = if copy { Vec::new() } else { st.caption_links() };
-            let mut at = b;
-            if !copy {
-                st.delete(r.clone());
-                if at > r.start {
-                    at -= r.len().min(at - r.start);
-                }
-            }
-            let end = st.insert_story(at, &piece);
-            // Deleting the caption, or reinserting the image alone, cleared the link: put it back.
-            st.restore_caption_links(&links);
-            sel.text = Some(TextSel { story: sid, anchor: at, focus: end, frame: Some(frame), cell });
-            (piece.text.len(), at, r)
+            let (piece_len, moved) = if copy {
+                let piece = st.extract(r.clone());
+                let end = st.insert_story(b, &piece);
+                (piece.text.len(), b..end)
+            } else {
+                // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
+                let piece_len = st.slice(r.clone()).len();
+                (piece_len, st.move_text(r.clone(), b))
+            };
+            sel.text = Some(TextSel { story: sid, anchor: moved.start, focus: moved.end, frame: Some(frame), cell });
+            (piece_len, moved.start)
         };
         if cell.is_none() {
             if copy {

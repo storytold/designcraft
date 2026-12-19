@@ -448,25 +448,7 @@ impl Story {
             return;
         }
         let pos = floor_char_boundary(&self.text, pos);
-        let refs = text.matches(crate::notes::FOOTNOTE_REF).count();
-        if refs > 0 {
-            let k = self.notes_before(pos);
-            self.notes_inserted(k, refs);
-        }
-        let erefs = text.matches(crate::endnotes::ENDNOTE_REF).count();
-        if erefs > 0 {
-            let k = self.endnotes_before(pos);
-            self.endnotes_inserted(k, erefs);
-        }
-        if text.contains([
-            crate::xref::ANCHOR_MARK,
-            crate::xref::XREF_MARK,
-            crate::index::INDEX_MARK,
-            crate::anchored::OBJECT_MARK,
-            crate::endnotes::NOTE_MARK,
-        ]) {
-            self.marks_inserted(pos, text);
-        }
+        self.points_inserted(pos, text);
         // Paragraph formats: each new '\n' splits the current paragraph; the new paragraphs copy it.
         // An append (an import building a story piece by piece) is in the last paragraph: no prefix count.
         let at_end = pos == self.text.len();
@@ -515,17 +497,7 @@ impl Story {
         if a == b {
             return;
         }
-        let refs = self.text[a..b].matches(crate::notes::FOOTNOTE_REF).count();
-        if refs > 0 {
-            let k = self.notes_before(a);
-            self.notes.drain(k..(k + refs).min(self.notes.len()));
-        }
-        let erefs = self.text[a..b].matches(crate::endnotes::ENDNOTE_REF).count();
-        if erefs > 0 {
-            let k = self.endnotes_before(a);
-            self.endnotes.drain(k..(k + erefs).min(self.endnotes.len()));
-        }
-        self.marks_deleted(a, b);
+        self.points_deleted(a, b);
         let pi = self.para_at(a);
         let removed = self.text[a..b].bytes().filter(|c| *c == b'\n').count();
         // Merged paragraphs keep the tables whose anchors survive the deletion (the fix-up gives
@@ -682,9 +654,8 @@ impl Story {
             }
         }
         self.check_tables()?;
-        self.check_notes()?;
-        self.check_endnotes()?;
-        self.check_marks()
+        self.check_points()?;
+        self.check_notes()
     }
 
     // ---------- run helpers ----------
