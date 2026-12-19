@@ -43,6 +43,7 @@ pub use links::{LinkListChecks, list_document_links, preview_document_links, rem
 mod liquid;
 mod lists;
 mod load_styles;
+mod marks;
 mod mathexpr;
 mod media;
 mod notes;
@@ -241,6 +242,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(lists::specs());
         v.extend(linked::specs());
         v.extend(native_links::specs());
+        v.extend(marks::specs());
         v.extend(mathexpr::specs());
         v.extend(media::specs());
         v.extend(pdflayers::specs());

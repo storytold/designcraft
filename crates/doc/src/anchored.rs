@@ -22,7 +22,7 @@ use crate::story::Story;
 
 /// How deep anchored text frames (and footnotes and cells) are followed into each other: the
 /// nesting [`Document::check`] accepts.
-const NESTING: usize = 64;
+pub(crate) const NESTING: usize = 64;
 
 /// An anchored object's position in the text.
 pub const OBJECT_MARK: char = '\u{E00E}';

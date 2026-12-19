@@ -271,6 +271,7 @@ impl PointKind for ObjectKind {
 }
 
 mod read;
+pub use read::AttrSpan;
 
 #[cfg(test)]
 mod tests;
