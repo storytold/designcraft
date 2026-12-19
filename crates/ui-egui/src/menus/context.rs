@@ -53,7 +53,7 @@ pub(super) const CONTEXT_FITTING: &[&str] = &["menu:Object/Fitting"];
 pub(super) const CONTEXT_OBJECT_TAIL: &[&str] = &["menu:Object/Content", "menu:Object/Effects"];
 
 /// Added to the object menu when a text frame is selected.
-pub(super) const CONTEXT_TEXT_FRAME: &[&str] = &["-", "cmd:type.fillWithPlaceholder", "cmd:object.textFrameOptions"];
+pub(super) const CONTEXT_TEXT_FRAME: &[&str] = &["-", "cmd:type.fillWithPlaceholder", "cmd:object.textFrameOptions", "cmd:object.splitColumns"];
 
 pub(super) const CONTEXT_TEXT: &[&str] = &[
     "cmd:edit.cut",
