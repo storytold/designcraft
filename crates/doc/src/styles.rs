@@ -631,47 +631,7 @@ pub struct TableStyle {
 impl CellStyle {
     /// Write this style's attributes into `cell`.
     pub fn apply_to(&self, cell: &mut crate::table::Cell) {
-        if let Some(v) = &self.fill {
-            cell.fill = v.clone();
-        }
-        if let Some(v) = self.fill_tint {
-            cell.fill_tint = v;
-        }
-        if let Some(v) = self.insets {
-            cell.insets = v;
-        }
-        for (slot, value) in cell.insets.iter_mut().zip(self.inset_overrides) {
-            if let Some(value) = value {
-                *slot = value;
-            }
-        }
-        if let Some(v) = self.vj {
-            cell.vj = v;
-        }
-        if let Some(v) = self.first_baseline {
-            cell.first_baseline = v;
-        }
-        if let Some(v) = self.first_baseline_min {
-            cell.first_baseline_min = v;
-        }
-        if let Some(v) = &self.stroke {
-            cell.strokes = [v.clone(), v.clone(), v.clone(), v.clone()];
-            cell.border_overrides = [true; 4];
-            cell.stroke_defined = [true; 4];
-        }
-        for (i, edge) in self.strokes.iter().enumerate() {
-            edge.apply_to(&mut cell.strokes[i]);
-            if !edge.is_empty() {
-                cell.border_overrides[i] = true;
-                cell.stroke_defined[i] = true;
-            }
-        }
-        if let Some(ps) = &self.paragraph_style {
-            for p in &mut cell.text.paras {
-                p.style = ps.clone();
-            }
-            cell.text.rev = cell.text.rev.wrapping_add(1);
-        }
+        self.apply_only(cell, &CellAttr::ALL);
         cell.style = if self.name == NO_CELL_STYLE { String::new() } else { self.name.clone() };
     }
 }
@@ -712,35 +672,44 @@ impl TableStyle {
         }
         let (nr, nc) = (t.rows.len(), t.columns.len());
         for r in 0..nr {
-            let kind = t.rows[r].kind;
             for c in 0..nc {
-                let visual_column = if t.options.direction == crate::TextDirection::RightToLeft { nc - 1 - c } else { c };
-                let same_or_region = |same, region: &Option<String>| {
-                    if same == Some(true) { self.body.clone() } else { region.clone() }
-                };
-                let left = same_or_region(self.left_column_same_as_body, &self.left_column);
-                let column = if visual_column == 0 && left.is_some() {
-                    left
-                } else if visual_column + 1 == nc {
-                    same_or_region(self.right_column_same_as_body, &self.right_column)
-                } else {
-                    None
-                };
-                let row = match kind {
-                    crate::table::RowKind::Header => same_or_region(self.header_same_as_body, &self.header),
-                    crate::table::RowKind::Footer => same_or_region(self.footer_same_as_body, &self.footer),
-                    crate::table::RowKind::Body => None,
-                };
+                let names = self.region_styles(t, r, c);
                 if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                    for name in [self.body.as_ref(), column.as_ref(), row.as_ref()].into_iter().flatten() {
-                        if name != NO_CELL_STYLE {
-                            resolve_cell_style(cells, name).apply_to(cell);
-                        }
+                    for name in &names {
+                        resolve_cell_style(cells, name).apply_to(cell);
                     }
                 }
             }
         }
         t.style = if self.name == BASIC_TABLE { String::new() } else { self.name.clone() };
+    }
+
+    /// The region cell styles this style gives the cell at row `r`, column `c` of `t`, lowest
+    /// precedence first: body, left/right column, header/footer row. [None] is left out.
+    pub fn region_styles(&self, t: &crate::table::Table, r: usize, c: usize) -> Vec<String> {
+        let nc = t.columns.len();
+        let Some(row) = t.rows.get(r) else { return Vec::new() };
+        if c >= nc {
+            return Vec::new();
+        }
+        let visual_column = if t.options.direction == crate::TextDirection::RightToLeft { nc - 1 - c } else { c };
+        let same_or_region = |same, region: &Option<String>| {
+            if same == Some(true) { self.body.clone() } else { region.clone() }
+        };
+        let left = same_or_region(self.left_column_same_as_body, &self.left_column);
+        let column = if visual_column == 0 && left.is_some() {
+            left
+        } else if visual_column + 1 == nc {
+            same_or_region(self.right_column_same_as_body, &self.right_column)
+        } else {
+            None
+        };
+        let row = match row.kind {
+            crate::table::RowKind::Header => same_or_region(self.header_same_as_body, &self.header),
+            crate::table::RowKind::Footer => same_or_region(self.footer_same_as_body, &self.footer),
+            crate::table::RowKind::Body => None,
+        };
+        [self.body.clone(), column, row].into_iter().flatten().filter(|name| name != NO_CELL_STYLE).collect()
     }
 
     fn merge(&mut self, other: &Self) {
@@ -1143,6 +1112,19 @@ mod tests {
         let resolved = styles.resolve_table_style("0");
         assert!(resolved.space_before.is_none());
         assert_eq!(resolved.space_after, Some(15.0));
+    }
+
+    #[test]
+    fn differs_names_only_attributes_the_style_defines_and_the_cell_changed() {
+        let mut style = CellStyle { name: "Shaded".into(), fill: Some("Brand".into()), insets: Some([6.0; 4]), ..Default::default() };
+        style.strokes[0].weight = Some(2.0);
+        let mut cell = crate::table::Cell::default();
+        style.apply_to(&mut cell);
+        assert!(style.differs(&cell).is_empty());
+        cell.fill = "Other".into();
+        cell.vj = crate::item::VerticalJustification::Bottom;
+        cell.strokes[0].color = "Other".into();
+        assert_eq!(style.differs(&cell), [CellAttr::Fill]);
     }
 
     #[test]
