@@ -162,25 +162,33 @@ impl DesignApp {
         self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
     }
 
-    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`,
-    /// `character` or empty for both. A native dialog's answer opens the dialog that chooses
-    /// among the file's styles; in a browser they all load when the file arrives.
+    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`, `character`, `cell`,
+    /// `table`, `tableAndCell`, or empty for paragraph and character styles. A native dialog's answer opens the
+    /// dialog that chooses among the file's styles of those kinds; in a browser they all load when the file arrives.
     #[track_caller]
     pub fn pick_styles(&mut self, kind: &str) -> Result<Value, String> {
         designcraft_engine::cmd::has_doc(&self.session)?;
+        let kinds: &'static [&'static str] = match kind {
+            "" => &["paragraph", "character"],
+            "paragraph" => &["paragraph"],
+            "character" => &["character"],
+            "cell" => &["cell"],
+            "table" => &["table"],
+            "tableAndCell" => &["table", "cell"],
+            _ => return Err(format!("unknown kind of style `{kind}`")),
+        };
         if let Some(open) = self.services.open_async.as_mut() {
             let purpose = if kind.is_empty() { "styles".to_string() } else { format!("styles:{kind}") };
             open(ImportRequest { purpose, target: self.session.active().map(|d| d.uid), ..Default::default() });
             return Ok(Value::Null);
         }
-        let kind = kind.to_string();
         self.ask_open("styles", file_dialogs::Bound::Document, move |app, path| {
             let found = app.run("style.load.list", json!({"path": path}))?;
-            let of = |k: &str| if kind.is_empty() || kind == k { found[k].clone() } else { json!([]) };
-            app.ui.dialog = Some(dialogs::Dialog::new(
-                "loadStyles",
-                json!({"path": path, "paragraph": of("paragraph"), "character": of("character"), "conflicts": "redefine"}),
-            ));
+            let mut fields = json!({"path": path, "conflicts": "redefine"});
+            for k in ["paragraph", "character", "table", "cell"] {
+                fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
+            }
+            app.ui.dialog = Some(dialogs::Dialog::new("loadStyles", fields));
             Ok(Value::Null)
         })
     }
