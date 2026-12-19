@@ -180,7 +180,7 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
     };
     let st = s.doc_mut()?;
     let len = st.doc.text_story(t.story, Some(CellAddr { table: c.table, row, col })).map_or(0, |x| x.len());
-    st.selection = Selection::text(TextSel { anchor: 0, focus: len, cell: Some(CellAddr { table: c.table, row, col }), ..t });
+    st.selection = entering(&st.doc, TextSel { anchor: 0, focus: len, cell: Some(CellAddr { table: c.table, row, col }), ..t });
     st.bump_revision();
     Ok(json!({"row": row, "col": col}))
 }
@@ -199,6 +199,19 @@ pub(crate) fn is_graphic_cell(doc: &designcraft_doc::Document, sid: StoryId, cel
             t.cell(row, col)
         })
         .is_some_and(|x| x.graphic.is_some())
+}
+
+/// The selection for text selection `text` entering its cell: a graphic cell, which has no text to
+/// hold a caret, is selected as a cell (a merged one whole) with the caret at its start.
+pub(super) fn entering(doc: &designcraft_doc::Document, text: TextSel) -> Selection {
+    let graphic_cell = text.cell.filter(|c| is_graphic_cell(doc, text.story, Some(*c))).and_then(|c| {
+        let tb = doc.story(text.story)?.tables.get(&c.table)?;
+        Some(TableSel { story: text.story, table: c.table, range: tb.expand_range(CellRange::cell(c.row, c.col)) })
+    });
+    match graphic_cell {
+        Some(cells) => Selection { cells: Some(cells), text: Some(TextSel { anchor: 0, focus: 0, ..text }), ..Default::default() },
+        None => Selection::text(text),
+    }
 }
 
 /// With one text cell selected (a merged one counts as one), select its whole text instead, so

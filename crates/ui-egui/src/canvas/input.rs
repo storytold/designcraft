@@ -389,6 +389,11 @@ fn restart_caret_blink(ctx: &egui::Context, e: &egui::Event) {
 
 /// Give an open menu priority, then handle wheel/zoom/pan, spring Zoom, guide drags and primary pointer routing.
 pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) {
+    // A selection change made by a menu command or a forwarded key is announced here, ahead of
+    // every gate below, so a focused panel field does not hold it back.
+    if let Some(before) = app.ui.table_announce_from.take() {
+        announce_table_move(app, ui.ctx(), before);
+    }
     // While a context menu is open (in either pane), the click that closes it and the keys go to the menu.
     let menu_open = context_menu_open(ui.ctx());
     let Some(v) = app.view().copied() else { return };
@@ -625,14 +630,24 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
     }
 }
 
-/// The text and cell selection, for comparing before and after a key.
-fn table_selection(app: &DesignApp) -> (Option<designcraft_doc::TextSel>, Option<designcraft_doc::TableSel>) {
+/// The text and cell selection, for comparing before and after a key or a command.
+pub(crate) type TableSelection = (Option<designcraft_doc::TextSel>, Option<designcraft_doc::TableSel>);
+
+pub(crate) fn table_selection(app: &DesignApp) -> TableSelection {
     app.session.doc().map_or((None, None), |d| (d.selection.text, d.selection.cells))
+}
+
+/// Keeps the selection from before a change made away from the canvas's key handling, so the
+/// canvas announces it on its next frame.
+pub(crate) fn announce_table_change_later(app: &mut DesignApp, before: TableSelection) {
+    if table_selection(app) != before {
+        app.ui.table_announce_from.get_or_insert(before);
+    }
 }
 
 /// Says where a key moved the selection in a table, through the window's polite live region:
 /// the new cell range, a selected table, the new cell, or the caret leaving the table.
-fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: (Option<designcraft_doc::TextSel>, Option<designcraft_doc::TableSel>)) {
+fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelection) {
     let after = table_selection(app);
     if after == before {
         return;
@@ -655,7 +670,7 @@ fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: (Option<des
         }
     } else if covers_table(after.0) && !covers_table(before.0) {
         crate::i18n::tr(lang, "Table selected").to_owned()
-    } else if let Some(c) = table_cell(after.0).filter(|c| table_cell(before.0) != Some(*c)) {
+    } else if let Some(c) = table_cell(after.0).filter(|c| table_cell(before.0) != Some(*c) || (before.1.is_some() && after.1.is_none())) {
         crate::i18n::tr(lang, "Row {r}, column {c}").replace("{r}", &(c.row + 1).to_string()).replace("{c}", &(c.col + 1).to_string())
     } else if table_cell(before.0).is_some() && after.0.is_some_and(|t| t.cell.is_none()) {
         crate::i18n::tr(lang, "Before table").to_owned()
@@ -722,7 +737,9 @@ pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modi
                 continue;
             }
             (egui::Event::Key { key, pressed: true, modifiers, .. }, _) => {
+                let before = table_selection(app);
                 tool_key(app, key, modifiers, vi);
+                announce_table_change_later(app, before);
                 continue;
             }
             _ => continue,

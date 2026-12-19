@@ -76,9 +76,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::cmd::table::step_cell(s, true);
     }
     // The caret of a cell selection is in its first cell, so this also covers a selected graphic cell.
-    let st = s.doc()?;
-    if !text.is_empty() && st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
-        return Err(bad("text.insert", crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    // An empty insert over a range is a deletion, so it is refused too.
+    if !text.is_empty() || s.doc()?.selection.text.is_some_and(|t| !t.is_caret()) {
+        refuse_graphic_cell(s, "text.insert")?;
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;
@@ -192,6 +192,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pos = r.start + text.len() - trail;
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
+        // Typed text goes into the caret's cell; the cells selected before are left, so a
+        // following Backspace edits that text instead of emptying them.
+        if !text.is_empty() {
+            sel.cells = None;
+        }
         if t.cell.is_none() {
             if let Some((range, len)) = auto_edit {
                 d.adjust_text_ranges(t.story, range, len);
@@ -215,6 +220,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
 /// over it. One undo step for the whole batch, through the normal command pipeline (preview
 /// restoration, panic guard, undo, auto-size and the journal), unlike a private edit.
 pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_graphic_cell(s, "text.deleteSurrounding")?;
     let count = |key: &str| -> Result<usize> {
         match p.get(key).and_then(Value::as_u64) {
             Some(v) => usize::try_from(v).map_err(|_| bad("text.deleteSurrounding", format!("{key} is out of range"))),
@@ -376,7 +382,17 @@ pub fn quote_marks(language: &str) -> [char; 4] {
     }
 }
 
+/// A graphic cell's text is hidden: no edit reaches it.
+fn refuse_graphic_cell(s: &Session, id: &str) -> Result<()> {
+    let st = s.doc()?;
+    if st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
+        return Err(bad(id, crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    }
+    Ok(())
+}
+
 pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
+    refuse_graphic_cell(s, "text.delete")?;
     let tracking = s.doc()?.doc.settings.track_changes;
     s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
@@ -409,6 +425,7 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.selection.cells.is_some() {
         return crate::cmd::table::clear_cells(s, &json!({}));
     }
+    refuse_graphic_cell(s, "text.delete")?;
     let forward = bool_or(p, "forward", false);
     let word = bool_or(p, "word", false);
     let tracking = s.doc()?.doc.settings.track_changes;
