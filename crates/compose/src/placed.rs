@@ -88,7 +88,7 @@ fn in_frame(ft: &FrameText, xf: Affine, fid: ItemId, depth: usize) -> Option<Aff
             ft.tables
                 .iter()
                 .flat_map(|t| &t.cells)
-                .find_map(|c| in_frame(c.text.frames.first()?, xf * Affine::translate(c.origin.to_vec2()), fid, depth + 1))
+                .find_map(|c| in_frame(c.text.frames.first()?, xf * c.text_xf(), fid, depth + 1))
         })
 }
 

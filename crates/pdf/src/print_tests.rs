@@ -543,4 +543,16 @@ fn black_table_edges_and_paragraph_rules_overprint() {
     };
     assert_eq!(overprint_states(&rule(false)), [], "off in the preferences");
     assert_eq!(overprint_states(&rule(true)), [(true, false, 1)]);
+
+    // A cell turned 270 is drawn turned: its glyphs stand in one column, one above the other.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(2, 1, 1, 0, 0, 100.0);
+    t.cells[0] = designcraft_doc::Cell::with_text("Turned", designcraft_doc::ParaFormat::default());
+    t.cells[0].rotation = 270.0;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let glyphs = crate::rtl_tests::glyph_origins(&exported(&d));
+    let (first, last) = (glyphs.first().unwrap(), glyphs.last().unwrap());
+    assert!(glyphs.len() >= 6 && (first.x - last.x).abs() < 0.5 && (first.y - last.y).abs() > 10.0, "{glyphs:?}");
 }

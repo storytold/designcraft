@@ -3,7 +3,7 @@
 
 use designcraft_compose::{FrameText, PlacedCell, StrokeSeg, TableFrag};
 use designcraft_doc::StrokeType;
-use designcraft_geom::{Affine, Rect};
+use designcraft_geom::Affine;
 
 use crate::slide::{Exporter, box_of};
 
@@ -127,7 +127,7 @@ fn model_cell_text(ex: &mut Exporter, c: &PlacedCell, k: f64, opacity: f32) -> (
         return (text, [0.0; 4]);
     }
     let bounds = crate::text::seg_rect(&all);
-    let bounds = Rect::new(bounds.x0 + c.origin.x, bounds.y0 + c.origin.y, bounds.x1 + c.origin.x, bounds.y1 + c.origin.y);
+    let bounds = c.text_xf().transform_rect_bbox(bounds);
     let margins =
         [(bounds.x0 - c.rect.x0).max(0.0), (bounds.y0 - c.rect.y0).max(0.0), (c.rect.x1 - bounds.x1).max(0.0), (c.rect.y1 - bounds.y1).max(0.0)];
     let mut body = crate::text::model_body(ex, &all, k, opacity, [0.0; 4]);
@@ -218,6 +218,15 @@ fn table(ex: &mut Exporter, t: &TableFrag, m: Affine, k: f64, opacity: f32) {
             let (text, [left, top, right, bottom]) = model_cell_text(ex, placed, k, opacity);
             cell.text = text;
             cell.margins = Some([left * k, right * k, top * k, bottom * k]);
+            // Text turned a quarter keeps its turn; PowerPoint has no upside-down cell text.
+            cell.vertical = match placed.rotation {
+                90 => Some(craft_pptx::text::TextDir::Vertical),
+                270 => Some(craft_pptx::text::TextDir::Vertical270),
+                _ => None,
+            };
+            if placed.rotation == 180 {
+                ex.warn("table cell text turned 180° is exported horizontally");
+            }
             cell.fill = Some(
                 placed
                     .fill
