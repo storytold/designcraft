@@ -1311,8 +1311,10 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    // Objects from another document keep their named swatches (#1743) and text styles.
-    dst.adopt_styles_and_swatches(src, &out);
+    // Objects from another document keep their named swatches (#1743) and text styles; a chord
+    // a style here holds stays with it.
+    let adopted = dst.adopt_styles_and_swatches(src, &out);
+    super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     Ok((out, story_map))
 }
 

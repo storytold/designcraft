@@ -143,7 +143,8 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
     }
     designcraft_doc::remap_story_assets(slice, &map);
     d.adopt_anchored_from(slice, src);
-    d.adopt_text_styles_and_swatches(src, slice);
+    let adopted = d.adopt_text_styles_and_swatches(src, slice);
+    super::style::drop_adopted_taken_shortcuts(d, &adopted);
 }
 
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
@@ -180,7 +181,8 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
-                d.adopt_item_styles_and_swatches(&items, &mut fresh);
+                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh);
+                super::style::drop_adopted_taken_shortcuts(d, &adopted);
                 let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 Ok(json!({"pos": end, "anchored": list.len()}))

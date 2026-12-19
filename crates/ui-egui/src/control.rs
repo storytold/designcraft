@@ -548,6 +548,8 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.vertical_unit = Some(d.unit);
                     d
                 }
+                // The Table Style starts on the document's default table style, as the menu opens them.
+                "insertTable" | "convertTextToTable" => crate::dialogs::default_style_dialog(app, id, &fields),
                 "deleteObjectStyle" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));

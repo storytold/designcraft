@@ -141,6 +141,27 @@ pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(StyleKind, String)]) ->
     dropped
 }
 
+/// [`drop_taken`] for the paragraph and character styles a paste or a copy of objects brought in from another
+/// document, in the document's list order.
+pub(crate) fn drop_adopted_taken(d: &mut designcraft_doc::Document, adopted: &designcraft_doc::AdoptedStyles) {
+    let st = &d.styles;
+    let claiming: Vec<(StyleKind, String)> = st
+        .paragraph
+        .iter()
+        .filter(|p| !p.shortcut.trim().is_empty() && adopted.paragraph.contains(&p.name))
+        .map(|p| (StyleKind::Paragraph, p.name.clone()))
+        .chain(
+            st.character
+                .iter()
+                .filter(|c| !c.shortcut.trim().is_empty() && adopted.character.contains(&c.name))
+                .map(|c| (StyleKind::Character, c.name.clone())),
+        )
+        .collect();
+    if !claiming.is_empty() {
+        drop_taken(d.styles_mut(), &claiming);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Session;

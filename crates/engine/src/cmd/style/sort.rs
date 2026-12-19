@@ -106,6 +106,10 @@ pub(super) fn group_table_styles(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let base = n.rsplit('/').next().unwrap_or(n);
             let to = if group.is_empty() { base.to_string() } else { format!("{group}/{base}") };
+            // An empty name means no style on a cell and [Basic Table] on a table.
+            if to.is_empty() {
+                return Err(bad(ID, format!("`{n}` has no name outside its group")));
+            }
             if to != *n {
                 let to = Styles::unique_name(|x| taken(d, x), &to);
                 if cell {
