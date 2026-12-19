@@ -412,7 +412,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
-    draw_tool_overlays(app, &painter, &xf);
+    let on_canvas = resp.hover_pos().is_some_and(|p| screen.contains(p) && !elsewhere);
+    draw_tool_overlays(app, &painter, &xf, on_canvas);
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);
@@ -461,7 +462,18 @@ fn pointer_cursor(app: &mut DesignApp, ui: &egui::Ui, xf: &Xf, p: Pos2) -> Curso
     } else if (space && !ui.input(|i| i.modifiers.command)) || alt_text {
         Cursor::Hand
     } else {
-        app.session.cursor(xf.to_canvas(p), ui.input(|i| mods(i, false)), app.view_info())
+        let c = app.session.cursor(xf.to_canvas(p), ui.input(|i| mods(i, false)), app.view_info());
+        if xf.rot % 2 == 1 {
+            match c {
+                Cursor::ResizeH => Cursor::ResizeV,
+                Cursor::ResizeV => Cursor::ResizeH,
+                Cursor::ResizeNwSe => Cursor::ResizeNeSw,
+                Cursor::ResizeNeSw => Cursor::ResizeNwSe,
+                other => other,
+            }
+        } else {
+            c
+        }
     };
     // A column guide that a press would drag, or one being dragged: a resize cursor across it.
     let dragging = ui.data(|d| d.get_temp::<ColumnDrag>(egui::Id::unique((COLUMN_DRAG, app.pane)))).map(|g| g.spread);
