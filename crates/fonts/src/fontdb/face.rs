@@ -352,15 +352,7 @@ impl FontFace {
     pub fn glyph_cids(&self) -> Option<Vec<Option<u16>>> {
         let cff = self.cff1().filter(|c| c.is_cid())?;
         let charset = cff.charset()?;
-        // CFF1 INDEX counts fit in u16; cap defensively against malformed tables.
-        let n = charset.num_glyphs().min(65_536) as usize;
-        let mut out = vec![None; n];
-        for (gid, cid) in charset.iter() {
-            if let Some(slot) = out.get_mut(gid.to_u32() as usize) {
-                *slot = Some(cid.to_u16());
-            }
-        }
-        Some(out)
+        Some(cff_charset_sids(&charset).into_iter().map(|s| s.map(|sid| sid.to_u16())).collect())
     }
 
     /// PostScript glyph name of `gid` from the `post` table or a name-keyed `CFF ` table.
@@ -409,14 +401,7 @@ impl FontFace {
         if let Some(cff) = self.cff1().filter(|c| !c.is_cid())
             && let Some(charset) = cff.charset()
         {
-            let n = charset.num_glyphs().min(65_536) as usize;
-            let mut sids = vec![None; n];
-            for (gid, sid) in charset.iter() {
-                if let Some(slot) = sids.get_mut(gid.to_u32() as usize) {
-                    *slot = Some(sid);
-                }
-            }
-            return GlyphNames(GlyphNamesInner::Cff { cff, sids });
+            return GlyphNames(GlyphNamesInner::Cff { cff, sids: cff_charset_sids(&charset) });
         }
         GlyphNames(GlyphNamesInner::None)
     }
@@ -457,6 +442,56 @@ impl FontFace {
         use skrifa::raw::TableProvider;
         self.skrifa().and_then(|f| f.os2().ok()).map(|t| t.fs_type())
     }
+}
+
+/// Expand a CFF1 charset into a GID-indexed table in one O(num_glyphs) pass.
+/// Walks Format 1/2 ranges directly so an overflowing range does not truncate later valid ranges
+/// (matching `Charset::string_id` without quadratic per-GID scans).
+fn cff_charset_sids(charset: &skrifa::raw::ps::cff::charset::Charset<'_>) -> Vec<Option<skrifa::raw::ps::string::Sid>> {
+    use skrifa::raw::ps::{
+        cff::charset::{CharsetKind, CustomCharset},
+        string::Sid,
+    };
+    // CFF1 INDEX counts fit in u16; cap defensively against malformed tables.
+    let n = charset.num_glyphs().min(65_536) as usize;
+    let mut out = vec![None; n];
+    if n == 0 {
+        return out;
+    }
+    let fill_ranges = |out: &mut [Option<Sid>], ranges: &mut dyn Iterator<Item = (u32, usize)>| {
+        if let Some(first_slot) = out.first_mut() {
+            *first_slot = Some(Sid::new(0));
+        }
+        let mut gid = 1usize;
+        for (first, n_left) in ranges {
+            let count = out.len().saturating_sub(gid).min(n_left.saturating_add(1));
+            if let Some(slice) = out.get_mut(gid..gid + count) {
+                for (offset, slot) in slice.iter_mut().enumerate() {
+                    *slot = first.checked_add(offset as u32).and_then(|v| u16::try_from(v).ok()).map(Sid::new);
+                }
+            }
+            gid += count;
+            if gid >= out.len() {
+                break;
+            }
+        }
+    };
+    match charset.kind() {
+        CharsetKind::Custom(CustomCharset::Format1(fmt)) => {
+            fill_ranges(&mut out, &mut fmt.ranges().iter().map(|r| (u32::from(r.first.get()), usize::from(r.n_left))));
+        }
+        CharsetKind::Custom(CustomCharset::Format2(fmt)) => {
+            fill_ranges(&mut out, &mut fmt.ranges().iter().map(|r| (u32::from(r.first.get()), usize::from(r.n_left.get()))));
+        }
+        _ => {
+            for (gid, sid) in charset.iter() {
+                if let Some(slot) = out.get_mut(gid.to_u32() as usize) {
+                    *slot = Some(sid);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Non-empty UTF-8 CFF glyph name, capped at `post` v2's 255-byte Pascal-string limit so a
@@ -845,5 +880,42 @@ mod tests_glyph_metadata {
         assert_eq!(names.get(u32::from(ga)), Some("zeta.custom"));
         assert_eq!(names.get(u32::from(gb)), Some("alpha.custom"));
         assert_eq!(names.get(u32::from(gc)), None);
+    }
+
+    #[test]
+    fn cff_range_charset_overflow_preserves_subsequent_ranges() {
+        use crate::testing::{with_cid_cff_raw_charset, with_name_cff_raw_charset};
+
+        let base = font_mapping("RangeOverflow", &[('A', 'A')]).unwrap();
+        // Format 1 ranges (first: u16 BE, nLeft: u8) and Format 2 ranges (first: u16 BE, nLeft: u16 BE):
+        // (1, 1) -> GID 1=1, GID 2=2; (65535, 1) -> GID 3=65535, GID 4=overflow(None); (10, 1) -> GID 5=10.
+        let mut fmt1 = vec![1u8];
+        for (first, n_left) in [(1u16, 1u8), (65_535, 1), (10, 1)] {
+            fmt1.extend_from_slice(&first.to_be_bytes());
+            fmt1.push(n_left);
+        }
+        let mut fmt2 = vec![2u8];
+        for (first, n_left) in [(1u16, 1u16), (65_535, 1), (10, 1)] {
+            fmt2.extend_from_slice(&first.to_be_bytes());
+            fmt2.extend_from_slice(&n_left.to_be_bytes());
+        }
+
+        for charset in [&fmt1[..], &fmt2[..]] {
+            let named = face_of(with_name_cff_raw_charset(&base, 6, &[], charset).unwrap());
+            let names = named.glyph_names();
+            for gid in 0..6u32 {
+                assert_eq!(names.get(gid), named.glyph_name(gid).as_deref(), "name mismatch at GID {gid}");
+            }
+            assert_eq!(names.get(4), None, "overflowing SID in range must yield None");
+            assert!(names.get(5).is_some(), "valid range after overflow must still resolve");
+
+            let cid_face = face_of(with_cid_cff_raw_charset(&base, 6, charset).unwrap());
+            let cids = cid_face.glyph_cids().expect("CID table present");
+            for gid in 0..6u32 {
+                assert_eq!(cids[gid as usize], cid_face.glyph_cid(gid), "CID mismatch at GID {gid}");
+            }
+            assert_eq!(cids[4], None);
+            assert_eq!(cids[5], Some(10));
+        }
     }
 }

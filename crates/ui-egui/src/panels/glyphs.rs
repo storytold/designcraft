@@ -140,10 +140,12 @@ fn glyph_label(language: &str, c: char, gid: Option<u32>, cid: Option<u16>, ps_n
         crate::i18n::tr(language, "{name} — U+{code}").replace("{name}", &title).replace("{code}", &format!("{:04X}", u32::from(c)))
     };
     if let Some(gid) = gid {
-        out.push_str(&format!(" · GID {gid}"));
+        out.push_str(" · ");
+        out.push_str(&crate::i18n::tr(language, "GID {gid}").replace("{gid}", &gid.to_string()));
     }
     if let Some(cid) = cid {
-        out.push_str(&format!(" · CID {cid}"));
+        out.push_str(" · ");
+        out.push_str(&crate::i18n::tr(language, "CID {cid}").replace("{cid}", &cid.to_string()));
     }
     if let Some(ps) = extra_ps {
         out.push_str(" · ");
@@ -732,12 +734,14 @@ mod tests {
     fn sorted_chars_distinguishes_unicode_gid_cid_and_glyph_name_orders() {
         use designcraft_fonts::testing::{font_mapping, with_cid_cff, with_name_cff};
 
-        // Pick three source glyphs whose GIDs in Source Sans 3 are strictly increasing, then map
-        // characters in a different Unicode order so Unicode != GID != CID != Glyph Name.
-        let base_db = designcraft_fonts::FontDb::global();
-        let ss3 = base_db.face(designcraft_fonts::DEFAULT_FAMILY, "Regular");
+        // Pick three source glyphs whose GIDs in the font_mapping base (Source Sans 3) are
+        // strictly increasing, then map characters in a different Unicode order so Unicode != GID
+        // != CID != Glyph Name.
+        let probe_db = designcraft_fonts::FontDb::with_font_dirs(vec![]);
+        probe_db.add_font(font_mapping("SortProbe", &[('A', 'A'), ('B', 'B'), ('C', 'C')]).unwrap());
+        let ss3 = probe_db.face("SortProbe", "Regular");
         let (g_low, g_mid, g_high) = (ss3.glyph_for('A'), ss3.glyph_for('B'), ss3.glyph_for('C'));
-        assert!(g_low < g_mid && g_mid < g_high, "bundled GIDs are increasing");
+        assert!(g_low < g_mid && g_mid < g_high, "synthetic base GIDs are increasing");
 
         // Unicode order: 'a' < 'b' < 'c'
         // GID order:     'c' (g_low) < 'a' (g_mid) < 'b' (g_high)

@@ -489,15 +489,26 @@ pub(crate) fn with_post_v2(font: &[u8], indices: &[u16], custom: &[&[u8]]) -> Op
 pub fn with_cid_cff(font: &[u8], overrides: &[(u16, u16)]) -> Option<Vec<u8>> {
     use skrifa::raw::TableProvider;
     let num_glyphs = skrifa::FontRef::new(font).ok()?.maxp().ok()?.num_glyphs().max(1);
-    let name_idx = cff_index(&[b"SyntheticCID"])?;
-    let str_idx = cff_index(&[b"Adobe", b"Identity"])?;
-    let gsubr_idx = cff_index(&[])?;
     let mut charset = Vec::with_capacity(1 + usize::from(num_glyphs.saturating_sub(1)) * 2);
     charset.push(0); // Format 0
     for gid in 1..num_glyphs {
         let cid = overrides.iter().find(|&&(g, _)| g == gid).map_or(gid, |&(_, c)| c);
         charset.extend_from_slice(&cid.to_be_bytes());
     }
+    build_cid_cff(font, num_glyphs, &charset)
+}
+
+/// [`with_cid_cff`] with an explicit raw CFF charset payload (e.g. Format 1 or 2 ranges) and
+/// explicit `num_glyphs` charstrings.
+#[cfg(test)]
+pub(crate) fn with_cid_cff_raw_charset(font: &[u8], num_glyphs: u16, charset: &[u8]) -> Option<Vec<u8>> {
+    build_cid_cff(font, num_glyphs.max(1), charset)
+}
+
+fn build_cid_cff(font: &[u8], num_glyphs: u16, charset: &[u8]) -> Option<Vec<u8>> {
+    let name_idx = cff_index(&[b"SyntheticCID"])?;
+    let str_idx = cff_index(&[b"Adobe", b"Identity"])?;
+    let gsubr_idx = cff_index(&[])?;
     let endchar: &[u8] = &[14];
     let charstring_items = vec![endchar; usize::from(num_glyphs)];
     let cs_idx = cff_index(&charstring_items)?;
@@ -548,7 +559,7 @@ pub fn with_cid_cff(font: &[u8], overrides: &[(u16, u16)]) -> Option<Vec<u8>> {
     cff.extend_from_slice(&top_idx);
     cff.extend_from_slice(&str_idx);
     cff.extend_from_slice(&gsubr_idx);
-    cff.extend_from_slice(&charset);
+    cff.extend_from_slice(charset);
     cff.extend_from_slice(&cs_idx);
     cff.extend_from_slice(&fda_idx);
     cff.extend_from_slice(&fd_select);
@@ -561,16 +572,27 @@ pub fn with_cid_cff(font: &[u8], overrides: &[(u16, u16)]) -> Option<Vec<u8>> {
 pub fn with_name_cff(font: &[u8], overrides: &[(u16, &str)]) -> Option<Vec<u8>> {
     use skrifa::raw::TableProvider;
     let num_glyphs = skrifa::FontRef::new(font).ok()?.maxp().ok()?.num_glyphs().max(1);
-    let name_idx = cff_index(&[b"SyntheticCFF"])?;
     let strings: Vec<&[u8]> = overrides.iter().map(|&(_, s)| s.as_bytes()).collect();
-    let str_idx = cff_index(&strings)?;
-    let gsubr_idx = cff_index(&[])?;
     let mut charset = Vec::with_capacity(1 + usize::from(num_glyphs.saturating_sub(1)) * 2);
     charset.push(0); // Format 0
     for gid in 1..num_glyphs {
         let sid = overrides.iter().position(|&(g, _)| g == gid).and_then(|i| u16::try_from(391 + i).ok()).unwrap_or(1);
         charset.extend_from_slice(&sid.to_be_bytes());
     }
+    build_name_cff(font, num_glyphs, &strings, &charset)
+}
+
+/// [`with_name_cff`] with explicit custom strings and a raw CFF charset payload (e.g. Format 1 or
+/// 2 ranges).
+#[cfg(test)]
+pub(crate) fn with_name_cff_raw_charset(font: &[u8], num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Option<Vec<u8>> {
+    build_name_cff(font, num_glyphs.max(1), strings, charset)
+}
+
+fn build_name_cff(font: &[u8], num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Option<Vec<u8>> {
+    let name_idx = cff_index(&[b"SyntheticCFF"])?;
+    let str_idx = cff_index(strings)?;
+    let gsubr_idx = cff_index(&[])?;
     let endchar: &[u8] = &[14];
     let charstring_items = vec![endchar; usize::from(num_glyphs)];
     let cs_idx = cff_index(&charstring_items)?;
@@ -597,7 +619,7 @@ pub fn with_name_cff(font: &[u8], overrides: &[(u16, &str)]) -> Option<Vec<u8>> 
     cff.extend_from_slice(&top_idx);
     cff.extend_from_slice(&str_idx);
     cff.extend_from_slice(&gsubr_idx);
-    cff.extend_from_slice(&charset);
+    cff.extend_from_slice(charset);
     cff.extend_from_slice(&cs_idx);
     with_tables(font, vec![(*b"CFF ", cff), (*b"post", post_v3())])
 }
