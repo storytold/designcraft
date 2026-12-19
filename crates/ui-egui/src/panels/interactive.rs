@@ -45,8 +45,8 @@ pub fn articles(app: &mut DesignApp, ui: &mut egui::Ui) {
     bottom_inset(ui);
 }
 
-/// Tags panel and structure: tags (click to tag the selection), the structure in reading order,
-/// XML export/import.
+/// Tags panel and structure: document and preset tags (click to tag the selection), the stored
+/// structure with its Add Untagged Items, New Element and move actions, XML export/import.
 pub fn tags(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::tags(app, ui);
     bottom_inset(ui);
@@ -68,6 +68,26 @@ struct TagsWorkflowDraft {
     document: Option<(u64, u64)>,
     name: String,
     problems: Option<Vec<String>>,
+    /// The structure row selected in the panel.
+    selected: Option<StructKey>,
+    /// The control that takes key focus once it is drawn again (its id changes with the edit it made), and the
+    /// passes it has been asked for.
+    refocus: Option<(Refocus, u8)>,
+}
+
+/// A structure row's identity across edits: a structural element by its id, a story or item node by its frame, which
+/// stays when the node is given an element id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StructKey {
+    Element(u64),
+    Frame(u64),
+}
+
+/// What gets key focus back after a Tags action rebuilt the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refocus {
+    Row(StructKey),
+    Action(&'static str),
 }
 
 fn tags_identity(app: &DesignApp) -> Option<(u64, u64, u64)> {
@@ -90,16 +110,17 @@ fn tags_targets(app: &DesignApp) -> String {
 /// Hyperlinks, Bookmarks, Articles and Tags on the craft framework, drawn with framework components only. Ids are
 /// scoped by the document state, so a press held over one document's control never lands on another's.
 mod framework {
-    use super::{TagsWorkflowDraft, ask_then_run, dest_text, tags_editable, tags_identity, tags_targets};
+    use super::{Refocus, StructKey, TagsWorkflowDraft, ask_then_run, dest_text, tags_editable, tags_identity, tags_targets};
     use crate::DesignApp;
     use craft_theme::ControlSize;
     use craft_theme::Srgba;
-    use craft_ui_widgets::buttons::{Button, Link};
+    use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::choice::Checkbox;
-    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
     use craft_ui_widgets::display::{Divider, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::primitives::{HAlign, IconSpec, Wrap};
+    use craft_ui_widgets::primitives::{HAlign, IconSpec};
+    use craft_ui_widgets::runtime::focus::FocusRequest;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::text::TextField;
     use serde_json::{Value, json};
@@ -318,6 +339,234 @@ mod framework {
         button.show(ui).clicked() && enabled
     }
 
+    /// A Structure action: a framed Tags action that asks for key focus in this pass when `focus` is set. Returns
+    /// whether it was pressed and whether it holds the focus.
+    fn structure_action(ui: &mut egui::Ui, id: egui::Id, name: &str, enabled: bool, focus: bool) -> (bool, bool) {
+        let enabled = enabled && tags_editable(ui);
+        let button = Button::new(name.to_owned()).id(id).enabled(enabled).size(ControlSize::Sm).variant(Variant::SECONDARY).tooltip(name.to_owned());
+        let button = if focus && enabled { button.request_focus(FocusRequest::Take) } else { button };
+        let out = button.show(ui);
+        (out.clicked() && enabled, out.has_focus())
+    }
+
+    /// The panel state a pass was drawn from. An action runs only while the document is still in that state, and a
+    /// tag action only while the targets are too.
+    struct Pass {
+        snapshot: Option<(u64, u64, u64)>,
+        targets: String,
+        /// The base of the actions' ids: a press held over one state never lands on another's.
+        actions: egui::Id,
+    }
+
+    impl Pass {
+        fn current(&self, app: &DesignApp) -> bool {
+            tags_identity(app) == self.snapshot
+        }
+
+        fn same_targets(&self, app: &DesignApp) -> bool {
+            self.current(app) && tags_targets(app) == self.targets
+        }
+    }
+
+    /// What a tag row tags: the selected text, else the selected page items, else the structural element selected in
+    /// the panel.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TagTarget {
+        Text,
+        Items,
+        Element(u64),
+        Nothing,
+    }
+
+    fn apply_tag(app: &mut DesignApp, target: TagTarget, tag: &str) {
+        let result = match target {
+            TagTarget::Text => app.run("xml.tagText", json!({"tag": tag})),
+            TagTarget::Items => app.run("xml.tag", json!({"tag": tag})),
+            TagTarget::Element(element) => app.run("xml.tag", json!({"tag": tag, "element": element})),
+            TagTarget::Nothing => return,
+        };
+        if let Err(e) = result {
+            app.status_error("Tags", e);
+        }
+    }
+
+    /// A tag's colour (`[r, g, b]`) as a framework swatch; a tag without one keeps an empty swatch's place.
+    fn swatch(color: &Value) -> IconSpec<'static> {
+        let channels: Vec<u8> = color.as_array().into_iter().flatten().map(|v| v.as_u64().unwrap_or(0) as u8).collect();
+        match channels.as_slice() {
+            [r, g, b] => IconSpec::swatch(Srgba::rgb(f32::from(*r) / 255.0, f32::from(*g) / 255.0, f32::from(*b) / 255.0)),
+            _ => IconSpec::empty_swatch(),
+        }
+    }
+
+    /// One tag's row: its swatch, the action that tags `target` with it and, for a document tag, Delete. A preset
+    /// not in the document has no Delete.
+    fn tag_row(app: &mut DesignApp, ui: &mut egui::Ui, pass: &Pass, tag: &Value, target: TagTarget, deletable: bool) {
+        let lang = app.ui.language.clone();
+        let n = tag["name"].as_str().unwrap_or("").to_owned();
+        let row = pass.actions.with(("tag", tag.to_string()));
+        Row::new().id_salt(("tag", tag.to_string())).fill_width().show(ui, |ui, _| {
+            Icon::new(swatch(&tag["color"])).id_salt("tag_color").show(ui);
+            let name = format!("{} <{}>", tr(&lang, "Tag the selection"), n);
+            let ready = tags_editable(ui) && target != TagTarget::Nothing && pass.current(app);
+            if tag_action(ui, row.with("apply"), &name, &n, ready, true) && pass.same_targets(app) {
+                apply_tag(app, target, &n);
+            }
+            if deletable {
+                let name = format!("{} <{}>", tr(&lang, "Delete"), n);
+                if tag_action(ui, row.with("delete"), &name, &tr(&lang, "Delete"), tags_editable(ui) && pass.current(app), false) && pass.current(app)
+                {
+                    let _ = app.run("xml.deleteTag", json!({"name": n}));
+                }
+            }
+        });
+    }
+
+    /// One row of `xml.structure`'s `tree`, in pre-order.
+    struct StructRow {
+        element: Option<u64>,
+        frame: Option<u64>,
+        tag: String,
+        depth: usize,
+        kind: String,
+        text: String,
+        /// The whole row as the query gave it: a press binds to the row's full content.
+        raw: String,
+    }
+
+    impl StructRow {
+        fn parse(v: &Value) -> Self {
+            StructRow {
+                element: v["element"].as_u64(),
+                frame: v["frame"].as_u64(),
+                tag: v["tag"].as_str().unwrap_or("").to_owned(),
+                depth: v["depth"].as_u64().map_or(0, |d| usize::try_from(d).unwrap_or(usize::MAX)),
+                kind: v["kind"].as_str().unwrap_or("").to_owned(),
+                text: v["text"].as_str().unwrap_or("").chars().take(40).collect(),
+                raw: v.to_string(),
+            }
+        }
+
+        /// A story's paragraph-mapped or inline-tagged text: shown, not selectable or editable.
+        fn derived(&self) -> bool {
+            self.kind == "text"
+        }
+
+        /// A structural element (an Article, a custom wrapper): it holds children and stands for no frame.
+        fn structural(&self) -> bool {
+            self.kind == "element"
+        }
+
+        fn key(&self) -> Option<StructKey> {
+            if self.derived() {
+                None
+            } else if self.structural() {
+                self.element.map(StructKey::Element)
+            } else {
+                self.frame.map(StructKey::Frame).or(self.element.map(StructKey::Element))
+            }
+        }
+
+        /// The node reference the structure commands take.
+        fn node(&self) -> Value {
+            match self.element {
+                Some(element) => json!({"element": element}),
+                None => json!({"item": self.frame}),
+            }
+        }
+
+        /// The painted text: the tag, then the text the node starts with.
+        fn painted(&self) -> String {
+            if self.structural() { format!("<{}>", self.tag) } else { format!("<{}> {}", self.tag, self.text) }
+        }
+
+        /// The accessible name: the painted text and the object or element the row stands for, so rows whose text
+        /// starts alike stay apart.
+        fn name(&self, lang: &str) -> String {
+            match self.frame {
+                Some(frame) => format!("{} {} (Object {frame})", tr(lang, "Structure"), self.painted()),
+                None => format!("{} {} (Element {})", tr(lang, "Structure"), self.painted(), self.element.unwrap_or(0)),
+            }
+        }
+    }
+
+    fn structure_rows(structure: &Value) -> Vec<StructRow> {
+        structure["tree"].as_array().into_iter().flatten().map(StructRow::parse).collect()
+    }
+
+    /// The row `tree[at]` is a child of: the nearest earlier row one level up; `None` for a child of the root.
+    fn parent_of(tree: &[StructRow], at: usize) -> Option<usize> {
+        let depth = tree[at].depth;
+        if depth == 0 {
+            return None;
+        }
+        (0..at).rev().find(|&i| tree[i].depth < depth)
+    }
+
+    /// The children of `parent` (`None`: the root), in order.
+    fn children_of(tree: &[StructRow], parent: Option<usize>) -> Vec<usize> {
+        let (start, depth) = match parent {
+            Some(p) => (p + 1, tree[p].depth + 1),
+            None => (0, 0),
+        };
+        let mut out = Vec::new();
+        for (i, row) in tree.iter().enumerate().skip(start) {
+            if row.depth < depth {
+                break;
+            }
+            if row.depth == depth {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// The Move actions: id key, label, and what the move announces.
+    const MOVES: [(&str, &str, &str); 4] = [
+        ("move-up", "Move Up", "Moved <{tag}> up"),
+        ("move-down", "Move Down", "Moved <{tag}> down"),
+        ("move-in", "Move In", "Moved <{tag}> in"),
+        ("move-out", "Move Out", "Moved <{tag}> out"),
+    ];
+
+    /// The `xml.moveElement` params of each of [`MOVES`] for `tree[at]`: up and down within its parent, into the
+    /// structural element before it (at its end), out of its parent (right after it). `None` where the move is not
+    /// possible: at either end, with no structural element before it, at the root.
+    fn moves(tree: &[StructRow], at: usize) -> [Option<Value>; 4] {
+        let node = tree[at].node();
+        let id = |row: Option<usize>| row.and_then(|r| tree[r].element).map_or(Value::Null, Value::from);
+        let to = |parent: Value, index: usize| Some(json!({"node": node, "parent": parent, "index": index}));
+        let parent = parent_of(tree, at);
+        let siblings = children_of(tree, parent);
+        let Some(k) = siblings.iter().position(|&i| i == at) else { return Default::default() };
+        let up = if k > 0 { to(id(parent), k - 1) } else { None };
+        let down = if k + 1 < siblings.len() { to(id(parent), k + 1) } else { None };
+        let into = k
+            .checked_sub(1)
+            .map(|before| siblings[before])
+            .filter(|&before| tree[before].structural() && tree[before].element.is_some())
+            .and_then(|before| to(id(Some(before)), children_of(tree, Some(before)).len()));
+        let out = parent.and_then(|p| {
+            let grand = parent_of(tree, p);
+            let place = children_of(tree, grand).iter().position(|&i| i == p)?;
+            to(id(grand), place + 1)
+        });
+        [up, down, into, out]
+    }
+
+    /// What Add Untagged Items says it did ("Added 3 stories and 2 figures"), or that nothing needed a tag.
+    fn added(lang: &str, result: &Value) -> String {
+        let count = |key: &str| result[key].as_u64().unwrap_or(0);
+        let (stories, figures) = (count("stories"), count("figures"));
+        if stories + figures == 0 {
+            return tr(lang, "No untagged items");
+        }
+        let counted = |n: u64, one: &str, many: &str| if n == 1 { tr(lang, one) } else { tr(lang, many).replace("{n}", &n.to_string()) };
+        tr(lang, "Added {stories} and {figures}")
+            .replace("{stories}", &counted(stories, "1 story", "{n} stories"))
+            .replace("{figures}", &counted(figures, "1 figure", "{n} figures"))
+    }
+
     pub(super) fn tags(app: &mut DesignApp, ui: &mut egui::Ui) {
         let memory = ui.make_persistent_id("tags-workflow-current-draft");
         let snapshot = tags_identity(app);
@@ -333,7 +582,6 @@ mod framework {
         let editable = tags_editable(ui);
         let root = ui.make_persistent_id(("tags-workflow", document_key));
         let targets = tags_targets(app);
-        let actions = root.with((snapshot, targets.clone(), info.to_string()));
         let has_sel = app.session.active().is_some_and(|d| !d.selection.items.is_empty());
         // Selected text is tagged inline instead of its frame; a caret alone is not a text range.
         let text_sel = app.session.active().and_then(|d| d.selection.text).is_some_and(|t| !t.range().is_empty());
@@ -341,6 +589,34 @@ mod framework {
             .data(|d| d.get_temp::<TagsWorkflowDraft>(memory))
             .filter(|d| d.document == document)
             .unwrap_or_else(|| TagsWorkflowDraft { document, ..Default::default() });
+        let structure = app.session.execute("xml.structure", &json!({})).unwrap_or_default();
+        let tree = structure_rows(&structure);
+        // A row the structure no longer has is no longer selected.
+        let selected = draft.selected.and_then(|key| tree.iter().position(|row| row.key() == Some(key)));
+        if selected.is_none() {
+            draft.selected = None;
+        }
+        let pass = Pass { snapshot, targets: targets.clone(), actions: root.with((snapshot, targets, info.to_string(), draft.selected)) };
+        let actions = pass.actions;
+        let target = if text_sel {
+            TagTarget::Text
+        } else if has_sel {
+            TagTarget::Items
+        } else {
+            selected.filter(|&at| tree[at].structural()).and_then(|at| tree[at].element).map_or(TagTarget::Nothing, TagTarget::Element)
+        };
+        let move_params = selected.map(|at| moves(&tree, at)).unwrap_or_default();
+        // Key focus goes back to the control an action left (its id changed with the edit); a move the edit made
+        // impossible hands it to the moved row. A request that has not landed after a few passes is dropped.
+        let tries = draft.refocus.map_or(0, |(_, tries)| tries);
+        let wants = match draft.refocus.map(|(r, _)| r).filter(|_| editable) {
+            Some(Refocus::Action(key)) if MOVES.iter().position(|(k, ..)| *k == key).is_some_and(|i| move_params[i].is_none()) => {
+                draft.selected.map(Refocus::Row)
+            }
+            other => other,
+        };
+        let mut refocus = wants.map(|r| (r, tries.saturating_add(1))).filter(|(_, tries)| *tries <= 4);
+        let wants = refocus.map(|(r, _)| r);
         Stack::new().id_salt(("tags", document_key)).fill_width().show(ui, |ui, _| {
             Row::new().id_salt("tags_new").fill_width().show(ui, |ui, _| {
                 let enabled = tags_editable(ui);
@@ -367,36 +643,23 @@ mod framework {
                     }
                 }
             });
-            for tag in info["tags"].as_array().cloned().unwrap_or_default() {
-                let n = tag["name"].as_str().unwrap_or("").to_owned();
-                let color = tag["color"].as_array().map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0) as u8).collect::<Vec<_>>()).unwrap_or_default();
-                let row = actions.with(("tag", tag.to_string()));
-                Row::new().id_salt(("tag", tag.to_string())).fill_width().show(ui, |ui, _| {
-                    // The tag's colour as a framework swatch; a tag without one keeps an empty swatch's place.
-                    let chip = match color.as_slice() {
-                        [r, g, b] => IconSpec::swatch(Srgba::rgb(f32::from(*r) / 255.0, f32::from(*g) / 255.0, f32::from(*b) / 255.0)),
-                        _ => IconSpec::empty_swatch(),
-                    };
-                    Icon::new(chip).id_salt("tag_color").show(ui);
-                    let name = format!("{} <{}>", tr(&lang, "Tag the selection"), n);
-                    let ready = editable && (has_sel || text_sel) && tags_identity(app) == snapshot;
-                    if tag_action(ui, row.with("apply"), &name, &n, ready, true) && tags_identity(app) == snapshot && tags_targets(app) == targets {
-                        let _ = if text_sel { app.run("xml.tagText", json!({"tag": n})) } else { app.run("xml.tag", json!({"tag": n})) };
-                    }
-                    let name = format!("{} <{}>", tr(&lang, "Delete"), n);
-                    if tag_action(ui, row.with("delete"), &name, &tr(&lang, "Delete"), editable && tags_identity(app) == snapshot, false)
-                        && tags_identity(app) == snapshot
-                    {
-                        let _ = app.run("xml.deleteTag", json!({"name": n}));
-                    }
-                });
+            let doc_tags = info["tags"].as_array().cloned().unwrap_or_default();
+            for tag in &doc_tags {
+                tag_row(app, ui, &pass, tag, target, true);
+            }
+            // The presets the document does not hold yet, under their own caption, so they read apart by more than
+            // their colours.
+            let presets: Vec<Value> =
+                info["presets"].as_array().into_iter().flatten().filter(|p| !doc_tags.iter().any(|t| t["name"] == p["name"])).cloned().collect();
+            if !presets.is_empty() {
+                Text::new(tr(&lang, "Preset tags")).id_salt("tags_presets_caption").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+            for preset in &presets {
+                tag_row(app, ui, &pass, preset, target, false);
             }
             if has_sel || text_sel {
                 let label = tr(&lang, "Untag Selection");
-                if tag_action(ui, actions.with("untag"), &label, &label, editable && tags_identity(app) == snapshot, false)
-                    && tags_identity(app) == snapshot
-                    && tags_targets(app) == targets
-                {
+                if tag_action(ui, actions.with("untag"), &label, &label, editable && pass.current(app), false) && pass.same_targets(app) {
                     let _ = if text_sel { app.run("xml.tagText", json!({"tag": null})) } else { app.run("xml.tag", json!({"tag": null})) };
                 }
             }
@@ -411,30 +674,137 @@ mod framework {
             }
             Divider::horizontal().id_salt("tags_divider_structure").show(ui);
             Text::new(tr(&lang, "Structure")).id_salt("tags_structure_heading").role(TypeRole::BodyStrong).show(ui);
-            let structure = app.session.execute("xml.structure", &json!({})).unwrap_or_default();
+            Row::new().id_salt("tags_structure_actions").fill_width().wrap(true).show(ui, |ui, _| {
+                let ready = editable && pass.current(app);
+                let wanted = wants == Some(Refocus::Action("add-untagged"));
+                let (pressed, focused) = structure_action(ui, actions.with("add-untagged"), &tr(&lang, "Add Untagged Items"), ready, wanted);
+                if wanted && focused {
+                    refocus = None;
+                }
+                if pressed && pass.current(app) {
+                    match app.run("xml.addUntagged", json!({})) {
+                        Ok(result) => {
+                            announce(ui.ctx(), added(&lang, &result), Politeness::Polite);
+                            refocus = Some((Refocus::Action("add-untagged"), 0));
+                        }
+                        Err(e) => app.status_error("Tags", e),
+                    }
+                }
+                // An Article at the end, or around the selected row.
+                let wanted = wants == Some(Refocus::Action("new-element"));
+                let (pressed, focused) = structure_action(ui, actions.with("new-element"), &tr(&lang, "New Element"), ready, wanted);
+                if wanted && focused {
+                    refocus = None;
+                }
+                if pressed && pass.current(app) {
+                    let params = match selected {
+                        Some(at) => json!({"wrap": [tree[at].node()]}),
+                        None => json!({}),
+                    };
+                    match app.run("xml.newElement", params) {
+                        Ok(result) => {
+                            // The new element is selected, as a click on its row would: tag rows retag it.
+                            if let Some(element) = result["element"].as_u64() {
+                                draft.selected = Some(StructKey::Element(element));
+                            }
+                            let _ = app.run("selection.set", json!({"ids": []}));
+                            announce(ui.ctx(), tr(&lang, "Added element <{tag}>").replace("{tag}", "Article"), Politeness::Polite);
+                            refocus = Some((Refocus::Action("new-element"), 0));
+                        }
+                        Err(e) => app.status_error("Tags", e),
+                    }
+                }
+            });
             Text::new(structure["root"].as_str().unwrap_or("Root").to_owned())
                 .id_salt("tags_structure_root")
                 .role(TypeRole::Caption)
                 .shade(Shade::Muted)
                 .show(ui);
-            let structure_id = actions.with(("structure", structure.to_string()));
-            for el in structure["elements"].as_array().cloned().unwrap_or_default() {
-                let text: String = el["text"].as_str().unwrap_or("").chars().take(40).collect();
-                let painted = format!("<{}> {}", el["tag"].as_str().unwrap_or(""), text);
-                let name = format!("{} {} (Object {})", tr(&lang, "Structure"), painted, el["id"]);
-                let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
-                // The whole name wraps rather than elides: two elements whose previews start alike stay apart.
-                let clicked = Link::new(name)
-                    .id(structure_id.with(el.to_string()))
-                    .wrap(Wrap::Wrap)
-                    .sizing(Sizing::FillWidth)
-                    .enabled(enabled)
-                    .show(ui)
-                    .clicked();
-                if clicked && enabled && tags_identity(app) == snapshot {
-                    let _ = app.run("selection.set", json!({"ids": [el["id"]]}));
-                }
+            if tree.is_empty() {
+                empty(ui, tr(&lang, "No structure yet. Tag frames, or click Add Untagged Items."));
             }
+            let structure_id = actions.with(("structure", structure.to_string()));
+            for (at, row) in tree.iter().enumerate() {
+                let levels = u8::try_from(row.depth).unwrap_or(u8::MAX);
+                Row::new().id_salt(("tags_structure_row", at, row.key())).fill_width().indent(levels).show(ui, |ui, _| {
+                    if row.derived() {
+                        Text::new(row.painted()).id_salt("tags_structure_text").shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                        return;
+                    }
+                    let key = row.key();
+                    let on = key.is_some() && key == draft.selected;
+                    // The selected row is marked by a glyph as well as by its highlight.
+                    let painted = if on { format!("• {}", row.painted()) } else { row.painted() };
+                    let name = row.name(&lang);
+                    let enabled = editable && pass.current(app) && tags_editable(ui);
+                    let focus = enabled && key.is_some() && wants == key.map(Refocus::Row);
+                    let button = Button::new(name.clone())
+                        .painted(painted)
+                        .id(structure_id.with(&row.raw))
+                        .enabled(enabled)
+                        .size(ControlSize::Sm)
+                        .variant(Variant::GHOST)
+                        .align(HAlign::Start)
+                        .sizing(Sizing::FillWidth)
+                        .selected(on)
+                        .tooltip(name);
+                    let button = if focus { button.request_focus(FocusRequest::Take) } else { button };
+                    let out = button.show(ui);
+                    if focus && out.has_focus() {
+                        refocus = None;
+                    }
+                    if out.clicked() && enabled && pass.current(app) {
+                        draft.selected = key;
+                        refocus = key.map(|k| (Refocus::Row(k), 0));
+                        // A structural row clears the page selection, so the tag rows retag it.
+                        let ids: Vec<u64> = row.frame.into_iter().collect();
+                        let _ = app.run("selection.set", json!({"ids": ids}));
+                    }
+                });
+            }
+            Row::new().id_salt("tags_structure_moves").fill_width().wrap(true).show(ui, |ui, _| {
+                let ready = editable && pass.current(app);
+                let tag = selected.map_or("", |at| tree[at].tag.as_str());
+                for (i, &(key, label, said)) in MOVES.iter().enumerate() {
+                    let wanted = wants == Some(Refocus::Action(key));
+                    let (pressed, focused) = structure_action(ui, actions.with(key), &tr(&lang, label), ready && move_params[i].is_some(), wanted);
+                    if wanted && focused {
+                        refocus = None;
+                    }
+                    if pressed
+                        && pass.current(app)
+                        && let Some(params) = move_params[i].clone()
+                    {
+                        match app.run("xml.moveElement", params) {
+                            Ok(_) => {
+                                announce(ui.ctx(), tr(&lang, said).replace("{tag}", tag), Politeness::Polite);
+                                refocus = Some((Refocus::Action(key), 0));
+                            }
+                            Err(e) => app.status_error("Tags", e),
+                        }
+                    }
+                }
+                let wanted = wants == Some(Refocus::Action("delete-element"));
+                let (pressed, focused) =
+                    structure_action(ui, actions.with("delete-element"), &tr(&lang, "Delete Element"), ready && selected.is_some(), wanted);
+                if wanted && focused {
+                    refocus = None;
+                }
+                if pressed
+                    && pass.current(app)
+                    && let Some(at) = selected
+                {
+                    match app.run("xml.deleteElement", json!({"node": tree[at].node()})) {
+                        Ok(_) => {
+                            announce(ui.ctx(), tr(&lang, "Deleted element <{tag}>").replace("{tag}", tag), Politeness::Polite);
+                            draft.selected = None;
+                            // Delete is disabled with nothing selected; focus stays in the Structure section.
+                            refocus = Some((Refocus::Action("new-element"), 0));
+                        }
+                        Err(e) => app.status_error("Tags", e),
+                    }
+                }
+            });
             // Validation results stay until the next validation or an explicit Load or Delete DTD.
             Row::new().id_salt("tags_dtd").fill_width().wrap(true).show(ui, |ui, _| {
                 let label = tr(&lang, "Load DTD…");
@@ -499,6 +869,7 @@ mod framework {
         // Room under the last row, so the panel does not end at the window's edge.
         ui.add_space(8.0);
         if editable && tags_identity(app).map(|(uid, epoch, _)| (uid, epoch)) == document {
+            draft.refocus = refocus;
             ui.data_mut(|d| d.insert_temp(memory, draft));
         }
     }
@@ -3235,9 +3606,9 @@ mod ui223_tags_xml_workflow_tests {
     }
     fn structure_name(app: &mut DesignApp, id: ItemId) -> String {
         let structure = app.session.execute("xml.structure", &json!({})).unwrap();
-        let el = structure["elements"].as_array().unwrap().iter().find(|el| el["id"] == json!(id.0)).unwrap();
-        let preview: String = el["text"].as_str().unwrap_or("").chars().take(40).collect();
-        format!("Structure <{}> {} (Object {})", el["tag"].as_str().unwrap(), preview, id.0)
+        let row = structure["tree"].as_array().unwrap().iter().find(|row| row["kind"] != json!("text") && row["frame"] == json!(id.0)).unwrap();
+        let preview: String = row["text"].as_str().unwrap_or("").chars().take(40).collect();
+        format!("Structure <{}> {} (Object {})", row["tag"].as_str().unwrap(), preview, id.0)
     }
     fn painted(h: &Harness<'_, Window>) -> Vec<String> {
         fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
@@ -3261,7 +3632,7 @@ mod ui223_tags_xml_workflow_tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 1400.0)).build_ui_state(
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
@@ -3557,7 +3928,7 @@ mod ui223_tags_xml_workflow_tests {
     }
 
     #[test]
-    fn structure_uses_actual_reading_order_full_object_identity_and_unelided_wrapped_navigation() {
+    fn structure_uses_actual_reading_order_full_object_identity_and_row_navigation() {
         let mut app = app();
         let prefix = "word ".repeat(8);
         let (_, lower) = frame(&mut app, &format!("{prefix}lower-tail"), 240.0);
@@ -3570,21 +3941,21 @@ mod ui223_tags_xml_workflow_tests {
         let b = structure_name(&mut app, lower);
         assert_ne!(a, b);
         let mut h = fixture(app);
-        let an = node(&h, "Link", &a);
-        let bn = node(&h, "Link", &b);
+        let an = node(&h, "Button", &a);
+        let bn = node(&h, "Button", &b);
         assert_ne!(an.id, bn.id);
         assert!(an.rect.top() < bn.rect.top());
         for n in [&an, &bn] {
-            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "full genuine wrapped link fits the narrow real parent");
+            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "a structure row fits the narrow real parent");
         }
-        assert!(painted(&h).contains(&a));
-        assert!(painted(&h).contains(&b));
+        // Rows paint their tag and text; the full names, which keep the two apart, are their accessible names.
+        assert!(painted(&h).iter().filter(|p| p.starts_with("<Body> word")).count() >= 2);
         let before = undo(&h);
         tab_to(&mut h, an.id);
         key(&mut h, Key::Enter);
         last(&h, "selection.set", json!({"ids":[upper.0]}));
         assert_eq!(undo(&h), before);
-        let bn = node(&h, "Link", &b);
+        let bn = node(&h, "Button", &b);
         tab_to(&mut h, bn.id);
         key(&mut h, Key::Space);
         last(&h, "selection.set", json!({"ids":[lower.0]}));
@@ -3787,14 +4158,14 @@ mod ui223_tags_xml_workflow_tests {
         app.run("selection.set", json!({"ids":[]})).unwrap();
         let name = structure_name(&mut app, id);
         let mut h = fixture(app);
-        let held = node(&h, "Link", &name);
+        let held = node(&h, "Button", &name);
         pointer(&mut h, held.rect, true);
         h.state_mut().app.run("text.select", json!({"story":sid.0,"anchor":40,"focus":43})).unwrap();
         h.state_mut().app.run("text.insert", json!({"text":"new"})).unwrap();
         h.state_mut().app.run("selection.set", json!({"ids":[]})).unwrap();
         idle(&mut h, 2);
         assert_eq!(structure_name(&mut h.state_mut().app, id), name, "a preview is not a semantic identity");
-        let fresh = node(&h, "Link", &name);
+        let fresh = node(&h, "Button", &name);
         assert_ne!(held.id, fresh.id);
         let before = (journal(&h), undo(&h));
         pointer(&mut h, fresh.rect, false);
