@@ -26,6 +26,9 @@ pub struct PlacedCell {
     pub fill: Option<(String, f32)>,
     /// Overprint Fill, for the cell's own fill only (an alternating fill doesn't overprint).
     pub fill_overprint: bool,
+    /// Gradient angle (degrees) of the cell's own fill; the gradient spans the table fragment's
+    /// rect, turned about its centre. `None` is 0°.
+    pub fill_angle: Option<f64>,
     /// Where the cell's composed text (its frame 0, in content space) sits in the frame: the
     /// point its top left maps to (see [`PlacedCell::text_xf`]).
     pub origin: Point,
@@ -1061,6 +1064,7 @@ fn emit(
                 rect,
                 fill,
                 fill_overprint: cell.has_fill() && cell.fill_overprint,
+                fill_angle: cell.gradient_angle.filter(|_| cell.has_fill()),
                 origin: text_origin(clip, rotation, dy),
                 rotation,
                 text,

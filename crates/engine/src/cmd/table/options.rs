@@ -301,8 +301,12 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|&(r, c)| owners[r * t.ncols() + c] == (r, c))
             .filter_map(|(r, c)| {
                 let cell = t.cell(r, c)?;
-                Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
-                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style, "diagonal": cell.diagonal}))
+                let mut v = json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
+                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style, "diagonal": cell.diagonal});
+                if let Some(a) = cell.gradient_angle {
+                    v["gradientAngle"] = json!(a);
+                }
+                Some(v)
             })
             .collect();
         out["cells"] = json!(cells);

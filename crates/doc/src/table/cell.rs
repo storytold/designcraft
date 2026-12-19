@@ -269,6 +269,9 @@ pub struct Cell {
     /// Cell Options › Strokes and Fills › Overprint Fill.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fill_overprint: bool,
+    /// Gradient angle in degrees when `fill` is a gradient swatch; `None` draws at 0°.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_angle: Option<f64>,
     /// Top, left, bottom, right.
     #[serde(default = "default_insets")]
     pub insets: [f64; 4],
@@ -330,6 +333,7 @@ impl Default for Cell {
             fill: no_fill(),
             fill_tint: 1.0,
             fill_overprint: false,
+            gradient_angle: None,
             insets: default_insets(),
             vj: VerticalJustification::Top,
             paragraph_spacing_limit: 0.0,
