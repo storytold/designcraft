@@ -22,7 +22,9 @@ fn overlay_color(role: OverlayRole) -> Color32 {
     }
 }
 
-pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf) {
+/// The active tool's overlays. `hovered`: the pointer is over this canvas; the place cursor's
+/// target outline follows the pointer, so it shows only then (tools hear no pointer leaving).
+pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf, hovered: bool) {
     if let (Some((z, c)), Some(rect)) = (app.power_zoom, app.canvas_rect) {
         // The view that releasing returns to.
         let (w, h) = (rect.width() as f64 / z, rect.height() as f64 / z);
@@ -75,6 +77,7 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 3.0, MEASURE_BG);
                 painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
+            Overlay::Path { role: OverlayRole::PlaceTarget, .. } if !hovered => {}
             Overlay::Path { path, role, dashed: d } => {
                 let width = if role == OverlayRole::PlaceTarget { PLACE_TARGET_WIDTH } else { 1.0 };
                 draw_path_overlay(painter, xf, &path, Stroke::new(width, overlay_color(role)), d);

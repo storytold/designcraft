@@ -152,8 +152,9 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
 /// what was copied here (or `formatted` is forced), else plain text in the insertion format.
 /// With `formatted`, objects copied last paste as anchored objects when `text` is absent (the
-/// system clipboard still holds their copy); other text was copied in another app since. Objects
-/// pasted into a table cell paste as their stories' text.
+/// system clipboard still holds their copy); other text was copied in another app since. Copied
+/// objects paste as anchored objects in story text or a text cell (a graphic cell refuses them),
+/// and as their stories' text in footnote text.
 fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     let clip = s.text_clipboard.clone();

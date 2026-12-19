@@ -318,13 +318,21 @@ struct CellDrop {
 }
 
 /// The table cell under canvas point `p` (the innermost one that shows) in a text frame that is
-/// visible and unlocked, on a visible unlocked layer.
+/// visible and unlocked, on a visible unlocked layer, as is every group holding it (as
+/// `place.drop` requires).
 fn cell_drop_at(cx: &ToolContext, p: Point) -> Option<CellDrop> {
     let (_, top) = cx.hit(p)?;
     let (_, id) = cx.hit_text_frame(p)?;
     let unavailable = |it: &designcraft_doc::Item| it.hidden || it.locked || cx.doc.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
-    if [top, id].iter().any(|i| cx.doc.item(*i).is_none_or(unavailable)) {
+    if cx.doc.item(top).is_none_or(unavailable) {
         return None;
+    }
+    let mut loc = cx.doc.find(id)?;
+    while !loc.path.is_empty() {
+        if cx.doc.item_at(&loc).is_none_or(unavailable) {
+            return None;
+        }
+        loc.path.pop();
     }
     let it = cx.doc.item(id)?;
     let sid = it.text_frame()?.story;

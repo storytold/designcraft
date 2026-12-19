@@ -701,6 +701,8 @@ fn drop_into_cell(
     (nw, nh): (f64, f64),
 ) -> Result<Value> {
     const ID: &str = "place.drop";
+    // Refused before any change, as on the page, so the cursor keeps the image.
+    validate_placement((nw, nh), Rect::new(0.0, 0.0, nw, nh), Affine::IDENTITY, ID)?;
     let st = s.doc()?;
     let lid = st.active_layer;
     let t = st.doc.story(sid).and_then(|x| x.find_table(at.table)).ok_or_else(|| bad(ID, format!("no table {}", at.table)))?;
@@ -715,6 +717,9 @@ fn drop_into_cell(
     // inline object, so nothing typed is hidden.
     let graphic_cell = cell.graphic.is_some() || cell.text.is_empty();
     let fit = if graphic_cell { Some(crate::cmd::table::fit_in_cell(t, (r, c), (nw, nh), false, ID)?) } else { None };
+    if let Some(xf) = fit {
+        validate_placement((nw, nh), Rect::new(0.0, 0.0, nw, nh), xf, ID)?;
+    }
     let pos = p.get("pos").and_then(Value::as_u64).map_or(usize::MAX, |v| usize::try_from(v).unwrap_or(usize::MAX));
     let mut pos = pos.min(cell.text.len());
     while !cell.text.text.is_char_boundary(pos) {

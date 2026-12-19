@@ -550,12 +550,28 @@ impl Exporter<'_> {
             }
             _ => Vec::new(),
         };
-        for (object, transform, index) in anchored_objects(ft, xf) {
+        for (object, transform, index, clip) in anchored_objects(ft, xf) {
+            // An object in a nested table shows only inside its container cells, as the table's
+            // text does.
+            let clip = match clip {
+                Some(r) if r.area() <= 0.0 => continue,
+                Some(r) => match to_path(&(xf * r.to_path(0.1))) {
+                    Some(p) => Some(p),
+                    None => continue,
+                },
+                None => None,
+            };
+            if let Some(p) = &clip {
+                s.push_clip_path(p, &FillRule::NonZero);
+            }
             // Objects in footnotes and cells have no anchor in `story`.
             let at = index.and_then(|i| marks.get(i)).map(|&b| (story, b));
             let outer = std::mem::replace(&mut self.tag_anchor, at);
             self.item(s, object, transform, page);
             self.tag_anchor = outer;
+            if clip.is_some() {
+                s.pop();
+            }
         }
     }
 
@@ -608,7 +624,7 @@ impl Exporter<'_> {
                 Content::Text(tfr) => {
                     let cs = self.composed(tfr.story, page);
                     if let Some(ft) = cs.frame(it.id) {
-                        for (object, transform, _) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                        for (object, transform, _, _) in anchored_objects(ft, xf * self.doc.text_local(it)) {
                             self.measure(object, transform, page, clip, stack, out);
                         }
                     }
@@ -655,23 +671,31 @@ fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> des
 }
 
 /// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its
-/// parent's transform (`xf`: `ft`'s text space → spread) and, for one anchored in `ft`'s own
-/// story, its index among the story's objects.
-fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>)> {
+/// parent's transform (`xf`: `ft`'s text space → spread), for one anchored in `ft`'s own story its
+/// index among the story's objects, and for one in a nested table the rectangle it shows in (`ft`'s
+/// text space): the intersection of its container cells, which clip the nested table's text.
+fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>, Option<Rect>)> {
+    let meet = |a: Option<Rect>, b: Option<Rect>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.intersect(b)),
+        (a, b) => a.or(b),
+    };
     let mut out = Vec::new();
-    let mut pending = vec![(ft, xf, true)];
-    while let Some((frame, transform, own)) = pending.pop() {
+    // Each frame with its offset in `ft`'s text space, whether it is `ft` itself, the clip of its
+    // objects, and the clip it adds to its tables' cells (its own cell's rectangle).
+    let mut pending = vec![(ft, Vec2::ZERO, true, None, None)];
+    while let Some((frame, offset, own, clip, bound)) = pending.pop() {
         for object in &frame.objects {
-            out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index)));
+            let at = Affine::translate(offset + object.origin.to_vec2());
+            out.push((&object.object.item, xf * at, own.then_some(object.index), clip));
         }
         for note in &frame.notes {
             if let Some(frame) = note.text.frames.first() {
-                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false));
+                pending.push((frame, offset + note.origin.to_vec2(), false, clip, None));
             }
         }
         for cell in frame.tables.iter().flat_map(|t| &t.cells) {
             if let Some(frame) = cell.text.frames.first() {
-                pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+                pending.push((frame, offset + cell.origin.to_vec2(), false, meet(clip, bound), Some(cell.rect + offset)));
             }
         }
     }

@@ -24,9 +24,9 @@ pub struct Placed {
 }
 
 /// The anchored objects of `story` (every story's when `None`) composed in frames on the
-/// canvas's spreads: each frame's objects in text order, then those in its tables' cells (nested
-/// tables included). Objects in footnotes, and in the part of a nested table its container cell
-/// hides, are not included.
+/// canvas's spreads, in the order they are drawn: each frame's table cell objects (a cell's nested
+/// tables' objects before its own), then the frame's own objects in text order. Objects in
+/// footnotes, and in the part of a nested table its container cell hides, are not included.
 pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Option<StoryId>) -> Vec<Placed> {
     let mut out = Vec::new();
     // A table's cells may hold objects.
@@ -83,17 +83,18 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
                     frame: ft.frame,
                 });
             };
+            cell_objects(ft, Vec2::ZERO, None, 0, &mut |o, origin, cell, clip| push(o, origin, Some(cell), clip));
             for o in &ft.objects {
                 push(o, o.origin, None, None);
             }
-            cell_objects(ft, Vec2::ZERO, None, 0, &mut |o, origin, cell, clip| push(o, origin, Some(cell), clip));
         }
     }
     out
 }
 
-/// Visit the anchored objects in the cells of `ft`'s tables, nested tables included, each with
-/// its top-left in frame inner space (`offset` moves `ft`'s coordinates there) and its cell.
+/// Visit the anchored objects in the cells of `ft`'s tables, nested tables included, in the order
+/// the renderer draws them (cell by cell, a cell's nested tables' objects before its own), each
+/// with its top-left in frame inner space (`offset` moves `ft`'s coordinates there) and its cell.
 /// `clip` is where `ft` shows (the intersection of its container cells' rectangles); an object
 /// entirely outside it is hidden, so it is left out. A graphic cell hides its text and objects.
 fn cell_objects(ft: &FrameText, offset: Vec2, clip: Option<Rect>, depth: usize, f: &mut impl FnMut(&PlacedObject, Point, CellAddr, Option<Rect>)) {
@@ -101,6 +102,10 @@ fn cell_objects(ft: &FrameText, offset: Vec2, clip: Option<Rect>, depth: usize, 
         for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
             let Some(inner) = c.text.frames.first() else { continue };
             let at = offset + c.origin.to_vec2();
+            if depth < designcraft_doc::TABLE_LOOKUP_DEPTH && !inner.tables.is_empty() {
+                let shown = c.rect + offset;
+                cell_objects(inner, at, Some(clip.map_or(shown, |k| k.intersect(shown))), depth + 1, f);
+            }
             let cell = CellAddr { table: t.table, row: c.row, col: c.col };
             for o in &inner.objects {
                 let origin = o.origin + at;
@@ -108,10 +113,6 @@ fn cell_objects(ft: &FrameText, offset: Vec2, clip: Option<Rect>, depth: usize, 
                 if clip.is_none_or(|k| k.intersect(r).area() > 0.0) {
                     f(o, origin, cell, clip);
                 }
-            }
-            if depth < designcraft_doc::TABLE_LOOKUP_DEPTH && !inner.tables.is_empty() {
-                let shown = c.rect + offset;
-                cell_objects(inner, at, Some(clip.map_or(shown, |k| k.intersect(shown))), depth + 1, f);
             }
         }
     }

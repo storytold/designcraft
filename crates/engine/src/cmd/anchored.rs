@@ -108,8 +108,12 @@ fn put_cell(v: &mut Value, cell: Option<CellAddr>) {
     }
 }
 
+/// Why anchored commands refuse a graphic cell: it hides its text, and the objects in it.
+const GRAPHIC_CELL: &str = "this cell holds a graphic; convert it to a text cell first";
+
 /// The story and table cell `p` names: `story` with `table, row, col` (all three or none).
 /// Without `story`, the one story whose tree holds `table`. `None` when `p` names neither.
+/// A graphic cell is refused.
 fn story_cell_param(d: &Document, p: &Value, cmd: &str) -> Result<Option<(StoryId, Option<CellAddr>)>> {
     let num = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
     let cell = match ["table", "row", "col"].map(|k| p.get(k).and_then(Value::as_u64)) {
@@ -140,6 +144,9 @@ fn story_cell_param(d: &Document, p: &Value, cmd: &str) -> Result<Option<(StoryI
     }
     // A position covered by a merged cell names the cell that shows there.
     let (row, col) = t.owner(c.row, c.col);
+    if t.cell(row, col).is_some_and(|x| x.graphic.is_some()) {
+        return Err(bad(cmd, GRAPHIC_CELL));
+    }
     Ok(Some((sid, Some(CellAddr { table: c.table, row, col }))))
 }
 
@@ -356,7 +363,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(c) = cell
         && is_graphic_cell(&st.doc, sid, c)
     {
-        return Err(bad("anchored.insert", "this cell holds a graphic; convert it to a text cell first"));
+        return Err(bad("anchored.insert", GRAPHIC_CELL));
     }
     let mut items = Vec::new();
     for id in &ids {
@@ -418,8 +425,13 @@ fn is_locked(s: &Session, a: AnchoredSel) -> Result<bool> {
     }))
 }
 
-/// [`is_locked`] as the error a command returns.
+/// [`is_locked`] as the error a command returns; an object in a graphic cell is refused too.
 fn check_unlocked(s: &Session, a: AnchoredSel, cmd: &str) -> Result<()> {
+    if let Some(c) = a.cell
+        && is_graphic_cell(&s.doc()?.doc, a.story, c)
+    {
+        return Err(bad(cmd, GRAPHIC_CELL));
+    }
     if is_locked(s, a)? {
         return Err(bad(cmd, "the anchored object or its frame is hidden, locked, or on an unavailable layer"));
     }
@@ -428,13 +440,19 @@ fn check_unlocked(s: &Session, a: AnchoredSel, cmd: &str) -> Result<()> {
 
 /// `{story, index}` (with `table, row, col` for an object in a table cell), else the selected
 /// anchored object, else the one at (or just before) the text insertion point, in story text or a
-/// table cell.
+/// table cell. `story` or a cell without `index` is refused.
 fn object_ref(s: &Session, p: &Value, cmd: &str) -> Result<AnchoredSel> {
     let st = s.doc()?;
-    if let Some(k) = p.get("index").and_then(Value::as_u64)
-        && let Some((story, cell)) = story_cell_param(&st.doc, p, cmd)?
-    {
-        return Ok(AnchoredSel { story, index: usize::try_from(k).map_err(|_| bad(cmd, "index out of range"))?, cell });
+    match p.get("index").and_then(Value::as_u64) {
+        Some(k) => {
+            if let Some((story, cell)) = story_cell_param(&st.doc, p, cmd)? {
+                return Ok(AnchoredSel { story, index: usize::try_from(k).map_err(|_| bad(cmd, "index out of range"))?, cell });
+            }
+        }
+        None if ["story", "table", "row", "col"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) => {
+            return Err(bad(cmd, "give index with story or a cell"));
+        }
+        None => {}
     }
     if let Some(a) = st.selection.anchored {
         return Ok(a);

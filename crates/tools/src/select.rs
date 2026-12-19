@@ -716,7 +716,10 @@ fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
 fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Placed, usize)> {
     let pl = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)?;
     let tol = cx.tol(5.0);
-    let h = handles(pl.canvas_rect).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)?;
+    // A handle in the hidden part of an object in a nested table can't be grabbed. Inflated, as
+    // `contains` leaves out the right and bottom edges, where handles sit.
+    let shown = pl.hit_rect.inflate(1e-6, 1e-6);
+    let h = handles(pl.canvas_rect).iter().position(|h| shown.contains(*h) && (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)?;
     Some((pl, h))
 }
 
@@ -1803,7 +1806,7 @@ impl Tool for SelectionTool {
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
             && let Some(object) = pl.sel.object(cx.doc)
             && matches!(object.item.content, Content::Graphic(_))
-            && pl.canvas_rect.contains(p)
+            && pl.hit_rect.contains(p)
             && anchored_handle_at(cx, p).is_none()
             && anchored_content_is_frontmost(cx, &pl, p)
             && let Some(loc) = cx.doc.find(pl.frame)
@@ -2170,7 +2173,7 @@ impl Tool for SelectionTool {
             && !self.free
             && self.loaded.is_none()
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
-            && pl.canvas_rect.contains(p)
+            && pl.hit_rect.contains(p)
             && anchored_content_is_frontmost(cx, &pl, p)
             && pl.sel.object(cx.doc).is_some_and(|object| matches!(object.item.content, Content::Graphic(_)))
         {
