@@ -6143,7 +6143,7 @@ fn the_pointer_moving_into_a_dialogs_own_window_leaves_the_canvas() {
         let mut out = ctx.run_ui(raw, |ui| cb(ui));
         out.textures_delta.clear();
     });
-    let mut pass = |events: Vec<egui::Event>, check: &mut dyn FnMut(&egui::Context)| {
+    let pass = |events: Vec<egui::Event>, check: &mut dyn FnMut(&egui::Context)| {
         let mut raw = egui::RawInput { events, ..Default::default() };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default();
         raw.viewports.entry(dialog).or_default();

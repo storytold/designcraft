@@ -591,7 +591,7 @@ mod tests {
             out.textures_delta.clear();
             icon
         };
-        assert_eq!(icon_in(crate::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
+        assert_eq!(icon_in(crate::state::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
         let root = icon_in(egui::ViewportId::ROOT);
         assert_eq!(root, Some(if mode() == Mode::Os { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None }));
     }
