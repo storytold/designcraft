@@ -71,5 +71,44 @@ impl Worker {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A render runs inside the file roots its job carries: a linked image outside them is not
+    /// read and drawn.
+    #[test]
+    fn a_render_runs_inside_the_roots_the_job_carries() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("art.png");
+        std::fs::write(&image, designcraft_render::Rendered { width: 8, height: 8, pixels: [255, 0, 0, 255].repeat(64) }.to_png()).unwrap();
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.run("file.place", json!({"path": image.to_string_lossy(), "x": 10, "y": 10, "width": 50})).unwrap();
+        let st = app.session.active().unwrap();
+        let doc = Arc::clone(&st.doc);
+        let cache = Arc::clone(&app.session.cache);
+        let placed = vec![Placed { spread: designcraft_doc::SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let job = |roots| Job {
+            token: 1,
+            doc: Arc::clone(&doc),
+            cache: Arc::clone(&cache),
+            placed: placed.clone(),
+            w: 200,
+            h: 100,
+            view: Affine::IDENTITY,
+            opts: RenderOptions::default(),
+            roots,
+        };
+        let mut renderer = designcraft_render::Renderer::new();
+        let allowed = render_confined(&mut renderer, &job(None));
+        let denied = render_confined(&mut renderer, &job(Some(designcraft_engine::file_access::AutomationRoots::none())));
+
+        assert_ne!(allowed.pixels, denied.pixels, "the linked image was drawn outside the roots");
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub struct Worker;

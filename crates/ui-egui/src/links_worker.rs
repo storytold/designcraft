@@ -514,6 +514,35 @@ mod tests {
         Done { token, key, pin: Weak::new(), rows: Some(rows), verified: Vec::new(), took: Duration::ZERO, finished: Instant::now() }
     }
 
+    /// The check runs inside the file roots in force when the job was asked for.
+    #[test]
+    fn a_check_runs_inside_the_roots_the_job_was_asked_under() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.png");
+        std::fs::write(&outside, b"x").unwrap();
+        let denied = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&denied);
+        let path = outside.clone();
+        let (mut state, _) = state(
+            |_| vec![row(1, "checking")],
+            move |_, _| {
+                if designcraft_engine::file_access::check_read(&path).is_err() {
+                    flag.store(true, Ordering::Relaxed);
+                    return Some(vec![row(1, "ok")]);
+                }
+                Some(vec![row(1, "leak")])
+            },
+        );
+        let ctx = egui::Context::default();
+        let roots = designcraft_engine::file_access::AutomationRoots::none();
+        designcraft_engine::file_access::confine(Some(&roots), || {
+            state.rows(&ctx, snapshot(key(1, 1)));
+        });
+
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        assert!(denied.load(Ordering::Relaxed), "the worker read outside the roots");
+    }
+
     #[test]
     fn the_rows_are_there_while_the_check_is_blocked() {
         let ctx = egui::Context::default();

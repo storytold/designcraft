@@ -482,4 +482,15 @@ mod tests {
         app.ui = crate::UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap().ui;
         assert_eq!(super::print_settings(&app).flatten, None);
     }
+
+    /// A separation job keeps the file roots in force when it was asked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_job_keeps_the_roots_it_was_asked_under() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let roots = Arc::new(designcraft_engine::file_access::AutomationRoots::none());
+        let (_, job) = designcraft_engine::file_access::confine(Some(&roots), || key(&app, 0, 72.0)).expect("a document");
+        assert!(job.roots.is_some(), "the job keeps the roots in force when it was asked for");
+    }
 }
