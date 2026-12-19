@@ -148,7 +148,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             place_load
         ),
-        cmd!("place.drop", "Place Loaded Graphic", [], None, "{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id}", has_doc, place_drop),
+        cmd!(
+            "place.drop",
+            "Place Loaded Graphic",
+            [],
+            None,
+            "{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id, story?, table?, row?, col? (all four or none: a table cell; an empty or graphic cell becomes a graphic cell, a cell with text gets an inline anchored graphic), pos?: cell text byte for an inline graphic (default: the end of the cell's text)}",
+            has_doc,
+            place_drop
+        ),
         cmd!(
             "place.grid",
             "Place Image Grid",
