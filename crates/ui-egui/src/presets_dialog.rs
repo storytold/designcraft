@@ -301,7 +301,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     let opening = d.fields.get(OPENING).and_then(Value::as_u64).unwrap_or(0);
     // The area only gives the dialog a parent: the pattern mounts its own modal layer. Its id names the opening, so
     // each opening starts with a fresh list.
-    let shown = egui::Area::new(egui::Id::new(("designcraft_presets_host", opening))).order(egui::Order::Foreground).show(ctx, |ui| {
+    let shown = egui::Area::new(egui::Id::unique("designcraft_presets_host").with(opening)).order(egui::Order::Foreground).show(ctx, |ui| {
         if !enabled {
             ui.disable();
         }
@@ -522,7 +522,7 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
         [name] => tr("Delete {name}? This can't be undone. Export it first to keep a copy.").replace("{name}", name),
         _ => tr("Delete {n} presets? This can't be undone. Export them first to keep a copy.").replace("{n}", &names.len().to_string()),
     };
-    let shown = egui::Area::new(egui::Id::new(("designcraft_presets_delete", opening))).order(egui::Order::Foreground).show(ctx, |ui| {
+    let shown = egui::Area::new(egui::Id::unique("designcraft_presets_delete").with(opening)).order(egui::Order::Foreground).show(ctx, |ui| {
         FrameworkDialog::new(tr("Delete Presets"))
             .buttons([FooterButton::new(tr("Delete"), DialogRole::Destructive), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
             .show(ui, |ui, _| {

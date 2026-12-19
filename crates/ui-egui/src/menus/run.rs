@@ -574,7 +574,7 @@ fn open_export_batch(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
         return Err("no document open".into());
     }
     let layouts = p.get("layouts").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
-    crate::export_batch_dialog::open(app, layouts);
+    crate::export_batch_dialog::open(app, layouts, None);
     Ok(Value::Null)
 }
 
