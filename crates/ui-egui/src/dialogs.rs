@@ -114,6 +114,9 @@ pub struct Dialog {
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
     pub(crate) move_pages_source: Option<MovePagesSource>,
+    /// What the Preferences window keeps between passes: the picked page, the search and the opening values.
+    #[serde(skip)]
+    preferences: Option<Box<preferences::Shell>>,
     #[cfg(windows)]
     #[serde(skip)]
     print_driver: print_controls::DriverDraft,
@@ -230,6 +233,7 @@ impl Dialog {
             document: None,
             announce_status: false,
             move_pages_source: None,
+            preferences: None,
             #[cfg(windows)]
             print_driver: Default::default(),
             #[cfg(unix)]
@@ -3765,6 +3769,10 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     }
     if app.ui.dialog.as_ref().is_some_and(|d| d.id == "numberingSection") {
         crate::section_options::show_framework(app, ctx);
+        return;
+    }
+    if app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences") {
+        preferences::show(app, ctx, enabled);
         return;
     }
     if let Some(form) = app.ui.dialog.as_ref().and_then(|d| framework::form(&d.id)) {
