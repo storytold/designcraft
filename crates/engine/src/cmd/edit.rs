@@ -208,7 +208,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 st.delete(r.clone());
                 // The tables still anchored once the selection is gone: a deleted table's id may
                 // be handed to a pasted one.
-                let before: std::collections::HashSet<u64> = st.paras.iter().filter_map(|p| p.table).collect();
+                let before = anchored_table_ids(st);
                 let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
                 pad_end_tables(&mut slice, &caret);
                 let end = st.insert_story(r.start, &slice);
@@ -217,7 +217,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
             if t.cell.is_none() {
                 d.adjust_text_ranges(t.story, r, slice_len);
             }
-            fresh_pasted_tables(d, &t, &before)?;
+            fresh_pasted_tables(d, t.story, t.cell, &before)?;
             sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
             Ok(json!({"pos": end, "formatted": true}))
         });
@@ -244,14 +244,25 @@ fn check_paste_depth(s: &Session, t: &TextSel, slice: &designcraft_doc::Story) -
     Ok(())
 }
 
-/// Give the tables a paste put into a story or cell (those not in `before`), and the tables nested
-/// in them, ids from [`designcraft_doc::Document::alloc`] that are free in the whole story's
-/// tree. `insert_story` only sees the receiving story, so in a cell the ids it gives can repeat a
-/// table elsewhere in the tree (the outer table, its other cells), and anywhere they can repeat a
-/// table of another story.
-fn fresh_pasted_tables(d: &mut designcraft_doc::Document, t: &TextSel, before: &std::collections::HashSet<u64>) -> Result<()> {
-    let sid = t.story;
-    let st = d.text_story_mut(sid, t.cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+/// The ids of the tables anchored in `st`'s own text: taken before text is inserted (and after
+/// any text it replaces is deleted), the set [`fresh_pasted_tables`] keeps.
+pub(crate) fn anchored_table_ids(st: &designcraft_doc::Story) -> std::collections::HashSet<u64> {
+    st.paras.iter().filter_map(|p| p.table).collect()
+}
+
+/// Give the tables an insert (a paste, a dropped piece of text) put into story `sid` or its cell
+/// `cell` (those not in `before`), and the tables nested in them, ids from
+/// [`designcraft_doc::Document::alloc`] that are free in the whole story's tree. `insert_story`
+/// only sees the receiving story, so in a cell the ids it gives can repeat a table elsewhere in
+/// the tree (the outer table, its other cells), and anywhere they can repeat a table of another
+/// story.
+pub(crate) fn fresh_pasted_tables(
+    d: &mut designcraft_doc::Document,
+    sid: designcraft_doc::StoryId,
+    cell: Option<designcraft_doc::CellAddr>,
+    before: &std::collections::HashSet<u64>,
+) -> Result<()> {
+    let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
     let new: Vec<u64> = st.tables.keys().filter(|id| !before.contains(id)).copied().collect();
     if new.is_empty() {
         return Ok(());
@@ -273,7 +284,7 @@ fn fresh_pasted_tables(d: &mut designcraft_doc::Document, t: &TextSel, before: &
         }
         ids.insert(*old, tm.id);
     }
-    let st = d.text_story_mut(sid, t.cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+    let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
     for (_, table) in moved {
         st.tables.insert(table.id, table);
     }

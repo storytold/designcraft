@@ -2137,3 +2137,20 @@ fn a_paste_that_would_nest_too_deep_is_refused() {
     check(&s);
     assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth(), doc::MAX_TABLE_NESTING);
 }
+
+#[test]
+fn merging_cells_keeps_a_nested_table() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in cell (0, 0), so the owner of the merge has text of its own.
+    s.execute("text.insert", &json!({"text": "A1"})).unwrap();
+    caret_in_cell(&mut s, sid, outer, 0, 1);
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.merge", &json!({"story": sid, "table": outer, "row": 0, "cols": [0, 1]})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(inner).is_some(), "the nested table survives the merge");
+    assert_eq!(st.table_parent(inner), Some(Some(doc::CellAddr { table: outer, row: 0, col: 0 })));
+    let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    back.check().unwrap();
+}

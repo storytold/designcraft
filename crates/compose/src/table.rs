@@ -1290,7 +1290,7 @@ impl FoundCell<'_> {
 pub fn find_cell_placed(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<FoundCell<'_>> {
     let mut found = None;
     for (fi, ft) in cs.frames.iter().enumerate() {
-        if search_cell(ft, (table, row, col), fi, designcraft_geom::kurbo::Vec2::ZERO, None, 0, &mut found) {
+        if search_cell(ft, (table, row, col), fi, designcraft_geom::kurbo::Vec2::ZERO, None, 0, false, &mut found) {
             break;
         }
     }
@@ -1298,6 +1298,7 @@ pub fn find_cell_placed(cs: &ComposedStory, table: u64, row: usize, col: usize) 
 }
 
 /// Depth-first search of `ft`'s tables for a cell; true once a non-repeated placement is found.
+/// `repeated`: a container cell of `ft` is a repeated header or footer cell, so every cell in it is too.
 fn search_cell<'a>(
     ft: &'a crate::FrameText,
     (table, row, col): (u64, usize, usize),
@@ -1305,6 +1306,7 @@ fn search_cell<'a>(
     offset: designcraft_geom::kurbo::Vec2,
     clip: Option<Rect>,
     depth: usize,
+    repeated: bool,
     found: &mut Option<FoundCell<'a>>,
 ) -> bool {
     for t in &ft.tables {
@@ -1312,7 +1314,7 @@ fn search_cell<'a>(
             && let Some(cell) = t.cell(row, col)
         {
             let hit = FoundCell { frame, frag: t, cell, offset, clip };
-            if !cell.repeated {
+            if !cell.repeated && !repeated {
                 *found = Some(hit);
                 return true;
             }
@@ -1325,7 +1327,7 @@ fn search_cell<'a>(
             let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
             let shown = c.rect + offset;
             let clip = Some(clip.map_or(shown, |k| k.intersect(shown)));
-            if search_cell(inner, (table, row, col), frame, offset + c.origin.to_vec2(), clip, depth + 1, found) {
+            if search_cell(inner, (table, row, col), frame, offset + c.origin.to_vec2(), clip, depth + 1, repeated || c.repeated, found) {
                 return true;
             }
         }
