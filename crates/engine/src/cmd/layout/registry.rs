@@ -987,22 +987,37 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_layer
         ),
-        cmd!("layer.delete", "Delete Layer", [], None, "{id}", has_doc, |s, p| {
-            let id = LayerId(p.get("id").and_then(Value::as_u64).unwrap_or(0));
-            s.edit(|d, sel| {
-                if d.layers.len() < 2 {
-                    return Err(bad("layer.delete", "a document needs at least one layer"));
-                }
-                let doomed: Vec<_> =
-                    d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| sp.items.iter().filter(|i| i.layer == id).map(|i| i.id)).collect();
-                for i in doomed {
-                    let _ = d.remove_item(i);
-                }
-                d.layers.retain(|l| l.id != id);
-                *sel = Default::default();
-                ok()
-            })
-        }),
+        cmd!(
+            "layer.delete",
+            "Delete Layer",
+            [],
+            None,
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
+            has_doc,
+            |s, p| {
+                let ids = layer_ids_param(p)?;
+                s.edit(|d, sel| {
+                    if ids.iter().any(|id| d.layer(*id).is_none()) {
+                        return Err(bad("layer.delete", "no such layer"));
+                    }
+                    if d.layers.len() <= ids.len() {
+                        return Err(bad("layer.delete", "a document needs at least one layer"));
+                    }
+                    let doomed: Vec<_> = d
+                        .spreads
+                        .iter()
+                        .chain(d.parents.iter())
+                        .flat_map(|sp| sp.items.iter().filter(|i| ids.contains(&i.layer)).map(|i| i.id))
+                        .collect();
+                    for i in doomed {
+                        let _ = d.remove_item(i);
+                    }
+                    d.layers.retain(|l| !ids.contains(&l.id));
+                    *sel = Default::default();
+                    Ok(json!({"deleted": ids.len()}))
+                })
+            }
+        ),
         cmd!(
             "layer.merge",
             "Merge Layers",
@@ -1357,6 +1372,24 @@ fn unlock_single_pages(d: &mut designcraft_doc::Document) {
     for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
         std::sync::Arc::make_mut(sp).allow_shuffle = true;
     }
+}
+
+/// `layer.delete`'s targets: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad("layer.delete", "give id or ids");
+    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
+        (Some(id), None) => vec![id],
+        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
+        _ => return Err(give()),
+    };
+    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad("layer.delete", "no such layer"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]

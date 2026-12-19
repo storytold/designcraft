@@ -341,20 +341,31 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"added": n}))
             })
         }),
-        cmd!("swatch.delete", "Delete Swatch", [], None, "{name}", has_doc, |s, p| {
-            let name = str_param(p, "name").unwrap_or("").to_string();
-            s.edit(|d, _| {
-                if d.swatch(&name).is_some_and(|w| w.locked) {
-                    return Err(bad("swatch.delete", "special swatches can't be deleted"));
-                }
-                d.swatches.retain(|w| w.name != name);
-                d.forget_gradient_stop_swatch(&name);
-                for g in &mut d.color_groups {
-                    g.swatches.retain(|w| *w != name);
-                }
-                ok()
-            })
-        }),
+        cmd!(
+            "swatch.delete",
+            "Delete Swatch",
+            [],
+            None,
+            "{name?: string, names?: [string]} — exactly one of them → {deleted}; unknown names are skipped, special swatches refuse",
+            has_doc,
+            |s, p| {
+                let names = swatch_names_param(p)?;
+                s.edit(|d, _| {
+                    if names.iter().any(|name| d.swatch(name).is_some_and(|w| w.locked)) {
+                        return Err(bad("swatch.delete", "special swatches can't be deleted"));
+                    }
+                    let before = d.swatches.len();
+                    d.swatches.retain(|w| !names.contains(&w.name));
+                    for name in &names {
+                        d.forget_gradient_stop_swatch(name);
+                    }
+                    for g in &mut d.color_groups {
+                        g.swatches.retain(|w| !names.contains(w));
+                    }
+                    Ok(json!({"deleted": before - d.swatches.len()}))
+                })
+            }
+        ),
         cmd!(query "ink.list", "Ink Manager", [], None, "{} → {allToProcess, inks: [{name, process: bool (printed as process), alias?}]} — the spot inks", has_doc, |s, _| {
             let d = &s.doc()?.doc;
             let inks = designcraft_pdf::inks::ink_set(d);
@@ -514,6 +525,19 @@ pub fn specs() -> Vec<CommandSpec> {
             })
         }),
     ]
+}
+
+/// `swatch.delete`'s targets: `name` or `names`, exactly one of them.
+fn swatch_names_param(p: &Value) -> Result<Vec<String>> {
+    let give = || bad("swatch.delete", "give name or names");
+    match (p.get("name"), p.get("names")) {
+        (Some(name), None) => name.as_str().map(|n| vec![n.to_owned()]).ok_or_else(|| bad("swatch.delete", "names must be strings")),
+        (None, Some(names)) => {
+            let names = names.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?;
+            names.iter().map(|n| n.as_str().map(str::to_owned).ok_or_else(|| bad("swatch.delete", "names must be strings"))).collect()
+        }
+        _ => Err(give()),
+    }
 }
 
 #[cfg(test)]
