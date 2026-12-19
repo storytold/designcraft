@@ -895,10 +895,18 @@ pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboar
             pieces.push(super::table::table_story(table));
         }
     }
-    // Stories follow each other as paragraphs; `append_story` carries their notes, anchors,
-    // cross-references, index markers, objects and tables along.
     let slice = pieces.into_iter().reduce(|mut all, st| {
-        all.append_story(st);
+        // Stories follow each other as paragraphs.
+        all.text.push('\n');
+        match all.chars.last_mut() {
+            Some(last) => last.len += 1,
+            None => all.chars.push(CharRun { len: 1, format: CharFormat::default() }),
+        }
+        all.chars.retain(|c| c.len > 0);
+        all.text.push_str(&st.text);
+        all.paras.extend(st.paras);
+        all.chars.extend(st.chars.into_iter().filter(|c| c.len > 0));
+        all.tables.extend(st.tables);
         all
     })?;
     // As DesignCraft's own text copies: markers (table anchors) left out.

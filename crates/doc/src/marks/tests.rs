@@ -247,6 +247,19 @@ mod editing {
             assert_eq!(st.anchors.len(), 2);
             assert_ne!(st.anchors[0].id, st.anchors[1].id, "the copy gets an id of its own");
         }
+
+        // An image in a moved table's cell keeps its caption outside the moved text.
+        let mut st = Story::with_text(StoryId(4), "cap\nbody", ParaFormat::default());
+        st.insert_object(0, object(101, None));
+        let end = st.len();
+        st.insert_table(end, crate::Table::new(9, 1, 1, 0, 0, 10.0));
+        st.table_mut(9).unwrap().cell_mut(0, 0).unwrap().text.insert_object(0, object(102, Some(101)));
+        let body = st.text.find("body").unwrap();
+        let end = st.len();
+        st.move_text(body..end, 0);
+        st.check().unwrap();
+        let image = st.tables.values().flat_map(|t| &t.cells).flat_map(|c| &c.text.objects).find(|o| o.item.id == ItemId(102));
+        assert_eq!(image.and_then(|o| o.caption_id), Some(ItemId(101)), "the cell's image keeps its caption");
     }
 }
 

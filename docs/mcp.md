@@ -303,7 +303,7 @@ and `text.move` return, a story's `length` in `get_story` and `inspect_document`
 `get_story`, and `from` / `to` of `story.marks` and the `pos`, `start` and `end` it returns.
 A character outside ASCII takes 2 to 4 bytes (é 2, — and は 3), so the story `はただ商店` has length 15
 and its second character starts at 3. An offset inside a character snaps back to the start of that character, except
-in `story.replaceRange`: there an offset inside a character, an `end` past the end of the story or a `start` after `end`
+in `story.replaceRange` and `story.marks`. In `story.replaceRange` an offset inside a character, an `end` past the end of the story or a `start` after `end`
 is an error that gives the story length in bytes, and the story is left unchanged. In `story.marks`, `from` and `to`
 select the characters that start at or after `from` and before `to`. A `find.find` or `find.next` match
 that has a `cell` (`{table, row, col}`) is in that table cell's text, and its `start` / `end` count from the start of

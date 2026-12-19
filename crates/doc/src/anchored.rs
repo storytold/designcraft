@@ -234,6 +234,58 @@ fn remap_adopted_captions(st: &mut Story, ids: &HashMap<ItemId, ItemId>, depth: 
     }
 }
 
+/// Caption links of the anchored objects in `st`'s table cells, at any depth (cells, and the notes
+/// and tables inside them), by item id.
+pub(crate) fn captions_in_tables(st: &Story) -> HashMap<ItemId, ItemId> {
+    fn scope(st: &Story, out: &mut HashMap<ItemId, ItemId>, depth: usize) {
+        out.extend(st.objects.iter().filter_map(|o| Some((o.item.id, o.caption_id?))));
+        if depth >= NESTING {
+            return;
+        }
+        for note in st.notes.iter().chain(&st.endnotes) {
+            scope(&note.text, out, depth + 1);
+        }
+        for cell in st.tables.values().flat_map(|t| &t.cells) {
+            scope(&cell.text, out, depth + 1);
+        }
+    }
+    let mut out = HashMap::new();
+    for cell in st.tables.values().flat_map(|t| &t.cells) {
+        scope(&cell.text, &mut out, 1);
+    }
+    out
+}
+
+/// Give the anchored objects in the cells of `st`'s tables `ids` (at any depth) that have no
+/// caption link the one `links` names for them.
+pub(crate) fn restore_captions_in_tables(st: &mut Story, ids: &HashSet<u64>, links: &HashMap<ItemId, ItemId>) {
+    fn scope(st: &mut Story, links: &HashMap<ItemId, ItemId>, depth: usize) {
+        for obj in &mut st.objects {
+            if obj.caption_id.is_none()
+                && let Some(&caption) = links.get(&obj.item.id)
+            {
+                Arc::make_mut(obj).caption_id = Some(caption);
+            }
+        }
+        if depth >= NESTING {
+            return;
+        }
+        for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+            scope(&mut Arc::make_mut(note).text, links, depth + 1);
+        }
+        for table in st.tables.values_mut() {
+            for cell in &mut Arc::make_mut(table).cells {
+                scope(&mut cell.text, links, depth + 1);
+            }
+        }
+    }
+    for (_, table) in st.tables.iter_mut().filter(|(id, _)| ids.contains(id)) {
+        for cell in &mut Arc::make_mut(table).cells {
+            scope(&mut cell.text, links, 1);
+        }
+    }
+}
+
 /// Preserve fragment identity before insertion loses the boundary between original and copy.
 /// Only targets included in this fragment may remain linked to its graphics.
 pub(crate) fn prepare_anchored_fragment(dst: &Story, src: &Story) -> Option<Story> {

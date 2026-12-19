@@ -96,8 +96,8 @@ impl Story {
         })
     }
 
-    /// Mutable [`Story::cell_story`]; bumps the revision of every story on the path (the
-    /// composition cache key), and of none when the path doesn't resolve.
+    /// Mutable [`Story::cell_story`]; bumps the revision of every story on the path, the returned
+    /// one included (the composition cache key), and of none when the path doesn't resolve.
     pub fn cell_story_mut(&mut self, path: &[CellAddr]) -> Option<&mut Story> {
         self.cell_story(path)?;
         let mut st = self;
@@ -109,6 +109,7 @@ impl Story {
                 &mut cur.table_mut(c.table)?.cell_mut(c.row, c.col)?.text
             };
         }
+        st.rev = st.rev.wrapping_add(1);
         Some(st)
     }
 }
