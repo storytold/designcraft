@@ -35,14 +35,14 @@ fn cell_plan(s: &Session, p: &Value) -> Result<(CellStyle, Vec<CellAttr>)> {
     Ok((own, attrs))
 }
 
-/// The table style the target table uses ("" is [Basic Table]), redefined from that table, and
-/// the attributes that changed.
+/// The table style the target table uses, redefined from that table, and the attributes that
+/// changed. A table with no style ("", shown as [Basic Table]) has nothing to redefine.
 fn table_plan(s: &Session, p: &Value) -> Result<(TableStyle, Vec<TableAttr>)> {
     let g = target(s, p, TABLE)?;
     let d = &s.doc()?.doc;
     let t = d.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(TABLE, "no table"))?;
-    let name = style_name(t);
-    let Some(own) = d.styles.table.iter().find(|ts| ts.name == name) else {
+    let name = t.style.as_str();
+    let Some(own) = d.styles.table.iter().find(|ts| !name.is_empty() && ts.name == name) else {
         return Err(bad(TABLE, "the table has no table style to redefine"));
     };
     let resolved = d.styles.resolve_table_style(name);

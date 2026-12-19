@@ -412,9 +412,7 @@ impl TableStyle {
 
     fn sets(&self, a: TableAttr) -> bool {
         match a {
-            TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {
-                !self.border_edge(a.side()).is_empty()
-            }
+            TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => !self.border_edge(a.side()).is_empty(),
             TableAttr::RowFills => !self.row_fill_attrs().is_empty(),
             TableAttr::ColumnFills => !self.column_fills.is_empty(),
             TableAttr::RowStrokes => !self.row_strokes.is_empty(),
@@ -432,11 +430,8 @@ impl TableStyle {
                 edge_differs(&self.border_edge(i), o.border_for(i))
             }
             TableAttr::RowFills | TableAttr::ColumnFills => {
-                let (attrs, have) = if a == TableAttr::RowFills {
-                    (self.row_fill_attrs(), &o.alt_rows)
-                } else {
-                    (self.column_fills.clone(), &o.alt_cols)
-                };
+                let (attrs, have) =
+                    if a == TableAttr::RowFills { (self.row_fill_attrs(), &o.alt_rows) } else { (self.column_fills.clone(), &o.alt_cols) };
                 let mut want = have.clone();
                 attrs.apply_to(&mut want);
                 !same_fills(&want, have)

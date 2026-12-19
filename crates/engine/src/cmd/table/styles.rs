@@ -21,15 +21,15 @@ fn stroke_param(s: &Session, v: Option<&Value>, cmd: &str) -> Result<Option<Cell
 /// The largest cell inset and table space before or after a style takes, in points.
 const MAX_STYLE_POINTS: f64 = 1000.0;
 
-/// `p[key]` as a number from `lo` to `hi`: `None` when absent, `Some(None)` for `null` (the style drops the
+/// `p[key]` as a number clamped to `lo..=hi`: `None` when absent, `Some(None)` for `null` (the style drops the
 /// attribute).
 fn number_attr(p: &Value, key: &str, lo: f64, hi: f64, cmd: &str) -> Result<Option<Option<f64>>> {
     match p.get(key) {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
         Some(v) => match v.as_f64() {
-            Some(n) if n.is_finite() && (lo..=hi).contains(&n) => Ok(Some(Some(n))),
-            _ => Err(bad(cmd, format!("{key}: a number from {lo} to {hi}, or null to remove it"))),
+            Some(n) if n.is_finite() => Ok(Some(Some(n.clamp(lo, hi)))),
+            _ => Err(bad(cmd, format!("{key}: a number, or null to remove it"))),
         },
     }
 }
@@ -44,11 +44,9 @@ fn name_attr(p: &Value, key: &str, cmd: &str) -> Result<Option<Option<String>>> 
     }
 }
 
-/// One cell inset of a style, in points.
+/// One cell inset of a style, in points, clamped to 0..=`MAX_STYLE_POINTS`.
 fn inset(v: &Value, what: &str, cmd: &str) -> Result<f64> {
-    v.as_f64()
-        .filter(|n| n.is_finite() && (0.0..=MAX_STYLE_POINTS).contains(n))
-        .ok_or_else(|| bad(cmd, format!("insets: {what} must be a number from 0 to {MAX_STYLE_POINTS} pt")))
+    v.as_f64().filter(|n| n.is_finite()).map(|n| n.clamp(0.0, MAX_STYLE_POINTS)).ok_or_else(|| bad(cmd, format!("insets: {what} must be a number")))
 }
 
 /// Fill in the cell style fields given in `p`; `null` removes an attribute from the style.
@@ -527,7 +525,7 @@ pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> 
 }
 
 /// Fill in the table style fields given in `p`; `null` removes an attribute from the style.
-fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: Option<CellStroke>, cmd: &str) -> Result<()> {
+fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: TableStyleStrokes, cmd: &str) -> Result<()> {
     if let Some(v) = name_attr(p, "basedOn", cmd)? {
         ts.based_on = v;
     }
@@ -560,34 +558,34 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: O
     if p.get("border").is_some_and(Value::is_null) {
         ts.border = None;
         ts.borders = Default::default();
-    } else if let Some(b) = border {
+    } else if let Some(b) = strokes.border {
         ts.border = Some(b);
         ts.borders = Default::default();
     }
-    // `altRows` is the whole row fill pattern: it replaces what the style had, partial settings included.
+    // `altRows` and `altColumns` are whole fill patterns: each replaces what the style had, partial settings
+    // included.
     match p.get("altRows") {
         None => {}
         Some(Value::Null) => {
             ts.alt_rows = None;
             ts.row_fills = Default::default();
         }
-        Some(Value::Object(a)) => {
-            let n = |k: &str, d: u32| a.get(k).and_then(Value::as_u64).map_or(d, |v| u32::try_from(v).unwrap_or(u32::MAX));
-            let c = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or(designcraft_color::swatch::NONE).to_string();
-            let t = |k: &str| a.get(k).and_then(Value::as_f64).map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
-            ts.alt_rows = Some(designcraft_doc::AltFills {
-                first: n("first", 1),
-                first_color: c("firstColor"),
-                first_tint: t("firstTint"),
-                next: n("next", 1),
-                next_color: c("nextColor"),
-                next_tint: t("nextTint"),
-                skip_first: n("skipFirst", 0),
-                skip_last: n("skipLast", 0),
-            });
+        Some(a @ Value::Object(_)) => {
+            ts.alt_rows = Some(alt_fills(a));
             ts.row_fills = Default::default();
         }
         Some(_) => return Err(bad(cmd, "altRows: {first, firstColor, next, nextColor, …}, or null to remove it")),
+    }
+    match p.get("altColumns") {
+        None => {}
+        Some(Value::Null) => ts.column_fills = Default::default(),
+        Some(a @ Value::Object(_)) => ts.column_fills = designcraft_doc::AltFillsAttrs::from_fills(&alt_fills(a)),
+        Some(_) => return Err(bad(cmd, "altColumns: {first, firstColor, next, nextColor, …}, or null to remove it")),
+    }
+    for (pattern, attrs) in [(strokes.rows, &mut ts.row_strokes), (strokes.columns, &mut ts.column_strokes)] {
+        if let Some(pattern) = pattern {
+            *attrs = pattern.as_ref().map(alt_strokes_attrs).unwrap_or_default();
+        }
     }
     if let Some(v) = number_attr(p, "spaceBefore", 0.0, MAX_STYLE_POINTS, cmd)? {
         ts.space_before = v;
@@ -598,36 +596,96 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: O
     Ok(())
 }
 
+/// A count of an alternating pattern; a count past `u32::MAX` saturates.
+fn pattern_count(a: &Value, key: &str, default: u32) -> u32 {
+    a.get(key).and_then(Value::as_u64).map_or(default, |v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+/// The fill pattern of `altRows` or `altColumns`; tints are clamped to 0..1.
+fn alt_fills(a: &Value) -> designcraft_doc::AltFills {
+    let c = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or(designcraft_color::swatch::NONE).to_string();
+    let t = |k: &str| a.get(k).and_then(Value::as_f64).map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
+    designcraft_doc::AltFills {
+        first: pattern_count(a, "first", 1),
+        first_color: c("firstColor"),
+        first_tint: t("firstTint"),
+        next: pattern_count(a, "next", 1),
+        next_color: c("nextColor"),
+        next_tint: t("nextTint"),
+        skip_first: pattern_count(a, "skipFirst", 0),
+        skip_last: pattern_count(a, "skipLast", 0),
+    }
+}
+
+/// Every attribute of a stroke pattern, as a style that sets the whole pattern holds it.
+fn alt_strokes_attrs(s: &designcraft_doc::AltStrokes) -> designcraft_doc::AltStrokesAttrs {
+    designcraft_doc::AltStrokesAttrs {
+        first: Some(s.first),
+        next: Some(s.next),
+        first_stroke: stroke_attrs(&s.first_stroke),
+        next_stroke: stroke_attrs(&s.next_stroke),
+        skip_first: Some(s.skip_first),
+        skip_last: Some(s.skip_last),
+    }
+}
+
+/// The table style params that need the document to parse (a stroke type can name a stroke style): `None`
+/// when absent, and for the patterns `Some(None)` for `null`.
+#[derive(Default)]
+struct TableStyleStrokes {
+    border: Option<CellStroke>,
+    rows: Option<Option<designcraft_doc::AltStrokes>>,
+    columns: Option<Option<designcraft_doc::AltStrokes>>,
+}
+
+impl TableStyleStrokes {
+    fn parse(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
+        Ok(Self {
+            border: stroke_param(s, p.get("border"), cmd)?,
+            rows: alt_strokes_param(s, p, "rowStrokes", cmd)?,
+            columns: alt_strokes_param(s, p, "columnStrokes", cmd)?,
+        })
+    }
+}
+
+/// The stroke pattern `p[key]` (`rowStrokes` or `columnStrokes`), each stroke validated like `border` and
+/// laid over the default pattern's stroke.
+fn alt_strokes_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Option<Option<designcraft_doc::AltStrokes>>> {
+    let a = match p.get(key) {
+        None => return Ok(None),
+        Some(Value::Null) => return Ok(Some(None)),
+        Some(a @ Value::Object(_)) => a,
+        Some(_) => return Err(bad(cmd, format!("{key}: {{first, next, firstStroke, nextStroke, …}}, or null to remove it"))),
+    };
+    let doc = &s.doc()?.doc;
+    let d = designcraft_doc::AltStrokes::default();
+    let stroke = |k: &str, base: CellStroke| -> Result<CellStroke> {
+        match a.get(k).filter(|v| !v.is_null()) {
+            Some(v) => Ok(StrokeEdit::parse(doc, v, cmd)?.apply(base)),
+            None => Ok(base),
+        }
+    };
+    Ok(Some(Some(designcraft_doc::AltStrokes {
+        first: pattern_count(a, "first", 1),
+        next: pattern_count(a, "next", 1),
+        first_stroke: stroke("firstStroke", d.first_stroke)?,
+        next_stroke: stroke("nextStroke", d.next_stroke)?,
+        skip_first: pattern_count(a, "skipFirst", 0),
+        skip_last: pattern_count(a, "skipLast", 0),
+    })))
+}
+
 /// The options of a table as a new table style takes them (`fromSelection`, and the New Table Style dialog's
 /// prefill): the four border edges, the row and column fills and strokes, and the space before and after.
 fn table_style_from(ts: &mut designcraft_doc::TableStyle, o: &designcraft_doc::TableOptions) {
     ts.borders = std::array::from_fn(|i| stroke_attrs(o.border_for(i)));
     // A table without a fill pattern gives the style a pattern of no rows, which applies as none.
     let fills = |f: &Option<designcraft_doc::AltFills>| match f {
-        Some(f) => designcraft_doc::AltFillsAttrs {
-            first: Some(f.first),
-            first_color: Some(f.first_color.clone()),
-            first_tint: Some(f.first_tint),
-            next: Some(f.next),
-            next_color: Some(f.next_color.clone()),
-            next_tint: Some(f.next_tint),
-            skip_first: Some(f.skip_first),
-            skip_last: Some(f.skip_last),
-        },
+        Some(f) => designcraft_doc::AltFillsAttrs::from_fills(f),
         None => designcraft_doc::AltFillsAttrs { first: Some(0), ..Default::default() },
     };
     // A table without a stroke pattern has the default one, whose counts of zero draw nothing.
-    let strokes = |s: &Option<designcraft_doc::AltStrokes>| {
-        let s = s.clone().unwrap_or_default();
-        designcraft_doc::AltStrokesAttrs {
-            first: Some(s.first),
-            next: Some(s.next),
-            first_stroke: stroke_attrs(&s.first_stroke),
-            next_stroke: stroke_attrs(&s.next_stroke),
-            skip_first: Some(s.skip_first),
-            skip_last: Some(s.skip_last),
-        }
-    };
+    let strokes = |s: &Option<designcraft_doc::AltStrokes>| alt_strokes_attrs(&s.clone().unwrap_or_default());
     ts.row_fills = fills(&o.alt_rows);
     ts.column_fills = fills(&o.alt_cols);
     ts.row_strokes = strokes(&o.row_strokes);
@@ -646,8 +704,8 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
         let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
         table_style_from(&mut ts, &t.options);
     }
-    let border = stroke_param(s, p.get("border"), ID)?;
-    table_style_fields(&mut ts, p, border, ID)?;
+    let strokes = TableStyleStrokes::parse(s, p, ID)?;
+    table_style_fields(&mut ts, p, strokes, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|c| c.name == n), &base);
         crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
@@ -678,7 +736,7 @@ pub(super) fn table_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
-    let border = stroke_param(s, p.get("border"), ID)?;
+    let strokes = TableStyleStrokes::parse(s, p, ID)?;
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
@@ -689,7 +747,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
             crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
         }
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
-        table_style_fields(ts, &p, border, ID)?;
+        table_style_fields(ts, &p, strokes, ID)?;
         if let Some(sc) = shortcut {
             ts.shortcut = sc;
         }
@@ -1606,13 +1664,13 @@ mod style_tests {
 mod style_alt_rows_tests {
     use serde_json::json;
 
-    use super::table_style_fields;
+    use super::{TableStyleStrokes, table_style_fields};
 
     #[test]
     fn style_alt_rows_counts_saturate() {
         let mut ts = designcraft_doc::TableStyle::default();
         let p = json!({"altRows": {"first": 4294967297u64, "next": 4294967296u64, "skipFirst": 4294967295u64, "skipLast": 3}});
-        table_style_fields(&mut ts, &p, None, "style.table.create").unwrap();
+        table_style_fields(&mut ts, &p, TableStyleStrokes::default(), "style.table.create").unwrap();
         let a = ts.alt_rows.unwrap();
         assert_eq!(a.first, u32::MAX, "first");
         assert_eq!(a.next, u32::MAX, "next");
