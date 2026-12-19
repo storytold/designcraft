@@ -55,7 +55,7 @@ fn has_paste_into_target(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
-    if s.active().and_then(clipboard_text).is_some() {
+    if s.active().is_some_and(|st| clipboard_text(st).is_some() || cells_copy::selected_range(st).is_some()) {
         return Ok(());
     }
     has_selection(s)
@@ -89,8 +89,12 @@ fn plain(st: &designcraft_doc::Story) -> String {
     st.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
 }
 
-/// Copy the selected text with its formatting. Returns its plain text (for the system clipboard).
+/// Copy the selected text with its formatting, or the selected cell range as a table of its own.
+/// Returns its plain text (for the system clipboard).
 fn copy_text(s: &mut Session) -> Result<Option<String>> {
+    if let Some(text) = cells_copy::copy_cells(s)? {
+        return Ok(Some(text));
+    }
     let st = s.doc()?;
     let Some(t) = clipboard_text(st) else { return Ok(None) };
     let Some(story) = st.doc.text_story(t.story, t.cell) else { return Ok(None) };
@@ -104,6 +108,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let slice = Arc::new(slice);
     let table = lone_table(&slice).filter(|_| t.cell.is_none());
     s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table });
+    s.copied_cells = None;
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some(text))
 }
@@ -517,16 +522,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{} → {text} when text is selected (with formatting, footnotes, markers)", has_selection_or_text, |s, _| {
+        cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{} → {text} when text is selected (with formatting, footnotes, markers) or cells are (TAB between cells, LF between rows)", has_selection_or_text, |s, _| {
             if let Some(text) = copy_text(s)? {
                 return Ok(json!({"text": text}));
             }
             copy_items(s)?;
             s.text_clipboard = None;
             s.copied_table = None;
+            s.copied_cells = None;
             ok()
         }),
-        cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{}", has_selection_or_text, |s, p| {
+        cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay", has_selection_or_text, |s, p| {
+            if let Some(text) = cells_copy::cut_cells(s)? {
+                return Ok(json!({"text": text}));
+            }
             // A selected table is cut as its anchor's text, which leaves the caret where it was.
             if let Some(t) = s.active().and_then(clipboard_text) {
                 s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
@@ -546,6 +555,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // Only a successful object Cut replaces the earlier formatted text copy.
             s.text_clipboard = None;
             s.copied_table = None;
+            s.copied_cells = None;
             Ok(result)
         }),
         cmd!(

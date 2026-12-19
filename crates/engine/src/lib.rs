@@ -605,6 +605,8 @@ pub struct Session {
     pub text_clipboard: Option<clipboard::TextClip>,
     /// The last text copy, when it was exactly one table: other apps get the table as objects.
     pub(crate) copied_table: Option<clipboard::TableCopy>,
+    /// The last text copy, when it was a selected cell range: Paste over cells takes its cells.
+    pub(crate) copied_cells: Option<clipboard::CellsCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Graphic loaded in the place cursor.
@@ -688,6 +690,7 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             copied_table: None,
+            copied_cells: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
             outline_images: 0,
