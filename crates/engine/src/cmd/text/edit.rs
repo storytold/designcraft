@@ -66,23 +66,6 @@ fn raise_after_note_ref(
     }
 }
 
-/// Whether typing would go into one graphic cell: the one selected cell (a merged one counts as
-/// one), or, with no cells selected, the cell the caret is in.
-fn targets_graphic_cell(s: &Session) -> Result<bool> {
-    let st = s.doc()?;
-    let (story, table, range) = match (st.selection.cells, st.selection.text) {
-        (Some(cs), _) => (cs.story, cs.table, cs.range),
-        (None, Some(t)) => match t.cell.filter(|c| c.footnote_id().is_none()) {
-            Some(c) => (t.story, c.table, designcraft_doc::CellRange::cell(c.row, c.col)),
-            None => return Ok(false),
-        },
-        (None, None) => return Ok(false),
-    };
-    let Some(tb) = st.doc.story(story).and_then(|x| x.tables.get(&table)) else { return Ok(false) };
-    let (row, col) = tb.owner(range.r0, range.c0);
-    Ok(tb.owner(range.r1, range.c1) == (row, col) && tb.cell(row, col).is_some_and(|c| c.graphic.is_some()))
-}
-
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
@@ -92,8 +75,10 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     if text == "\t" && !raw && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
         return crate::cmd::table::step_cell(s, true);
     }
-    if !text.is_empty() && targets_graphic_cell(s)? {
-        return Err(bad("text.insert", "a graphic cell holds no text; use Table › Convert Cell to Text Cell first"));
+    // The caret of a cell selection is in its first cell, so this also covers a selected graphic cell.
+    let st = s.doc()?;
+    if !text.is_empty() && st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
+        return Err(bad("text.insert", crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;

@@ -648,7 +648,11 @@ fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: (Option<des
     };
     let text = if let Some(sel) = after.1.filter(|_| after.1 != before.1) {
         let n = d.doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
-        crate::i18n::tr(lang, "{n} cells selected").replace("{n}", &n.to_string())
+        if n == 1 {
+            crate::i18n::tr(lang, "1 cell selected").to_owned()
+        } else {
+            crate::i18n::tr(lang, "{n} cells selected").replace("{n}", &n.to_string())
+        }
     } else if covers_table(after.0) && !covers_table(before.0) {
         crate::i18n::tr(lang, "Table selected").to_owned()
     } else if let Some(c) = table_cell(after.0).filter(|c| table_cell(before.0) != Some(*c)) {

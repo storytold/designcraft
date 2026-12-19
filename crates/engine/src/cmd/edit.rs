@@ -454,7 +454,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear",
             ["Edit"],
             Some("Delete"),
-            "{ids?} — delete selected items (or the selected text, points or ruler guides)",
+            "{ids?} — delete selected items (or the selected text, points or ruler guides); selected table cells are emptied (table.clearCells)",
             has_doc,
             |s, p| {
                 // Selected table cells are emptied.

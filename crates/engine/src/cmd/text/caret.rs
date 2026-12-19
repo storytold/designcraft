@@ -494,7 +494,10 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // Cell grid directions are visual, so a table move takes the arrow as pressed, before the
     // vertical-text remap below. Footnote text addressed as a cell is no table cell.
     let arrow = t.cell.filter(|c| c.footnote_id().is_none()).and_then(|_| crate::cmd::table::Arrow::parse(&dir));
-    if extend && let Some(arrow) = arrow && st.selection.cells.is_some() {
+    if extend
+        && let Some(arrow) = arrow
+        && st.selection.cells.is_some()
+    {
         // Shift+arrow with cells selected grows or shrinks the cell range; the text stays.
         s.typing_format = None;
         return crate::cmd::table::extend_cells(s, arrow);
@@ -553,7 +556,10 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
     };
     s.typing_format = None;
-    if let Some(arrow) = arrow && new == pos && (extend || t.is_caret()) {
+    if let Some(arrow) = arrow
+        && new == pos
+        && (extend || t.is_caret())
+    {
         // The caret could not move further in its cell: an arrow leaves the cell, a Shift+arrow
         // starts a cell selection.
         return if extend { crate::cmd::table::extend_cells(s, arrow) } else { leave_cell_result(s, arrow, new) };

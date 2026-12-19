@@ -2057,6 +2057,7 @@ fn cell_moves_refuse_junk_directions() {
             assert_eq!(s.doc().unwrap().selection, before, "{id} {p} leaves the selection");
         }
     }
+}
 
 // TBL-P05 arrows
 
@@ -2142,6 +2143,7 @@ fn shift_right_before_a_table_selects_its_anchor() {
     let st = s.doc().unwrap();
     let story = st.doc.story(doc::StoryId(sid)).unwrap();
     assert!(story.tables.is_empty() && !story.text.contains(designcraft_doc::TABLE_ANCHOR));
+}
 
 // TBL-P05 clear and tab
 
@@ -2184,6 +2186,7 @@ fn delete_with_cells_selected_empties_exactly_those_cells() {
         }
     }
     assert_eq!(rows(&mut s), rows_before, "rows stay");
+}
 
 // TBL-P05 graphic cells
 
