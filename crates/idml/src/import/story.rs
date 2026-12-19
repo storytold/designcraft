@@ -109,6 +109,7 @@ impl<'r> Importer<'r> {
             link: None,
             file_link: None,
         };
+        self.read_frame_grid(&mut st, &source);
         st.fix_notes();
         st.fix_marks();
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
@@ -601,3 +602,82 @@ impl StoryBuilder {
 
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
+
+/// Most bytes of composite font names the grids of one file may hold between them: room for a
+/// name of a few dozen bytes in every story a package can have.
+const MAX_GRID_FONT_BYTES: usize = 4 << 20;
+
+impl<'r> Importer<'r> {
+    /// Gives `st` the frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`:
+    /// its `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid
+    /// Format copies), with our defaults for what it leaves out. Other stories have none.
+    ///
+    /// Its own call, so the grid's locals stay out of `story_from_model`, which runs once for each
+    /// level of nested tables and notes.
+    #[inline(never)]
+    fn read_frame_grid(&mut self, st: &mut Story, source: &craft_idml::model::Story) {
+        if source.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
+            return;
+        }
+        let data = source.children.iter().find_map(|c| match c {
+            craft_idml::model::TextNode::Other(e) if e.local() == "GridDataInformation" => Some(crate::xml::from_craft(e.clone())),
+            _ => None,
+        });
+        st.frame_grid = Some(self.grid_data_in(data.as_ref()));
+    }
+
+    /// The name of composite font `id` for a grid that refers to it, or `None` once the grids of
+    /// this file hold [`MAX_GRID_FONT_BYTES`] of such names: that grid is read without a font of
+    /// its own, and the file is told once.
+    fn grid_composite_font(&mut self, id: &str) -> Option<String> {
+        let name = self.composite_names.get(id)?;
+        let held = self.grid_font_bytes.saturating_add(name.len());
+        if held > MAX_GRID_FONT_BYTES {
+            // Spent for good, so the warning is said once and no later grid is read differently
+            // from the one before it.
+            if self.grid_font_bytes != usize::MAX {
+                self.grid_font_bytes = usize::MAX;
+                self.warnings.push(format!(
+                    "the frame grids in this file name composite fonts in more than {MAX_GRID_FONT_BYTES} bytes between them: the rest were read without a composite font of their own"
+                ));
+            }
+            return None;
+        }
+        self.grid_font_bytes = held;
+        Some(name.clone())
+    }
+
+    /// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
+    /// frame grids), with our defaults for what it leaves out. Its font is read as the text's is: a
+    /// composite font by its reference.
+    pub(super) fn grid_data_in(&mut self, gd: Option<&El>) -> designcraft_doc::FrameGrid {
+        let mut g = designcraft_doc::FrameGrid::default();
+        if let Some(gd) = gd {
+            let set = |v: &mut f64, k: &str, scale: f64| {
+                if let Some(n) = gd.num(k) {
+                    *v = n / scale;
+                }
+            };
+            set(&mut g.size, "PointSize", 1.0);
+            set(&mut g.h_scale, "HorizontalScale", 100.0);
+            set(&mut g.v_scale, "VerticalScale", 100.0);
+            set(&mut g.char_aki, "CharacterAki", 1.0);
+            set(&mut g.line_aki, "LineAki", 1.0);
+            g.format.font = gd.prop("AppliedFont").and_then(|f| {
+                let family = f.split('\t').next().unwrap_or(&f).trim_matches(['\n', '\r']);
+                if self.composite_names.contains_key(family.trim()) { self.grid_composite_font(family.trim()) } else { names::font_family_in(family) }
+            });
+            g.format.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
+            if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {
+                g.format.line_alignment = v;
+            }
+            if let Some(v) = gd.get("GridAlignment") {
+                g.format.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
+            }
+            if let Some(v) = gd.get("CharacterAlignment").and_then(crate::cjk::grid_character_alignment_in) {
+                g.format.character_alignment = v;
+            }
+        }
+        g.sanitized()
+    }
+}
