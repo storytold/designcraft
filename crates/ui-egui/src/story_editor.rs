@@ -50,6 +50,9 @@ const INDENT: f32 = 16.0;
 const EXPANDED_CELLS: usize = 400;
 /// Passes a focus move waits for its stop to show and take the focus before it is given up.
 const FOCUS_PASSES: u8 = 60;
+/// The cells of a table in the story's own text that run, or keep their height out of view, as one: a pass makes one
+/// call per run of cells, so a long table costs a pass what its view shows plus one call per run.
+const CHUNK_CELLS: usize = 64;
 
 mod blocks;
 
@@ -138,9 +141,23 @@ struct PendingFocus {
     stop: Stop,
     /// Where the caret goes; `None` for a header row.
     caret: Option<CaretAt>,
-    /// The scroll container brings the stop into view: a cell field that is not shown yet.
-    reveal: bool,
+    reveal: Reveal,
     passes: u8,
+}
+
+/// How a focus move brings a stop inside a cell of a table in the story's own text into view. The scroll container is
+/// asked once, so that a wheel or drag scroll while the move waits is not undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reveal {
+    /// Not asked: the pass after one that did not show the stop's cell asks.
+    Unasked,
+    /// This pass glides the scroll container to the run of cells that holds the stop's cell, or to the cell itself when
+    /// that run shows.
+    Ask,
+    /// The glide to the run of cells was asked: the first pass that shows the stop's cell glides on to it.
+    Run,
+    /// Asked, or not needed.
+    Done,
 }
 
 /// Where the focus goes when the table of a focused header row or cell is gone: the text block before the table (the
@@ -174,6 +191,25 @@ pub struct EditorView {
     pub tables: HashMap<(u64, StoryId, u64), TableView>,
     focus: Option<PendingFocus>,
     focused: Option<FocusedStop>,
+    /// The cell orders of the editor's tables, kept while their document does not change.
+    orders: Option<CellOrders>,
+    /// The uid and revision of each open document when `tables` was last pruned.
+    pruned: Vec<(u64, u64)>,
+}
+
+/// The owning cells of the editor's tables in the order each lists them, worked out at one revision of the document.
+struct CellOrders {
+    target: Target,
+    revision: u64,
+    tables: HashMap<u64, (Arrange, Arc<[CellSpot]>)>,
+}
+
+/// What a pass works out that the next passes reuse: the views of tables the editor had no entry for (their defaults),
+/// and the cell orders of tables the snapshot's cell orders did not have.
+#[derive(Default)]
+struct Memo {
+    views: HashMap<u64, TableView>,
+    orders: HashMap<u64, (Arrange, Arc<[CellSpot]>)>,
 }
 
 /// Sets the view of table `table` (a table of the editor's story or of one of its cells): whether its block is expanded
@@ -181,13 +217,11 @@ pub struct EditorView {
 /// deeper than the editor shows the cells of stays collapsed.
 pub fn set_table_view(app: &mut DesignApp, table: u64, expanded: Option<bool>, arrange: Option<Arrange>) -> Result<TableView, String> {
     let target = app.story_editor.filter(|_| visible(app)).ok_or("the Story Editor is not open")?;
-    let (default, depth) = app
-        .session
-        .active()
-        .and_then(|st| st.doc.story(target.story))
-        .and_then(|story| Some((TableView::of(story.find_table(table)?), blocks::table_path(story, table)?.len() + 1)))
-        .ok_or_else(|| format!("no table {table} in the story in the Story Editor"))?;
-    let view = app.story_editor_view.tables.entry((target.doc, target.story, table)).or_insert(default);
+    let missing = || format!("no table {table} in the story in the Story Editor");
+    let story = app.session.active().and_then(|st| st.doc.story(target.story)).ok_or_else(missing)?;
+    let found = story.find_table(table).ok_or_else(missing)?;
+    let depth = blocks::table_path(story, table).ok_or_else(missing)?.len() + 1;
+    let view = app.story_editor_view.tables.entry((target.doc, target.story, table)).or_insert_with(|| TableView::of(found));
     if let Some(expanded) = expanded {
         view.expanded = expanded;
     }
@@ -257,13 +291,12 @@ pub fn reveal_cell(app: &mut DesignApp, cell: CellAddr, caret: usize) {
             place = (block, caret - range.start);
         }
     }
-    let tables: Vec<(u64, TableView)> =
-        path.iter().map(|c| c.table).chain([cell.table]).filter_map(|id| story.find_table(id).map(|t| (id, TableView::of(t)))).collect();
-    for (id, default) in tables {
-        app.story_editor_view.tables.entry((target.doc, target.story, id)).or_insert(default).expanded = true;
+    // Each table on the way expands, so only the default arrangement is taken from a new entry.
+    for id in path.iter().map(|c| c.table).chain([cell.table]) {
+        app.story_editor_view.tables.entry((target.doc, target.story, id)).or_default().expanded = true;
     }
     let stop = Stop::Cell(CellAddr { table: cell.table, row, col }, place.0);
-    app.story_editor_view.focus = Some(PendingFocus { target, stop, caret: Some(CaretAt::At(place.1)), reveal: true, passes: FOCUS_PASSES });
+    app.story_editor_view.focus = Some(PendingFocus { target, stop, caret: Some(CaretAt::At(place.1)), reveal: Reveal::Ask, passes: FOCUS_PASSES });
 }
 
 /// The story open in the Story Editor. Story ids are counted per document, so the editor is bound
@@ -353,7 +386,7 @@ struct TableItem {
     overset: bool,
     view: TableView,
     /// The owning cells it lists while expanded, in the order it lists them; none while collapsed.
-    cells: Vec<CellSpot>,
+    cells: Arc<[CellSpot]>,
     /// For each placed cell, the composition of its first placement that is not a repeat.
     placements: HashMap<(usize, usize), Arc<ComposedStory>>,
     /// The table does not fit its frames: a cell with no placement is overset from its start.
@@ -385,21 +418,50 @@ enum Item {
     Table(TableItem),
 }
 
-/// What building the editor's blocks reads: the interface language, the document and story, and the table views of
-/// the editor's story.
+/// What building the editor's blocks reads: the interface language, the document and story, the table views and cell
+/// orders of the editor's story, and what the pass worked out so far.
 struct Lister<'a> {
     lang: &'a str,
     doc: &'a Document,
     sid: StoryId,
     views: &'a HashMap<u64, TableView>,
+    orders: &'a HashMap<u64, (Arrange, Arc<[CellSpot]>)>,
+    memo: &'a std::cell::Cell<Memo>,
 }
 
 impl Lister<'_> {
-    /// How the block of `table`, nested `depth` levels deep, shows it: collapsed past the deepest level shown.
+    /// How the block of `table`, nested `depth` levels deep, shows it: collapsed past the deepest level shown. A table
+    /// with no view yet takes its default, worked out once.
     fn view(&self, table: &Table, depth: usize) -> TableView {
-        let mut view = self.views.get(&table.id).copied().unwrap_or_else(|| TableView::of(table));
+        let mut view = match self.views.get(&table.id) {
+            Some(&view) => view,
+            None => {
+                let mut memo = self.memo.take();
+                let view = *memo.views.entry(table.id).or_insert_with(|| TableView::of(table));
+                self.memo.set(memo);
+                view
+            }
+        };
         view.expanded &= depth <= MAX_TABLE_NESTING;
         view
+    }
+
+    /// The owning cells of `table` in the order `arrange` lists them, worked out once per revision of the document.
+    fn cells(&self, table: &Table, arrange: Arrange) -> Arc<[CellSpot]> {
+        if let Some((_, cells)) = self.orders.get(&table.id).filter(|(at, _)| *at == arrange) {
+            return cells.clone();
+        }
+        let mut memo = self.memo.take();
+        let cells = match memo.orders.get(&table.id).filter(|(at, _)| *at == arrange) {
+            Some((_, cells)) => cells.clone(),
+            None => {
+                let cells: Arc<[CellSpot]> = arranged(table, arrange).into_iter().map(|(row, col)| CellSpot { row, col }).collect();
+                memo.orders.insert(table.id, (arrange, cells.clone()));
+                cells
+            }
+        };
+        self.memo.set(memo);
+        cells
     }
 }
 
@@ -465,6 +527,12 @@ struct Snapshot {
     lang: String,
     /// The table views of the editor's story, by table id.
     views: HashMap<u64, TableView>,
+    /// The cell orders of the editor's tables kept at the document's revision, by table id.
+    orders: HashMap<u64, (Arrange, Arc<[CellSpot]>)>,
+    /// What the pass works out beyond `views` and `orders`, kept for the next passes after it.
+    memo: std::cell::Cell<Memo>,
+    /// The document's revision.
+    revision: u64,
     /// The story's own text.
     text: String,
     /// The first byte of the story's text that does not fit its frames.
@@ -497,8 +565,13 @@ impl Snapshot {
             .filter(|((doc, s, _), _)| *doc == target.doc && *s == sid)
             .map(|(&(_, _, table), &v)| (table, v))
             .collect();
+        let orders = match &app.story_editor_view.orders {
+            Some(kept) if kept.target == target && kept.revision == st.revision => kept.tables.clone(),
+            _ => HashMap::new(),
+        };
+        let memo = std::cell::Cell::new(Memo::default());
         let depths = view.ruler.then(|| line_depths(&cs));
-        let l = Lister { lang, doc: &st.doc, sid, views: &views };
+        let l = Lister { lang, doc: &st.doc, sid, views: &views, orders: &orders, memo: &memo };
         let host =
             HostText { story, cell: None, read_only: false, depth: 1, cs: Some(&*cs), overset: cs.overset_at, depths: depths.as_deref(), root: None };
         let items = list_blocks(&l, &host);
@@ -508,6 +581,9 @@ impl Snapshot {
             doc: st.doc.clone(),
             lang: lang.to_owned(),
             views,
+            orders,
+            memo,
+            revision: st.revision,
             text: story.text.clone(),
             overset: cs.overset_at,
             view,
@@ -516,7 +592,7 @@ impl Snapshot {
     }
 
     fn lister(&self) -> Lister<'_> {
-        Lister { lang: &self.lang, doc: &self.doc, sid: self.sid, views: &self.views }
+        Lister { lang: &self.lang, doc: &self.doc, sid: self.sid, views: &self.views, orders: &self.orders, memo: &self.memo }
     }
 
     /// The characters of the text after the overset point.
@@ -574,7 +650,7 @@ fn table_item(l: &Lister, h: &HostText, range: &std::ops::Range<usize>, (id, par
         style,
         overset,
         view: TableView::default(),
-        cells: Vec::new(),
+        cells: Arc::from(Vec::new()),
         placements: HashMap::new(),
         clipped: false,
         depth: h.depth,
@@ -601,7 +677,7 @@ fn table_item(l: &Lister, h: &HostText, range: &std::ops::Range<usize>, (id, par
     for placed in frags.iter().flat_map(|frag| frag.cells.iter()).filter(|placed| !placed.repeated) {
         item.placements.entry((placed.row, placed.col)).or_insert_with(|| placed.text.clone());
     }
-    item.cells = arranged(table, item.view.arrange).into_iter().map(|(row, col)| CellSpot { row, col }).collect();
+    item.cells = l.cells(table, item.view.arrange);
     item
 }
 
@@ -663,7 +739,7 @@ fn text_stops(l: &Lister, story: &Story, cell: Option<CellAddr>, depth: usize, o
                 if !view.expanded {
                     continue;
                 }
-                for (row, col) in arranged(table, view.arrange) {
+                for &CellSpot { row, col } in l.cells(table, view.arrange).iter() {
                     let Some(cell) = table.cell(row, col).filter(|cell| cell.graphic.is_none()) else { continue };
                     text_stops(l, &cell.text, Some(CellAddr { table: id, row, col }), depth + 1, out);
                 }
@@ -727,13 +803,15 @@ struct Changes {
     arrived: bool,
     /// The pending focus move's stop is in a cell the scroll container did not show.
     unshown: bool,
+    /// The pending focus move's cell asked the scroll container to glide to it.
+    marked: bool,
 }
 
 /// Applies `changes` to the editor's story: the column width, the table views and the focus moves, then the text edit.
 /// A text block's edit is shifted to its story's (or cell's) text, with the returns that keep tables in paragraphs of
 /// their own.
 fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
-    let Changes { edit, width, expand, arrange, cross, refocus, focused, arrived, unshown } = changes;
+    let Changes { edit, width, expand, arrange, cross, refocus, focused, arrived, unshown, marked } = changes;
     // The focus first: `app.storyEditorTable` announces a change made away from the table's header row.
     app.story_editor_view.focused = focused.map(|(stop, fallback)| FocusedStop { target: s.target, stop, fallback });
     if let Some(w) = width {
@@ -745,9 +823,9 @@ fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
     if let Some((table, arrange)) = arrange {
         let _ = app.run("app.storyEditorTable", json!({"table": table, "arrange": arrange.name()}));
     }
-    move_focus(&mut app.story_editor_view, s, cross, (arrived, unshown));
+    move_focus(&mut app.story_editor_view, s, cross, (arrived, unshown, marked));
     if let Some(stop) = refocus {
-        app.story_editor_view.focus = Some(PendingFocus { target: s.target, stop, caret: None, reveal: false, passes: FOCUS_PASSES });
+        app.story_editor_view.focus = Some(PendingFocus { target: s.target, stop, caret: None, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
     }
     let Some(FieldEdit { cell, range, edit }) = edit else { return };
     let sid = s.sid;
@@ -761,16 +839,21 @@ fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
 }
 
 /// Moves the pending focus move on by one pass: it ends when its stop took the focus, its editor shows another story,
-/// or its passes run out, and a stop in a cell the scroll container did not show asks to be scrolled into view. Then
-/// Up or Down out of stop `cross.0` asks for the next stop down (caret at its start) or the one before (caret at its
-/// end).
-fn move_focus(view: &mut EditorView, s: &Snapshot, cross: Option<(Stop, bool)>, (arrived, unshown): (bool, bool)) {
+/// the body no longer shows its stop, or its passes run out. A stop in a cell the scroll container did not show asks
+/// once to be scrolled into view ([`Reveal`]). Then Up or Down out of stop `cross.0` asks for the next stop down (caret
+/// at its start) or the one before (caret at its end).
+fn move_focus(view: &mut EditorView, s: &Snapshot, cross: Option<(Stop, bool)>, (arrived, unshown, marked): (bool, bool, bool)) {
     if let Some(pending) = view.focus.as_mut() {
-        if arrived || pending.target != s.target || pending.passes == 0 {
+        if arrived || pending.target != s.target || pending.passes == 0 || !shows_stop(&s.lister(), s, pending.stop) {
             view.focus = None;
         } else {
             pending.passes -= 1;
-            pending.reveal |= unshown;
+            pending.reveal = match pending.reveal {
+                Reveal::Unasked if unshown => Reveal::Ask,
+                Reveal::Ask | Reveal::Run if marked => Reveal::Done,
+                Reveal::Ask => Reveal::Run,
+                other => other,
+            };
         }
     }
     let Some((from, down)) = cross else { return };
@@ -783,7 +866,25 @@ fn move_focus(view: &mut EditorView, s: &Snapshot, cross: Option<(Stop, bool)>, 
         Stop::Header(_) => None,
         Stop::Text(_) | Stop::Cell(..) => Some(if down { CaretAt::Start } else { CaretAt::End }),
     };
-    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: false, passes: FOCUS_PASSES });
+    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
+}
+
+/// The body shows stop `stop`: it is one of [`stops`], found without listing them all.
+fn shows_stop(l: &Lister, s: &Snapshot, stop: Stop) -> bool {
+    let Some(story) = s.doc.story(s.sid) else { return false };
+    match stop {
+        Stop::Text(block) => block < s.items.iter().filter(|item| matches!(item, Item::Text(_))).count(),
+        Stop::Header(id) => blocks::table_path(story, id).is_some_and(|path| folded(l, story, &path).is_none()),
+        Stop::Cell(addr, block) => {
+            let Some(mut path) = blocks::table_path(story, addr.table) else { return false };
+            let Some(table) = story.find_table(addr.table) else { return false };
+            let depth = path.len() + 1;
+            path.push(addr);
+            folded(l, story, &path).is_none()
+                && l.cells(table, l.view(table, depth).arrange).iter().any(|spot| spot.row == addr.row && spot.col == addr.col)
+                && table.cell(addr.row, addr.col).is_some_and(|cell| cell.graphic.is_none() && block < blocks::text_ranges(&cell.text).count())
+        }
+    }
 }
 
 /// The number of text blocks of cell `addr`'s text, in the tree of `story`.
@@ -861,16 +962,55 @@ fn refocus_lost_stop(view: &mut EditorView, s: &Snapshot) {
             })
         }
     };
-    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: false, passes: FOCUS_PASSES });
+    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
 }
 
-/// The table views of documents that are closed and of tables no longer in the editor's story.
-fn prune_table_views(app: &mut DesignApp, s: &Snapshot) {
-    let open: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
-    let story = s.doc.story(s.sid);
-    app.story_editor_view.tables.retain(|&(doc, sid, table), _| {
-        open.contains(&doc) && (doc != s.target.doc || sid != s.sid || story.is_some_and(|story| story.find_table(table).is_some()))
+/// Drops the table views of documents that closed, of stories gone from their document and of tables gone from their
+/// story, and cell orders of a document revision that is gone. It looks only when a document opened, closed or changed,
+/// and then only at the entries of the documents that changed.
+fn prune_table_views(app: &mut DesignApp) {
+    let docs = app.session.documents();
+    let now: Vec<(u64, u64)> = docs.iter().map(|d| (d.uid, d.revision)).collect();
+    let view = &mut app.story_editor_view;
+    if now == view.pruned {
+        return;
+    }
+    let before = std::mem::take(&mut view.pruned);
+    let mut ids: HashMap<(u64, StoryId), std::collections::HashSet<u64>> = HashMap::new();
+    view.tables.retain(|&(doc, sid, table), _| {
+        let Some(st) = docs.iter().find(|d| d.uid == doc) else { return false };
+        if before.contains(&(doc, st.revision)) {
+            return true;
+        }
+        ids.entry((doc, sid))
+            .or_insert_with(|| {
+                let mut out = std::collections::HashSet::new();
+                if let Some(story) = st.doc.story(sid) {
+                    blocks::table_ids(story, &mut out);
+                }
+                out
+            })
+            .contains(&table)
     });
+    view.orders = view.orders.take().filter(|kept| now.contains(&(kept.target.doc, kept.revision)));
+    view.pruned = now;
+}
+
+/// Keeps what the pass `s` worked out for the next passes: the default views of the tables it saw first (a view set in
+/// the meantime stays), and its cell orders at the document's revision.
+fn keep_memo(app: &mut DesignApp, s: &Snapshot) {
+    let Memo { views, orders } = s.memo.take();
+    let target = s.target;
+    for (table, view) in views {
+        app.story_editor_view.tables.entry((target.doc, target.story, table)).or_insert(view);
+    }
+    if orders.is_empty() {
+        return;
+    }
+    match &mut app.story_editor_view.orders {
+        Some(kept) if kept.target == target && kept.revision == s.revision => kept.tables.extend(orders),
+        kept => *kept = Some(CellOrders { target, revision: s.revision, tables: orders }),
+    }
 }
 
 /// Floats the editor's panel while it has a story, and closes it while it has none: `app.storyEditor` calls it after
@@ -924,6 +1064,7 @@ pub fn show(app: &mut DesignApp, ctx: &egui::Context) {
             app.story_editor = None;
         }
     }
+    prune_table_views(app);
     sync_panel(app, ctx);
 }
 
@@ -933,6 +1074,10 @@ fn sync_panel(app: &mut DesignApp, ctx: &egui::Context) {
     let open = crate::panel_docking::floating_panels(app).iter().any(|p| p == PANEL);
     let parked = ctx.data(|d| d.get_temp::<Parked>(parked_id()));
     let target = app.story_editor;
+    if !visible(app) {
+        // A focus move waits for the body, which does not run while the editor is closed or hidden.
+        app.story_editor_view.focus = None;
+    }
     match target {
         None => {
             ctx.data_mut(|d| d.remove::<Parked>(parked_id()));
@@ -970,10 +1115,10 @@ fn sync_panel(app: &mut DesignApp, ctx: &egui::Context) {
 /// The editor's contents in its panel.
 pub fn body(app: &mut DesignApp, ui: &mut egui::Ui) {
     let Some(s) = Snapshot::of(app) else { return };
-    prune_table_views(app, &s);
     refocus_lost_stop(&mut app.story_editor_view, &s);
     let changes = framework::body(app, ui, &s);
     apply(app, &s, changes);
+    keep_memo(app, &s);
 }
 
 /// The byte of `text` that `at` puts the caret at, on a character boundary.
@@ -1215,8 +1360,8 @@ fn paragraph_start_offsets(rows: impl Iterator<Item = (f32, bool)>) -> Vec<f32> 
 /// The OVERSET line under them is framework text.
 mod framework {
     use super::{
-        Arrange, CellAddr, CellItem, CellSpot, Changes, Fallback, Field, FieldEdit, Item, LABEL_HEIGHT, LABEL_SIZE, Lister, OVERSET_RED,
-        PendingFocus, RULER_WIDTH, STYLE_BAR_WIDTH, Snapshot, Stop, TEXT_ROWS, TableItem, View, blocks, caret_byte, caret_edges, cell_item,
+        Arrange, CHUNK_CELLS, CellAddr, CellItem, CellSpot, Changes, Fallback, Field, FieldEdit, Item, LABEL_HEIGHT, LABEL_SIZE, Lister, OVERSET_RED,
+        PendingFocus, RULER_WIDTH, Reveal, STYLE_BAR_WIDTH, Snapshot, Stop, TEXT_ROWS, TableItem, View, blocks, caret_byte, caret_edges, cell_item,
         char_offsets, minimal_edit, paint_ruler, paragraph_start_offsets, shown_cells, start_rows, style_column_width,
     };
     use crate::DesignApp;
@@ -1947,9 +2092,9 @@ mod framework {
     }
 
     /// A table block: a group named like its header, holding the header row, its context menu, the reason line of a
-    /// table whose cells cannot be edited, the cells while it is expanded and the closing rule. A cell of a table in the
-    /// story's own text runs only while it is in view, and out of view keeps the height it last had; the cells of a
-    /// nested table run with the cell that holds them.
+    /// table whose cells cannot be edited, the cells while it is expanded and the closing rule. The cells of a table in
+    /// the story's own text run in runs of [`CHUNK_CELLS`], each only while it is in view, and out of view keeps the
+    /// height it last had; the cells of a nested table run with the cell that holds them.
     fn table_block(ui: &mut egui::Ui, s: &Snapshot, table: &TableItem, cx: &ShowCx<'_>, changes: &mut Changes) {
         let view = &s.view;
         let l = s.lister();
@@ -1977,18 +2122,31 @@ mod framework {
                     .id_salt(("story_editor_table_reason", table.id))
                     .show(ui);
             }
-            let estimate = cell_estimate(view);
-            for spot in shown_cells(table) {
-                if table.depth > 1 {
+            if table.depth > 1 {
+                for spot in shown_cells(table) {
                     cell_block(ui, s, &l, table, spot, cx, changes);
-                    continue;
                 }
-                let addr = CellAddr { table: table.id, row: spot.row, col: spot.col };
-                let holds = cx.pending_in == Some(addr);
-                let ran = Lazy::new(("story_editor_cell", table.id, spot.row, spot.col), estimate)
-                    .reveal(holds && cx.pending.is_some_and(|p| p.reveal))
-                    .show(ui, |ui| cell_block(ui, s, &l, table, spot, cx, changes));
-                changes.unshown |= ran.is_none() && holds;
+            } else {
+                let estimate = cell_estimate(view);
+                let held = cx.pending_in.filter(|addr| addr.table == table.id);
+                let reveal = cx.pending.map_or(Reveal::Done, |p| p.reveal);
+                let is_held = |spot: &CellSpot| held.is_some_and(|addr| addr.row == spot.row && addr.col == spot.col);
+                for (at, run) in table.cells.chunks(CHUNK_CELLS).enumerate() {
+                    let holds = run.iter().any(is_held);
+                    let ran = Lazy::new(("story_editor_cells", table.id, table.view.arrange.name(), at), estimate * run.len() as f32)
+                        .reveal(holds && reveal == Reveal::Ask)
+                        .show(ui, |ui| {
+                            for &spot in run {
+                                // The glide goes on from the run to the cell, which a long run can hold out of view.
+                                if is_held(&spot) && matches!(reveal, Reveal::Ask | Reveal::Run) {
+                                    Lazy::new(("story_editor_cell_mark", table.id, spot.row, spot.col), 0.0).reveal(true).mark(ui);
+                                    changes.marked = true;
+                                }
+                                cell_block(ui, s, &l, table, spot, cx, changes);
+                            }
+                        });
+                    changes.unshown |= ran.is_none() && holds;
+                }
             }
             BlockRule { common: Common::new(), view, indent: table.indent() }.id_salt(("story_editor_table_rule", table.id)).show(ui);
         });
@@ -2056,8 +2214,9 @@ mod framework {
                             Item::Text(field) => {
                                 let stop = Stop::Text(texts);
                                 let fallback = Fallback::default();
-                                // The first text block keeps the id of a story's one text, so it keeps its focus and caret
-                                // when a table is added after it.
+                                // Text blocks take their salts by position, so each keeps its id while the blocks before
+                                // it stay; the field's id also follows the container it is in, so adding the story's
+                                // first table or deleting its last gives the text a new id.
                                 if texts == 0 {
                                     let slot = FieldSlot { salt: "story_editor_text", stop, divider: divider.take(), fill: false, fallback };
                                     show_field(ui, &s.view, field, slot, pending, &mut changes);

@@ -2,6 +2,7 @@
 //! text block as edits of the story. No block holds a table's anchor character as editable text, so no edit in the
 //! editor deletes a table.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use designcraft_doc::{CellAddr, MAX_TABLE_NESTING, Story, TABLE_ANCHOR, Table};
@@ -129,6 +130,23 @@ pub(crate) fn table_path(story: &Story, id: u64) -> Option<Vec<CellAddr>> {
     }
     let mut path = Vec::new();
     walk(story, id, 1, &mut path).then_some(path)
+}
+
+/// Adds to `out` the ids of the tables the editor lists in `story`: the tables of its text, and those nested in their
+/// cells down to the depth [`table_path`] looks.
+pub(crate) fn table_ids(story: &Story, out: &mut HashSet<u64>) {
+    fn walk(story: &Story, depth: usize, out: &mut HashSet<u64>) {
+        for table in story.paras.iter().filter_map(|p| p.table).filter_map(|t| story.tables.get(&t)) {
+            out.insert(table.id);
+            if depth > MAX_TABLE_NESTING {
+                continue;
+            }
+            for cell in table.cells.iter().filter(|cell| !cell.text.tables.is_empty()) {
+                walk(&cell.text, depth + 1, out);
+            }
+        }
+    }
+    walk(story, 1, out);
 }
 
 /// The byte ranges of `story`'s text blocks, in text order.
