@@ -170,7 +170,7 @@ fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -
         return Vec::new();
     }
     let keymap = &app.keymap;
-    app.key_dispatcher.take_chords(input, platform, typing, |candidates| {
+    let mut presses = app.key_dispatcher.take_chords(input, platform, typing, |candidates| {
         let candidates: Vec<craft_keymap::Chord> = candidates.iter().map(|c| c.effective(platform)).collect();
         // A chord an app command holds stays the command's, also where the dispatcher left its press (the native menu
         // bar's key equivalents, Clear).
@@ -179,8 +179,24 @@ fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -
         }
         let (_, kind, name) =
             candidates.iter().filter(|c| keymap.typing_rule().fires(c, platform)).find_map(|c| held.iter().find(|(h, _, _)| h == c))?;
-        Some(StylePress { kind: *kind, name: name.clone(), document })
-    })
+        Some(StylePress { kind: *kind, name: name.clone(), document, table: None })
+    });
+    for press in &mut presses {
+        press.table = table_target(app, press.kind);
+    }
+    presses
+}
+
+/// The table a cell or table style press applies to, as the apply commands find it: `[story, table, range]`, the range
+/// (the target cells) only for a cell style. `None` for paragraph and character styles.
+fn table_target(app: &mut DesignApp, kind: StyleKind) -> Option<serde_json::Value> {
+    let cell = match kind {
+        StyleKind::Cell => true,
+        StyleKind::Table => false,
+        StyleKind::Paragraph | StyleKind::Character => return None,
+    };
+    let info = app.session.execute("table.get", &json!({"cells": false})).ok()?;
+    Some(json!([info["story"], info["table"], if cell { info["range"].clone() } else { serde_json::Value::Null }]))
 }
 
 /// The kinds of style whose shortcut a press can fire.
@@ -192,11 +208,13 @@ enum StyleKind {
     Table,
 }
 
-/// A press of a style's shortcut: the style, and the document `(uid, identity epoch)` it was pressed in.
+/// A press of a style's shortcut: the style, the document `(uid, identity epoch)` it was pressed in and, for a cell or
+/// table style, the [`table_target`] it was pressed at.
 struct StylePress {
     kind: StyleKind,
     name: String,
     document: (u64, u64),
+    table: Option<serde_json::Value>,
 }
 
 /// Runs what [`take_keys`] took, then Esc's return to the Selection tool.
@@ -234,9 +252,13 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
         }
     }
     // A style shortcut applies the style as a menu item does.
-    // App commands run first; one that changed the active document (Close, Next Window) leaves the style unapplied.
+    // App commands run first; one that changed the active document (Close, Next Window), or the target table or cells
+    // (an Undo that put the selection back in another table), leaves the style unapplied.
     for press in keys.styles {
         if app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
+            continue;
+        }
+        if press.table.is_some() && table_target(app, press.kind) != press.table {
             continue;
         }
         let params = json!({"name": press.name});
