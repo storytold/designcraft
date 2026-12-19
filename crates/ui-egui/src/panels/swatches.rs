@@ -1110,7 +1110,10 @@ mod framework {
         }
         match app.run("swatch.options", json!({"name": name, "to": to})) {
             // A selected row stays selected under its new name.
-            Ok(_) => app.ui.lists.swatches.of(identity).rename(from, RowKey::Swatch { group: group.clone(), name: to.to_owned() }),
+            Ok(r) => {
+                let to = r.get("name").and_then(serde_json::Value::as_str).unwrap_or(to).to_owned();
+                app.ui.lists.swatches.of(identity).rename(from, RowKey::Swatch { group: group.clone(), name: to });
+            }
             Err(e) => app.status_error("Swatch Options", e),
         }
     }
