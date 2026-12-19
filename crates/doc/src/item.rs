@@ -385,9 +385,9 @@ impl Item {
     ///
     /// The stroke is padded by a circle-like offset (the weight times the row norms of the
     /// transform), not measured from the drawn outline, whatever the join. This is approximate
-    /// where a mitre reaches past that padding: a 10 pt centred mitred stroke on a square turned
-    /// 45 degrees in a group scaled 2x is padded by 10 pt per edge, while the mitre projects about
-    /// 14.14 pt.
+    /// where a mitre extends beyond the padding or a bevel falls short of it. For a 10 pt centred
+    /// stroke on a square turned 45 degrees in a group scaled 2x, each edge gets 10 pt of padding.
+    /// A mitre projects about 14.14 pt and a bevel about 7.07 pt.
     pub fn visible_bounds_under(&self, outer: Affine) -> Rect {
         let b = self.bounds_under(outer).unwrap_or(Rect::ZERO);
         if self.stroke.is_none() {

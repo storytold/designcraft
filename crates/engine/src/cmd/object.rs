@@ -1815,7 +1815,16 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         for id in &ids {
             // `from` and `to` are on the spread; a group member takes the change in its group's space.
-            let page_map = if own { rect_map } else { in_container(d, *id, rect_map) };
+            let page_map = if own {
+                rect_map
+            } else if distribute {
+                // A turned group's transform need not take an asymmetric outline's box centre
+                // to its page box centre. Map the latter, then convert only the displacement.
+                let c = spread_bounds(d, *id, false).ok_or(designcraft_doc::DocError::NoItem(*id))?.center();
+                Affine::translate(in_container_vec(d, *id, rect_map * c - c))
+            } else {
+                in_container(d, *id, rect_map)
+            };
             let it = d.item_mut(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
             if it.locked {
                 continue;
@@ -1830,7 +1839,9 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 page_map
             };
-            if distribute {
+            if distribute && !own {
+                it.xf = m * it.xf;
+            } else if distribute {
                 let c = it.bounds().center();
                 it.xf = Affine::translate(m * c - c) * it.xf;
             } else if scale_content {
@@ -9835,6 +9846,22 @@ mod nested_page_space_tests {
 
     fn rect_json(r: Rect) -> Value {
         json!([r.x0, r.y0, r.x1, r.y1])
+    }
+
+    #[test]
+    fn live_distribute_moves_a_grouped_triangle_by_its_page_centre() {
+        let (mut s, a) = nested(true);
+        s.edit(|d, _| {
+            d.item_mut(a).unwrap().path = polygon_in(Rect::new(10.0, 20.0, 110.0, 80.0), 3, 0.0);
+            Ok(())
+        })
+        .unwrap();
+        let from = page(&s, a);
+        let to = Rect::new(from.x0, from.y0, from.x1 + from.width(), from.y1 + from.height());
+        s.execute("transform.resize", &json!({"ids": [a.0], "from": rect_json(from), "to": rect_json(to), "distribute": true})).unwrap();
+        let expected = from + (to.center() - from.center());
+        let got = page(&s, a);
+        assert!(near(got, expected), "{got:?} != {expected:?}");
     }
 
     #[test]
