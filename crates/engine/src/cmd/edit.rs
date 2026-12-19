@@ -1176,7 +1176,7 @@ mod paste_tests {
         s.edit(|d, _| {
             let it = d.item(g).cloned().ok_or(designcraft_doc::DocError::NoItem(g))?;
             let sid = d.item(f).and_then(|i| i.text_frame()).map(|t| t.story).ok_or(designcraft_doc::DocError::NoItem(f))?;
-            super::super::anchored::anchor_items(d, sid, 0, vec![it], &Default::default())?;
+            super::super::anchored::anchor_items(d, sid, None, 0, vec![it], &Default::default())?;
             Ok(())
         })
         .unwrap();
