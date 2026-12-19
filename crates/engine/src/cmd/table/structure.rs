@@ -34,10 +34,10 @@ fn insert_width(s: &Session, t: &TextSel, cols: usize) -> f64 {
     let cell_width = s.doc().ok().and_then(|d| d.doc.story(t.story)).and_then(|st| st.find_table(c.table)).and_then(|tb| {
         let cell = tb.cell(c.row, c.col)?;
         let span = (cell.col_span.max(1) as usize).min(tb.columns.len().saturating_sub(c.col));
-        let across: f64 = tb.columns.iter().skip(c.col).take(span).sum();
-        Some(across - cell.insets[1] - cell.insets[3])
+        let across: f64 = tb.columns.iter().skip(c.col).take(span).map(|col| col.width).sum();
+        Some((across - cell.insets[1] - cell.insets[3]).max(cols as f64 * super::MIN_TRACK))
     });
-    cell_width.unwrap_or_else(|| column_width(s, t)).max(cols as f64 * super::MIN_TRACK)
+    cell_width.unwrap_or_else(|| column_width(s, t))
 }
 
 /// Refuse a table insertion point in a cell the new table can't go into.
