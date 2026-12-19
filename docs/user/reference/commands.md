@@ -1089,7 +1089,7 @@ How to read an entry:
 **IDML Losses**
 
 ```text
-{} → {editorialNotes, endnotes, hyphenationExceptions}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes become plain text in the endnote frame). A `.idml` save refuses while any is non-zero, unless allowLoss
+{} → {editorialNotes, endnotes, hyphenationExceptions}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes in a document without an endnote frame keep only their reference numbers, as superscript). A `.idml` save refuses while any is non-zero, unless allowLoss
 ```
 
 ### `file.importXml`

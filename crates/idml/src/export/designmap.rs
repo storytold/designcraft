@@ -134,6 +134,9 @@ impl<'a> Ex<'a> {
         for (i, f) in d.xref_formats.iter().enumerate() {
             root.push(xref_format_el(i, f));
         }
+        if d.endnote_story.is_some() {
+            root.push(self.endnote_option_el());
+        }
         for (name, _) in stories {
             root.push(crate::xml::from_craft(craft_idml::designmap_include("Story", name)));
         }

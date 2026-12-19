@@ -363,8 +363,13 @@ impl<'r> Importer<'r> {
             "Group" => {
                 let mut kids = Vec::new();
                 let outer = self.parent_layer.replace(item.layer);
-                for child in model_item.items() {
-                    let child = crate::xml::from_craft(child.to_el());
+                // A grouped endnote frame is a child craft-idml doesn't type: it comes in as the others do.
+                for child in &model_item.children {
+                    let child = match child {
+                        craft_idml::model::ItemChild::Item(i) => crate::xml::from_craft(i.to_el()),
+                        craft_idml::model::ItemChild::Other(e) if e.name == "EndnoteTextFrame" => endnote_frame(e),
+                        _ => continue,
+                    };
                     if let Some(k) = self.item(&child, Affine::IDENTITY) {
                         kids.push(Arc::new(k));
                     }
@@ -693,4 +698,12 @@ fn wrap_path_of(pg: &El) -> std::result::Result<PathData, &'static str> {
 /// An IDML string attribute's value, with `$ID/` (InDesign's empty string) and "" as none.
 fn idml_string(v: Option<&str>) -> Option<&str> {
     v.filter(|s| !s.is_empty() && *s != "$ID/")
+}
+
+/// The endnote frame, `EndnoteTextFrame`: a text frame of the endnote story, with a text frame's attributes, so it is
+/// read as one, on a spread or in a group.
+pub(super) fn endnote_frame(e: &craft_xml::El) -> El {
+    let mut e = crate::xml::from_craft(e.clone());
+    e.name = "TextFrame".into();
+    e
 }

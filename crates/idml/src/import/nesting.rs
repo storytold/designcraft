@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use craft_idml::model::{GraphicKind, ItemKind};
 use craft_xml::{El, Node};
 
-/// Tables and footnotes inside one another.
+/// Tables, footnotes and endnote texts inside one another.
 const MAX_TABLES: usize = 8;
 /// Page items inside one another: group members, anchored objects, content pasted into a frame.
 const MAX_ITEMS: usize = 32;
@@ -54,7 +54,7 @@ impl Depth {
             Place::Graphic if name == "GraphicLayerOption" => Place::Layers,
             _ => Place::Other,
         };
-        if matches!(name, "Table" | "Footnote") {
+        if matches!(name, "Table" | "Footnote" | "EndnoteRange") {
             self.tables += 1;
         } else if self.place == Place::Item {
             self.items += 1;
@@ -77,7 +77,7 @@ pub(super) fn limit(parts: &mut [El]) -> Option<String> {
         names.push(format!("{} other kinds", dropped.len() - MAX_NAMES));
     }
     Some(format!(
-        "content nested too deeply was left out, with everything inside it: {} (at most {MAX_TABLES} tables and footnotes, {MAX_ITEMS} page items and {MAX_ELEMENTS} elements can be inside one another)",
+        "content nested too deeply was left out, with everything inside it: {} (at most {MAX_TABLES} tables, footnotes and endnote texts, {MAX_ITEMS} page items and {MAX_ELEMENTS} elements can be inside one another)",
         names.join(", ")
     ))
 }
