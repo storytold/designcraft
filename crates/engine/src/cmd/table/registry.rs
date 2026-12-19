@@ -2,6 +2,7 @@ use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
 use super::options::{get, options};
 use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
+use super::paste::{has_track_copy, paste_after, paste_before};
 use super::tracks::drag_tracks;
 use super::sizing::{distribute_cols, distribute_rows, resize_border, resize_table, set_col_width, set_row_height};
 use super::structure::{
@@ -241,9 +242,27 @@ fn table_specs() -> Vec<CommandSpec> {
             "Drag Rows or Columns",
             [],
             None,
-            "{frame, from: [x, y], to: [x, y]} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`; otherwise a text drag",
+            "{frame, from: [x, y], to: [x, y], copy?: bool (false)} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`, or with `copy` their copies go before it (when it comes before them) or after it → {moved, to} | {copied, to}; otherwise a text drag",
             has_doc,
             drop_cells
+        ),
+        cmd!(
+            "table.pasteBefore",
+            "Paste Before",
+            ["Table"],
+            None,
+            "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in before the target's first row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}",
+            has_track_copy,
+            paste_before
+        ),
+        cmd!(
+            "table.pasteAfter",
+            "Paste After",
+            ["Table"],
+            None,
+            "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in after the target's last row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}",
+            has_track_copy,
+            paste_after
         ),
         cmd!(
             "table.placeGraphic",

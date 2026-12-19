@@ -42,7 +42,8 @@ pub struct TypeTool {
     /// text frame with the caret in it; a drag draws a new text frame over it, as in InDesign.
     convert: Option<(u64, Point)>,
     /// A press on a table whose whole rows or columns are selected: (frame, press point in
-    /// spread space) — a drag moves them, a click places the caret.
+    /// spread space) — a drag moves them (copies them with Alt held at the release), a click
+    /// places the caret.
     cell_drag: Option<(u64, Point)>,
     /// Snap guides while drawing a frame.
     guides: Vec<Overlay>,
@@ -388,6 +389,28 @@ fn whole_rows_or_cols(cx: &ToolContext) -> bool {
     (r.c0 == 0 && r.c1 + 1 == t.ncols()) || (r.r0 == 0 && r.r1 + 1 == t.nrows())
 }
 
+/// Is canvas point `pos` over a cell of the selected whole rows or columns (where a press starts
+/// dragging them)?
+fn over_selected_tracks(cx: &ToolContext, pos: Point) -> bool {
+    if !whole_rows_or_cols(cx) {
+        return false;
+    }
+    let Some(ts) = cx.selection.cells else { return false };
+    let Some((_, id)) = cx.hit(pos) else { return false };
+    let Some(it) = cx.doc.item(id) else { return false };
+    if it.text_frame().map(|t| t.story) != Some(ts.story) {
+        return false;
+    }
+    let Some(xf) = cx.item_canvas_xf(id).map(|x| x * cx.doc.text_xf(it)) else { return false };
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return false;
+    }
+    let cs = cx.cache.get(cx.doc, ts.story, None);
+    let Some(fi) = cs.frames.iter().position(|f| f.frame == id) else { return false };
+    compose::hit_cell(&cs, fi, xf.inverse() * pos).is_some_and(|(table, r, c, _)| table == ts.table && ts.range.contains(r, c))
+}
+
 impl TypeTool {
     pub fn vertical() -> Self {
         TypeTool { vertical: true, ..Default::default() }
@@ -722,7 +745,10 @@ impl TypeTool {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
             let moved = start.is_some_and(|a| (ev.pos - a).hypot() >= cx.tol(3.0));
             return if moved {
-                vec![Action::Exec("table.dropCells".into(), json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y]}))]
+                vec![Action::Exec(
+                    "table.dropCells".into(),
+                    json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y], "copy": ev.mods.alt}),
+                )]
             } else {
                 vec![Action::Exec("text.placeCaret".into(), json!({"frame": fid, "point": [from.x, from.y]}))]
             };
@@ -857,7 +883,10 @@ impl Tool for TypeTool {
         o
     }
 
-    fn cursor(&self, cx: &ToolContext, p: Point, _m: Mods) -> Cursor {
+    fn cursor(&self, cx: &ToolContext, p: Point, m: Mods) -> Cursor {
+        if self.cell_drag.is_some() {
+            return if m.alt { Cursor::Copy } else { Cursor::Move };
+        }
         if let Some(c) = self.corner.as_ref().copied().or_else(|| if self.start.is_none() { corner_at(cx, p) } else { None }) {
             return c.cursor;
         }
@@ -866,6 +895,9 @@ impl Tool for TypeTool {
         }
         if let Some(c) = self.edge.as_ref().map(|e| e.cursor).or_else(|| if self.start.is_none() { edge_at(cx, p).map(|e| e.cursor) } else { None }) {
             return c;
+        }
+        if self.start.is_none() && over_selected_tracks(cx, p) {
+            return Cursor::Move;
         }
         Cursor::Text
     }

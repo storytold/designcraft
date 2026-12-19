@@ -510,13 +510,17 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     });
     for e in events {
         // A committed table gesture says what it changed.
-        let gesture = if e.kind == PointerKind::Up { designcraft_engine::cmd::table::table_gesture_change(&app.session) } else { None };
-        if let Err(err) = app.session.pointer(&e, vi) {
+        use designcraft_engine::cmd::table::{TableGesture, duplicated_tracks, selected_table_size, table_gesture_change};
+        let up = e.kind == PointerKind::Up;
+        let gesture = if up { table_gesture_change(&app.session) } else { None };
+        let size_before = if up && gesture.is_none() { selected_table_size(&app.session) } else { None };
+        let result = app.session.pointer(&e, vi);
+        let gesture = gesture.or_else(|| duplicated_tracks(size_before, selected_table_size(&app.session)));
+        if let Err(err) = result {
             app.status(err.to_string());
         } else if let Some(g) = gesture
             && app.session.active().is_some_and(|st| st.interaction.is_none())
         {
-            use designcraft_engine::cmd::table::TableGesture;
             let (msg, n) = match g {
                 TableGesture::Tracks { column, change } => (
                     match (change > 0, column) {
@@ -528,6 +532,7 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
                     change.unsigned_abs(),
                 ),
                 TableGesture::ResizedTable => ("Resized table", 0),
+                TableGesture::Duplicated { column, n } => (if column { "Duplicated {n} columns" } else { "Duplicated {n} rows" }, n),
             };
             let text = crate::i18n::tr(&app.ui.language, msg).replace("{n}", &n.to_string());
             craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);

@@ -122,6 +122,33 @@ pub enum TableGesture {
     Tracks { column: bool, change: isize },
     /// The whole table resized from its corner.
     ResizedTable,
+    /// Selected whole rows (`column` false) or columns duplicated by an Alt-drag.
+    Duplicated { column: bool, n: usize },
+}
+
+/// The selected cells' table and its row and column counts, read before and after a pointer
+/// release to see whether a row or column drag added copies.
+pub fn selected_table_size(s: &Session) -> Option<(StoryId, u64, usize, usize)> {
+    let st = s.active()?;
+    let sel = st.selection.cells?;
+    let t = st.doc.story(sel.story)?.tables.get(&sel.table)?;
+    Some((sel.story, sel.table, t.nrows(), t.ncols()))
+}
+
+/// What a pointer release that changed the selected table from `before` to `after` (both from
+/// [`selected_table_size`]) did, when it was not a previewed gesture.
+pub fn duplicated_tracks(before: Option<(StoryId, u64, usize, usize)>, after: Option<(StoryId, u64, usize, usize)>) -> Option<TableGesture> {
+    let ((s0, t0, r0, c0), (s1, t1, r1, c1)) = (before?, after?);
+    if (s0, t0) != (s1, t1) {
+        return None;
+    }
+    if r1 > r0 {
+        Some(TableGesture::Duplicated { column: false, n: r1 - r0 })
+    } else if c1 > c0 {
+        Some(TableGesture::Duplicated { column: true, n: c1 - c0 })
+    } else {
+        None
+    }
 }
 
 /// The change the open table gesture would commit, read before its pointer release.
