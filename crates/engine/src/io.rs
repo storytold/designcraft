@@ -183,8 +183,28 @@ pub fn replace_with(path: impl AsRef<Path>, staged: impl AsRef<Path>) -> std::io
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    copy_staged(path, staged.as_ref(), || Ok(()))
+}
+
+/// [`replace_with`], replacing the file only when `verify` passes. `verify` runs after staging,
+/// just before the flush and rename, and the destination's write lock (`write_lock`) is
+/// held around both, so another DesignCraft session cannot replace the file in between.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace_checked(path: impl AsRef<Path>, staged: impl AsRef<Path>, verify: impl FnOnce() -> Result<(), String>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    let _lock = crate::write_lock::hold(path);
+    copy_staged(path, staged.as_ref(), verify)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_staged(path: &Path, staged: &Path, verify: impl FnOnce() -> Result<(), String>) -> std::io::Result<()> {
     let mut input = std::fs::File::open(staged)?;
-    crate::atomic::write_atomic_with(path, |file| std::io::copy(&mut input, file).map(|_| ()))
+    crate::atomic::write_atomic_with(path, |file| {
+        std::io::copy(&mut input, file)?;
+        verify().map_err(std::io::Error::other)
+    })
 }
 
 /// Could the file at `path` be opened for writing (without truncating it)? Inside the automation
@@ -371,13 +391,17 @@ pub(crate) fn digest_stream(input: impl std::io::Read) -> std::io::Result<[u8; 3
 }
 
 /// Stage a document, then verify its known disk version before the atomic writer flushes and
-/// replaces it. A refused check cleans up staging and never replaces the destination.
+/// replaces it. A refused check cleans up staging and never replaces the destination. The
+/// destination's write lock (`write_lock`) is held from before staging through the
+/// rename, so another DesignCraft session cannot replace the file between the check and the
+/// rename.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_file_checked(path: impl AsRef<Path>, bytes: &[u8], verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use std::io::Write;
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_write(path)?;
+    let _lock = crate::write_lock::hold(path);
     crate::atomic::write_atomic_with(path, |file| {
         file.write_all(bytes)?;
         verify().map_err(std::io::Error::other)

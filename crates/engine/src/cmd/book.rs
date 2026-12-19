@@ -321,11 +321,24 @@ fn load_in(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
         let _ = path;
         vec![]
     };
-    if craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) {
-        return super::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(path)), font_scope)
+    from_loaded(path, &bytes, font_scope)
+}
+
+/// [`load`], with the sha256 of the bytes the chapter was read from, which
+/// [`ChapterBatch::stage`] takes so the commit can tell whether the file changed since.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_hashed(path: &str) -> Result<(designcraft_doc::Document, [u8; 32])> {
+    use sha2::{Digest, Sha256};
+    let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
+    Ok((from_loaded(path, &bytes, 0)?, Sha256::digest(&bytes).into()))
+}
+
+fn from_loaded(path: &str, bytes: &[u8], font_scope: u32) -> Result<designcraft_doc::Document> {
+    if craft_file_formats::detect(path, bytes) == Some(craft_file_formats::Format::Idml) {
+        return super::interchange::import_idml_confined(bytes, Some(std::path::Path::new(path)), font_scope)
             .map_err(|e| EngineError::Other(format!("{path}: {e}")));
     }
-    super::file::from_bytes(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    super::file::from_bytes(bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -378,11 +391,13 @@ const _: () = {
 };
 
 /// A batch keeps only bounded path records in memory. Chapter snapshots live in a private
-/// temporary directory; only one document and serialized blob are live while staging.
+/// temporary directory; only one document and serialized blob are live while staging. Each record
+/// keeps the sha256 of the bytes its chapter was loaded from, so a chapter another session saved
+/// in the meantime is not replaced.
 #[cfg(not(target_arch = "wasm32"))]
 struct ChapterBatch {
     directory: tempfile::TempDir,
-    chapters: Vec<(String, tempfile::TempPath)>,
+    chapters: Vec<(String, tempfile::TempPath, [u8; 32])>,
     command: &'static str,
 }
 
@@ -397,7 +412,9 @@ impl ChapterBatch {
         Ok(Self { directory, chapters: Vec::with_capacity(chapters), command })
     }
 
-    fn stage(&mut self, path: &str, doc: &designcraft_doc::Document) -> Result<()> {
+    /// Stage `doc` to replace the chapter at `path`, whose bytes had the sha256 `loaded` when
+    /// `doc` was read from them.
+    fn stage(&mut self, path: &str, doc: &designcraft_doc::Document, loaded: [u8; 32]) -> Result<()> {
         use std::io::Write;
 
         // Propagate serialization errors; an empty fallback must never replace a chapter.
@@ -407,18 +424,40 @@ impl ChapterBatch {
             .tempfile_in(self.directory.path())
             .map_err(|e| EngineError::Other(format!("{path}: cannot stage changes: {e}")))?;
         file.write_all(&bytes).map_err(|e| EngineError::Other(format!("{path}: cannot stage changes: {e}")))?;
-        self.chapters.push((path.to_string(), file.into_temp_path()));
+        self.chapters.push((path.to_string(), file.into_temp_path(), loaded));
         Ok(())
     }
 
     fn commit(self) -> Result<()> {
-        self.commit_with(|path, staged| crate::io::replace_with(path, staged))
+        self.commit_with(|path, staged, unchanged| crate::io::replace_checked(path, staged, unchanged))
     }
 
-    fn commit_with(self, mut write: impl FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>) -> Result<()> {
+    /// Replace each chapter through `write`, which gets the chapter's path, its staged file and the
+    /// check that the chapter still holds the bytes it was loaded from, for `io::replace_checked`.
+    fn commit_with(
+        self,
+        mut write: impl FnMut(&std::path::Path, &std::path::Path, &mut dyn FnMut() -> std::result::Result<(), String>) -> std::io::Result<()>,
+    ) -> Result<()> {
+        use sha2::{Digest, Sha256};
         let mut completed = Vec::with_capacity(self.chapters.len());
-        for (path, staged) in self.chapters {
-            if let Err(e) = write(std::path::Path::new(&path), &staged) {
+        for (path, staged, loaded) in self.chapters {
+            let mut changed = false;
+            let written = write(std::path::Path::new(&path), &staged, &mut || -> std::result::Result<(), String> {
+                let current = crate::io::read_file(&path)?;
+                if <[u8; 32]>::from(Sha256::digest(&current)) == loaded {
+                    Ok(())
+                } else {
+                    changed = true;
+                    Err(format!("chapter {path} changed on disk"))
+                }
+            });
+            if changed {
+                return Err(EngineError::Other(format!(
+                    "{}: chapter {path} changed on disk during the update; completed chapter paths: {completed:?}",
+                    self.command
+                )));
+            }
+            if let Err(e) = written {
                 // Each file is atomic; the whole book is not. Keep the successful prefix visible
                 // rather than pretending that an error undid earlier chapter replacements.
                 return Err(EngineError::Other(format!(
@@ -580,13 +619,13 @@ fn paginate(s: &Session, p: &Value) -> Result<(Value, Vec<u8>)> {
     let mut chapters = Vec::with_capacity(b.documents.len());
     for path in &self::chapters(b)? {
         writable_chapter(s, path, "book.paginate")?;
-        let mut d = load(path)?;
+        let (mut d, loaded) = load_hashed(path)?;
         let (sections, chapter_number) = (d.sections.clone(), d.settings.chapter_number);
         let repaginated = numbering.apply(&mut d)?;
         chapters.push(d.chapter_label());
         // Nothing to write for a chapter this update leaves as it is.
         if repaginated || d.sections != sections || d.settings.chapter_number != chapter_number {
-            batch.stage(path, &d)?;
+            batch.stage(path, &d, loaded)?;
         }
     }
     // The chapters are numbered in this session's order, so a newer manifest from another session is found before any
@@ -631,7 +670,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
             continue;
         }
         writable_chapter(s, path, "book.syncStyles")?;
-        let mut d = load(path)?;
+        let (mut d, loaded) = load_hashed(path)?;
         {
             // The source's styles replace the chapter's of the same names and go last, in the
             // source's order (one pass over each list, not one per style).
@@ -656,7 +695,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        batch.stage(path, &d)?;
+        batch.stage(path, &d, loaded)?;
         n += 1;
     }
     batch.commit()?;

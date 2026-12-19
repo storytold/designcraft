@@ -449,7 +449,7 @@ impl Prepared {
             }
             writable_chapter(s, &chapter.path, REFRESH)?;
             if value(&chapter.doc)? != chapter.original {
-                batch.stage(&chapter.path, &chapter.doc)?;
+                batch.stage(&chapter.path, &chapter.doc, <sha2::Sha256 as sha2::Digest>::digest(&chapter.bytes).into())?;
                 affected.push(chapter.path.clone());
             }
         }
@@ -463,18 +463,18 @@ impl Prepared {
         // Against the manifest this snapshot verified, so a style source another session saved since is kept.
         let invalidated = save_unless_changed(&book, &snapshot.book_bytes)?;
         s.book = Some(book.clone());
-        batch.commit_with(|path, staged| {
+        batch.commit_with(|path, staged, _| {
             let chapter = snapshot
                 .chapters
                 .iter()
                 .find(|c| std::path::Path::new(&c.path) == path)
                 .ok_or_else(|| std::io::Error::other("chapter missing from verified snapshot"))?;
-            if identity(&chapter.path).map_err(|e| std::io::Error::other(e.to_string()))? != chapter.identity
-                || crate::io::read_file(path).map_err(std::io::Error::other)? != chapter.bytes
-            {
-                return Err(std::io::Error::other("Book source changed during commit; retry"));
-            }
-            crate::io::replace_with(path, staged)
+            crate::io::replace_checked(path, staged, || {
+                if identity(&chapter.path).map_err(|e| e.to_string())? != chapter.identity || crate::io::read_file(path)? != chapter.bytes {
+                    return Err("Book source changed during commit; retry".to_string());
+                }
+                Ok(())
+            })
         })?;
         let finalized = (|| -> Result<()> {
             // Recheck unchanged inputs and the saved candidate models before recording freshness.
