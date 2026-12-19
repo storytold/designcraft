@@ -385,7 +385,8 @@ impl CellStyle {
                     self.strokes[i].merge(&taken);
                 }
                 CellAttr::ParagraphStyle => {
-                    if let Some(p) = cell.text.paras.first() {
+                    let want = resolved.paragraph_style.as_deref();
+                    if let Some(p) = cell.text.paras.iter().find(|p| Some(p.style.as_str()) != want) {
                         self.paragraph_style = Some(p.style.clone());
                     }
                 }
