@@ -45,7 +45,7 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
-pub(crate) use table_forms::open_alternating_fills;
+pub(crate) use table_forms::{open_alternating_fills, open_table_options};
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -3637,7 +3637,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
-        table_forms::ALTERNATING_FILLS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
+        table_forms::TABLE_OPTIONS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -3893,7 +3893,7 @@ pub fn diagonal_lines_dialog(app: &mut DesignApp, params: Value) -> Result<Dialo
 }
 
 /// Where the document a dialog that targets cells or a table opened in is now (Diagonal Lines,
-/// Alternating Fills): the dialog keeps `fields["document"]` (uid and identity epoch) and its
+/// Table Options): the dialog keeps `fields["document"]` (uid and identity epoch) and its
 /// `contents`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum DialogDocument {
@@ -4263,10 +4263,10 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        table_forms::ALTERNATING_FILLS_ID => {
+        table_forms::TABLE_OPTIONS_ID => {
             // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
             // or edited.
-            let r = table_forms::confirm_alternating_fills(app, &d);
+            let r = table_forms::confirm_table_options(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
                 if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {

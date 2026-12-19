@@ -420,6 +420,10 @@ mod framework {
             if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat) {
                 run("table.options", json!({"repeatHeader": on}), false);
             }
+            let repeat = info["options"]["repeatFooter"].as_bool().unwrap_or(true);
+            if let Some(on) = check(ui, identity, "repeat-footer", tr("Repeat Footer Rows"), repeat) {
+                run("table.options", json!({"repeatFooter": on}), false);
+            }
             Row::new().id_salt("header-footer").wrap(true).show(ui, |ui, _| {
                 for (label, key, option) in [("Header Rows", "header-rows", "headerRows"), ("Footer Rows", "footer-rows", "footerRows")] {
                     let edited = Row::new().id_salt((key, "pair")).show(ui, |ui, _| {
@@ -431,6 +435,9 @@ mod framework {
                     }
                 }
             });
+            if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
+                run("app.tableOptionsDialog", json!({}), true);
+            }
         });
         for (id, params, report) in commands {
             if let Err(e) = app.run(&id, params)
