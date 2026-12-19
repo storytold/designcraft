@@ -1080,6 +1080,7 @@ Newest first.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-18 | minor | Export PDF: sections, the export's own bleed and slug area, registration targets and colour bars, Load Profile…, rendering intent, saved presets and a Summary; Separations Preview follows Output (#1922) |
 | 2026-11-15 | minor | Track Changes resolution maps body selections through removed text and preserves nested text positions |
 | 2026-10-22 | minor | Japanese DTP unit H in the ruler menus (Show CJK Features), Q as a text-size unit, and Japanese unit names (#1357) |
 | 2026-10-22 | minor | Ruby Adjusts Leading: the line grows by the room the ruby needs; Ruby dialog, `type.ruby` and inspect; off by default, horizontal text, no IDML counterpart |

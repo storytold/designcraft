@@ -265,6 +265,8 @@ pub struct PdfExportSettings {
     pub color_conversion: String,
     /// Output › Destination: a CMYK profile name or sRGB's; empty = the working CMYK.
     pub destination: String,
+    /// Output › Rendering Intent of a conversion into CMYK (`Intent::id`); empty = Color Settings'.
+    pub rendering_intent: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
     /// Whether `flatten` was explicitly chosen (so `""` keeps live transparency rather than
@@ -272,10 +274,17 @@ pub struct PdfExportSettings {
     #[serde(default)]
     pub flatten_chosen: bool,
     pub spreads: bool,
+    /// Use the document's bleed; off, the export has [`Self::bleed_values`].
     pub bleed: bool,
+    /// The export's own bleed in points: top, bottom, inside, outside.
+    pub bleed_values: [f64; 4],
+    /// Include the document's slug area.
+    pub slug: bool,
     pub marks_crop: bool,
     pub marks_bleed: bool,
     pub marks_page_info: bool,
+    pub marks_registration: bool,
+    pub marks_color_bars: bool,
     pub marks_weight: String,
     pub marks_offset: String,
     /// File › Export PDF › Advanced › Tagged PDF.
@@ -305,18 +314,31 @@ impl Default for PdfExportSettings {
             mono_above: "1800".into(),
             color_conversion: "none".into(),
             destination: String::new(),
+            rendering_intent: String::new(),
             flatten: "".into(),
             flatten_chosen: false,
             spreads: false,
             bleed: true,
+            bleed_values: [0.0; 4],
+            slug: false,
             marks_crop: false,
             marks_bleed: false,
             marks_page_info: false,
+            marks_registration: false,
+            marks_color_bars: false,
             marks_weight: "0.25".into(),
             marks_offset: "6".into(),
             tagged: true,
         }
     }
+}
+
+/// File › Export PDF… › Save Preset…: settings under a name of the user's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PdfExportPreset {
+    pub name: String,
+    pub settings: PdfExportSettings,
 }
 
 impl PdfExportSettings {
@@ -486,6 +508,8 @@ pub struct UiState {
     pub flattener: String,
     /// File › Export PDF… options (persisted; see `PdfExportSettings`).
     pub pdf_export: PdfExportSettings,
+    /// The PDF presets saved in Export PDF (persisted), also offered by File › Package.
+    pub pdf_export_presets: Vec<PdfExportPreset>,
     /// File › Export Layouts and Versions…: the last job exported (persisted).
     pub export_batch: Option<designcraft_engine::cmd::export_batch::ExportJob>,
     /// The Preview checkbox of Paragraph/Character Style Options, remembered between openings.
@@ -724,6 +748,7 @@ impl Default for UiState {
             language: String::new(),
             flattener: String::new(),
             pdf_export: PdfExportSettings::default(),
+            pdf_export_presets: Vec::new(),
             export_batch: None,
             style_preview: false,
             separations: None,

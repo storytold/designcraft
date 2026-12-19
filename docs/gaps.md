@@ -123,12 +123,15 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 ### 9. PDF output presets and standards (FF)
 - **Missing:** PDF/X-3, Adobe PDF Presets and `.joboptions` load/save, PDF/UA validation; Output
   conversion of placed PDF and SVG content; soft effects other than the drop shadow reach the
-  PDF/X-1a flattener as RGB images; #159, #32.
+  PDF/X-1a flattener as RGB images; the slug area (and the bleed) of spreads the transparency
+  flattener draws whole.
 - **Have:** PDF/X-4 with output intent and a validator (`#200`), PDF/X-1a:2003 through
   craft-prepress's flattener with its own checks, PDF/A-2b, tagged PDF, CMYK and spot, marks and
-  bleed, the options dialog with remembered settings (#196). Export PDF › Output: colour
+  bleed (registration targets, colour bars, the export's own bleed and the slug area too), the
+  sectioned options dialog with remembered settings (#196) and saved presets. Export PDF › Output: colour
   conversion to any loaded CMYK profile (Convert to Destination or Preserve Numbers), which
-  becomes the PDF/X output intent and the blending space. File ▸ Export Layouts and Versions
+  becomes the PDF/X output intent and the blending space, with the export's own rendering intent,
+  and Load Profile…. File ▸ Export Layouts and Versions
   (`file.exportBatch`): several outputs at once (PDF with any marks/bleed, PNG, JPEG), per
   alternate layout or combined, in a folder per version, saved as export presets
   (`file.saveExportPreset`) — DesignCraft's own presets, not Adobe `.joboptions`.

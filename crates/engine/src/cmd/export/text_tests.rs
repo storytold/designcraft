@@ -346,6 +346,29 @@ fn flattener_rasterises_spreads_with_transparency() {
 /// The flattener rasterises a spread for the parent items that show on it: parent A's
 /// transparent item makes page 1 (using A) an image, but not page 2, whose parent B is based
 /// on A with Show Parent Items off on B's page.
+/// A spread the flattener draws whole loses what lies in the slug area, and the export says so; where nothing is lost it
+/// doesn't.
+#[test]
+fn a_flattened_spread_says_its_slug_area_was_left_out() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"facingPages": false})).unwrap();
+    s.execute("layout.documentSetup", &json!({"slug": 40})).unwrap();
+    let glass = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [glass]})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [glass], "opacity": 0.5})).unwrap();
+    let lost = |s: &mut Session, p: serde_json::Value| -> bool {
+        let r = s.execute("file.exportPdf", &p).unwrap();
+        r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("slug area")))
+    };
+    let flat = json!({"flatten": "low", "slug": true});
+    assert!(!lost(&mut s, flat.clone()), "nothing lies in the slug");
+    let note = s.execute("frame.create", &json!({"rect": [100, 800, 200, 820]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [note]})).unwrap();
+    assert!(lost(&mut s, flat));
+    assert!(!lost(&mut s, json!({"flatten": "low"})), "the slug isn't asked for");
+    assert!(!lost(&mut s, json!({"slug": true})), "nothing is flattened");
+}
+
 #[test]
 fn flattener_judges_the_parent_items_that_show() {
     let mut s = Session::new();

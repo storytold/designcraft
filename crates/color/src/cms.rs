@@ -261,6 +261,12 @@ pub fn profiles() -> Vec<ProfileInfo> {
     v
 }
 
+/// The name and kind of an ICC profile's bytes, registering nothing.
+pub fn inspect_icc(bytes: &[u8]) -> Result<ProfileInfo, CmsError> {
+    let p = IccProfile::from_bytes(None, bytes)?;
+    Ok(ProfileInfo { name: p.name.clone(), kind: p.kind, builtin: false })
+}
+
 /// Register an ICC profile from bytes (named by its description unless `name` is given).
 /// Re-registering a name replaces the old profile.
 pub fn register_icc(bytes: &[u8], name: Option<String>) -> Result<ProfileInfo, CmsError> {
@@ -310,6 +316,11 @@ impl Cms {
     }
     pub fn settings(&self) -> &ColorSettings {
         &self.settings
+    }
+    /// The same working spaces, converting with `intent`.
+    pub fn with_intent(mut self, intent: Intent) -> Self {
+        self.settings.intent = intent;
+        self
     }
     pub fn rgb_is_srgb(&self) -> bool {
         matches!(self.rgb, RgbSpace::Srgb)

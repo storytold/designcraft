@@ -41,17 +41,31 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             |_s, p| set(p)
         ),
-        cmd!(noundo "color.loadProfile", "Load Profile…", [], None, "{path} — an ICC profile (.icc/.icm) to use as a working space or proof target", always, |_s, p| {
+        cmd!(noundo "color.loadProfile", "Load Profile…", [], None, "{path, kind?: rgb|cmyk (a profile of another kind is refused and not loaded)} — an ICC profile (.icc/.icm) to use as a working space, proof target or Export PDF destination → {name, kind, builtin}", always, |_s, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("color.loadProfile", "`path` required"))?;
+            let kind = match p.get("kind") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_str() {
+                    Some("rgb") => Some(cms::ProfileKind::Rgb),
+                    Some("cmyk") => Some(cms::ProfileKind::Cmyk),
+                    _ => return Err(bad("color.loadProfile", format!("bad `kind`: {v} (rgb or cmyk)"))),
+                },
+            };
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let bytes = crate::io::read_file(path).map_err(|e| bad("color.loadProfile", e))?;
+                if let Some(kind) = kind {
+                    let found = cms::inspect_icc(&bytes).map_err(|e| bad("color.loadProfile", e.to_string()))?;
+                    if found.kind != kind {
+                        return Err(bad("color.loadProfile", format!("`{}` is not a {} profile", found.name, if kind == cms::ProfileKind::Cmyk { "CMYK" } else { "RGB" })));
+                    }
+                }
                 let info = cms::register_icc(&bytes, None).map_err(|e| bad("color.loadProfile", e.to_string()))?;
                 Ok(json!(info))
             }
             #[cfg(target_arch = "wasm32")]
             {
-                let _ = path;
+                let _ = (path, kind);
                 Err(bad("color.loadProfile", "no file system on the web"))
             }
         }),
