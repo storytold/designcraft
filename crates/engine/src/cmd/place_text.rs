@@ -586,9 +586,17 @@ pub(super) fn place_text(
     if too_large {
         warnings.push("not linked: the file is too large to keep linked".into());
     }
-    // Type on a path can't hold a table: placed at a caret there, the file's tables come in as their text.
-    if let Some(t) = caret
-        && crate::cmd::edit::story_on_path(&st.doc, t.story)
+    // Type on a path can't hold a table: placed at a caret there or into a path frame, the file's
+    // tables come in as their text.
+    let into = match caret {
+        Some(t) => Some(t.story),
+        None => frame.and_then(|f| match st.doc.item(f).map(|it| &it.content) {
+            Some(Content::Text(t)) => Some(t.story),
+            _ => None,
+        }),
+    };
+    if let Some(sid) = into
+        && crate::cmd::edit::story_on_path(&st.doc, sid)
     {
         let n = imp.story.tables_to_text().len();
         if n > 0 {
