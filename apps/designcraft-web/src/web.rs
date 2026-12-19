@@ -1,10 +1,10 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
 use super::browser_policy::{deliver_dropped_folder, has_package_extension, has_query_flag, mime_for, route_drop};
-use super::prefs_store::{self, PrefsSync};
+use super::prefs_store;
 use crate::graphics::{GraphicsState, RecoveryDocument, recovery_documents};
 use designcraft_engine::Session;
-use designcraft_ui_egui::{DesignApp, ImportRequest, ImportedFile, Inbox, Services, next_import_batch};
+use designcraft_ui_egui::{DesignApp, ImportRequest, ImportedFile, Inbox, PrefsSync, Services, next_import_batch};
 use wasm_bindgen::JsCast as _;
 
 /// What Open… offers: the documents, and a zipped package (a document with its Document Fonts).
@@ -88,10 +88,23 @@ pub fn start() {
                         app.session.prefs = prefs;
                     }
                     let prefs_sync = PrefsSync::new(stored);
+                    // The interface preferences, before the theme key below so that key keeps winning for the theme.
+                    let ui_stored = local_storage().and_then(|s| s.get_item(prefs_store::UI_KEY).ok().flatten());
+                    let ui_intact = match prefs_store::decode_ui(ui_stored.as_deref()) {
+                        Some(read) => {
+                            app.ui = read.ui;
+                            app.sync_keymap();
+                            read.intact
+                        }
+                        None => ui_stored.is_none(),
+                    };
                     // The interface theme chosen in an earlier visit; a browser never kept the old `brightness`.
                     let theme_stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
                     app.ui.theme = theme_stored.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
                     app.ui.theme.theme_migrated = true;
+                    // Stored interface preferences that couldn't be read in full are kept until the next real
+                    // change, as the desktop keeps `ui.json`: the baseline is then what was loaded, not the text.
+                    let ui_sync = PrefsSync::new(if ui_intact { ui_stored } else { serde_json::to_string(&app.ui).ok() });
 
                     // The craft UI framework's runtime, before the context's first pass (it refuses to install inside
                     // one): the whole interface is the framework's, in the browser as on the desktop.
@@ -106,6 +119,7 @@ pub fn start() {
                         read_errors: Default::default(),
                         graphics: creator_graphics,
                         prefs_sync,
+                        ui_sync,
                         theme_stored,
                     }))
                 }),
@@ -394,6 +408,8 @@ struct WebShell {
     graphics: GraphicsState,
     /// Writes the preferences to local storage when they change.
     prefs_sync: PrefsSync,
+    /// Writes the interface preferences to local storage when they change.
+    ui_sync: PrefsSync,
     /// The interface theme choice as last written to local storage.
     theme_stored: Option<String>,
 }
@@ -417,6 +433,20 @@ impl WebShell {
     }
 }
 
+/// Writes `json` under `key` in local storage; whether it was written.
+fn write_local(key: &str, json: &str, what: &str) -> bool {
+    match local_storage() {
+        Some(storage) => match storage.set_item(key, json) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("couldn't keep the {what} in local storage: {e:?}");
+                false
+            }
+        },
+        None => false,
+    }
+}
+
 impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let graphics = self.graphics.clone();
@@ -434,21 +464,23 @@ impl eframe::App for WebShell {
             }
         } else if self.prefs_sync.due(now) {
             self.store_theme();
-            let Some(json) = self.prefs_sync.changed(&self.app.session.prefs) else { return };
-            // Counted as stored only once written; otherwise it's tried again at the next check.
-            let written = match local_storage() {
-                Some(storage) => match storage.set_item(prefs_store::KEY, &json) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        log::warn!("couldn't keep the preferences in local storage: {e:?}");
-                        false
-                    }
-                },
-                None => false,
-            };
-            if written {
-                self.prefs_sync.stored(json);
-            } else if let Some(d) = self.prefs_sync.wait(now).and_then(|w| std::time::Duration::try_from_secs_f64(w).ok()) {
+            let mut pending = false;
+            if let Some(json) = self.prefs_sync.changed(&self.app.session.prefs) {
+                // Counted as stored only once written; otherwise it's tried again at the next check.
+                if write_local(prefs_store::KEY, &json, "preferences") {
+                    self.prefs_sync.stored(json);
+                } else {
+                    pending = true;
+                }
+            }
+            if let Some(json) = self.ui_sync.changed(&self.app.ui) {
+                if write_local(prefs_store::UI_KEY, &json, "interface preferences") {
+                    self.ui_sync.stored(json);
+                } else {
+                    pending = true;
+                }
+            }
+            if pending && let Some(d) = self.prefs_sync.wait(now).and_then(|w| std::time::Duration::try_from_secs_f64(w).ok()) {
                 // Still pending: a frame at the next check retries, even if the app is idle.
                 ctx.request_repaint_after(d);
             }

@@ -3,6 +3,8 @@
 use craft_behavior::dock::{Layout, Location};
 use serde_json::{Value, json};
 
+pub mod sync;
+
 use crate::{HiddenPanels, SavedWorkspace, UiState, panel_docking};
 
 /// Saved preferences, and whether reading them discarded anything.
