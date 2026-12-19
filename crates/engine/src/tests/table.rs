@@ -2076,3 +2076,65 @@ fn table_options_and_insert_refuse_or_clamp_junk() {
     assert!(width > 0.0 && width <= 300.0, "{width}");
     check(&s);
 }
+
+#[test]
+fn caption_paragraphs_follow_count_and_position() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let anchor_para = |st: &doc::Story| st.paras.iter().position(|p| p.table == Some(tid)).unwrap();
+    let flagged = |st: &doc::Story| st.paras.iter().enumerate().filter(|(_, p)| p.caption_of == Some(tid)).map(|(i, _)| i).collect::<Vec<_>>();
+    let para_text = |st: &doc::Story, i: usize| st.text[st.para_ranges()[i].clone()].to_string();
+    let caption = |s: &mut Session, c: Value| s.execute("table.options", &json!({"story": sid, "table": tid, "caption": c})).unwrap();
+
+    caption(&mut s, json!({"paragraphs": 2, "position": "before"}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a - 2, a - 1]);
+    for (i, text) in [(a - 1, "Inner"), (a - 2, "Outer")] {
+        let at = story(&s).para_ranges()[i].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+
+    caption(&mut s, json!({"paragraphs": 1}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a - 1]);
+    assert_eq!(para_text(&st, a - 1), "Inner");
+    let outer = (0..st.paras.len()).find(|&i| para_text(&st, i) == "Outer").expect("the outer paragraph's text stays");
+    assert_eq!(st.paras[outer].caption_of, None);
+
+    caption(&mut s, json!({"position": "after"}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a + 1]);
+    assert_eq!(para_text(&st, a + 1), "Inner", "the caption's text moves with it");
+    check(&s);
+}
+
+#[test]
+fn a_moved_table_leaves_no_stale_caption_link() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert!(story(&s).paras.iter().any(|p| p.caption_of == Some(tid)));
+
+    // Cut the table's paragraph, leaving its caption behind, and paste it at the start of the story.
+    let a = story(&s).table_anchor(tid).unwrap();
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + n + 1})).unwrap();
+    s.execute("edit.cut", &json!({})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+
+    let st = story(&s);
+    assert!(!st.tables.is_empty(), "the table was pasted");
+    for (i, p) in st.paras.iter().enumerate() {
+        if let Some(id) = p.caption_of {
+            assert!(st.caption_paras(id).contains(&i), "paragraph {i} names table {id}, which is not next to it");
+        }
+    }
+    check(&s);
+}

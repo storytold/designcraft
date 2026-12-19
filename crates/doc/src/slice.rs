@@ -142,6 +142,7 @@ impl Story {
             }
         }
         // Tables: re-attach at their anchors (fresh ids so a pasted copy never shares an id).
+        let mut ids = std::collections::HashMap::new();
         if !src.tables.is_empty() {
             let mut next = self.tables.keys().max().copied().unwrap_or(0) + 1;
             let ranges = src.para_ranges();
@@ -153,7 +154,14 @@ impl Story {
                 t.id = next;
                 next += 1;
                 claims.push((pos + r.start + k, t.id));
+                ids.insert(tid, t.id);
                 self.tables.insert(t.id, Arc::new(t));
+            }
+        }
+        // Pasted caption paragraphs follow their table to its new id.
+        for k in 1..src.paras.len() {
+            if let Some(p) = self.paras.get_mut(p0 + k) {
+                p.caption_of = p.caption_of.and_then(|id| ids.get(&id).copied());
             }
         }
         let splits = self.fix_tables_with(&claims);
@@ -178,8 +186,8 @@ impl Story {
             *self = Story { id, frames, rev: rev.saturating_add(1), link, ..other };
             return;
         }
+        let mut ids = std::collections::HashMap::new();
         if !other.tables.is_empty() {
-            let mut ids = std::collections::HashMap::new();
             let mut next = crate::ids::next_local_id(self.tables.keys().copied());
             for (old, t) in std::mem::take(&mut other.tables) {
                 let new = next;
@@ -197,6 +205,9 @@ impl Story {
             for p in &mut other.paras {
                 p.table = p.table.and_then(|id| ids.get(&id).copied());
             }
+        }
+        for p in &mut other.paras {
+            p.caption_of = p.caption_of.and_then(|id| ids.get(&id).copied());
         }
         self.text.push('\n');
         self.text.push_str(&other.text);

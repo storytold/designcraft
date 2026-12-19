@@ -132,7 +132,7 @@ impl Story {
     /// table takes the first unclaimed anchor of its paragraph. Returns the byte offsets, before
     /// the fix-up, where it inserted paragraph returns.
     pub(crate) fn fix_tables_with(&mut self, claims: &[(usize, u64)]) -> Vec<usize> {
-        if self.tables.is_empty() && self.paras.iter().all(|p| p.table.is_none()) {
+        if self.tables.is_empty() && self.paras.iter().all(|p| p.table.is_none() && p.caption_of.is_none()) {
             return Vec::new();
         }
         let mut owner = std::collections::BTreeMap::new();
@@ -174,7 +174,110 @@ impl Story {
             p.table = owner.range(r).next().map(|(_, &id)| id);
         }
         self.tables.retain(|id, _| used.contains(id));
+        self.fix_captions();
         splits
+    }
+
+    /// Clear `caption_of` on every paragraph outside its table's caption run (the table is gone, or
+    /// the paragraph was moved or cut away from the anchor paragraph).
+    fn fix_captions(&mut self) {
+        if self.paras.iter().all(|p| p.caption_of.is_none()) {
+            return;
+        }
+        let mut keep = vec![false; self.paras.len()];
+        for (anchor, p) in self.paras.iter().enumerate() {
+            if let Some(id) = p.table
+                && let Some(t) = self.tables.get(&id)
+            {
+                for i in self.caption_run(anchor, id, t.options.caption_position) {
+                    keep[i] = true;
+                }
+            }
+        }
+        for (p, keep) in self.paras.iter_mut().zip(keep) {
+            if !keep {
+                p.caption_of = None;
+            }
+        }
+    }
+
+    /// The paragraphs flagged as table `id`'s caption that are contiguous with its anchor paragraph
+    /// `anchor` on the `position` side.
+    fn caption_run(&self, anchor: usize, id: u64, position: crate::CaptionPosition) -> std::ops::Range<usize> {
+        let flagged = |i: usize| self.paras.get(i).is_some_and(|p| p.caption_of == Some(id) && p.table.is_none());
+        match position {
+            crate::CaptionPosition::Before => {
+                let mut first = anchor;
+                while first > 0 && flagged(first - 1) {
+                    first -= 1;
+                }
+                first..anchor
+            }
+            crate::CaptionPosition::After => {
+                let mut end = anchor + 1;
+                while flagged(end) {
+                    end += 1;
+                }
+                anchor + 1..end
+            }
+        }
+    }
+
+    /// The indices, ascending, of table `table`'s caption paragraphs: the flagged run beside its
+    /// anchor paragraph. Empty when the table has no caption or is not in this story.
+    pub fn caption_paras(&self, table: u64) -> Vec<usize> {
+        let Some(t) = self.tables.get(&table) else { return Vec::new() };
+        let Some(anchor) = self.paras.iter().position(|p| p.table == Some(table)) else { return Vec::new() };
+        self.caption_run(anchor, table, t.options.caption_position).collect()
+    }
+
+    /// What typing a return at caret `pos` does to a table caption, read before the typing. Returns
+    /// the caption's position when the caret is at its outer end; pass it to
+    /// [`Story::finish_caption_typing`] after inserting. A return at the outer end of a caption
+    /// (the end of the last `after` paragraph, the start of the first `before` one) makes paragraphs
+    /// without the flag, so the user can type past the caption. A return between a table's anchor
+    /// and its caption makes caption paragraphs, so the caption stays next to its table: this marks
+    /// the anchor paragraph, the new paragraphs copy the mark, and the table fix-up clears it from
+    /// the anchor paragraph again.
+    pub fn prepare_caption_typing(&mut self, pos: usize) -> Option<crate::CaptionPosition> {
+        let pi = self.para_at(pos);
+        let r = self.para_ranges().get(pi)?.clone();
+        let (at_start, at_end) = (pos == r.start, pos == r.end);
+        let p = self.paras.get(pi)?;
+        if let Some(id) = p.table {
+            let before = self.tables.get(&id)?.options.caption_position == crate::CaptionPosition::Before;
+            if ((before && at_start) || (!before && at_end)) && !self.caption_paras(id).is_empty() {
+                self.paras[pi].caption_of = Some(id);
+            }
+            return None;
+        }
+        let id = p.caption_of?;
+        let position = self.tables.get(&id)?.options.caption_position;
+        let run = self.caption_paras(id);
+        let outer = match position {
+            crate::CaptionPosition::Before => at_start && run.first() == Some(&pi),
+            crate::CaptionPosition::After => at_end && run.last() == Some(&pi),
+        };
+        outer.then_some(position)
+    }
+
+    /// Clear the caption flag on the paragraphs that typing `inserted` at `at` made past the outer
+    /// end of a caption (see [`Story::prepare_caption_typing`]).
+    pub fn finish_caption_typing(&mut self, position: crate::CaptionPosition, at: usize, inserted: &str) {
+        let returns = inserted.bytes().filter(|b| *b == b'\n').count();
+        if returns == 0 {
+            return;
+        }
+        let pi = self.para_at(at);
+        // A split keeps the text before the caret in paragraph `pi`; the new paragraphs are the
+        // empty part on the caption's outer side.
+        let new = match position {
+            crate::CaptionPosition::Before => pi..pi + returns,
+            crate::CaptionPosition::After => pi + 1..pi + 1 + returns,
+        };
+        for p in self.paras.get_mut(new).into_iter().flatten() {
+            p.caption_of = None;
+        }
     }
 
     /// Check table invariants (part of [`Story::check`]).
