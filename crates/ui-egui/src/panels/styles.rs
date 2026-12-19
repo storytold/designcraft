@@ -340,7 +340,7 @@ mod framework {
                                 if editable {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
-                            } else if out.activation_clicks == 0 && store.len() > 1 {
+                            } else if out.activation_clicks == 0 && store.keys().iter().filter(|k| k.style().is_some()).count() > 1 {
                                 acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
                             } else {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));

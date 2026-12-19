@@ -140,7 +140,7 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool, na
         !leave
     };
     let hits = app.key_dispatcher.dispatch_filtered(input, &app.keymap, &active, accept);
-    let styles = style_keys(app, input, typing);
+    let styles = style_keys(app, input, typing || naming);
     let escape = input.events.iter().any(
         |e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } if !modifiers.command && !modifiers.alt),
     );

@@ -997,7 +997,7 @@ mod framework {
         }
         // Shift and Cmd clicks only select; a plain click or Enter applies.
         let applying = applies(ui.ctx());
-        let several = app.ui.lists.swatches.of(identity).len() > 1;
+        let several = app.ui.lists.swatches.of(identity).keys().iter().filter(|key| key.swatch().is_some()).count() > 1;
         let menu_id = list_id.with("row-menu");
         let mut actions = Vec::new();
         // The renames the pass committed.
@@ -1141,7 +1141,9 @@ mod framework {
                     picked_action = Some(Action::ApplyStroke(name.clone()));
                 }
                 if doc.swatch(name).is_some_and(|sw| !sw.locked) {
-                    let targets = swatch_names(&picked.targets(key, |k| Some(k.clone())));
+                    // Special swatches stay where they are.
+                    let mut targets = swatch_names(&picked.targets(key, |k| Some(k.clone())));
+                    targets.retain(|name| doc.swatch(name).is_some_and(|sw| !sw.locked));
                     let _ = Menu::submenu_row(ui, tr(lang, "Move to Color Group").to_owned(), |ui, _| {
                         if MenuItem::new(tr(lang, "(Top Level)").to_owned()).id_salt("top-level").show(ui).ran {
                             picked_action = Some(Action::Run("swatch.moveToGroup", json!({"swatches": targets, "group": null})));

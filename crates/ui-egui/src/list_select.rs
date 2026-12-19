@@ -278,7 +278,8 @@ impl NameSelect {
                 i.key_pressed(egui::Key::Escape),
             )
         });
-        if pressed && at.is_some_and(|at| rect.contains(at)) {
+        // A press on a popup over the list is not the list's.
+        if pressed && at.is_some_and(|at| rect.contains(at) && ctx.layer_id_at(at) == Some(ui.layer_id())) {
             if primary && mods.alt && mods.command {
                 self.holding = true;
                 self.arm(ctx, list);
@@ -387,7 +388,7 @@ mod tests {
         let mut list: ListSelection<&str> = ListSelection::default();
         list.of(A).bound().apply(SelectionChange::Toggle("c"));
         list.settle(|_| true);
-        list.of(A).bound().apply(SelectionChange::Set(vec!["c", "b", "a"]));
+        list.of(A).bound().apply(SelectionChange::Set(vec!["a", "b", "c"]));
         list.settle(|_| true);
         assert_eq!(list.first_picked(), Some(&"c"));
         assert_eq!(list.keys().len(), 3);

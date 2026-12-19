@@ -1211,7 +1211,10 @@ mod framework {
             app.status(crate::i18n::tr(&panel.language, status));
         }
         for (id, params) in commands {
-            let _ = app.run(id, params);
+            // A refusal (deleting every layer) says why on the status line.
+            if let Err(e) = app.run(id, params) {
+                app.status_error(crate::i18n::tr(&panel.language, "Layers"), e);
+            }
         }
     }
 
