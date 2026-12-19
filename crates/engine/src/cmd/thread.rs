@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use designcraft_doc::{
     AutoSize, ColumnsKind, Content, Document, Item, ItemId, ItemLoc, ParaFormat, Selection, Shape, SpreadRef, StoryId, TextDirection, TextFrame,
+    WrapMode,
 };
-use designcraft_geom::{Rect, shapes};
+use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, bool_or, cmd, has_doc, id_param, rect_param, spread_param, str_param};
@@ -232,10 +233,13 @@ fn plan_split_frame(d: &Document, id: ItemId) -> std::result::Result<Vec<Rect>, 
     if tf.options.auto_size != AutoSize::Off {
         return Err(SplitRejection::Refuse(format!("cannot split an auto-sizing text frame ({id})")));
     }
+    let mut parent_xf = Affine::IDENTITY;
+    let mut top_layer = item.layer;
     if let Some(sp) = d.spread(loc.spread) {
         let Some(mut cur) = sp.items.get(loc.path[0]) else {
             return Err(SplitRejection::Refuse(format!("no object with id {id}")));
         };
+        top_layer = cur.layer;
         for (depth, &child_idx) in loc.path[1..].iter().enumerate() {
             if cur.locked || d.layer(cur.layer).is_some_and(|l| l.locked) {
                 return Err(SplitRejection::Refuse(format!("{id} is inside a locked group or on a locked layer")));
@@ -250,6 +254,7 @@ fn plan_split_frame(d: &Document, id: ItemId) -> std::result::Result<Vec<Rect>, 
                     return Err(SplitRejection::Refuse(format!("cannot split a text frame inside a flex layout ({id})")));
                 }
             }
+            parent_xf *= cur.xf;
             let Some(next) = cur.children().get(child_idx) else {
                 return Err(SplitRejection::Refuse(format!("no object with id {id}")));
             };
@@ -265,14 +270,66 @@ fn plan_split_frame(d: &Document, id: ItemId) -> std::result::Result<Vec<Rect>, 
     if !d.story(tf.story).is_some_and(|st| st.frames.contains(&id)) {
         return Err(SplitRejection::Refuse(format!("frame {id} is missing from its story")));
     }
-    split_column_rects(d, item, tf).map_err(SplitRejection::Refuse)
+    let (rects, cols) = split_column_rects(d, item, tf).map_err(SplitRejection::Refuse)?;
+    if let Some(sp) = d.spread(loc.spread) {
+        // A top-level parent item belongs to whichever page of a facing parent spread holds its center.
+        if matches!(loc.spread, SpreadRef::Parent(_)) && loc.path.len() == 1 && sp.pages.len() > 1 {
+            let orig_page = sp.page_at_x(item.bounds().center().x);
+            if rects.iter().any(|&r| sp.page_at_x(item.xf.transform_rect_bbox(r).center().x) != orig_page) {
+                return Err(SplitRejection::Refuse(format!("cannot split parent frame {id} across facing parent pages")));
+            }
+        }
+        // A frame never wraps its own text; refuse a split whose sibling frames would wrap each other.
+        if !tf.options.ignore_wrap && siblings_wrap_each_other(d, sp, top_layer, parent_xf, item, &rects, &cols) {
+            return Err(SplitRejection::Refuse(format!("cannot split text frame {id} because its text wrap would overlap its split columns")));
+        }
+    }
+    Ok(rects)
 }
 
-/// Inner-space rectangles for each column of `item` in reading (thread) order: left to right for
-/// horizontal LTR, right to left for horizontal RTL, top to bottom for vertical stories.
-/// Each column is computed over `item.text_area()` (as composition does) and grown back by the
-/// frame's inset and inside stroke so every split frame's text area matches its original column.
-fn split_column_rects(d: &Document, item: &Item, tf: &TextFrame) -> std::result::Result<Vec<Rect>, String> {
+/// Whether splitting `item` into `rects` (with text areas `cols`) would cause any split sibling's
+/// text wrap to exclude another sibling's text area.
+fn siblings_wrap_each_other(
+    d: &Document,
+    sp: &designcraft_doc::Spread,
+    top_layer: designcraft_doc::LayerId,
+    parent_xf: Affine,
+    item: &Item,
+    rects: &[Rect],
+    cols: &[Rect],
+) -> bool {
+    if item.hidden || item.wrap.mode == WrapMode::None || d.layer(top_layer).is_some_and(|l| !l.wraps_text()) {
+        return false;
+    }
+    let full_xf = parent_xf * item.xf;
+    let inv = full_xf.inverse();
+    if !inv.as_coeffs().iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let left_page = |x: f64| sp.page_at_x(x).and_then(|pi| sp.pages.get(pi)).is_some_and(|p| p.side == designcraft_doc::PageSide::Left);
+    let mut probe = item.clone();
+    probe.wrap.clear_path();
+    for (i, &frame_rect) in rects.iter().enumerate() {
+        probe.path = shapes::rectangle(frame_rect);
+        let left = left_page(parent_xf.transform_rect_bbox(probe.bounds()).center().x);
+        let ex = designcraft_compose::exclusion(d, &probe, full_xf, inv, left);
+        if ex.mode == WrapMode::None || !ex.rect.is_finite() {
+            continue;
+        }
+        let r = ex.rect;
+        if cols.iter().enumerate().any(|(j, a)| j != i && r.x0 < a.x1 && r.x1 > a.x0 && r.y0 < a.y1 && r.y1 > a.y0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Inner-space `(frame_rects, column_text_areas)` for each column of `item` in reading (thread)
+/// order: left to right for horizontal LTR, right to left for horizontal RTL, top to bottom for
+/// vertical stories. Each column is computed over `item.text_area()` (as composition does) and
+/// grown back by the frame's inset and inside stroke so every split frame's text area matches its
+/// original column.
+fn split_column_rects(d: &Document, item: &Item, tf: &TextFrame) -> std::result::Result<(Vec<Rect>, Vec<Rect>), String> {
     let n = tf.options.columns.clamp(1, designcraft_doc::page::MAX_COLUMNS);
     if !tf.options.inset.iter().all(|v| v.is_finite()) {
         return Err(format!("frame {} has non-finite inset", item.id));
@@ -318,11 +375,11 @@ fn split_column_rects(d: &Document, item: &Item, tf: &TextFrame) -> std::result:
     }
     let stroke_in = item.stroke_inside();
     let [top, left, bottom, right] = tf.options.inset.map(|v| v + stroke_in);
-    let rects: Vec<Rect> = cols.into_iter().map(|c| Rect::new(c.x0 - left, c.y0 - top, c.x1 + right, c.y1 + bottom)).collect();
+    let rects: Vec<Rect> = cols.iter().map(|c| Rect::new(c.x0 - left, c.y0 - top, c.x1 + right, c.y1 + bottom)).collect();
     if rects.iter().any(|c| ![c.x0, c.y0, c.x1, c.y1].iter().all(|v| v.is_finite()) || c.width() <= 0.0 || c.height() <= 0.0) {
         return Err(format!("frame {} cannot be split into valid column rects", item.id));
     }
-    Ok(rects)
+    Ok((rects, cols))
 }
 
 fn split_columns(s: &mut Session, p: &Value) -> Result<Value> {
@@ -379,7 +436,6 @@ fn split_columns(s: &mut Session, p: &Value) -> Result<Value> {
                     copy.shape = Shape::Rectangle;
                     copy.path = shapes::rectangle(rect);
                     copy.wrap.clear_path();
-                    copy.overrides = None;
                     copy.live_caption = None;
                     copy.form_field = None;
                     copy.button = None;
@@ -891,14 +947,27 @@ mod tests {
         let kids: Vec<u64> = s.doc().unwrap().doc.item(designcraft_doc::ItemId(group_id)).unwrap().children().iter().map(|c| c.id.0).collect();
         assert_eq!(kids, [gf, gf_new, rect]);
 
-        // Frame on a parent spread overridden on page 2 keeps its new sibling hidden on page 2.
+        // Frame on a parent spread overridden on page 2: splitting the local override preserves
+        // override membership on every split column so Remove All Local Overrides removes them all,
+        // and splitting the parent frame keeps its new sibling hidden on page 2.
         let parent = json!({"kind": "parent", "index": 0});
         let pf =
             s.execute("frame.create", &json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Header", "spread": parent})).unwrap()["id"]
                 .as_u64()
                 .unwrap();
         s.execute("object.textFrameOptions", &json!({"ids": [pf], "columns": 2, "gutter": 12.0})).unwrap();
-        s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap();
+        let ov_id = s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap()["ids"][0].as_u64().unwrap();
+        let ov_split = s.execute("object.splitColumns", &json!({"id": ov_id})).unwrap();
+        let ov_new = ov_split["created"][0].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(ov_id)).unwrap().overrides, Some(designcraft_doc::ItemId(pf)));
+        assert_eq!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(ov_new)).unwrap().overrides, Some(designcraft_doc::ItemId(pf)));
+        let removed = s.execute("layout.removeOverrides", &json!({"page": 1})).unwrap();
+        assert_eq!(removed["removed"].as_u64(), Some(2));
+        assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(ov_id)).is_none());
+        assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(ov_new)).is_none());
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+
         let r = s.execute("object.splitColumns", &json!({"id": pf})).unwrap();
         let pf_new = r["created"][0].as_u64().unwrap();
         let d = &s.doc().unwrap().doc;
@@ -980,6 +1049,23 @@ mod tests {
         s.execute("object.group", &json!({"ids": [inner_group, outer_peer]})).unwrap();
         s.execute("layer.set", &json!({"id": locked_layer, "locked": true})).unwrap();
 
+        // Parent frame straddling the spine of a facing parent spread would move a column onto the other page.
+        let spine_parent = s
+            .execute(
+                "frame.create",
+                &json!({"rect": [400, 36, 800, 120], "content": "text", "text": "Across spine", "caret": false, "spread": {"kind": "parent", "index": 0}}),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [spine_parent], "columns": 2, "gutter": 12.0})).unwrap();
+
+        // Wrapping frame whose inset exceeds the gutter would make split siblings wrap each other's text.
+        let (wrap_overlap, _) = text_frame(&mut s, [320.0, 360.0, 520.0, 460.0], "Wrapping");
+        s.execute("object.fill", &json!({"ids": [wrap_overlap], "swatch": "[Paper]"})).unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [wrap_overlap], "columns": 2, "gutter": 12.0, "inset": [0.0, 20.0, 0.0, 20.0]})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [wrap_overlap], "mode": "boundingBox"})).unwrap();
+
         s.execute("edit.deselectAll", &json!({})).unwrap();
         let undo = s.doc().unwrap().history.undo.len();
         let doc = s.doc().unwrap().doc.clone();
@@ -994,6 +1080,8 @@ mod tests {
             json!({"id": auto_f}),
             json!({"id": flex_child}),
             json!({"id": nested_tf}),
+            json!({"id": spine_parent}),
+            json!({"id": wrap_overlap}),
             json!({"id": 999_999}),
             json!({"ids": []}),
             json!({"ids": "bad"}),
