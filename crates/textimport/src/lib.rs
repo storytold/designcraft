@@ -246,6 +246,31 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_html_keeps_its_text_and_merged_cells() {
+        // The clipboard read already decoded the text: the markup's charset must not apply again.
+        let html = r#"<html><head><meta charset="windows-1252"></head><body><table>
+            <tr><th colspan="2">Head</th><th>Next</th></tr>
+            <tr><td rowspan="2">café</td><td>b</td></tr>
+            <tr><td>d</td></tr>
+            </table></body></html>"#;
+        let i = import_html(html);
+        let t = i.story.tables.values().next().unwrap();
+        let at = |s: &str| {
+            let mut cells = (0..t.nrows()).flat_map(|r| (0..t.ncols()).map(move |c| (r, c)));
+            cells.find(|&(r, c)| t.cell(r, c).is_some_and(|x| x.text.text.trim() == s)).unwrap()
+        };
+        let (head, next, cafe, b, d) = (at("Head"), at("Next"), at("café"), at("b"), at("d"));
+        let head_span = t.cell(head.0, head.1).unwrap().col_span as usize;
+        assert!(head_span > 1, "the colspan is kept");
+        assert_eq!(next, (head.0, head.1 + head_span), "the cell after the colspan follows it");
+        let cafe_cell = t.cell(cafe.0, cafe.1).unwrap();
+        assert!(cafe_cell.row_span > 1, "the rowspan is kept");
+        let after_cafe = cafe.1 + cafe_cell.col_span as usize;
+        assert_eq!(b.1, after_cafe, "the cell beside the rowspan follows it");
+        assert_eq!(d, (cafe.0 + 1, after_cafe), "the next row's cell sits beside the rowspan");
+    }
+
+    #[test]
     fn plain_text_utf16() {
         let mut le = vec![0xFF, 0xFE];
         le.extend("Hi there".encode_utf16().flat_map(u16::to_le_bytes));

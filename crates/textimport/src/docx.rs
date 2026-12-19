@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 use craft_wordmodel::Block;
 use craft_wordmodel::numbering::LevelSuffix;
 use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
-use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VertAlign};
+use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VMerge, VertAlign};
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{StyleKind, StyleSheet};
 use designcraft_doc::story::{BASIC_PARAGRAPH, CharRun, NO_CHAR_STYLE};
+use designcraft_doc::table::{MAX_TABLE_COLS, clamped_size};
 use designcraft_doc::{CharAttrs, CharFormat, ListCounter, ListType, NumberStyle, ParaAttrs, ParaFormat, ParaProps, Story, StoryId, Table};
 
 use crate::{ImportError, Imported, ImportedStyle};
@@ -689,20 +690,9 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                 if table.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))) {
                     ctx.warned_objects = true;
                 }
-                let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
-                if !rows.is_empty() {
+                if !table.rows.is_empty() {
                     let id = st.tables.keys().next_back().copied().unwrap_or(0).saturating_add(1);
-                    let mut t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
-                    // The same cells' runs, to put their character formats back.
-                    for (r, row) in table.rows.iter().enumerate() {
-                        for (c, cell) in row.cells.iter().enumerate() {
-                            let mut pieces = CellPieces::new();
-                            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
-                            if let Some(target) = t.cell_mut(r, c) {
-                                format_cell(&mut target.text, &pieces);
-                            }
-                        }
-                    }
+                    let t = doc_table(ctx, table, id);
                     st.insert_table(st.len(), t);
                     first = st.text.ends_with('\n');
                     was_empty = false;
@@ -710,6 +700,85 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
             }
         }
     }
+}
+
+/// A Word-model table as a document table: each cell sits at its grid column (after the columns
+/// the cells before it in its row span), and horizontal spans and vertical merges become merged
+/// cells. The size is clamped as [`Table::new`] clamps it.
+fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -> Table {
+    // A span is the file's claim: capped so one row can't ask for more columns than a table has.
+    let span = |c: &craft_wordmodel::Cell| (c.props.span.max(1) as usize).min(MAX_TABLE_COLS);
+    let width = table.rows.iter().map(|r| r.cells.iter().map(span).fold(0, usize::saturating_add)).max().unwrap_or(1);
+    let (nrows, ncols) = clamped_size(table.rows.len(), width);
+    // For each kept row and grid column, the source cell that starts there.
+    let starts: Vec<Vec<Option<&craft_wordmodel::Cell>>> = table
+        .rows
+        .iter()
+        .take(nrows)
+        .map(|row| {
+            let mut at = vec![None; ncols];
+            let mut g = 0usize;
+            for cell in &row.cells {
+                if let Some(slot) = at.get_mut(g) {
+                    *slot = Some(cell);
+                }
+                g = g.saturating_add(span(cell));
+            }
+            at
+        })
+        .collect();
+    // The cell a vertical merge continues holds no text of its own.
+    let owns = |c: &craft_wordmodel::Cell| c.props.vmerge != VMerge::Continue;
+    let grid: Vec<Vec<String>> = starts
+        .iter()
+        .map(|row| row.iter().map(|c| c.filter(|c| owns(c)).map(|c| plain_blocks(&c.blocks)).unwrap_or_default()).collect())
+        .collect();
+    let mut t = Table::from_strings(id, &grid, 300.0, &ParaFormat::default(), &CharFormat::default());
+    // The same cells' runs, to put their character formats back.
+    for (r, row) in starts.iter().enumerate() {
+        for (g, cell) in row.iter().enumerate() {
+            let Some(cell) = cell.filter(|c| owns(c)) else { continue };
+            let mut pieces = CellPieces::new();
+            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
+            if let Some(target) = t.cell_mut(r, g) {
+                format_cell(&mut target.text, &pieces);
+            }
+        }
+    }
+    // Merged cells, set in one pass (one `Table::merge` per region rescans the whole grid). A
+    // region stops at a position an earlier one took, so merges from a malformed file can't overlap.
+    let (nrows, ncols) = (starts.len().min(t.nrows()), ncols.min(t.ncols()));
+    let mut taken = vec![false; nrows * ncols];
+    for r in 0..nrows {
+        for g in 0..ncols {
+            let Some(cell) = starts[r][g].filter(|c| owns(c)) else { continue };
+            if taken[r * ncols + g] {
+                continue;
+            }
+            let free = |rr: usize, cc: usize| !taken[rr * ncols + cc];
+            let cols = (g..(g + span(cell)).min(ncols)).take_while(|&cc| free(r, cc)).count().max(1);
+            let mut rows = 1;
+            if cell.props.vmerge == VMerge::Restart {
+                while r + rows < nrows
+                    && starts[r + rows][g].is_some_and(|c| !owns(c))
+                    && (g..g + cols).all(|cc| free(r + rows, cc))
+                {
+                    rows += 1;
+                }
+            }
+            for rr in r..r + rows {
+                for cc in g..g + cols {
+                    taken[rr * ncols + cc] = true;
+                }
+            }
+            if (rows, cols) != (1, 1)
+                && let Some(owner) = t.cell_mut(r, g)
+            {
+                (owner.row_span, owner.col_span) = (rows as u32, cols as u32);
+            }
+        }
+    }
+    t
 }
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
