@@ -546,11 +546,14 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
             let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
             let styles: Vec<_> = names.iter().map(|name| d.styles.resolve_table_style(name)).collect();
             let cells = d.styles.cell.clone();
+            // Tables on [Basic Table] store no style name.
+            let uses =
+                |ts: &designcraft_doc::TableStyle, t: &Table| ts.name == t.style || (t.style.is_empty() && ts.name == designcraft_doc::BASIC_TABLE);
             change_document_tables(
                 d,
-                |t| styles.iter().any(|ts| ts.name == t.style),
+                |t| styles.iter().any(|ts| uses(ts, t)),
                 |t| {
-                    if let Some(ts) = styles.iter().find(|ts| ts.name == t.style) {
+                    if let Some(ts) = styles.iter().find(|ts| uses(ts, t)) {
                         ts.apply_to(t, &cells);
                     }
                 },
@@ -574,6 +577,9 @@ fn rename_table_style(d: &mut Document, from: &str, to: &str) {
         if t.based_on.as_deref() == Some(from) {
             t.based_on = Some(to.to_string());
         }
+    }
+    if d.styles.default_table == from {
+        d.styles_mut().default_table = to.to_string();
     }
     change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
 }
@@ -704,6 +710,9 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             t.based_on = Some(repl.clone());
         }
         st.table.retain(|t| t.name != name);
+        if st.default_table == name {
+            st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.clone() };
+        }
         let mut based = based;
         if detach {
             // As for cell styles: the replacement and what is based on it resolve differently now.
@@ -732,6 +741,25 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             }
         });
         ok()
+    })
+}
+
+/// `style.table.setDefault`: the table style `table.insert` and `table.convertFromText` apply when
+/// they name none; [Basic Table] resets it to no style.
+pub(super) fn set_default(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "style.table.setDefault";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    let styles = &s.doc()?.doc.styles;
+    if name != designcraft_doc::BASIC_TABLE && !styles.table.iter().any(|t| t.name == name) {
+        return Err(bad(ID, format!("no table style `{name}`")));
+    }
+    let stored = if name == designcraft_doc::BASIC_TABLE { String::new() } else { name.clone() };
+    if styles.default_table == stored {
+        return Ok(json!({"name": name}));
+    }
+    s.edit(|d, _| {
+        d.styles_mut().default_table = stored;
+        Ok(json!({"name": name}))
     })
 }
 

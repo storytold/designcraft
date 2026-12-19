@@ -183,6 +183,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 "object": st.doc.styles.object.iter().map(|p| &p.name).collect::<Vec<_>>(),
                 "cell": st.doc.styles.cell.iter().map(|p| &p.name).collect::<Vec<_>>(),
                 "table": st.doc.styles.table.iter().map(|p| &p.name).collect::<Vec<_>>(),
+                // The style `table.insert` without `tableStyle` applies: [Basic Table] when the default names none.
+                "defaultTable": Some(&st.doc.styles.default_table)
+                    .filter(|n| st.doc.styles.table.iter().any(|t| t.name == **n))
+                    .map_or(designcraft_doc::BASIC_TABLE, |n| n.as_str()),
             }))
         }),
         cmd!(
