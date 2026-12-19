@@ -2017,3 +2017,18 @@ fn raising_header_rows_inserts_rows_and_keeps_body_text() {
     assert!(row_of_first(&lowered).is_some());
     check(&s);
 }
+
+fn inserted_table_width(indent: bool) -> f64 {
+    let (mut s, sid, _) = session_with_frame();
+    if indent {
+        s.execute("type.para", &json!({"attrs": {"leftIndent": 40, "rightIndent": 10}})).unwrap();
+    }
+    let id = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let d = &s.doc().unwrap().doc;
+    d.story(doc::StoryId(sid)).unwrap().tables[&id].width()
+}
+
+#[test]
+fn a_new_table_takes_the_paragraph_indents_into_account() {
+    assert!(inserted_table_width(true) < inserted_table_width(false));
+}

@@ -1,4 +1,4 @@
-use super::target::{column_width, count, edit_table, in_cell, para_direction, target};
+use super::target::{column_width, count, insert_width, edit_table, in_cell, para_direction, target};
 use super::{CellAddr, Result, RowKind, Selection, Session, Table, TextSel, Value, bad, json, ok, str_param};
 
 /// The most body rows, columns, and header or footer rows `table.insert` makes (the Insert Table
@@ -50,7 +50,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let header = given("headerRows", None, 0, 0..=MAX_HEADER_FOOTER_ROWS)?;
     let footer = given("footerRows", None, 0, 0..=MAX_HEADER_FOOTER_ROWS)?;
     let style = table_style_param(s, p, "table.insert")?;
-    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| column_width(s, &t));
+    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &t, cols));
     let explicit_dir = match p.get("direction") {
         None | Some(Value::Null) => None,
         Some(Value::String(dir)) => match dir.as_str() {
