@@ -9,7 +9,7 @@ use super::{CommandSpec, bad, bool_or, cmd, has_doc, id_param, rect_param, sprea
 use crate::{Result, Session};
 
 /// Pages Shift-click autoflow may add before it gives up.
-const AUTOFLOW_MAX_PAGES: usize = 2000;
+pub(super) const AUTOFLOW_MAX_PAGES: usize = 2000;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
