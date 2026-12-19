@@ -31,6 +31,7 @@ const DOCUMENT_SECTIONS: &[(&str, &str)] = &[
     ("general", "General"),
     ("interface", "Interface"),
     ("uiScaling", "UI Scaling"),
+    ("quickApply", "Quick Apply"),
     ("type", "Type"),
     ("advancedType", "Advanced Type"),
     ("composition", "Composition"),
@@ -53,6 +54,7 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("general", "General"),
     ("interface", "Interface"),
     ("uiScaling", "UI Scaling"),
+    ("quickApply", "Quick Apply"),
     ("type", "Type"),
     ("composition", "Composition"),
     ("units", "Units & Increments"),
@@ -223,6 +225,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                         });
                         group(ui, &tr("Panels"), |ui| check(ui, d, "autoCollapseIconicPanels", &tr("Auto-Collapse Iconic Panels")));
                     }
+                    "quickApply" => quick_apply(ui, d, &lang),
                     "grids" => grids(ui, d, &lang),
                     "guides" => guides(ui, d, &lang),
                     "display" => group(ui, &tr("Options"), |ui| {
@@ -420,7 +423,7 @@ fn general(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
 }
 
 /// Interface: the suite's Appearance group (a pick shows at once; OK keeps it, Cancel goes back to what Preferences
-/// opened with), then the Tools panel's columns.
+/// opened with), then the Tools and Control panels' placement.
 fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -431,6 +434,11 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         let control_dock = d.s("controlBarDock");
         choose_text(ui, d, "controlBarDock", &tr("Control Panel:"), &control_dock, &[("top", "Dock at Top"), ("bottom", "Dock at Bottom")], &lang);
     });
+}
+
+/// Quick Apply: which lists Quick Apply searches.
+fn quick_apply(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     group(ui, &tr("Quick Apply Lists"), |ui| {
         for kind in crate::menus::QuickType::ALL {
             check(ui, d, &format!("quickApply.{}", kind.key()), &tr(kind.label()));
@@ -835,6 +843,20 @@ mod tests {
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().session.prefs.scale_strokes, !before);
+    }
+
+    /// Quick Apply's lists have a page of their own, not the Interface page; OK saves a toggled one.
+    #[test]
+    fn the_quick_apply_page_holds_the_lists_and_ok_saves_a_toggle() {
+        let h = open(with_preferences("interface"));
+        assert!(!shows(&h, "Quick Apply Lists"), "Interface no longer lists them");
+        let mut h = open(with_preferences("quickApply"));
+        assert!(shows(&h, "Quick Apply Lists"));
+        assert!(crate::menus::shown_types(&h.state().ui).contains(&crate::menus::QuickType::CellStyles));
+        click(&mut h, Role::CheckBox, "Cell Styles");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(!crate::menus::shown_types(&h.state().ui).contains(&crate::menus::QuickType::CellStyles));
     }
 
     /// Picks the theme named `name` in the Appearance group's theme list.
