@@ -176,7 +176,13 @@ fn book_button_id(app: &DesignApp, ui: &egui::Ui, salt: &'static str) -> egui::I
 fn book_action(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str, enabled: bool) -> bool {
     use craft_ui_widgets::contract::{Props as _, Show as _};
     let id = book_button_id(app, ui, salt);
-    craft_ui_widgets::buttons::Button::new(label.to_owned()).painted(label.to_owned()).id(id).tooltip(label.to_owned()).enabled(enabled).show(ui).clicked()
+    craft_ui_widgets::buttons::Button::new(label.to_owned())
+        .painted(label.to_owned())
+        .id(id)
+        .tooltip(label.to_owned())
+        .enabled(enabled)
+        .show(ui)
+        .clicked()
 }
 
 /// Set by Close Book: the next frame focuses Open….
@@ -584,12 +590,14 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             BookAction::SaveAs => {
                 let stem = app.session.book.as_ref().map(|b| book_stem(&b.path)).unwrap_or_default();
                 // The save dialog has already asked before replacing an existing file.
-                let asked = app.ask_save(&format!("{stem}.dcbook"), Bound::App, |app, path| match app.run("book.saveAs", json!({"path": path, "overwrite": true})) {
-                    Ok(result) => {
-                        book_saved(app, &result);
-                        Ok(result)
+                let asked = app.ask_save(&format!("{stem}.dcbook"), Bound::App, |app, path| {
+                    match app.run("book.saveAs", json!({"path": path, "overwrite": true})) {
+                        Ok(result) => {
+                            book_saved(app, &result);
+                            Ok(result)
+                        }
+                        Err(e) => report_err(app, "Book", e),
                     }
-                    Err(e) => report_err(app, "Book", e),
                 });
                 report(app, "Book", asked);
             }
@@ -670,7 +678,9 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 let held = app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned()));
                 let asked = app.ask_open("document", Bound::App, move |app, path| {
                     if app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned())) != held {
-                        let why = crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.").to_string();
+                        let why =
+                            crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.")
+                                .to_string();
                         return report_err(app, "Book", why);
                     }
                     replace_document(app, index, path)
@@ -893,7 +903,8 @@ fn finish_replace(app: &mut DesignApp, params: serde_json::Value) -> Result<serd
     };
     if result["replaced"] != json!(false) {
         let name = app.session.book.as_ref().and_then(|b| b.documents.get(index)).map(|p| book_stem(p.as_str())).unwrap_or_default();
-        let message = crate::i18n::tr(&app.ui.language, "Replaced document {n} with {name}").replace("{n}", &(index + 1).to_string()).replace("{name}", &name);
+        let message =
+            crate::i18n::tr(&app.ui.language, "Replaced document {n} with {name}").replace("{n}", &(index + 1).to_string()).replace("{name}", &name);
         app.status(message);
     }
     if let Some(ctx) = &app.egui_ctx {
@@ -1440,7 +1451,10 @@ mod book_workflow_tests {
     /// The accessible name of document `index`'s row in the document list: its name, path, place, range and status.
     fn list_row(h: &Harness<'_, Rig>, path: &str, index: usize) -> String {
         let prefix = format!("{}: {path} ({}), ", book_stem(path), index + 1);
-        h.query_all_by_role(egui::accesskit::Role::ListItem).filter_map(|n| n.label().map(|l| l.to_string())).find(|l| l.starts_with(&prefix)).expect("the document's row")
+        h.query_all_by_role(egui::accesskit::Role::ListItem)
+            .filter_map(|n| n.label().map(|l| l.to_string()))
+            .find(|l| l.starts_with(&prefix))
+            .expect("the document's row")
     }
     fn list_row_rect(h: &Harness<'_, Rig>, name: &str) -> egui::Rect {
         h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some(name)).rect()

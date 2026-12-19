@@ -1263,9 +1263,8 @@ fn refuse_unavailable(s: &Session, command: &str, indices: &[usize], before: &st
     let b = s.book.as_ref().ok_or_else(no_book)?;
     for &i in indices {
         let stored = b.documents.get(i).ok_or_else(|| bad(command, format!("no document {i}")))?;
-        let present = chapter(b, stored).is_ok_and(|path| {
-            crate::file_access::check_read(&path).is_ok() && crate::io::metadata(&path).is_ok_and(|meta| meta.is_file())
-        });
+        let present = chapter(b, stored)
+            .is_ok_and(|path| crate::file_access::check_read(&path).is_ok() && crate::io::metadata(&path).is_ok_and(|meta| meta.is_file()));
         if !present {
             return Err(bad(command, format!("{} is missing or can't be read; replace or remove it before {before}", member_name(stored))));
         }
@@ -1293,8 +1292,7 @@ fn list(s: &mut Session) -> Result<Value> {
     let mut docs = Vec::with_capacity(probed.len());
     for (i, (stored, (file, status, key))) in b.documents.iter().zip(&probed).enumerate() {
         let (is_open, modified) = key.as_ref().map_or((false, false), |key| {
-            let open =
-                open.get_or_insert_with(|| s.docs.iter().filter_map(|d| Some((identity(d.path.as_deref()?).ok()?, d.is_dirty()))).collect());
+            let open = open.get_or_insert_with(|| s.docs.iter().filter_map(|d| Some((identity(d.path.as_deref()?).ok()?, d.is_dirty()))).collect());
             open.iter().find(|(id, _)| id == key).map_or((false, false), |(_, dirty)| (true, *dirty))
         });
         let row = match status.info() {
@@ -1343,8 +1341,7 @@ fn list(_: &mut Session) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 fn member_file(s: &mut Session, command: &str, path: &str, convert_to: Option<&str>, overwrite: bool) -> Result<(String, bool)> {
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
-    let interchange =
-        craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) || super::interchange::is_indd(path, &bytes);
+    let interchange = craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) || super::interchange::is_indd(path, &bytes);
     if !interchange {
         from_loaded(path, &bytes, 0)?;
         return Ok((path.to_string(), false));

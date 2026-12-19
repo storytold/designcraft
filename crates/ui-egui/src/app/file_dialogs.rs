@@ -608,7 +608,8 @@ impl DesignApp {
             }
             self.asked.push(key.clone());
             let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
-            self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then), cancelled: None } });
+            self.file_dialogs
+                .ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then), cancelled: None } });
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]

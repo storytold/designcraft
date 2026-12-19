@@ -10,7 +10,8 @@ fn read_json(path: &std::path::Path) -> Value {
 fn a_rewrite_keeps_the_keys_a_later_build_wrote() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("later.dcbook");
-    let manifest = json!({"documents": ["a.designcraft", "b.designcraft"], "cover": {"page": 3}, "syncOptions": {"swatches": false, "parentPages": true}});
+    let manifest =
+        json!({"documents": ["a.designcraft", "b.designcraft"], "cover": {"page": 3}, "syncOptions": {"swatches": false, "parentPages": true}});
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut s = Session::new();
     s.execute("book.open", &json!({"path": path})).unwrap();

@@ -2,8 +2,8 @@
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
 use super::{
-    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, within_batch_limit,
-    writable_chapter, written_outside,
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, within_batch_limit, writable_chapter,
+    written_outside,
 };
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
@@ -211,16 +211,7 @@ impl Snapshot {
         }
         let toc_identity = toc_identity
             .ok_or_else(|| bad(REFRESH, "configure and save an Entire Book TOC in a Book document first; Current Document TOCs are not converted"))?;
-        let snapshot = Self {
-            book,
-            book_identity,
-            chapters: chapters_out,
-            by_identity,
-            toc_identity,
-            live,
-            all: false,
-            regenerated: HashMap::new(),
-        };
+        let snapshot = Self { book, book_identity, chapters: chapters_out, by_identity, toc_identity, live, all: false, regenerated: HashMap::new() };
         snapshot.verify(s)?;
         Ok(snapshot)
     }

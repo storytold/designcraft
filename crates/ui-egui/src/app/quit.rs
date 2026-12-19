@@ -215,7 +215,8 @@ impl DesignApp {
         let Some(b) = self.session.book.as_ref() else { return };
         let path = std::path::Path::new(&b.path);
         let title = path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        self.ui.dialog = Some(crate::dialogs::Dialog::new("closeDocument", json!({"book": true, "title": title, "discard": false, "quitting": true})));
+        self.ui.dialog =
+            Some(crate::dialogs::Dialog::new("closeDocument", json!({"book": true, "title": title, "discard": false, "quitting": true})));
         if let Some(q) = self.quitting.as_mut() {
             q.book_pending = true;
         }
