@@ -6,6 +6,13 @@ use crate::Inbox;
 #[cfg(test)]
 use crate::test_window;
 
+/// A folder's Document Fonts warnings, held until all handed-over folders are imported so a
+/// later folder does not replace the alert of an earlier one.
+struct FontWarnings {
+    label: String,
+    result: Value,
+}
+
 impl DesignApp {
     /// Ask the host for a file to open (`open`) or place (`place`). A native dialog answers on a
     /// later frame ([`Self::open_picked`]); in a browser the file arrives through the inbox.
@@ -252,23 +259,50 @@ impl DesignApp {
             return;
         }
         let mut folders = folders;
+        let mut warnings: Vec<FontWarnings> = Vec::new();
         while let Some((purpose, batch)) = folders.first().map(|f| (f.request.purpose.clone(), f.request.batch)) {
             let (folder, rest): (Vec<ImportedFile>, Vec<ImportedFile>) =
                 folders.into_iter().partition(|f| f.request.purpose == purpose && f.request.batch == batch);
             folders = rest;
             let Some(first) = folder.first() else { continue };
             let request = ImportRequest { purpose: purpose.trim_start_matches("folder:").to_string(), ..first.request.clone() };
-            if let Err(e) = self.import_folder(&request, folder) {
+            if let Err(e) = self.import_folder(&request, folder, &mut warnings) {
                 self.status(e);
             }
         }
+        self.show_folder_warnings(&warnings);
+    }
+
+    /// Show the warnings of all the folders' Document Fonts loads together: one alert keeps every
+    /// warning, and the status line names each folder and its warnings.
+    fn show_folder_warnings(&mut self, warnings: &[FontWarnings]) {
+        let (mut all_warnings, mut all_items, mut status) = (Vec::new(), Vec::new(), Vec::new());
+        for w in warnings {
+            let items = w.result.get("warningItems").and_then(Value::as_array);
+            let mut texts = Vec::new();
+            for (i, warning) in w.result.get("warnings").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                let Some(text) = warning.as_str().filter(|t| !t.is_empty()) else { continue };
+                texts.push(text.to_string());
+                all_warnings.push(json!(text));
+                all_items.push(items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null));
+            }
+            if !texts.is_empty() {
+                status.push(format!("{}: {}", w.label, texts.join("; ")));
+            }
+        }
+        if all_warnings.is_empty() {
+            return;
+        }
+        let files: Vec<&str> = warnings.iter().map(|w| w.label.as_str()).collect();
+        self.show_warnings("Import Warnings", &files.join("; "), &json!({"warnings": all_warnings, "warningItems": all_items}));
+        self.status(status.join("; "));
     }
 
     /// A folder handed over (picked or dropped), each file named by its path in it: `package`
     /// opens its document with the `Document Fonts` beside it; `documentFonts` gives its fonts to
     /// the document that asked; `drop` does the first when the folder holds a document, else the
     /// second for the active document.
-    fn import_folder(&mut self, request: &ImportRequest, files: Vec<ImportedFile>) -> Result<Value, String> {
+    fn import_folder(&mut self, request: &ImportRequest, files: Vec<ImportedFile>, warnings: &mut Vec<FontWarnings>) -> Result<Value, String> {
         let list: Vec<Value> = files.iter().map(|f| json!({"path": f.name, "base64": designcraft_engine::cmd::base64_encode(&f.bytes)})).collect();
         let has_document =
             files.iter().any(|f| opens_as_document(&f.name) && !f.name.rsplit(['/', '\\']).next().is_some_and(|n| n.starts_with("._")));
@@ -291,14 +325,13 @@ impl DesignApp {
             .replace("{title}", &title);
         // Font files skipped by the load (damaged, oversized or surplus) are reported, not dropped.
         // The loaded count and document stay in the status and the alert, so a partial load is clear.
-        let warnings: Vec<&str> =
+        let skipped: Vec<&str> =
             r.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|w| !w.is_empty()).collect();
-        if warnings.is_empty() {
+        if skipped.is_empty() {
             self.status(loaded);
         } else {
             let label = if folder.is_empty() { loaded } else { format!("{loaded} ({folder})") };
-            self.show_warnings("Import Warnings", &label, &r);
-            self.status(format!("{label}: {}", warnings.join("; ")));
+            warnings.push(FontWarnings { label, result: r.clone() });
         }
         // Find Font, if open, lists the fonts again: the missing ones may be found now.
         if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont") {
@@ -2179,10 +2212,15 @@ mod folder_tests {
         }
         app.drain_inbox();
         assert!(!app.ui.status.contains("cancelled"), "{}", app.ui.status);
-        assert!(app.ui.status.contains("1 document fonts loaded for “Issue” (Second)"), "{}", app.ui.status);
-        assert!(app.ui.status.contains("Second/Document Fonts/broken.ttf"), "{}", app.ui.status);
-        let d = app.ui.dialog.as_ref().expect("the second folder's warning alert");
-        assert!(d.s("message").contains("Second/Document Fonts/broken.ttf"), "{}", d.s("message"));
+        for folder in ["First", "Second"] {
+            assert!(app.ui.status.contains(&format!("1 document fonts loaded for “Issue” ({folder})")), "{}", app.ui.status);
+            assert!(app.ui.status.contains(&format!("{folder}/Document Fonts/broken.ttf")), "{}", app.ui.status);
+        }
+        let d = app.ui.dialog.as_ref().expect("the folders' warning alert");
+        for folder in ["First", "Second"] {
+            assert!(d.s("file").contains(&format!("1 document fonts loaded for “Issue” ({folder})")), "{}", d.s("file"));
+            assert!(d.s("message").contains(&format!("{folder}/Document Fonts/broken.ttf")), "{}", d.s("message"));
+        }
     }
 
     /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
