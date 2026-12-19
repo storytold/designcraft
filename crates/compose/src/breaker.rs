@@ -162,7 +162,7 @@ impl Spacing {
             return (0.0, 0.0);
         }
         let spaces = shrink / range;
-        (spaces * range.max(OVERFLOW_STRETCH), spaces * (self.word_min - UNDERFLOW_FLOOR).max(0.0))
+        (spaces * range.max(UNDERFLOW_UNIT), spaces * (self.word_min - UNDERFLOW_FLOOR).max(0.0))
     }
     fn cjk_overflow(&self, g: &Glyph) -> f64 {
         if self.justify && !g.locked_advance && is_cjk(g.ch) { g.adv.max(0.0) * CJK_OVERFLOW } else { 0.0 }
@@ -180,10 +180,18 @@ const OVERFLOW_STRETCH: f64 = 0.33;
 
 /// The narrowest a word space of a justified line closes up to past the minimum word spacing, as
 /// a fraction of its width. InDesign treats the minimum as soft: a line that fits only below it is
-/// closed up further (rated like stretch past the maximum, in units of [`OVERFLOW_STRETCH`] of the
+/// closed up further (rated like stretch past the maximum, in units of [`UNDERFLOW_UNIT`] of the
 /// space), down to about a quarter of the space (measured on InDesign 2026: a line ending in a
 /// forced break was set at 63% and at 27% word spacing, and stopped closing up near 23%).
 pub const UNDERFLOW_FLOOR: f64 = 0.25;
+
+/// The unit in which closing up past the minimum word spacing is rated, as a fraction of the word
+/// spaces' width: half a space. Fitted to InDesign 2026 exports: from 0.5 to 0.6 the breaker
+/// matches InDesign's breaks on the synthetic sweep (98 of 99 lines) and on a book paragraph
+/// whose lines InDesign closed up to 56% rather than set a run of lines past the maximum; at 0.33
+/// (the overflow stretch unit) that paragraph broke one word earlier on every line, at 0.45 too,
+/// and from 0.65 the sweep loses lines.
+pub const UNDERFLOW_UNIT: f64 = 0.5;
 
 /// Relative cost of using each tier of elastic material (word, letter, glyph).
 pub const TIER_COST: [f64; 3] = [1.0, 0.75, 1.0];
@@ -1575,12 +1583,12 @@ mod tests {
 
     #[test]
     fn word_spaces_close_up_past_the_minimum_as_far_as_their_room() {
-        // 5 points of word shrink at 80% minimum: 25 points of spaces, unit 0.33 x 25, room 0.55 x 25.
+        // 5 points of word shrink at 80% minimum: 25 points of spaces, unit 0.5 x 25, room 0.55 x 25.
         let sp = Spacing { justify: true, close_up_past_min: true, ..Spacing::default() };
         let under = sp.space_underflow(5.0);
-        assert!((under.0 - 8.25).abs() < 1e-9 && (under.1 - 13.75).abs() < 1e-9, "{under:?}");
+        assert!((under.0 - 12.5).abs() < 1e-9 && (under.1 - 13.75).abs() < 1e-9, "{under:?}");
         let (r, ok) = tiered_ratio(-7.0, [0.0; 3], [5.0, 0.0, 0.0], 0.0, under);
-        assert!(ok && (r + 1.0 + 2.0 / 8.25).abs() < 1e-9, "{r}");
+        assert!(ok && (r + 1.0 + 2.0 / 12.5).abs() < 1e-9, "{r}");
         assert!(!tiered_ratio(-19.0, [0.0; 3], [5.0, 0.0, 0.0], 0.0, under).1);
         // A ragged line never closes up past the minimum.
         assert_eq!(Spacing { justify: false, ..sp }.space_underflow(5.0), (0.0, 0.0));

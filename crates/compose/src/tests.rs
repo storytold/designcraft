@@ -17277,7 +17277,8 @@ fn a_justified_line_before_a_forced_break_closes_up_past_the_minimum_word_spacin
 /// past the maximum word spacing. InDesign (maximum 209%, 7 word spaces, a 6-letter last word)
 /// keeps the word on the line at 1.2 and 1.35 times the shrink the minimum allows, and breaks
 /// before it from 1.4 times (the same as the breaker in Times New Roman; the crossover moves with
-/// the font's word and space widths, so here it is only bracketed).
+/// the font's word and space widths, so here it is only bracketed: at 2 times the word stays, which
+/// the overflow-stretch unit 0.33 got wrong, and at 2.5 times it goes).
 #[test]
 fn a_justified_line_closes_up_past_the_minimum_word_spacing_only_while_that_beats_stretching() {
     let head = "alpha beta gamma delta epsilon zeta eta thetas";
@@ -17296,7 +17297,8 @@ fn a_justified_line_closes_up_past_the_minimum_word_spacing_only_while_that_beat
         text[all_lines(&cs)[0].range.clone()].trim_end().to_string()
     };
     assert_eq!(first(1.2), head, "closed up past the minimum");
-    assert_eq!(first(2.0), "alpha beta gamma delta epsilon zeta eta", "stretched instead");
+    assert_eq!(first(2.0), head, "closed up past the minimum rather than stretched past the maximum");
+    assert_eq!(first(2.5), "alpha beta gamma delta epsilon zeta eta", "stretched instead");
 }
 
 #[test]
