@@ -43,7 +43,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
 
 fn asset_entries(bytes: &[u8]) -> usize {
     let z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    z.file_names().filter(|n| n.starts_with("assets/")).count()
+    z.file_names().map(Result::unwrap).filter(|n| n.starts_with("assets/")).count()
 }
 
 /// Zip `d` the way files were saved with one asset per placement (nothing merged or pruned).
@@ -239,6 +239,30 @@ fn save_v1(doc: &Document) -> Vec<u8> {
     z.start_file("document.json", zip::write::SimpleFileOptions::default()).unwrap();
     z.write_all(&serde_json::to_vec(doc).unwrap()).unwrap();
     z.finish().unwrap().into_inner()
+}
+
+#[test]
+fn older_native_document_without_anchored_style_options_still_loads() {
+    let mut d = Document::new(&NewDocument::default());
+    d.styles_mut().object.push(designcraft_doc::ObjectStyle {
+        name: "Legacy anchored style".into(),
+        anchored_options: Some(designcraft_doc::AnchoredObjectStyleOptions { enabled: Some(true), settings: Some(Default::default()) }),
+        ..Default::default()
+    });
+    let mut json = serde_json::to_value(&d).unwrap();
+    let object_styles = json["styles"]["object"].as_array_mut().unwrap();
+    let legacy_style = object_styles.iter_mut().find(|style| style["name"] == "Legacy anchored style").unwrap();
+    assert!(legacy_style.as_object_mut().unwrap().remove("anchoredOptions").is_some());
+
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    archive.start_file("meta.json", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(br#"{"format":"designcraft","version":4}"#).unwrap();
+    archive.start_file("document.json", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(&serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let opened = load(&archive.finish().unwrap().into_inner()).unwrap();
+    let style = opened.styles.object_style("Legacy anchored style").unwrap();
+    assert_eq!(style.anchored_options, None, "an older document defaults the added optional field");
 }
 
 fn para_style(name: &str, based_on: Option<&str>, keep_all_lines: Option<bool>) -> designcraft_doc::ParagraphStyle {
@@ -786,6 +810,40 @@ fn too_many_entries_are_refused() {
     assert!(err.to_string().contains("entries"), "{err}");
 }
 
+#[test]
+fn toc_scope_legacy_defaults_native_roundtrip_and_required_version() {
+    use designcraft_doc::{Toc, TocEntry, TocScope};
+    let mut d = Document::new(&NewDocument::default());
+    let (_, story) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 400.0), d.default_layer(), "Contents", ParaFormat::default()).unwrap();
+    let legacy = json!({"story": story.0, "title": "Contents", "entries": [{"style": "Head", "level": 1}], "pageNumbers": true});
+    let toc: Toc = serde_json::from_value(legacy).unwrap();
+    assert_eq!(toc.scope, TocScope::CurrentDocument);
+    assert_eq!(toc.idml_include_book_documents, None);
+    assert!(serde_json::to_value(&toc).unwrap().get("idmlIncludeBookDocuments").is_none());
+    d.tocs = vec![toc];
+    let local = required_version(&d);
+    for scope in [TocScope::CurrentDocument, TocScope::EntireBook] {
+        d.tocs[0].scope = scope;
+        for preference in [None, Some(false), Some(true)] {
+            d.tocs[0].idml_include_book_documents = preference;
+            let version = required_version(&d);
+            // Readers without `tocs` see no table at all, so scope needs no newer reader.
+            assert_eq!(version, local, "a TOC's scope and IDML preference need no newer reader");
+            let bytes = save(&d).unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+            let mut meta = String::new();
+            zip.by_name("meta.json").unwrap().read_to_string(&mut meta).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&meta).unwrap()["version"], version);
+            let back = load(&bytes).unwrap();
+            assert_eq!(back.tocs, d.tocs);
+            assert_eq!(back.tocs[0].entries, [TocEntry::new("Head", 1)]);
+        }
+    }
+    d.tocs[0].scope = TocScope::CurrentDocument;
+    assert_eq!(required_version(&d), 2, "a local TOC does not require a new reader");
+}
+
 /// Every item id in `d` (spreads, parents, anchored), in walk order.
 fn all_item_ids(d: &Document) -> Vec<u64> {
     let mut ids = Vec::new();
@@ -888,6 +946,41 @@ fn duplicate_ids_at_the_top_of_the_range_do_not_overflow() {
     assert!(d.check().is_err());
 }
 
+/// #2364: a story whose thread names a frame the document no longer holds (deleted while the
+/// story kept its id) made the whole file refuse to open. It opens; the story keeps its text,
+/// unplaced, and the other stories are untouched.
+#[test]
+fn a_story_whose_frame_is_gone_opens_with_its_text_unplaced() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (gone, back_cover) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "Back Cover", ParaFormat::default()).unwrap();
+    let (kept, spine) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "Spine", ParaFormat::default()).unwrap();
+    // The frame leaves the spread, but its story still threads it.
+    Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id != gone);
+    assert!(d.check().is_err(), "the file's state");
+    let back = load(&save(&d).unwrap()).unwrap();
+    back.check().unwrap();
+    assert!(back.stories[&back_cover].frames.is_empty());
+    assert_eq!(back.stories[&back_cover].text, "Back Cover");
+    assert_eq!(back.stories[&spine].frames, vec![kept]);
+    assert_eq!(back.stories[&spine].text, "Spine");
+}
+
+/// A thread that names another story's frame drops it; that frame stays in its own story.
+#[test]
+fn a_frame_threaded_into_another_story_stays_with_its_own() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (a, sa) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "first", ParaFormat::default()).unwrap();
+    let (b, sb) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "second", ParaFormat::default()).unwrap();
+    d.story_mut(sa).unwrap().frames.push(b);
+    let back = load(&save(&d).unwrap()).unwrap();
+    back.check().unwrap();
+    assert_eq!(back.stories[&sa].frames, vec![a]);
+    assert_eq!(back.stories[&sb].frames, vec![b]);
+}
+
 fn zip_version(bytes: &[u8]) -> u32 {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut s = String::new();
@@ -967,4 +1060,38 @@ fn an_over_deep_document_is_refused_before_writing() {
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert!(out.get_ref().is_empty(), "nothing is written before the refusal");
+}
+
+#[test]
+fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
+    use designcraft_doc::{Toc, TocEntry, TocScope};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (first, source) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "Heading", ParaFormat::default()).unwrap();
+    let (_, toc_story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "Contents", ParaFormat::default()).unwrap();
+    d.tocs = vec![Toc {
+        story: toc_story,
+        scope: TocScope::EntireBook,
+        idml_include_book_documents: None,
+        style: None,
+        create_bookmarks: false,
+        entries: vec![TocEntry::new("Head", 1)],
+        title: "Contents".into(),
+        page_numbers: true,
+        title_style: None,
+    }];
+    set_item_id(&mut d, 1, first);
+    d.story_mut(toc_story).unwrap().frames[0] = first;
+    for bytes in [save(&d).unwrap(), serde_json::to_vec(&d).unwrap()] {
+        let back = load(&bytes).unwrap();
+        back.check().unwrap();
+        assert_eq!(back.tocs, d.tocs);
+        assert_eq!(back.stories[&source].frames, vec![first]);
+        let repaired = back.stories[&toc_story].frames[0];
+        assert_ne!(repaired, first);
+        assert_eq!(back.item(repaired).and_then(|i| i.text_frame()).map(|f| f.story), Some(toc_story));
+        let roundtrip = load(&save(&back).unwrap()).unwrap();
+        assert_eq!(roundtrip.tocs, back.tocs);
+        assert_eq!(roundtrip.stories[&toc_story].frames, vec![repaired]);
+    }
 }

@@ -16,12 +16,16 @@ mod edit;
 mod editorial;
 mod endnotes;
 mod export;
+pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
+pub use export::{image_file_name, image_labels};
 pub mod export_batch;
 mod file;
 mod file_info;
 pub(crate) mod find;
-pub use edit::copied_objects_text;
+pub(crate) mod history;
+pub(crate) use edit::spread_png;
+pub use edit::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 pub use find::same_find_domain;
 pub(crate) mod flex;
 mod fonts;
@@ -43,21 +47,26 @@ mod mathexpr;
 mod media;
 mod notes;
 mod object;
+pub(crate) use object::MAX_FRAME_COLUMNS;
 pub use object::text_frame_options_frames;
 mod overrides;
 mod package;
 pub mod params;
 mod paste_image;
 mod paste_svg;
+pub(crate) mod paste_swatches;
 mod path_type;
-mod paths;
+pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
 mod prefs;
 mod prepress;
 mod print;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print::job_options as print_job_options;
 mod qr;
+pub mod reference;
 mod rulers;
 mod scripts;
 mod select;
@@ -69,9 +78,10 @@ pub mod table;
 pub mod tabs;
 pub mod text;
 mod thread;
-mod toc;
+pub(crate) mod toc;
 mod transitions;
 mod variables;
+mod wrap_path;
 mod xml;
 mod xref;
 
@@ -85,6 +95,13 @@ use crate::{EngineError, Result, Session};
 pub type Run = fn(&mut Session, &Value) -> Result<Value>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
+/// Internal success-postpass policy; no command-info/serialized API change.
+#[derive(Clone, Copy)]
+pub(crate) enum SuccessPasses {
+    Always,
+    IfDocumentChanged(fn(&Session, &Value) -> Option<Value>),
+}
+
 pub struct CommandSpec {
     pub id: &'static str,
     pub label: &'static str,
@@ -97,6 +114,8 @@ pub struct CommandSpec {
     pub journal: bool,
     /// Record an undo step when the document changes.
     pub undoable: bool,
+    /// Opt-in only: an unchanged handler must not trigger unrelated pending layout work.
+    pub(crate) success_passes: SuccessPasses,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -147,9 +166,20 @@ pub fn has_selection(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| !d.selection.items.is_empty()) { Ok(()) } else { Err(NOTHING_SELECTED.into()) }
 }
+/// Objects or ruler guides: Step and Repeat copies either, so a page with only a guide selected
+/// keeps the command awake.
+pub fn has_selection_or_guides(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| !d.selection.items.is_empty() || !d.selection.guides.is_empty()) { Ok(()) } else { Err(NOTHING_SELECTED.into()) }
+}
 pub fn has_text(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| d.selection.text.is_some()) { Ok(()) } else { Err("no text insertion point".into()) }
+}
+/// Selected text or table cells, else selected objects.
+pub fn has_text_or_selection(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| d.selection.text.is_some() || d.selection.cells.is_some()) { Ok(()) } else { has_selection(s) }
 }
 pub fn has_text_or_frames(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -161,14 +191,20 @@ pub fn has_text_or_frames(s: &Session) -> std::result::Result<(), String> {
 }
 
 macro_rules! cmd {
+    (on_document_change($noop:expr) $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+        $crate::cmd::CommandSpec {
+            success_passes: $crate::cmd::SuccessPasses::IfDocumentChanged($noop),
+            ..$crate::cmd::cmd!($id, $label, [$($m),*], $sc, $params, $en, $run)
+        }
+    };
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true, success_passes: $crate::cmd::SuccessPasses::Always }
     };
     (query $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false, success_passes: $crate::cmd::SuccessPasses::Always }
     };
     (noundo $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false, success_passes: $crate::cmd::SuccessPasses::Always }
     };
 }
 pub(crate) use cmd;
@@ -183,12 +219,14 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(export::specs());
         v.extend(export_batch::specs());
         v.extend(edit::specs());
+        v.extend(history::specs());
         v.extend(paste_image::specs());
         v.extend(paste_svg::specs());
         v.extend(endnotes::specs());
         v.extend(editorial::specs());
         v.extend(object::specs());
         v.extend(anchors::specs());
+        v.extend(wrap_path::specs());
         v.extend(articles::specs());
         v.extend(paths::specs());
         v.extend(flex::specs());
@@ -390,12 +428,16 @@ pub fn file_from(b: &[u8]) -> Result<designcraft_doc::Document> {
 pub(crate) use datamerge::sync_placeholders;
 pub(crate) use file::load_document_fonts;
 pub use file::{
-    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, recent_preview, to_bytes, with_document_extension,
+    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, is_zipped_package, recent_preview, to_bytes,
+    with_document_extension,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
-pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
+pub use paste_image::{
+    IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
+    is_readable_vector, pasted_pixels, pasted_png,
+};
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
 

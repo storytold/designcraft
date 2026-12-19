@@ -171,7 +171,7 @@ fn finite_number(p: &Value, key: &str, command: &str) -> Result<Option<f64>> {
 }
 
 /// `position` as a guide position: finite and within [`MAX_GUIDE_POSITION`] of the origin.
-fn guide_position(position: f64, command: &str) -> Result<f64> {
+pub(crate) fn guide_position(position: f64, command: &str) -> Result<f64> {
     if !position.is_finite() || position.abs() > MAX_GUIDE_POSITION {
         return Err(bad(command, format!("a guide position must be between -{MAX_GUIDE_POSITION} and {MAX_GUIDE_POSITION}")));
     }
@@ -461,7 +461,9 @@ pub(crate) fn keep_selection_valid(st: &mut DocState, before: Option<(&Document,
         sel.guides.clear();
         return;
     }
-    let kept_up = id.starts_with("guide.") || matches!(id, "edit.undo" | "edit.redo") || before.is_some_and(|(_, old)| old.guides != sel.guides);
+    let kept_up = id.starts_with("guide.")
+        || matches!(id, "edit.undo" | "edit.redo" | "edit.history.go" | "edit.history.delete")
+        || before.is_some_and(|(_, old)| old.guides != sel.guides);
     if !kept_up
         && let Some((old, _)) = before
         && !std::ptr::eq(old, st.doc.as_ref())
@@ -815,6 +817,18 @@ mod selection_tests {
         assert_eq!(selected(&s), [0, 1, 2, 3]);
         let spec = crate::cmd::find_command("guide.selectAll").unwrap();
         assert_eq!((spec.menu, spec.shortcut), (&["Edit"][..], Some("Cmd+Alt+G")));
+    }
+
+    /// A History panel jump puts back the guide selection the way Undo does.
+    #[test]
+    fn history_jump_back_keeps_the_guide_selection() {
+        let mut s = guides();
+        s.execute("guide.select", &json!({"guides": [{"page": 0, "index": 0}, {"page": 0, "index": 2}, {"page": 0, "index": 3}]})).unwrap();
+        s.execute("edit.clear", &json!({})).unwrap();
+        let current = s.execute("document.history.states", &json!({})).unwrap()["current"].as_u64().unwrap();
+        s.execute("edit.history.go", &json!({"index": current - 1})).unwrap();
+        assert_eq!(positions(&mut s), [100.0, 200.0, 300.0, 400.0]);
+        assert_eq!(selected(&s), [0, 2, 3]);
     }
 
     #[test]
