@@ -379,3 +379,26 @@ fn a_note_reference_cut_on_its_own_pastes_back_with_its_note() {
         assert_eq!(notes(&s), vec!["The note.".to_string()], "{insert}: with its note's text");
     }
 }
+
+/// A copied note reference puts U+FFFC on the system clipboard as its stand-in, since it has no
+/// plain text. Paste Without Formatting has nothing to insert: the stand-in is not text (#4146).
+#[test]
+fn paste_without_formatting_inserts_nothing_for_a_copied_note_reference() {
+    for (insert, mark) in [("footnote.insert", designcraft_doc::FOOTNOTE_REF), ("endnote.insert", designcraft_doc::ENDNOTE_REF)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let sid = frame(&mut s, "Alpha beta.");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute(insert, &json!({"text": "The note."})).unwrap();
+        let at = s.doc().unwrap().doc.stories[&sid].text.find(mark).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at + mark.len_utf8()})).unwrap();
+        let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        let before = s.doc().unwrap().doc.stories[&sid].text.clone();
+        assert!(s.execute("edit.pasteWithoutFormatting", &json!({"text": text})).is_err(), "{insert}: the stand-in is no text");
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, before, "{insert}: the story is unchanged");
+        // Other text on the system clipboard still pastes.
+        s.execute("edit.pasteWithoutFormatting", &json!({"text": "Gamma"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, format!("AlphaGamma{mark} beta."), "{insert}: plain text from elsewhere pastes");
+    }
+}
