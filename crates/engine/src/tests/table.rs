@@ -1972,3 +1972,258 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+// TBL-P05 navigation
+
+fn cell_range(s: &Session) -> doc::CellRange {
+    s.doc().unwrap().selection.cells.expect("a cell selection").range
+}
+
+#[test]
+fn shift_arrows_grow_and_shrink_the_cell_range_from_its_anchor() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 4})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    let shift = |s: &mut Session, dir: &str| {
+        s.execute("text.move", &json!({"dir": dir, "extend": true})).unwrap();
+    };
+    shift(&mut s, "right");
+    let start = cell_range(&s);
+    assert_eq!((start.r1 - start.r0 + 1) * (start.c1 - start.c0 + 1), 2, "the cell and its right neighbour: {start:?}");
+    shift(&mut s, "right");
+    shift(&mut s, "right");
+    shift(&mut s, "left");
+    let r = cell_range(&s);
+    assert_eq!((r.r0, r.r1, r.c0), (start.r0, start.r1, start.c0), "the anchor corner stays: {r:?}");
+    assert_eq!(r.c1 - r.c0, start.c1 - start.c0 + 1, "one column wider than the start: {r:?}");
+    shift(&mut s, "down");
+    let grown = cell_range(&s);
+    assert!(grown.r1 > r.r1 && (grown.c0, grown.c1) == (r.c0, r.c1), "{grown:?}");
+}
+
+#[test]
+fn row_in_frame_moves_stay_inside_the_frame_s_rows() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap();
+    let b = s.execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 400, 250], "content": "unassigned"})).unwrap();
+    s.execute("text.thread", &json!({"from": a["id"], "to": b["id"]})).unwrap();
+    s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 20, "cols": 2, "headerRows": 1})).unwrap();
+    for row in 0..21 {
+        s.execute("table.setRowHeight", &json!({"row": row, "height": 20, "mode": "exactly"})).unwrap();
+    }
+    // The page of each table row (body row n is table row n): 1 in frame a, 2 in frame b, null overset.
+    let mut pages = vec![json!(1)];
+    for n in 1..=20 {
+        pages.push(s.execute("table.goToRow", &json!({"row": n})).unwrap()["page"].clone());
+    }
+    let in_b = pages.iter().position(|p| *p == json!(2)).expect("a row in frame b");
+    let overset = pages.iter().position(Value::is_null).expect("an overset row");
+
+    // Go to Row leaves the caret in the row's first cell, shown in frame b.
+    s.execute("table.goToRow", &json!({"row": in_b})).unwrap();
+    let first = s.execute("table.moveToCell", &json!({"to": "firstRowInFrame"})).unwrap();
+    assert_eq!(first["frame"], b["id"]);
+    let last = s.execute("table.moveToCell", &json!({"to": "lastRowInFrame"})).unwrap();
+    assert_eq!(last["frame"], b["id"]);
+    let (first, last) = (first["row"].as_u64().unwrap() as usize, last["row"].as_u64().unwrap() as usize);
+    assert!(first <= in_b && in_b <= last, "{first} ≤ {in_b} ≤ {last}");
+    assert!(pages[first] == json!(2) && pages[last] == json!(2), "rows frame b shows, not the repeated header: {first}, {last}");
+    assert_eq!(pages[first - 1], json!(1), "the row before is in frame a");
+    assert!(s.doc().unwrap().selection.cells.is_none());
+
+    s.execute("table.goToRow", &json!({"row": overset})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    for to in ["firstRowInFrame", "lastRowInFrame"] {
+        assert!(s.execute("table.moveToCell", &json!({"to": to})).is_err(), "{to} from an overset row");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+}
+
+#[test]
+fn cell_moves_refuse_junk_directions() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    for (id, key) in [("table.moveToCell", "to"), ("table.extendSelection", "dir")] {
+        for junk in [None, Some(json!(null)), Some(json!(3)), Some(json!(["left"])), Some(json!("sideways")), Some(json!(""))] {
+            let mut p = json!({});
+            if let Some(v) = junk {
+                p[key] = v;
+            }
+            assert!(s.execute(id, &p).is_err(), "{id} {p}");
+            assert_eq!(s.doc().unwrap().selection, before, "{id} {p} leaves the selection");
+        }
+    }
+}
+
+// TBL-P05 arrows
+
+/// A table of `rows` x `cols` after "Intro", with cell (r, c) holding the text `texts[r * cols + c]`.
+fn arrow_table(rows: usize, cols: usize, texts: &[&str]) -> (Session, u64, u64) {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": rows, "cols": cols})).unwrap()["table"].as_u64().unwrap();
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 {
+            s.execute("table.nextCell", &json!({})).unwrap();
+        }
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+    (s, sid, tid)
+}
+
+/// Puts a caret at the end of cell (row, col)'s text.
+fn caret_at_cell_end(s: &mut Session, row: usize, col: usize) {
+    s.execute("table.select", &json!({"rows": [row, row], "cols": [col, col]})).unwrap();
+    s.execute("text.move", &json!({"dir": "storyEnd"})).unwrap();
+}
+
+fn caret_cell(s: &Session) -> Option<(usize, usize)> {
+    s.doc().unwrap().selection.text.unwrap().cell.map(|c| (c.row, c.col))
+}
+
+#[test]
+fn arrows_wrap_from_a_row_or_column_end_to_its_start() {
+    let (mut s, _, _) = arrow_table(2, 3, &["A", "B", "C", "D", "E", "F"]);
+    caret_at_cell_end(&mut s, 1, 2);
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((1, 0)), "Right past a row's last cell goes to that row's first cell");
+    caret_at_cell_end(&mut s, 1, 1);
+    s.execute("text.move", &json!({"dir": "down"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((0, 1)), "Down past a column's last cell goes to that column's first row");
+}
+
+#[test]
+fn left_arrow_at_the_first_cell_leaves_the_table_for_text_before_it() {
+    let (mut s, sid, tid) = arrow_table(2, 2, &["A"]);
+    let anchor = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    let before = anchor(&s);
+    s.execute("text.move", &json!({"dir": "storyStart"})).unwrap();
+    s.execute("text.move", &json!({"dir": "left"})).unwrap();
+    assert_eq!(caret_cell(&s), None, "the caret left the table");
+    s.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+    assert!(anchor(&s) > before, "the new text went before the table");
+    assert_eq!(s.execute("table.get", &json!({"table": tid})).unwrap()["cells"][0]["text"], "A");
+}
+
+#[test]
+fn arrows_step_over_a_merged_cell_once() {
+    let (mut s, _, _) = arrow_table(2, 4, &[]);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [1, 2]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    caret_at_cell_end(&mut s, 0, 0);
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((0, 1)), "Right enters the merged cell's owner");
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    let (_, col) = caret_cell(&s).unwrap();
+    assert!(col > 2, "the next Right goes past the merged cell, not into its covered columns");
+}
+
+#[test]
+fn left_arrow_in_a_right_to_left_table_moves_to_a_higher_column() {
+    let (mut s, _, _) = arrow_table(1, 3, &[]);
+    s.execute("table.options", &json!({"direction": "rightToLeft"})).unwrap();
+    caret_at_cell_end(&mut s, 0, 0);
+    s.execute("text.move", &json!({"dir": "left"})).unwrap();
+    let (_, col) = caret_cell(&s).expect("the caret stays in the table");
+    assert!(col > 0);
+}
+
+#[test]
+fn shift_right_before_a_table_selects_its_anchor() {
+    let (mut s, sid, tid) = arrow_table(2, 2, &["A"]);
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a})).unwrap();
+    s.execute("text.move", &json!({"dir": "right", "extend": true})).unwrap();
+    let t = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!((t.cell, t.range()), (None, a..a + designcraft_doc::TABLE_ANCHOR.len_utf8()));
+    s.execute("text.delete", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let story = st.doc.story(doc::StoryId(sid)).unwrap();
+    assert!(story.tables.is_empty() && !story.text.contains(designcraft_doc::TABLE_ANCHOR));
+}
+
+// TBL-P05 clear and tab
+
+#[test]
+fn a_raw_tab_stays_in_the_cell_and_a_plain_one_moves_on() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let caret = |s: &Session| s.doc().unwrap().selection.text.unwrap();
+    let before = caret(&s);
+    let cell = before.cell.unwrap();
+    let len = |s: &Session| s.doc().unwrap().doc.text_story(before.story, Some(cell)).unwrap().len();
+    let len_before = len(&s);
+    s.execute("text.insert", &json!({"text": "\t", "raw": true})).unwrap();
+    assert!(len(&s) > len_before, "the tab is typed into the cell");
+    assert_eq!(caret(&s).cell, Some(cell), "the caret stays in its cell");
+    s.execute("text.insert", &json!({"text": "\t"})).unwrap();
+    assert_ne!(caret(&s).cell, Some(cell), "the Tab key moves to another cell");
+}
+
+#[test]
+fn delete_with_cells_selected_empties_exactly_those_cells() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+    for row in 0..3 {
+        for col in 0..3 {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "text": format!("r{row}c{col}")})).unwrap();
+        }
+    }
+    let rows = |s: &mut Session| s.execute("table.get", &json!({})).unwrap()["rows"].as_array().map(Vec::len);
+    let rows_before = rows(&mut s);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let t = s.execute("table.get", &json!({})).unwrap();
+    for c in t["cells"].as_array().unwrap() {
+        let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
+        if row <= 1 && col <= 1 {
+            assert_eq!(c["text"], "", "selected cell ({row}, {col}) is emptied");
+        } else {
+            assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) outside the selection keeps its text");
+        }
+    }
+    assert_eq!(rows(&mut s), rows_before, "rows stay");
+}
+
+// TBL-P05 graphic cells
+
+#[test]
+fn a_click_in_a_graphic_cell_selects_the_cell() {
+    let (mut s, sid, fid) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }.to_png();
+    s.execute("table.placeGraphic", &json!({"row": 1, "col": 1, "base64": crate::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
+    let rect = {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames[0].tables[0].cell(1, 1).unwrap().rect
+    };
+    let r = s.execute("text.placeCaret", &json!({"frame": fid, "point": [rect.center().x, rect.center().y]})).unwrap();
+    assert_eq!(r["graphicCell"], true);
+    let cells = s.doc().unwrap().selection.cells.expect("the click selects the graphic cell");
+    assert_eq!((cells.table, cells.range), (tid, designcraft_doc::CellRange::cell(1, 1)));
+    assert!(s.execute("text.insert", &json!({"text": "x"})).is_err());
+    let cell = designcraft_doc::CellAddr { table: tid, row: 1, col: 1 };
+    assert!(s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().text.is_empty(), "the hidden text stays empty");
+}
+
+#[test]
+fn backspace_after_typing_over_a_cell_range_removes_only_the_typed_text() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    for row in 0..2 {
+        for col in 0..2 {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "text": format!("r{row}c{col}")})).unwrap();
+        }
+    }
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    for c in s.execute("table.get", &json!({})).unwrap()["cells"].as_array().unwrap() {
+        let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
+        assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) keeps its text");
+    }
+}

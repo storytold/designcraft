@@ -743,6 +743,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Script Label", "תווית סקריפט"),
     ("Select All on Layer", "בחירת הכול בשכבה"),
     ("Select Cells", "בחירת תאים"),
+    ("Select Cell", "בחירת תא"),
     ("Select Column", "בחירת עמודה"),
     ("Select Frame", "בחירת מסגרת"),
     ("Select Row", "בחירת שורה"),

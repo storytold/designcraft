@@ -149,7 +149,7 @@ fn frame_on_spread(
 }
 
 /// Move the caret to the next/previous cell (Tab / Shift-Tab), selecting its text. Tab in the last
-/// cell adds a row.
+/// cell adds a row; Shift-Tab in the first cell wraps to the last one.
 pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| bad("table.nextCell", "no caret"))?;
     let c = t.cell.ok_or_else(|| bad("table.nextCell", "not in a cell"))?;
@@ -159,8 +159,13 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
         (tb.owners(), tb.nrows(), tb.ncols())
     };
     let cur = c.row * nc + c.col;
-    let next =
-        if forward { (cur + 1..nr * nc).find(|&i| owners[i] == (i / nc, i % nc)) } else { (0..cur).rev().find(|&i| owners[i] == (i / nc, i % nc)) };
+    let is_owner = |&i: &usize| owners[i] == (i / nc, i % nc);
+    let next = if forward {
+        (cur + 1..nr * nc).find(is_owner)
+    } else {
+        // Wraps to the last owner cell; a one-cell table wraps onto its own cell.
+        (0..cur).rev().find(is_owner).or_else(|| (cur..nr * nc).rev().find(is_owner))
+    };
     let (row, col) = match next {
         Some(i) => (i / nc, i % nc),
         None if forward => {
@@ -175,19 +180,49 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
     };
     let st = s.doc_mut()?;
     let len = st.doc.text_story(t.story, Some(CellAddr { table: c.table, row, col })).map_or(0, |x| x.len());
-    st.selection = Selection::text(TextSel { anchor: 0, focus: len, cell: Some(CellAddr { table: c.table, row, col }), ..t });
+    st.selection = entering(&st.doc, TextSel { anchor: 0, focus: len, cell: Some(CellAddr { table: c.table, row, col }), ..t });
     st.bump_revision();
     Ok(json!({"row": row, "col": col}))
 }
 
-/// With one cell selected (a merged one counts as one), select its whole text instead, so what is
-/// typed next replaces it, as InDesign does. Other selections are left as they are.
+/// What typing or pasting text into a graphic cell answers.
+pub(crate) const GRAPHIC_CELL_HOLDS_NO_TEXT: &str = "a graphic cell holds no text; use Table › Convert Cell to Text Cell first";
+
+/// Whether `cell` of story `sid` is a table cell (a merged cell's owner counts) that holds a
+/// graphic. Footnote text never is.
+pub(crate) fn is_graphic_cell(doc: &designcraft_doc::Document, sid: StoryId, cell: Option<CellAddr>) -> bool {
+    let Some(c) = cell.filter(|c| c.footnote_id().is_none()) else { return false };
+    doc.story(sid)
+        .and_then(|x| x.tables.get(&c.table))
+        .and_then(|t| {
+            let (row, col) = t.owner(c.row, c.col);
+            t.cell(row, col)
+        })
+        .is_some_and(|x| x.graphic.is_some())
+}
+
+/// The selection for text selection `text` entering its cell: a graphic cell, which has no text to
+/// hold a caret, is selected as a cell (a merged one whole) with the caret at its start.
+pub(super) fn entering(doc: &designcraft_doc::Document, text: TextSel) -> Selection {
+    let graphic_cell = text.cell.filter(|c| is_graphic_cell(doc, text.story, Some(*c))).and_then(|c| {
+        let tb = doc.story(text.story)?.tables.get(&c.table)?;
+        Some(TableSel { story: text.story, table: c.table, range: tb.expand_range(CellRange::cell(c.row, c.col)) })
+    });
+    match graphic_cell {
+        Some(cells) => Selection { cells: Some(cells), text: Some(TextSel { anchor: 0, focus: 0, ..text }), ..Default::default() },
+        None => Selection::text(text),
+    }
+}
+
+/// With one text cell selected (a merged one counts as one), select its whole text instead, so
+/// what is typed next replaces it. Other selections, and a selected graphic cell, are left as
+/// they are.
 pub(crate) fn one_selected_cell_to_text(s: &mut Session) -> Result<()> {
     let st = s.doc_mut()?;
     let (Some(cs), Some(t)) = (st.selection.cells, st.selection.text) else { return Ok(()) };
     let Some(tb) = st.doc.story(cs.story).and_then(|x| x.tables.get(&cs.table)) else { return Ok(()) };
     let (row, col) = tb.owner(cs.range.r0, cs.range.c0);
-    if tb.owner(cs.range.r1, cs.range.c1) != (row, col) {
+    if tb.owner(cs.range.r1, cs.range.c1) != (row, col) || tb.cell(row, col).is_some_and(|c| c.graphic.is_some()) {
         return Ok(());
     }
     let cell = CellAddr { table: cs.table, row, col };
@@ -197,7 +232,7 @@ pub(crate) fn one_selected_cell_to_text(s: &mut Session) -> Result<()> {
 }
 
 /// Esc in a table: text in a cell becomes that cell's selection, and selected cells the text of
-/// the first one (InDesign toggles between the two).
+/// the first one. When the first one is a graphic cell, which has no text, the cells stay selected.
 pub(super) fn toggle_selection(s: &mut Session) -> Result<Value> {
     const ID: &str = "table.toggleSelection";
     let st = s.doc_mut()?;
@@ -212,6 +247,9 @@ pub(super) fn toggle_selection(s: &mut Session) -> Result<Value> {
                 .and_then(|x| x.tables.get(&cs.table))
                 .map_or((cs.range.r0, cs.range.c0), |tb| tb.owner(cs.range.r0, cs.range.c0));
             let cell = CellAddr { table: cs.table, row, col };
+            if is_graphic_cell(&st.doc, cs.story, Some(cell)) {
+                return Ok(json!({"cells": true}));
+            }
             let len = st.doc.text_story(cs.story, Some(cell)).map_or(0, |x| x.len());
             st.selection = Selection::text(TextSel { story: cs.story, anchor: 0, focus: len, cell: Some(cell), ..t });
             false
