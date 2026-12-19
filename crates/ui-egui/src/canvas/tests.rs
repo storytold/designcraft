@@ -826,6 +826,7 @@ fn display_option_change_drops_the_render_in_flight() {
         zoom: 1.0,
         size: (10.0, 10.0),
         editing_parents: false,
+        pasteboard_revision: 0,
         images: 0,
         images_pending: false,
         links: 0,
@@ -1405,10 +1406,13 @@ fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
     let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
     let h = harness(app);
     let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let slot = h.state().session.layout().slots[0];
+    let pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
     let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
-    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
-    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
-    assert!(!found(sp.y0 - 60.0));
+    assert!(found(sp.y1 + 20.0), "drawn inside the spread's pasteboard");
+    assert!(found(pb.y1 - 10.0), "drawn to the edge of the spread's pasteboard");
+    assert!(!found(pb.y1 + 20.0), "beyond the spread's pasteboard");
+    assert!(!found(pb.y0 - 20.0), "above the spread's pasteboard");
 }
 
 #[test]
@@ -5609,6 +5613,142 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     // Clicking top-left corner selects the whole table.
     click_at(&mut h, corner_pos);
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
+}
+
+/// Each spread draws its own darker pasteboard boundary in Normal mode (hidden in Preview), clips
+/// overflowing frame edges to its own pasteboard, and enlarges after switching views and returning
+/// (#4071).
+#[test]
+fn spreads_draw_pasteboard_borders_clip_edges_and_enlarge_after_view_switch() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    // Normal mode draws one darker pasteboard border rect per visible spread, and clips spread 0's
+    // overflowing frame edges to spread 0's pasteboard.
+    let shapes = canvas_shapes(&mut app);
+    let border = Tokens::get(&crate::test_window::context()).pasteboard_border;
+    let pb_borders =
+        shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT)).count();
+    assert_eq!(pb_borders, 2, "one pasteboard border per spread in Normal mode");
+
+    let base_y1 = app.session.layout().slots[0].pasteboard.y1;
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let canvas_rect = app.canvas_rect.unwrap();
+    let xf = Xf::new(canvas_rect, app.view().unwrap());
+    let divider_y = xf.to_screen(Point::new(0.0, base_y1)).y;
+    let ctx = crate::test_window::context();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(canvas_rect), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty(), "spread 0 frame edges must still draw inside its pasteboard");
+    assert!(
+        out.shapes.iter().all(|c| c.clip_rect.max.y <= divider_y + 0.5),
+        "spread 0 frame edges must be clipped at spread 0's pasteboard boundary"
+    );
+
+    // Switching to Preview hides pasteboard borders, and coming back to Normal shows spread 0's
+    // enlarged pasteboard covering the overflowing object.
+    app.run("view.screenMode", json!({"mode": "preview"})).unwrap();
+    let preview_shapes = canvas_shapes(&mut app);
+    let preview_borders = preview_shapes
+        .iter()
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT))
+        .count();
+    assert_eq!(preview_borders, 0, "Preview mode hides pasteboard borders");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    assert!(
+        app.session.layout().slots[0].pasteboard.y1 > base_y1,
+        "returning to Normal view enlarges spread 0's pasteboard for the overflowing item"
+    );
+}
+
+/// Going back to a document whose pasteboards then enlarge keeps both panes' saved views on the
+/// spreads they showed, as the tab switch (`file.activate`, `window.nextDocument`) refreshes them.
+#[test]
+fn switching_documents_keeps_both_panes_on_the_spread_they_showed() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let uid = app.session.active().unwrap().uid;
+    let other_key = uid ^ (1 << 63);
+    let view = *app.view().unwrap();
+    app.views.insert(other_key, view);
+    app.other_pane = Some((Default::default(), app.canvas_rect));
+    let rel = |app: &DesignApp, key: u64| {
+        let slot1 = app.session.layout().slots[1];
+        app.views[&key].origin - slot1.bounds.origin()
+    };
+    let (before, before_other) = (rel(&app, uid), rel(&app, other_key));
+    let base_y0 = app.session.layout().slots[1].bounds.y0;
+
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.activate", json!({"index": 0})).unwrap();
+    assert!(app.session.layout().slots[1].bounds.y0 > base_y0, "the refresh pushed spread 1 down");
+    assert_eq!(rel(&app, uid), before, "the pane's view stays on spread 1");
+    assert_eq!(rel(&app, other_key), before_other, "the other pane's view stays on spread 1 too");
+
+    // Ending a New Document preview refreshes the returning document's pasteboards and shifts both panes too.
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 1400, 300, 1800], "content": "text"})).unwrap();
+    let mid_y0 = app.session.layout().slots[1].bounds.y0;
+    let (mid_rel, mid_other) = (rel(&app, uid), rel(&app, other_key));
+    app.session.preview_new_document(&json!({})).unwrap();
+    crate::new_document::end_preview(&mut app);
+    assert!(app.session.layout().slots[1].bounds.y0 > mid_y0, "ending preview pushed spread 1 further down");
+    assert_eq!(rel(&app, uid), mid_rel, "the pane's view stays on spread 1 after ending preview");
+    assert_eq!(rel(&app, other_key), mid_other, "the other pane's view stays on spread 1 after ending preview");
+}
+
+/// Liquid vertical spread guides across an enlarged pasteboard at high zoom emit only dashes in
+/// view, and entering/exiting Presentation when an earlier spread enlarges preserves the viewed
+/// spread and saved view position.
+#[test]
+fn enlarged_pasteboard_clips_liquid_guide_dashes_and_preserves_viewed_spread_in_presentation() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 10000], "content": "unassigned"})).unwrap();
+    app.run("guide.add", json!({"spread": 0, "orientation": "vertical", "position": 200.0, "spreadGuide": true})).unwrap();
+    app.run("guide.liquid", json!({"spread": 0, "page": 0, "index": 0, "liquid": true})).unwrap();
+
+    // Navigate to spread 1 before entering Presentation; the refresh enlarges spread 0 and shifts
+    // spread 1 downward, but `current_spread` must stay on spread 1 and exiting Presentation must
+    // restore the spread-1-relative view.
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let before_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    assert_eq!(current_spread(&app), Some(SpreadRef::Doc(1)), "Presentation stays on spread 1 after refresh");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    let after_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    assert!((after_rel.y - before_rel.y).abs() < 1e-6, "exiting Presentation preserves spread-1-relative view");
+
+    // At 40x zoom over a 400 px viewport, the vertical liquid guide across the enlarged ~10,000 pt
+    // pasteboard must emit only the dashes visible in the viewport (dozens, not tens of thousands).
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(195.0, 100.0), zoom: 40.0, rot: 0, pivot: window.center() };
+    let ctx = crate::test_window::context();
+    let t = Tokens::get(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_guides(&app, &ui.painter_at(window), &xf, &doc, &layout, &t, None);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() < 200, "expected visible-only dashes, got {} shapes", out.shapes.len());
 }
 
 /// A swatch dragged from the Swatches panel onto the canvas, through the installed framework (#3955).

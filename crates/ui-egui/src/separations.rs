@@ -249,7 +249,7 @@ fn key(app: &DesignApp, si: usize, dpi: f32) -> Option<(Key, Job)> {
 /// (for commands and automation, which want an answer).
 pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     let st = app.session.active().ok_or("no document")?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let slot = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.spread);
     let si = match slot {
         Some(SpreadRef::Doc(si)) => si,
