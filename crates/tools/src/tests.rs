@@ -1985,6 +1985,26 @@ fn type_tool_keys_in_a_table_cell() {
     }
 }
 
+/// Alt+Home jumps to the row's first cell only in a table cell; elsewhere it stays a line move.
+#[test]
+fn alt_home_moves_by_cell_only_inside_a_table() {
+    let (d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let table = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let alt = Mods { alt: true, ..Default::default() };
+    let mut t = create("type");
+    let mut sent = |cell: Option<designcraft_doc::CellAddr>| {
+        let s = Selection::text(designcraft_doc::TextSel { cell, ..designcraft_doc::TextSel::caret(sid, 0) });
+        match t.key(&ctx(&d, &s, &c, &l), ToolKey::Home, alt).first() {
+            Some(Action::Exec(id, _)) => id.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(sent(Some(designcraft_doc::CellAddr { table, row: 1, col: 1 })), "table.moveToCell");
+    assert_eq!(sent(None), "text.move");
+}
+
 #[test]
 fn type_tool_drags_a_table_column_border() {
     for degrees in [0.0, 90.0] {

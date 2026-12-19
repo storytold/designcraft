@@ -25,13 +25,7 @@ pub(super) fn draw_text_selection(
             let m = a * doc.text_xf(it);
             for t in ft.tables.iter().filter(|t| t.table == sel.table) {
                 for c in t.cells.iter().filter(|c| selected.binary_search(&(c.row, c.col)).is_ok()) {
-                    let q = [
-                        xf.to_screen(m * Point::new(c.rect.x0, c.rect.y0)),
-                        xf.to_screen(m * Point::new(c.rect.x1, c.rect.y0)),
-                        xf.to_screen(m * Point::new(c.rect.x1, c.rect.y1)),
-                        xf.to_screen(m * Point::new(c.rect.x0, c.rect.y1)),
-                    ];
-                    painter.add(egui::Shape::convex_polygon(q.to_vec(), super::marks::CELL_SELECTION, Stroke::NONE));
+                    tint_cells(painter, xf, m, c.rect);
                 }
             }
         }
@@ -52,6 +46,11 @@ pub(super) fn draw_text_selection(
         }
         if range.is_empty() {
             continue;
+        }
+        // A table whose anchor character is selected is drawn as selected, all of it, in every
+        // frame it runs through.
+        for t in ft.tables.iter().filter(|t| range.contains(&t.anchor)) {
+            tint_cells(painter, xf, m, t.rect);
         }
         // Type on a path: the highlight bends with the text.
         if let Some(map) = compose::PathTextMap::new(it, ft) {
@@ -107,6 +106,12 @@ pub(super) fn draw_text_selection(
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
         }
     }
+}
+
+/// Fills `r` (frame text coordinates, placed by `m`) with the cell selection tint.
+fn tint_cells(painter: &egui::Painter, xf: &Xf, m: Affine, r: designcraft_geom::Rect) {
+    let q = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| xf.to_screen(m * Point::new(x, y)));
+    painter.add(egui::Shape::convex_polygon(q.to_vec(), super::marks::CELL_SELECTION, Stroke::NONE));
 }
 
 /// Clamped byte span on `l` and whether `range` continues past `l.range.end` (selecting its return).

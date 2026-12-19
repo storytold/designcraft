@@ -741,7 +741,7 @@ How to read an entry:
 **Copy** · menu: Edit · shortcut: `Cmd+C`
 
 ```text
-{} → {text} when text is selected (with formatting, footnotes, markers)
+{} → {text} when text is selected (with formatting, footnotes, markers) or cells are (TAB between cells, LF between rows)
 ```
 
 ### `edit.cut`
@@ -749,7 +749,7 @@ How to read an entry:
 **Cut** · menu: Edit · shortcut: `Cmd+X`
 
 ```text
-{}
+{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay
 ```
 
 ### `edit.deselectAll`

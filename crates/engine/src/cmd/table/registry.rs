@@ -1,5 +1,7 @@
 use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
+use super::clear::clear_cells;
 use super::content::{drop_cells, place_graphic, sort_rows};
+use super::navigate::{extend_selection, move_to_cell, select_cell};
 use super::options::{get, options};
 use super::selection::{go_to_row, move_rc, select, step_cell, toggle_selection};
 use super::sizing::{distribute_cols, distribute_rows, resize_border, set_col_width, set_row_height};
@@ -36,7 +38,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Apply Cell Style",
             [],
             None,
-            "{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)",
+            "{name, clearOverrides?: bool (first reset the cells' fill, tint, insets, vertical justification, first baseline, rotation, strokes and diagonal to a new cell's), story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)",
             in_table,
             cell_style_apply
         ),
@@ -332,7 +334,7 @@ fn table_specs() -> Vec<CommandSpec> {
             [],
             None,
             "{fill?: swatch, tint?: 0..1, insets?: n | [t,l,b,r], vj? | verticalJustification?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation; kept and written back to IDML, composed horizontally for now), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns",
-            in_table,
+            in_table_or_ids,
             set_cell
         ),
         cmd!(
@@ -435,6 +437,34 @@ fn table_specs() -> Vec<CommandSpec> {
             |s, p| convert_rows(s, p, RowKind::Footer)
         ),
         cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}", in_table_or_ids, select),
+        cmd!(noundo "table.selectCell", "Select Cell", ["Table", "Select"], Some("Cmd+/"), "{} → {story, table, range}: selects the cell with the caret (a merged cell as one); with several cells selected, the anchor cell", in_cell, |s, _| select_cell(s)),
+        cmd!(
+            noundo "table.moveToCell",
+            "Move to Cell",
+            [],
+            None,
+            "{to: firstInRow|lastInRow|firstInColumn|lastInColumn|firstRowInFrame|lastRowInFrame} → {row, col, frame}: puts the caret at the start of that cell of the current row, column or frame (header and footer rows repeated in a frame are not counted)",
+            in_cell,
+            move_to_cell
+        ),
+        cmd!(
+            noundo "table.extendSelection",
+            "Extend Cell Selection",
+            [],
+            None,
+            "{dir: left|right|up|down} → {range}: moves the selected range's corner opposite the anchor cell one cell that way (with no cells selected, starts from the current cell)",
+            in_cell,
+            extend_selection
+        ),
+        cmd!(
+            "table.clearCells",
+            "Clear Cells",
+            [],
+            None,
+            "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {cleared: n}: empties each target cell's text, keeping its formatting, and turns graphic cells into empty text cells; rows and columns stay",
+            in_table,
+            clear_cells
+        ),
         cmd!(noundo "table.selectTable", "Select Table", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {
             select(s, &crate::cmd::with_param(p, "what", json!("table")))
         }),
@@ -460,7 +490,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Toggle Text and Cell Selection",
             [],
             None,
-            "{} — Esc in a table, as InDesign: the insertion point or text in a cell selects that cell; selected cells select the text of the first one",
+            "{} — Esc in a table: the insertion point or text in a cell selects that cell; selected cells select the text of the first one; a graphic cell stays selected as a cell",
             in_cell,
             |s, _| toggle_selection(s)
         ),

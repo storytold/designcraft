@@ -615,10 +615,54 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                     crate::menus::activate(app, id, &params);
                 }
             }
-            egui::Event::Key { key, pressed: true, modifiers, .. } => tool_key(app, key, modifiers, vi),
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let before = table_selection(app);
+                tool_key(app, key, modifiers, vi);
+                announce_table_move(app, ui.ctx(), before);
+            }
             _ => {}
         }
     }
+}
+
+/// The text and cell selection, for comparing before and after a key.
+fn table_selection(app: &DesignApp) -> (Option<designcraft_doc::TextSel>, Option<designcraft_doc::TableSel>) {
+    app.session.doc().map_or((None, None), |d| (d.selection.text, d.selection.cells))
+}
+
+/// Says where a key moved the selection in a table, through the window's polite live region:
+/// the new cell range, a selected table, the new cell, or the caret leaving the table.
+fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: (Option<designcraft_doc::TextSel>, Option<designcraft_doc::TableSel>)) {
+    let after = table_selection(app);
+    if after == before {
+        return;
+    }
+    let Ok(d) = app.session.doc() else { return };
+    let lang = &app.ui.language;
+    let table_cell = |t: Option<designcraft_doc::TextSel>| t.and_then(|t| t.cell).filter(|c| c.footnote_id().is_none());
+    // A text range in a story (not a cell) that takes in a table's anchor character.
+    let covers_table = |t: Option<designcraft_doc::TextSel>| {
+        t.filter(|t| t.cell.is_none() && !t.is_caret())
+            .and_then(|t| d.doc.story(t.story).and_then(|s| s.text.get(t.range())))
+            .is_some_and(|r| r.contains(designcraft_doc::TABLE_ANCHOR))
+    };
+    let text = if let Some(sel) = after.1.filter(|_| after.1 != before.1) {
+        let n = d.doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
+        if n == 1 {
+            crate::i18n::tr(lang, "1 cell selected").to_owned()
+        } else {
+            crate::i18n::tr(lang, "{n} cells selected").replace("{n}", &n.to_string())
+        }
+    } else if covers_table(after.0) && !covers_table(before.0) {
+        crate::i18n::tr(lang, "Table selected").to_owned()
+    } else if let Some(c) = table_cell(after.0).filter(|c| table_cell(before.0) != Some(*c)) {
+        crate::i18n::tr(lang, "Row {r}, column {c}").replace("{r}", &(c.row + 1).to_string()).replace("{c}", &(c.col + 1).to_string())
+    } else if table_cell(before.0).is_some() && after.0.is_some_and(|t| t.cell.is_none()) {
+        crate::i18n::tr(lang, "Before table").to_owned()
+    } else {
+        return;
+    };
+    craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
 }
 
 /// A key for the active tool (caret movement, nudging, Backspace); Escape it leaves alone
@@ -636,6 +680,8 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
         egui::Key::Tab => ToolKey::Tab,
         egui::Key::Home => ToolKey::Home,
         egui::Key::End => ToolKey::End,
+        egui::Key::PageUp => ToolKey::PageUp,
+        egui::Key::PageDown => ToolKey::PageDown,
         _ => return,
     };
     let m = Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command, ctrl: modifiers.ctrl, space: false };

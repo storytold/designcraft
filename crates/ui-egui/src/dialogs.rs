@@ -4881,6 +4881,17 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
     Ok(Value::Null)
 }
 
+/// The Preferences choices made with radio buttons, each only as a value the dialog shows: Save
+/// documents as (File Handling) and When Pasting from Other Applications (Clipboard Handling).
+fn radio_prefs(d: &Dialog, prefs: &mut Value) {
+    for (key, shown) in [("saveFormat", ["designcraft", "idml"]), ("clipboardPaste", ["formatted", "textOnly"])] {
+        let v = d.s(key);
+        if shown.contains(&v.as_str()) {
+            prefs[key] = json!(v);
+        }
+    }
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -4909,10 +4920,7 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if d.b("rtlFeatures") != d.b("rtlFeatures.initial") {
                 prefs["rtlFeatures"] = json!(d.b("rtlFeatures"));
             }
-            // Save documents as (File Handling): only a format the dialog shows.
-            if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
-                prefs["saveFormat"] = json!(format);
-            }
+            radio_prefs(&d, &mut prefs);
             // No document open: the Units & Increments new documents start with, saved with the
             // rest in one `prefs.set` (which checks everything before it changes anything). A value
             // that doesn't read, or that it refuses, keeps the dialog open to be fixed, with no

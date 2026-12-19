@@ -704,7 +704,17 @@ impl Tool for TypeTool {
         };
         // A table cell's text, not a footnote's (which is addressed as a cell too).
         let in_cell = cx.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()));
+        // Jumps inside a table; ahead of the arms below so Alt+Home/End is not a word-wise line move.
+        let to_cell = |to: &str| vec![Action::Exec("table.moveToCell".into(), json!({"to": to}))];
+        let plain = !(mods.shift || mods.alt || mods.cmd || mods.ctrl);
+        let alt_only = mods.alt && !(mods.shift || mods.cmd || mods.ctrl);
         match key {
+            ToolKey::Home if in_cell && alt_only => to_cell("firstInRow"),
+            ToolKey::End if in_cell && alt_only => to_cell("lastInRow"),
+            ToolKey::PageUp if in_cell && alt_only => to_cell("firstInColumn"),
+            ToolKey::PageDown if in_cell && alt_only => to_cell("lastInColumn"),
+            ToolKey::PageUp if in_cell && plain => to_cell("firstRowInFrame"),
+            ToolKey::PageDown if in_cell && plain => to_cell("lastRowInFrame"),
             ToolKey::Left if mods.alt && !mods.shift => kern(-1.0),
             ToolKey::Right if mods.alt && !mods.shift => kern(1.0),
             ToolKey::Up if mods.alt && !mods.shift => lead(-1.0),

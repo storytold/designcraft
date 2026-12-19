@@ -68,14 +68,20 @@ fn raise_after_note_ref(
 
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
-    // Tab in a table cell moves to the next cell (Shift-Tab: `table.prevCell`). Footnote text is
+    let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
+    // The Tab key in a table cell moves to the next cell (Shift-Tab: `table.prevCell`); a raw tab
+    // (Insert Special Character, the Special Characters panel) is typed. Footnote text is
     // addressed as a cell too: a Tab there is typed.
-    if text == "\t" && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
+    if text == "\t" && !raw && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
         return crate::cmd::table::step_cell(s, true);
+    }
+    // The caret of a cell selection is in its first cell, so this also covers a selected graphic cell.
+    let st = s.doc()?;
+    if !text.is_empty() && st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
+        return Err(bad("text.insert", crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;
-    let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
     let text = if s.prefs.typographers_quotes && !raw { smart_quotes(s, &text) } else { text };
     let tracking = s.doc()?.doc.settings.track_changes;
     let autocorrect = (s.prefs.autocorrect && !tracking && !raw).then(|| s.prefs.autocorrect_list.clone());
@@ -399,6 +405,10 @@ pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
 }
 
 pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+    // With cells selected, Backspace and Delete empty them.
+    if s.doc()?.selection.cells.is_some() {
+        return crate::cmd::table::clear_cells(s, &json!({}));
+    }
     let forward = bool_or(p, "forward", false);
     let word = bool_or(p, "word", false);
     let tracking = s.doc()?.doc.settings.track_changes;

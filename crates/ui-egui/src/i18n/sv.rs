@@ -1461,6 +1461,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Script Label", "Skriptetikett"),
     ("Select All on Layer", "Markera allt på lagret"),
     ("Select Cells", "Markera celler"),
+    ("Select Cell", "Markera cell"),
     ("Select Column", "Markera kolumn"),
     ("Select Frame", "Markera ram"),
     ("Select Row", "Markera rad"),
