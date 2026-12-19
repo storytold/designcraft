@@ -15271,6 +15271,21 @@ fn styled_cross_reference_layers_styles_adjusts_runs_composite_fonts_and_joining
     let styled_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
     assert!((styled_w - plain_w).abs() < 1e-6, "styled xref preserves leading_aki: {styled_w} vs {plain_w}");
 
+    // 2b. Jidori fits a contiguous styled xref group once (matching unstyled width, not once per span).
+    d.xref_formats.push(XrefFormat { name: "SplitJidori".into(), definition: "A<cs name=\"RedOnly\">B</cs>".into(), char_style: None });
+    d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
+        f.over.leading_aki = None;
+        f.over.jidori = Some(4);
+    });
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "PlainAki".into();
+    let plain_jidori_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "SplitJidori".into();
+    let split_jidori_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
+    assert!((split_jidori_w - plain_jidori_w).abs() < 1e-6, "styled xref applies jidori once per group: {split_jidori_w} vs {plain_jidori_w}");
+    d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
+        f.over.jidori = None;
+    });
+
     // 3. Composite font on a styled xref span resolves its entry's relative_size (2.0x).
     d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
         f.over.leading_aki = None;

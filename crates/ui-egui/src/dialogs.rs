@@ -5332,33 +5332,57 @@ fn xref_formats_unchanged(d: &Dialog, existing: &[designcraft_doc::XrefFormat]) 
     })
 }
 
-/// Confirm the Cross-Reference Formats dialog, rejecting document mismatches and skipping no-op saves.
-fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    match dialog_document(app, &d) {
-        DialogDocument::Ready | DialogDocument::Changed => {}
-        DialogDocument::Inactive | DialogDocument::Gone => {
-            let msg = "Cross-Reference Formats: the document the dialog opened on is no longer active".to_owned();
-            let mut d = d.clone();
-            d.fields.insert("status".into(), json!(msg));
-            d.announce_status = true;
-            app.ui.dialog = Some(d);
-            return Err(msg);
+/// Open the Cross-Reference Formats dialog via the control channel (`ui.dialog.open`), binding it
+/// to the active document even when the caller supplies prefilled `formats`.
+pub(crate) fn open_xref_formats_dialog(app: &DesignApp, fields: Value) -> Result<Dialog, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    let mut d = xref_formats_dialog(st, None, None, None);
+    if let Value::Object(map) = fields {
+        for (k, v) in map {
+            if k != "document" {
+                d.fields.insert(k, v);
+            }
         }
     }
-    let unchanged = app.session.active().is_some_and(|st| xref_formats_unchanged(&d, &st.doc.xref_formats));
-    let r = if unchanged {
-        Ok(Value::Null)
-    } else {
-        let formats = d.fields.get("formats").cloned().unwrap_or_else(|| json!([]));
-        app.run("xref.setFormats", json!({"formats": formats}))
-    };
-    if let Err(e) = &r {
+    Ok(d)
+}
+
+/// Confirm the Cross-Reference Formats dialog, rejecting document mismatches or conflicting
+/// external format changes, and skipping no-op saves.
+fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let reject = |app: &mut DesignApp, msg: String| {
         let mut d = d.clone();
-        d.fields.insert("status".into(), json!(e));
+        d.fields.insert("status".into(), json!(msg));
         d.announce_status = true;
         app.ui.dialog = Some(d);
-        return r;
+        Err(msg)
+    };
+    let state = dialog_document(app, &d);
+    if matches!(state, DialogDocument::Inactive | DialogDocument::Gone) {
+        return reject(app, "Cross-Reference Formats: the document the dialog opened on is no longer active".to_owned());
     }
+    let opening_formats = d.contents.as_ref().map(|doc| doc.xref_formats.as_slice());
+    let current_formats = app.session.active().map(|st| st.doc.xref_formats.as_slice());
+    let draft_matches_opening = opening_formats.is_some_and(|open| xref_formats_unchanged(&d, open));
+    let formats_changed_externally = matches!(state, DialogDocument::Changed) && opening_formats != current_formats;
+    if draft_matches_opening || current_formats.is_some_and(|cur| xref_formats_unchanged(&d, cur)) {
+        // No user changes in the draft (or already matches current): never overwrite external format edits.
+        restore_xref_return_to(app, &d);
+        return Ok(Value::Null);
+    }
+    if formats_changed_externally {
+        return reject(app, "Cross-Reference Formats: the document's cross-reference formats changed while the dialog was open".to_owned());
+    }
+    let formats = d.fields.get("formats").cloned().unwrap_or_else(|| json!([]));
+    let r = app.run("xref.setFormats", json!({"formats": formats}));
+    if let Err(e) = &r {
+        return reject(app, e.clone());
+    }
+    restore_xref_return_to(app, &d);
+    r
+}
+
+fn restore_xref_return_to(app: &mut DesignApp, d: &Dialog) {
     if let Some(Value::Object(prev)) = d.fields.get("_returnTo") {
         let mut ret = Dialog::new("insertXref", Value::Object(prev.clone()));
         let selected_idx = d.fields.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -5376,7 +5400,6 @@ fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String>
         }
         app.ui.dialog = Some(ret);
     }
-    r
 }
 
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.

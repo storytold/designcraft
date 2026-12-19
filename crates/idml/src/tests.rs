@@ -1756,6 +1756,15 @@ fn cross_reference_format_character_styles_round_trip_through_idml() {
     let ghost = imported.xref_format("Ghost").expect("Ghost format imported");
     assert_eq!(ghost.char_style, None, "undefined format character style dropped on import");
     assert_eq!(ghost.definition, "hi", "undefined block character style dropped on import");
+
+    // Nested <cs> layers cannot be represented on a single IDML BuildingBlock; export reports a warning.
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "Nested".into(),
+        definition: "<cs name=\"Bold\"><cs name=\"Italic\">x</cs>y</cs>".into(),
+        char_style: None,
+    });
+    let (_, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.iter().any(|w| w.contains("Nested") && w.contains("nested <cs>")), "{warnings:?}");
 }
 
 /// A cross-reference source sits either inside a character range (holding the text directly) or at

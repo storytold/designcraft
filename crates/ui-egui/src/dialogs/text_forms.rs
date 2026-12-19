@@ -1228,20 +1228,16 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let doc = {
         let st = app.session.active()?;
-        // Seed from the active document if opened without pre-populated entries.
+        // Bind to the active document even when opened with prefilled formats, and seed formats if absent.
+        if d.contents.is_none() {
+            d.fields.entry("document".to_string()).or_insert_with(|| json!({"uid": st.uid, "epoch": st.identity_epoch}));
+            d.document.get_or_insert((st.uid, st.identity_epoch));
+            d.contents = Some(st.doc.clone());
+        }
         if !d.fields.get("formats").is_some_and(Value::is_array) {
             let seeded = super::xref_formats_dialog(st, None, None, None);
             if let Some(f) = seeded.fields.get("formats") {
                 d.fields.insert("formats".into(), f.clone());
-            }
-            if let Some(doc_field) = seeded.fields.get("document") {
-                d.fields.entry("document".to_string()).or_insert_with(|| doc_field.clone());
-            }
-            if d.document.is_none() {
-                d.document = seeded.document;
-            }
-            if d.contents.is_none() {
-                d.contents = seeded.contents;
             }
             d.fields.entry("selected".to_string()).or_insert_with(|| json!(0));
         }
@@ -1905,5 +1901,34 @@ mod tests {
         assert!(crate::dialogs::confirm(&mut app2).is_err(), "OK rejected after active document changed");
         assert!(app2.ui.dialog.is_some(), "dialog stays open with status on document mismatch");
         assert!(app2.session.active().unwrap().doc.xref_format("OnlyInDocA").is_none(), "doc B was not overwritten");
+
+        // External format edits while the dialog is open: unchanged OK must not delete `Later`,
+        // and an edited draft must be refused instead of overwriting `Later`.
+        let mut app3 = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app3.run("file.new", json!({"pages": 1})).unwrap();
+        app3.run("app.xrefFormatsDialog", json!({})).unwrap();
+        app3.run("xref.defineFormat", json!({"name": "Later", "definition": "L:<pageNum />"})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app3).is_ok(), "unchanged OK is a no-op and preserves Later");
+        assert!(app3.session.active().unwrap().doc.xref_format("Later").is_some());
+
+        app3.run("app.xrefFormatsDialog", json!({})).unwrap();
+        if let Some(arr) = app3.ui.dialog.as_mut().and_then(|d| d.fields.get_mut("formats")).and_then(Value::as_array_mut) {
+            arr.push(json!({"name": "DraftNew", "definition": "D:<pageNum />", "charStyle": null, "originalName": null}));
+        }
+        app3.run("xref.defineFormat", json!({"name": "EvenLater", "definition": "E:<pageNum />"})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app3).is_err(), "conflicting draft refused when formats changed externally");
+        assert!(app3.ui.dialog.is_some(), "conflicting draft stays open with status");
+        assert!(app3.session.active().unwrap().doc.xref_format("EvenLater").is_some(), "EvenLater was not overwritten");
+
+        // Prefilled ui.dialog.open binds to the active document so confirm succeeds on it and refuses after a switch.
+        let prefilled = crate::dialogs::open_xref_formats_dialog(
+            &app3,
+            json!({"formats": [{"name": "Only", "definition": "<pageNum />", "originalName": null}]}),
+        )
+        .unwrap();
+        app3.ui.dialog = Some(prefilled);
+        assert!(crate::dialogs::confirm(&mut app3).is_ok(), "prefilled xrefFormats saves to its bound document");
+        assert_eq!(app3.session.active().unwrap().doc.xref_formats.len(), 1);
+        assert_eq!(app3.session.active().unwrap().doc.xref_formats[0].name, "Only");
     }
 }

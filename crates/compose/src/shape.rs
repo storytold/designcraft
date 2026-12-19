@@ -659,6 +659,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                 for span in spans {
                     full_text.push_str(&span.text);
                 }
+                let mut jidori_groups: Vec<(std::ops::Range<usize>, CharProps)> = Vec::new();
                 let mut shape_piece = |seg: std::ops::Range<usize>, props: &CharProps| {
                     let style = table.intern(db, props);
                     let env = table.env_for(first.env, style);
@@ -683,7 +684,18 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                     {
                         first_glyph.ch = ' ';
                     }
-                    adjust_shaped_run(db, &mut glyphs[seg_begin..], props);
+                    let seg_end = glyphs.len();
+                    adjust_shaped_glyphs(db, &mut glyphs[seg_begin..seg_end], props);
+                    if props.jidori > 0 && seg_end > seg_begin {
+                        let same_group = jidori_groups.last().is_some_and(|(r, prev)| {
+                            r.end == seg_begin && prev.jidori == props.jidori && (prev.size * prev.h_scale - props.size * props.h_scale).abs() < 1e-6
+                        });
+                        if same_group && let Some((r, _)) = jidori_groups.last_mut() {
+                            r.end = seg_end;
+                        } else {
+                            jidori_groups.push((seg_begin..seg_end, props.clone()));
+                        }
+                    }
                 };
                 let mut offset = 0usize;
                 for span in spans {
@@ -713,16 +725,20 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                     }
                     offset = end;
                 }
+                if glyphs.len() > begin {
+                    for (index, glyph) in glyphs[begin..].iter_mut().enumerate() {
+                        glyph.len = if index == 0 { first.range.len() } else { 0 };
+                    }
+                    for (group, group_props) in jidori_groups {
+                        apply_jidori(&mut glyphs[group], &group_props);
+                    }
+                }
             }
             if glyphs.len() == begin {
                 let face = db.face(&first.props.font_family, &first.props.font_style);
                 let mut g = control_glyph(&face, &first.props, first.env, first.style, at, designcraft_doc::XREF_MARK);
                 g.adv = 0.0;
                 glyphs.push(g);
-            } else {
-                for (index, glyph) in glyphs[begin..].iter_mut().enumerate() {
-                    glyph.len = if index == 0 { first.range.len() } else { 0 };
-                }
             }
             i += 1;
             continue;
@@ -985,6 +1001,11 @@ fn shape_run(
 }
 
 fn adjust_shaped_run(db: &ScopedFonts<'_>, run: &mut [Glyph], p: &CharProps) {
+    adjust_shaped_glyphs(db, run, p);
+    apply_jidori(run, p);
+}
+
+fn adjust_shaped_glyphs(db: &ScopedFonts<'_>, run: &mut [Glyph], p: &CharProps) {
     if p.kerning == Kerning::Optical {
         crate::optical::kern_run(db, run, p.tracking / 1000.0 * p.size);
     }
@@ -1008,18 +1029,22 @@ fn adjust_shaped_run(db: &ScopedFonts<'_>, run: &mut [Glyph], p: &CharProps) {
         g.track_hang = (g.track_hang - right * tsume).max(0.0).min(g.adv);
     }
     crate::shatai::fit_advances(run, p);
+}
+
+fn apply_jidori(run: &mut [Glyph], p: &CharProps) {
+    let em = p.size * p.h_scale;
     if p.jidori > 0 && !run.is_empty() && !run.iter().any(|g| g.ch.is_control()) {
         let clusters: Vec<usize> = run.iter().enumerate().filter(|(_, g)| g.len > 0).map(|(i, _)| i).collect();
         let natural: f64 = run.iter().map(|g| g.adv).sum();
         let target = f64::from(p.jidori.min(10000)) * em;
         // The grid sets each cell's width: no tracking hangs past it.
         run.iter_mut().for_each(|g| g.track_hang = 0.0);
-        if clusters.len() == 1 {
+        if clusters.len() <= 1 {
             if let Some(g) = run.first_mut() {
                 g.dx += (target - natural) * 0.5;
                 g.adv += target - natural;
             }
-        } else if clusters.len() > 1 {
+        } else {
             let gap = (target - natural) / (clusters.len() - 1) as f64;
             for &i in clusters.iter().skip(1) {
                 if let Some(g) = run.get_mut(i.saturating_sub(1)) {

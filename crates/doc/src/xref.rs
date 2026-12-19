@@ -236,7 +236,7 @@ pub fn expand_styled_within(definition: &str, default_style: Option<&str>, v: &X
         let ok = match name {
             "cs" => {
                 if !self_closing && style_stack.len() < MAX_STYLE_DEPTH {
-                    let next = normalize_char_style(attr(tag, "name").as_deref());
+                    let next = normalize_char_style(attr_unescaped(tag, "name").as_deref());
                     style_stack.push(next);
                 }
                 true
@@ -307,7 +307,7 @@ pub fn rename_char_style(definition: &mut String, from: &str, to: &str) {
             let self_closing = raw_tag.ends_with('/');
             let tag = raw_tag.trim_end_matches('/').trim();
             if tag.split_whitespace().next() == Some("cs") && !self_closing {
-                let matched = attr(tag, "name").as_deref() == Some(from);
+                let matched = attr_unescaped(tag, "name").as_deref() == Some(from);
                 if matched && remove {
                     stripped_stack.push(true);
                 } else {
@@ -370,11 +370,16 @@ pub fn tag_end(s: &str) -> Option<usize> {
     s.find('>')
 }
 
-/// Extract and unescape `key="…"` from a cross-reference building-block tag.
+/// Extract raw `key="…"` from a cross-reference building-block tag (preserving literal delimiters).
 pub fn attr(tag: &str, key: &str) -> Option<String> {
     let k = tag.find(&format!("{key}=\""))? + key.len() + 2;
     let e = tag[k..].find('"')?;
-    Some(unescape_attr(&tag[k..k + e]))
+    Some(tag[k..k + e].to_string())
+}
+
+/// Extract and unescape `key="…"` from a cross-reference tag written with [`escape_attr`] (such as `<cs name="…">`).
+pub fn attr_unescaped(tag: &str, key: &str) -> Option<String> {
+    attr(tag, key).map(|v| unescape_attr(&v))
 }
 
 impl Story {
@@ -731,6 +736,9 @@ mod tests {
         let quoted_def = format!("{}<paraText /></cs>", cs_open_tag(quoted_name));
         let quoted_spans = expand_styled(&quoted_def, Some("Trail "), &v);
         assert_eq!(quoted_spans, vec![XrefSpan { text: "Intro".into(), char_styles: vec!["Trail ".into(), quoted_name.into()] }]);
+        // Existing partialPara delimiters stay literal (not HTML-entity decoded).
+        let lit = XrefValues { para: "A&B&amp;C".into(), ..Default::default() };
+        assert_eq!(expand("<partialPara delim=\"&amp;\" includeDelim=\"false\" />", &lit), "A&B");
         // Plain expansion strips character-style tags while preserving typographic quotes.
         assert_eq!(expand(def, &v), "\u{201C}Intro\u{201D} on plain page 7");
         // Stray closing tag and deep nesting stay safe and respect the byte budget.
