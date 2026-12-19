@@ -1050,3 +1050,65 @@ fn stationary_frame_holding_only_the_break_character_follows_the_heading_to_its_
     });
     assert_eq!(targets, [vec![2], vec![1]]);
 }
+
+#[test]
+fn entire_book_rows_cannot_be_resolved_from_local_headings_alone() {
+    let mut s = identical_headings(1, false);
+    add_row(&mut s, "Summary");
+    doc_mut(&mut s).tocs[0].scope = designcraft_doc::TocScope::EntireBook;
+    assert!(destinations(&mut s, json!({})).is_empty());
+}
+
+#[test]
+fn setting_the_whole_story_drops_the_old_title_range() {
+    for title in ["", "X\n"] {
+        check_whole_story_title(title);
+    }
+}
+
+fn check_whole_story_title(title: &str) {
+    let mut s = session();
+    let toc = s.doc().unwrap().doc.tocs[0].story;
+    let text = s.doc().unwrap().doc.story(toc).unwrap().text.strip_prefix("Contents\n").unwrap().to_owned();
+    s.execute("story.setText", &json!({"story": toc.0, "text": format!("{title}{text}")})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [1, 2]);
+}
+
+fn pasted_heading(on_path: bool) -> Session {
+    use designcraft_geom::{Affine, shapes};
+    let mut d = Document::new(&NewDocument { pages: 3, width: 500., height: 700., facing_pages: true, ..Default::default() });
+    let mut style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    if on_path {
+        style.chars.fill = Some("[None]".into());
+        style.chars.stroke = Some("[Black]".into());
+        style.chars.stroke_weight = Some(1.);
+    }
+    d.styles_mut().paragraph.push(style);
+    let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+    let (heading, _) = d.add_text_frame(SpreadRef::Doc(1), Rect::new(40., 89., 200., 154.), d.default_layer(), "TEST07", format).unwrap();
+    if on_path {
+        d.item_mut(heading).unwrap().text_frame_mut().unwrap().options.path = Some(Default::default());
+    }
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    let rect = s.execute("frame.create", &json!({"spread": 1, "rect": [22, 150, 32, 160], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
+    let id = group(&mut s, &[heading.0, rect]);
+    let frame = doc_mut(&mut s).item_mut(id).unwrap();
+    frame.xf = Affine::translate((500., 0.));
+    if !on_path {
+        frame.shape = designcraft_doc::Shape::Rectangle;
+        frame.path = shapes::rectangle(Rect::new(20.3, 40.7, 240.3, 180.4));
+    }
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "", "pageNumbers": false})).unwrap();
+    s
+}
+
+#[test]
+fn fractional_rectangular_clip_keeps_the_moved_destination() {
+    assert_eq!(destinations(&mut pasted_heading(false), json!({})), [2]);
+}
+
+#[test]
+fn stroke_only_path_heading_links_to_the_painted_page() {
+    assert_eq!(destinations(&mut pasted_heading(true), json!({})), [2]);
+}

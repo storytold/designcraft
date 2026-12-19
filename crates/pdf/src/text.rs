@@ -99,6 +99,22 @@ fn run_placement(g0: &PlacedGlyph, baseline: f64, skew_degrees: f64) -> (Affine,
     (origin, size, hs, tan)
 }
 
+/// Use the same painted outline for path text and its heading destination.
+/// A stroke-only glyph paints the band around the contour, not its interior.
+pub(crate) fn path_ink(st: &designcraft_compose::RunStyle, outline: BezPath) -> Option<(designcraft_doc::Fill, BezPath)> {
+    use designcraft_geom::kurbo::{Join, Stroke, stroke};
+    let (swatch, tint, overprint, ink) = if st.fill != designcraft_color::swatch::NONE {
+        (&st.fill, st.fill_tint, st.overprint_fill, outline)
+    } else if st.stroke != designcraft_color::swatch::NONE && st.stroke_weight > 0. {
+        let width = if st.stroke_behind_fill { 2. * st.stroke_weight } else { st.stroke_weight };
+        let ink = stroke(outline.iter(), &Stroke::new(width).with_join(Join::Round), &Default::default(), 0.001);
+        (&st.stroke, st.stroke_tint, st.overprint_stroke, ink)
+    } else {
+        return None;
+    };
+    Some((designcraft_doc::Fill { swatch: swatch.clone(), tint, overprint, ..designcraft_doc::Fill::none() }, ink))
+}
+
 /// A heading's glyph ink in text space. PDF text and outlined runs use the same
 /// absolute glyph positions, so each glyph can be measured as a one-glyph run.
 pub(crate) fn heading_ink(cs: &ComposedStory, ft: &FrameText, range: Range<usize>, mut visit: impl FnMut(BezPath)) {

@@ -644,6 +644,10 @@ fn links_for_toc<'a>(
     headings: impl Fn() -> &'a heading::Headings<'a>,
 ) -> TocLinks {
     let mut out = TocLinks::default();
+    // A heading unique here can also occur in another chapter with the same page label.
+    if !toc.scope.is_current_document() {
+        return out;
+    }
     let mut entries = HashMap::new();
     for e in &toc.entries {
         entries.entry(e.style.as_str()).or_insert(e);

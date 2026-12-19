@@ -136,7 +136,7 @@ impl<'a> Headings<'a> {
                 line.glyphs.retain(|g| range.contains(&g.byte));
             }
             for (style, outline) in designcraft_compose::path_glyphs(cs, &heading, &path, pt) {
-                if cs.styles.get(style as usize)?.fill != designcraft_color::swatch::NONE {
+                if let Some((_, outline)) = crate::text::path_ink(cs.styles.get(style as usize)?, outline) {
                     include(xf * outline);
                 }
             }
@@ -210,7 +210,9 @@ fn visibility(it: &designcraft_doc::Item, parent: Affine, mut area: Rect, clip: 
     if it.has_nested_items() {
         let path = parent * it.xf * designcraft_geom::corners::apply(&it.path, &it.corners);
         let bounds = path.bounding_box();
-        if path.segments().count() != 4 || path.area().abs() != bounds.area() {
+        // The contour sum and width times height round differently for fractional coordinates.
+        let area_error = (path.area().abs() - bounds.area()).abs();
+        if path.segments().count() != 4 || !area_error.is_finite() || area_error > 1e-9 * bounds.area() {
             return None;
         }
         area = area.intersect(bounds);
