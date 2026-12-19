@@ -475,7 +475,8 @@ impl AltFillsAttrs {
         if let Some(v) = self.skip_last {
             value.skip_last = v;
         }
-        *fills = (value.first > 0).then_some(value);
+        // A pattern paints while either run has a count; both zero is no fills.
+        *fills = (value.first > 0 || value.next > 0).then_some(value);
     }
 }
 
@@ -653,10 +654,10 @@ impl TableStyle {
     /// A style holding the look of a table with options `o`, as a new table style takes it from a table: the four
     /// border edges, the row and column fills and strokes, and the space before and after, every attribute set.
     pub fn from_table(o: &crate::table::TableOptions) -> Self {
-        // A table without a fill pattern gives the style a pattern of no rows, which applies as none.
+        // A table without a fill pattern gives the style a pattern whose runs both count zero, which applies as none.
         let fills = |f: &Option<crate::table::AltFills>| match f {
             Some(f) => AltFillsAttrs::from_fills(f),
-            None => AltFillsAttrs { first: Some(0), ..Default::default() },
+            None => AltFillsAttrs { first: Some(0), next: Some(0), ..Default::default() },
         };
         // A table without a stroke pattern has the default one, whose counts of zero draw nothing.
         let strokes = |s: &Option<crate::table::AltStrokes>| AltStrokesAttrs::from_strokes(&s.clone().unwrap_or_default());
@@ -693,7 +694,7 @@ impl TableStyle {
             t.options.borders = borders.map(Some);
         }
         // The complete legacy pattern with the partial settings over it, written as `apply_only` writes it (a pattern
-        // of no rows is none), so `differs` finds nothing right after.
+        // whose runs both count zero is none), so `differs` finds nothing right after.
         self.row_fill_attrs().apply_to(&mut t.options.alt_rows);
         self.column_fills.apply_to(&mut t.options.alt_cols);
         self.row_strokes.apply_to(&mut t.options.row_strokes);

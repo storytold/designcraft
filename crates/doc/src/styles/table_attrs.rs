@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{AltFillsAttrs, AltStrokesAttrs, CellStrokeAttrs, CellStyle, TableStyle};
-use crate::table::{AltFills, AltStrokes, Cell, CellStroke, Table};
+use crate::table::{AltFills, AltStrokes, Cell, CellStroke, Table, TableOptions};
 
 /// A cell style attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -218,21 +218,32 @@ impl CellStrokeAttrs {
 }
 
 impl AltFillsAttrs {
-    /// The attributes set here, holding the values of `fills`. No fills reads as a zero count,
-    /// so applying the result gives no fills again.
+    /// The attributes set here, holding the values of `fills`. No fills reads as zero counts for
+    /// both runs, so applying the result gives no fills again.
     fn taken_from(&self, fills: &Option<AltFills>) -> Self {
-        let off = AltFills { first: 0, ..AltFills::default() };
+        let off = AltFills { first: 0, next: 0, ..AltFills::default() };
         let v = fills.as_ref().unwrap_or(&off);
+        let count = |set: Option<u32>, n: u32| if fills.is_none() { Some(0) } else { set.map(|_| n) };
         Self {
-            first: if fills.is_none() { Some(0) } else { self.first.map(|_| v.first) },
+            first: count(self.first, v.first),
             first_color: self.first_color.as_ref().map(|_| v.first_color.clone()),
             first_tint: self.first_tint.map(|_| v.first_tint),
-            next: self.next.map(|_| v.next),
+            next: count(self.next, v.next),
             next_color: self.next_color.as_ref().map(|_| v.next_color.clone()),
             next_tint: self.next_tint.map(|_| v.next_tint),
             skip_first: self.skip_first.map(|_| v.skip_first),
             skip_last: self.skip_last.map(|_| v.skip_last),
         }
+    }
+
+    /// The attributes set here go back to those of no fills, the others stay; a pattern whose
+    /// runs both end at zero is no fills.
+    fn reset(&self, fills: &mut Option<AltFills>) {
+        if fills.is_none() {
+            return;
+        }
+        let off = Some(AltFills { first: 0, next: 0, ..AltFills::default() });
+        self.taken_from(&off).apply_to(fills);
     }
 }
 
@@ -248,6 +259,19 @@ impl AltStrokesAttrs {
             next_stroke: self.next_stroke.taken_from(&v.next_stroke),
             skip_first: self.skip_first.map(|_| v.skip_first),
             skip_last: self.skip_last.map(|_| v.skip_last),
+        }
+    }
+
+    /// The attributes set here go back to those of no strokes, the others stay; a pattern left
+    /// equal to no strokes is none.
+    fn reset(&self, strokes: &mut Option<AltStrokes>) {
+        if strokes.is_none() {
+            return;
+        }
+        let off = Some(AltStrokes::default());
+        self.taken_from(&off).apply_to(strokes);
+        if same_alt_strokes(strokes, &off) {
+            *strokes = None;
         }
     }
 }
@@ -360,6 +384,35 @@ impl CellStyle {
                         cell.text.rev = cell.text.rev.wrapping_add(1);
                     }
                 }
+            }
+        }
+    }
+
+    /// The attributes of `attrs` go back to a new cell's values; the cell keeps its style name.
+    /// On a stroke edge only the stroke attributes this style sets go back, so the cell's own
+    /// others stay, and the edge stays formatted while any of them differ from a new cell's.
+    pub fn reset_only(&self, cell: &mut Cell, attrs: &[CellAttr]) {
+        let blank = Cell::default();
+        for &a in attrs {
+            match a {
+                CellAttr::Fill => cell.fill = blank.fill.clone(),
+                CellAttr::FillTint => cell.fill_tint = blank.fill_tint,
+                CellAttr::InsetTop | CellAttr::InsetLeft | CellAttr::InsetBottom | CellAttr::InsetRight => {
+                    let i = a.side();
+                    cell.insets[i] = blank.insets[i];
+                }
+                CellAttr::Vj => cell.vj = blank.vj,
+                CellAttr::FirstBaseline => cell.first_baseline = blank.first_baseline,
+                CellAttr::FirstBaselineMin => cell.first_baseline_min = blank.first_baseline_min,
+                CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight => {
+                    let i = a.side();
+                    self.edge(i).taken_from(&blank.strokes[i]).apply_to(&mut cell.strokes[i]);
+                    if same_stroke(&cell.strokes[i], &blank.strokes[i]) {
+                        cell.border_overrides[i] = blank.border_overrides[i];
+                        cell.stroke_defined[i] = blank.stroke_defined[i];
+                    }
+                }
+                CellAttr::ParagraphStyle => {}
             }
         }
     }
@@ -495,6 +548,39 @@ impl TableStyle {
                         o.space_after = v;
                     }
                 }
+                TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {}
+            }
+        }
+    }
+
+    /// The table options of `attrs` go back to a new table's values, field by field: on a border
+    /// side or a fill or stroke pattern only the attributes this style sets, so the table's own
+    /// others stay. Cells and the table's style name are left as they are.
+    pub fn reset_only(&self, t: &mut Table, attrs: &[TableAttr]) {
+        let blank = TableOptions::default();
+        let o = &mut t.options;
+        let sides: Vec<usize> = attrs
+            .iter()
+            .filter(|a| matches!(a, TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight))
+            .map(|a| a.side())
+            .collect();
+        if !sides.is_empty() {
+            let mut borders = std::array::from_fn::<_, 4, _>(|i| o.border_for(i).clone());
+            for i in sides {
+                self.border_edge(i).taken_from(blank.border_for(i)).apply_to(&mut borders[i]);
+            }
+            // Keep the legacy uniform accessor representative, as `apply_only` does.
+            o.border = borders[0].clone();
+            o.borders = borders.map(Some);
+        }
+        for &a in attrs {
+            match a {
+                TableAttr::RowFills => self.row_fill_attrs().reset(&mut o.alt_rows),
+                TableAttr::ColumnFills => self.column_fills.reset(&mut o.alt_cols),
+                TableAttr::RowStrokes => self.row_strokes.reset(&mut o.row_strokes),
+                TableAttr::ColumnStrokes => self.column_strokes.reset(&mut o.column_strokes),
+                TableAttr::SpaceBefore => o.space_before = blank.space_before,
+                TableAttr::SpaceAfter => o.space_after = blank.space_after,
                 TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {}
             }
         }
