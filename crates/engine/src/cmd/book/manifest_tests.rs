@@ -2,8 +2,8 @@ use super::{chapter, load};
 use crate::{EngineError, Session};
 use serde_json::{Value, json};
 
-fn read_json(path: &std::path::Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).expect("the file reads")).expect("the file is JSON")
+fn read_json(path: &std::path::Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 #[test]
@@ -17,7 +17,7 @@ fn a_rewrite_keeps_the_keys_a_later_build_wrote() {
     s.execute("book.open", &json!({"path": path})).unwrap();
     s.execute("book.styleSource", &json!({"index": 1})).unwrap();
     s.execute("book.save", &json!({})).unwrap();
-    let saved = read_json(&path);
+    let saved = read_json(&path).unwrap();
     assert_ne!(saved["styleSource"], manifest["styleSource"], "the manifest was rewritten");
     assert_eq!(saved["cover"], manifest["cover"]);
     assert_eq!(saved["syncOptions"]["parentPages"], manifest["syncOptions"]["parentPages"]);
@@ -46,7 +46,7 @@ fn save_book_refuses_a_book_file_another_session_saved_until_overwrite() {
     assert!(s.book.as_ref().unwrap().modified, "the refused save leaves the change unsaved");
 
     s.execute("book.save", &json!({"overwrite": true})).unwrap();
-    let saved = read_json(dir.path().join("book.dcbook").as_path());
+    let saved = read_json(dir.path().join("book.dcbook").as_path()).unwrap();
     assert_eq!(saved["documents"], json!([]), "this session's book replaced it");
     assert_eq!(saved["syncOptions"]["swatches"], json!(false));
     assert!(!s.book.as_ref().unwrap().modified);

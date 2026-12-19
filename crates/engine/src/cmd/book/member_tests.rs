@@ -3,29 +3,30 @@ use std::path::{Path, PathBuf};
 use crate::Session;
 use serde_json::json;
 
-fn write_document(s: &mut Session, path: &Path, pages: u32) {
-    s.execute("file.new", &json!({"pages": pages})).expect("a new document");
-    s.execute("file.saveAs", &json!({"path": path})).expect("the document saves");
-    s.execute("file.close", &json!({})).expect("the document closes");
+fn write_document(s: &mut Session, path: &Path, pages: u32) -> crate::Result<()> {
+    s.execute("file.new", &json!({"pages": pages}))?;
+    s.execute("file.saveAs", &json!({"path": path}))?;
+    s.execute("file.close", &json!({}))?;
+    Ok(())
 }
 
 /// A book of the named documents, each `pages` long, in `dir`.
-fn book_of(dir: &Path, documents: &[(&str, u32)]) -> Session {
+fn book_of(dir: &Path, documents: &[(&str, u32)]) -> crate::Result<Session> {
     let mut s = Session::new();
     let paths: Vec<PathBuf> = documents.iter().map(|(name, _)| dir.join(name)).collect();
     for (path, (_, pages)) in paths.iter().zip(documents) {
-        write_document(&mut s, path, *pages);
+        write_document(&mut s, path, *pages)?;
     }
-    s.execute("book.new", &json!({"path": dir.join("book.dcbook")})).expect("a new book");
-    s.execute("book.add", &json!({"paths": paths})).expect("the documents are added");
-    s
+    s.execute("book.new", &json!({"path": dir.join("book.dcbook")}))?;
+    s.execute("book.add", &json!({"paths": paths}))?;
+    Ok(s)
 }
 
 #[test]
 fn a_missing_document_blocks_numbering_and_every_later_expected_page() {
     let dir = tempfile::tempdir().unwrap();
     let p = |n: &str| dir.path().join(n);
-    let mut s = book_of(dir.path(), &[("a.designcraft", 2), ("b.designcraft", 3), ("c.designcraft", 1)]);
+    let mut s = book_of(dir.path(), &[("a.designcraft", 2), ("b.designcraft", 3), ("c.designcraft", 1)]).unwrap();
     std::fs::remove_file(p("b.designcraft")).unwrap();
 
     let list = s.execute("book.list", &json!({})).unwrap();
@@ -51,7 +52,7 @@ fn a_missing_document_blocks_numbering_and_every_later_expected_page() {
 fn listing_again_does_not_read_an_unchanged_document() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.designcraft");
-    let mut s = book_of(dir.path(), &[("a.designcraft", 2), ("b.designcraft", 1)]);
+    let mut s = book_of(dir.path(), &[("a.designcraft", 2), ("b.designcraft", 1)]).unwrap();
     let (first, seen_first) = crate::io::touched(|| s.execute("book.list", &json!({})).unwrap());
 
     // Other bytes of the same length and modified time: only a read would notice them.
@@ -71,8 +72,8 @@ fn listing_again_does_not_read_an_unchanged_document() {
 #[test]
 fn replacing_the_style_source_keeps_its_place_and_role() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = book_of(dir.path(), &[("a.designcraft", 1), ("b.designcraft", 1), ("c.designcraft", 1)]);
-    write_document(&mut s, &dir.path().join("d.designcraft"), 2);
+    let mut s = book_of(dir.path(), &[("a.designcraft", 1), ("b.designcraft", 1), ("c.designcraft", 1)]).unwrap();
+    write_document(&mut s, &dir.path().join("d.designcraft"), 2).unwrap();
     s.execute("book.styleSource", &json!({"index": 1})).unwrap();
     assert!(!s.book.as_ref().unwrap().numbering_needs_update);
 
