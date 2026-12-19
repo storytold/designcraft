@@ -1501,6 +1501,8 @@ fn round_trips_tables() {
     t.cell_mut(2, 1).unwrap().vj = designcraft_doc::VerticalJustification::Center;
     t.rows[2].mode = designcraft_doc::RowHeightMode::Exactly;
     t.rows[2].height = 30.0;
+    t.rows[1].keep_with_next = true;
+    t.rows[2].start = designcraft_doc::StartParagraph::NextColumn;
     t.columns[0].width = 50.0;
     t.merge(designcraft_doc::CellRange::new(2, 1, 3, 2)).unwrap();
     t.options.alt_rows = Some(designcraft_doc::AltFills { first: 1, first_color: "Brand".into(), first_tint: 0.2, ..Default::default() });
@@ -1519,6 +1521,8 @@ fn round_trips_tables() {
     assert_eq!((bt.cell(2, 1).unwrap().row_span, bt.cell(2, 1).unwrap().col_span), (2, 2));
     assert_eq!(bt.rows[2].mode, designcraft_doc::RowHeightMode::Exactly);
     assert!((bt.rows[2].height - 30.0).abs() < 1e-6);
+    assert!(bt.rows[1].keep_with_next && !bt.rows[2].keep_with_next);
+    assert_eq!((bt.rows[1].start, bt.rows[2].start), (designcraft_doc::StartParagraph::Anywhere, designcraft_doc::StartParagraph::NextColumn));
     assert!((bt.columns[0].width - 50.0).abs() < 1e-6);
     assert_eq!(bt.options.alt_rows.as_ref().map(|a| a.first_color.as_str()), Some("Brand"));
 }
@@ -7316,4 +7320,33 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
         let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
         assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
+}
+
+#[test]
+fn a_table_in_a_path_story_imports_as_text() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 100.0), lid, "Along", ParaFormat::default()).unwrap();
+    let it = d.item_mut(fid).unwrap();
+    it.shape = Shape::Path;
+    it.path = shapes::line(designcraft_geom::Point::new(40.0, 80.0), designcraft_geom::Point::new(400.0, 80.0));
+    it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
+    t.cell_mut(0, 0).unwrap().text.insert(0, "Left");
+    t.cell_mut(0, 1).unwrap().text.insert(0, "Right");
+    d.story_mut(sid).unwrap().insert_table(5, t);
+    let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+    r.document.check().unwrap();
+    let path_story = r
+        .document
+        .spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .find_map(|it| it.text_frame().filter(|tf| tf.options.path.is_some()).map(|tf| tf.story))
+        .expect("type on a path");
+    let story = r.document.story(path_story).unwrap();
+    assert!(story.tables.is_empty() && !story.text.contains(st::TABLE_ANCHOR), "{:?}", story.text);
+    assert!(story.text.contains("Left") && story.text.contains("Right"), "{:?}", story.text);
+    let name = r.story_ids.iter().find(|(_, v)| **v == path_story).map(|(k, _)| k.as_str()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
 }

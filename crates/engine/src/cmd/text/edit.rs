@@ -66,12 +66,33 @@ fn raise_after_note_ref(
     }
 }
 
+/// The Start Row a text made of one break character gives a table row.
+fn row_start_of(text: &str) -> Option<designcraft_doc::StartParagraph> {
+    use designcraft_doc::StartParagraph as S;
+    let mut chars = text.chars();
+    let start = match chars.next()? {
+        designcraft_doc::COLUMN_BREAK => S::NextColumn,
+        designcraft_doc::FRAME_BREAK => S::NextFrame,
+        designcraft_doc::PAGE_BREAK => S::NextPage,
+        designcraft_doc::ODD_PAGE_BREAK => S::NextOddPage,
+        designcraft_doc::EVEN_PAGE_BREAK => S::NextEvenPage,
+        _ => return None,
+    };
+    chars.next().is_none().then_some(start)
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     // Tab in a table cell moves to the next cell (Shift-Tab: `table.prevCell`). Footnote text is
     // addressed as a cell too: a Tab there is typed.
     if text == "\t" && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
         return crate::cmd::table::step_cell(s, true);
+    }
+    // A lone column, frame or page break in a table body cell sets the row's Start Row instead.
+    if let Some(start) = row_start_of(&text)
+        && let Some(r) = crate::cmd::table::start_caret_row(s, start)
+    {
+        return r;
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;

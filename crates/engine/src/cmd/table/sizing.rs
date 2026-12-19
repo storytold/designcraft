@@ -1,5 +1,6 @@
-use super::target::{edit_table, target};
-use super::{Result, RowHeightMode, Session, Table, Value, bad, compose, json, ok, str_param};
+use super::target::{Tgt, edit_table, target};
+use super::{CellRange, Result, RowHeightMode, RowKind, Session, Table, Value, bad, compose, json, ok, str_param};
+use designcraft_doc::{Row, StartParagraph};
 
 pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.setRowHeight")?;
@@ -24,6 +25,91 @@ pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ok()
     })
+}
+
+pub(super) fn set_keep_options(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "table.setKeepOptions";
+    let start = match p.get("start") {
+        None => None,
+        Some(Value::String(v)) => Some(serde_json::from_value::<StartParagraph>(json!(v)).map_err(|_| bad(CMD, format!("unknown start \"{v}\"")))?),
+        Some(_) => return Err(bad(CMD, "start must be a string")),
+    };
+    let keep = match p.get("keepWithNext") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "keepWithNext must be true or false"))?),
+    };
+    if start.is_none() && keep.is_none() {
+        return Err(bad(CMD, "missing start or keepWithNext"));
+    }
+    let g = target(s, p, CMD)?;
+    keep_options(s, &g, start, keep, CMD)
+}
+
+/// A break character typed at a table-cell caret: the caret row starts in the next column, frame
+/// or page instead of the character going into the cell. `None` when the caret row is a header or
+/// footer row, where the character is typed as usual.
+pub(crate) fn start_caret_row(s: &mut Session, start: StartParagraph) -> Option<Result<Value>> {
+    const CMD: &str = "text.insert";
+    let g = {
+        let st = s.doc().ok()?;
+        let t = st.selection.text?;
+        let c = t.cell.filter(|c| c.footnote_id().is_none())?;
+        let table = st.doc.story(t.story)?.tables.get(&c.table)?;
+        let (row, col) = table.owner(c.row, c.col);
+        if table.rows.get(row)?.kind != RowKind::Body {
+            return None;
+        }
+        Tgt { story: t.story, table: c.table, range: CellRange::cell(row, col) }
+    };
+    Some(keep_options(s, &g, Some(start), None, CMD).map(|mut out| {
+        out["startRow"] = json!(start);
+        out
+    }))
+}
+
+/// Set Start Row and Keep with Next Row on the body rows of the target range. Header and footer
+/// rows repeat in every fragment, so they are skipped; so is a row inside cells merged across
+/// rows for Start Row, since the merged rows move as one. Rows that already match are left alone,
+/// and nothing is edited when none differs.
+fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
+    let (r0, r1) = (g.range.r0, g.range.r1);
+    let groups = {
+        let t = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(cmd, "no table"))?;
+        t.row_group_starts()
+    };
+    let start_at = |r: usize| start.filter(|_| groups.get(r).copied().unwrap_or(false));
+    let differs = |r: usize, row: &Row| {
+        row.kind == RowKind::Body && (start_at(r).is_some_and(|v| row.start != v) || keep.is_some_and(|v| row.keep_with_next != v))
+    };
+    let (body, applies, changed) = {
+        let t = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(cmd, "no table"))?;
+        let rows = || (r0..=r1).zip(&t.rows[r0..=r1]).filter(|(_, row)| row.kind == RowKind::Body);
+        let applies = rows().filter(|&(r, _)| keep.is_some() || start_at(r).is_some()).count();
+        (rows().count(), applies, rows().filter(|&(r, row)| differs(r, row)).count())
+    };
+    if body == 0 {
+        return Err(bad(cmd, "Start Row applies to body rows"));
+    }
+    if applies == 0 {
+        return Err(bad(cmd, "Start Row can't be set on a row inside cells merged across rows"));
+    }
+    if changed > 0 {
+        edit_table(s, g, cmd, |t| {
+            for (r, row) in (r0..=r1).zip(t.rows[r0..=r1].iter_mut()) {
+                if !differs(r, &*row) {
+                    continue;
+                }
+                if let Some(v) = start_at(r) {
+                    row.start = v;
+                }
+                if let Some(v) = keep {
+                    row.keep_with_next = v;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - applies}))
 }
 
 pub(super) fn set_col_width(s: &mut Session, p: &Value) -> Result<Value> {

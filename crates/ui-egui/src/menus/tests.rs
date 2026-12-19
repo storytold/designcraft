@@ -2929,6 +2929,7 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Cell to Graphic Cell…",
         "Convert Cell to Text Cell",
         "Convert Rows >",
+        "Start Row >",
         "-",
         "Distribute Rows Evenly",
         "Distribute Columns Evenly",

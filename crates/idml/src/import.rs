@@ -95,6 +95,9 @@ pub struct Imported {
     /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
     /// could not be read), so a caller that takes only some styles reports only theirs.
     pub style_warnings: HashMap<String, Vec<String>>,
+    /// Story → the lines of `warnings` about that story alone (its tables set as text because it
+    /// runs on a path), so a caller that takes only some stories reports only theirs.
+    pub story_warnings: HashMap<StoryId, Vec<String>>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -165,6 +168,7 @@ pub fn import_idml_linked(
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
     let style_warnings = std::mem::take(&mut im.style_warnings);
+    let story_warnings = std::mem::take(&mut im.story_warnings);
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -175,7 +179,7 @@ pub fn import_idml_linked(
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids, style_warnings })
+    Ok(Imported { document, warnings, story_ids, style_warnings, story_warnings })
 }
 
 struct ItemCtx {
@@ -216,6 +220,8 @@ struct Importer<'r> {
     bullet_warning: Option<String>,
     /// See [`Imported::style_warnings`].
     style_warnings: HashMap<String, Vec<String>>,
+    /// See [`Imported::story_warnings`].
+    story_warnings: HashMap<StoryId, Vec<String>>,
     next_id: u64,
     /// Cells every table in this import has reserved. One table is capped, but a file chooses
     /// how many tables it has, so the cap has to be document-wide as well (noted in review).
@@ -359,6 +365,7 @@ impl<'r> Importer<'r> {
             bullet_warned: HashSet::new(),
             bullet_warning: None,
             style_warnings: HashMap::new(),
+            story_warnings: HashMap::new(),
             next_id: 0,
             table_cells: 0,
             table_warnings: 0,

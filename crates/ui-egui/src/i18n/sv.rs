@@ -2348,6 +2348,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Content Placer Tool", "Innehållsplaceringsverktyg"),
     ("Contributors", "Bidragsgivare"),
     ("Convert Rows", "Konvertera rader"),
+    ("Start Row", "Börja rad"),
     ("Corner Size", "Hörnstorlek"),
     ("Couldn't write recovery data: {error}", "Kunde inte skriva återställningsdata: {error}"),
     ("Delete Anchor Point Tool", "Verktyg för att radera ankarpunkt"),
