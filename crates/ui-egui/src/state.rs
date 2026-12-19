@@ -451,6 +451,13 @@ pub struct UiState {
     /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
     #[serde(skip)]
     pub lists: crate::list_select::ListSelections,
+    /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
+    #[serde(skip)]
+    pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
+    /// A change the style dialogs made away from the panel's focus (a load's result, a deleted group), for the next style
+    /// panel pass to announce through the polite live region.
+    #[serde(skip)]
+    pub style_announcement: Option<String>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
@@ -718,6 +725,8 @@ impl Default for UiState {
             pages_selected_parent: None,
             pages_selection: None,
             lists: Default::default(),
+            style_groups_open: Default::default(),
+            style_announcement: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
             color_settings: None,
