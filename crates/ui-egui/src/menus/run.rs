@@ -598,6 +598,9 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.loadParagraphStyles" => app.pick_styles("paragraph"),
         "app.loadCharacterStyles" => app.pick_styles("character"),
         "app.loadTextStyles" => app.pick_styles(""),
+        "app.loadCellStyles" => app.pick_styles("cell"),
+        "app.loadTableStyles" => app.pick_styles("table"),
+        "app.loadTableAndCellStyles" => app.pick_styles("tableAndCell"),
         "app.saveSwatches" => {
             let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
                 let p = p.clone();
