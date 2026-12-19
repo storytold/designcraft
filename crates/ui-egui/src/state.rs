@@ -655,6 +655,9 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
+    /// Table › Create Table's armed table cursor: the next drag on the canvas draws the table's frame.
+    #[serde(skip)]
+    pub table_cursor: Option<crate::canvas::table_cursor::TableCursor>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
@@ -791,6 +794,7 @@ impl Default for UiState {
             pending_urls: Vec::new(),
             status: String::new(),
             dialog: None,
+            table_cursor: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),

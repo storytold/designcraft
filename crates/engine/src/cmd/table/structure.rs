@@ -1,5 +1,5 @@
 use super::target::{column_width, count, edit_table, in_cell, para_direction, target};
-use super::{CellAddr, Result, RowKind, Selection, Session, Table, TextSel, Value, bad, json, ok, str_param};
+use super::{CellAddr, Result, RowHeightMode, RowKind, Selection, Session, Table, TextSel, Value, bad, compose, json, ok, str_param};
 
 /// The most body rows, columns, and header or footer rows `table.insert` makes (the Insert Table
 /// dialog's limits too).
@@ -26,10 +26,40 @@ fn table_style_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<(design
     Ok(Some((styles.resolve_table_style(name), styles.cell.clone())))
 }
 
+/// The `rect` of `table.insert`: absent, or four finite numbers, normalized so x0 < x1 and
+/// y0 < y1, at least 1 pt each way.
+fn rect_arg(p: &Value) -> Result<Option<[f64; 4]>> {
+    let Some(v) = p.get("rect").filter(|v| !v.is_null()) else { return Ok(None) };
+    let n: Option<Vec<f64>> = v.as_array().and_then(|a| a.iter().map(|x| x.as_f64().filter(|f| f.is_finite())).collect());
+    let Some([a, b, c, d]) = n.and_then(|n| <[f64; 4]>::try_from(n).ok()) else {
+        return Err(bad("table.insert", "`rect` must be [x0, y0, x1, y1] in points"));
+    };
+    let r = [a.min(c), b.min(d), a.max(c), b.max(d)];
+    if !(r[2] - r[0]).is_finite() || !(r[3] - r[1]).is_finite() {
+        return Err(bad("table.insert", "`rect` must be [x0, y0, x1, y1] in points"));
+    }
+    if r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0 {
+        return Err(bad("table.insert", "`rect` must be at least 1 pt wide and high"));
+    }
+    Ok(Some(r))
+}
+
+/// The first column's width and the text area's height of text frame `frame` (inside its insets).
+fn frame_inner(s: &Session, story: designcraft_doc::StoryId, frame: u64) -> Option<(f64, f64)> {
+    let st = s.active()?;
+    let spec = compose::frame_specs(&st.doc, story).into_iter().find(|x| x.id.0 == frame)?;
+    Some((spec.columns().first()?.width(), spec.area.height()))
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = s.doc()?.selection.text.ok_or_else(|| bad("table.insert", "no insertion point"))?;
-    if t.cell.is_some() {
-        return Err(bad("table.insert", "tables can't be nested in cells"));
+    let rect = rect_arg(p)?;
+    let caret = s.doc()?.selection.text;
+    if rect.is_none() {
+        match caret {
+            None => return Err(bad("table.insert", "place the insertion point in a text frame, or give `rect` to draw the table's frame")),
+            Some(t) if t.cell.is_some() => return Err(bad("table.insert", "tables can't be nested in cells")),
+            Some(_) => {}
+        }
     }
     // A size that is given but is not one a table can have used to be corrected in silence:
     // `{"rows": 0}` made a table with one row, `-1` and `1.5` made the default four, and 10000
@@ -49,8 +79,12 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let cols = given("cols", Some("columns"), 4, 1..=MAX_COLUMNS)?;
     let header = given("headerRows", None, 0, 0..=MAX_HEADER_FOOTER_ROWS)?;
     let footer = given("footerRows", None, 0, 0..=MAX_HEADER_FOOTER_ROWS)?;
+    let header_cols = given("headerColumns", None, 0, 0..=cols as u64 - 1)?;
+    let header_side = match p.get("headerColumnsSide").filter(|v| !v.is_null()) {
+        None => designcraft_doc::HeaderSide::Left,
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad("table.insert", "`headerColumnsSide` must be left or right"))?,
+    };
     let style = table_style_param(s, p, "table.insert")?;
-    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| column_width(s, &t));
     let explicit_dir = match p.get("direction") {
         None | Some(Value::Null) => None,
         Some(Value::String(dir)) => match dir.as_str() {
@@ -60,20 +94,56 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         },
         Some(other) => return Err(bad("table.insert", format!("direction {other}: leftToRight or rightToLeft"))),
     };
+    // With `rect`, everything is checked before the frame is made, so a refusal leaves no frame.
+    // The frame and the table are one undo step: a command run by an undoable one is part of it.
+    let (t, width, area_height, frame) = match rect {
+        Some(r) => {
+            let sr = crate::cmd::spread_param(p, "table.insert")?;
+            if s.doc()?.doc.spread(sr).is_none() {
+                return Err(bad("table.insert", "no such spread"));
+            }
+            let mut fp = json!({"rect": r, "content": "text", "caret": true});
+            if let Some(sp) = p.get("spread").filter(|v| !v.is_null()) {
+                fp["spread"] = sp.clone();
+            }
+            let made = s.execute("frame.create", &fp)?;
+            let (Some(fid), Some(sid)) = (made["id"].as_u64(), made["story"].as_u64()) else {
+                return Err(bad("table.insert", "the table's frame was not made"));
+            };
+            let story = designcraft_doc::StoryId(sid);
+            let (w, h) = frame_inner(s, story, fid).unwrap_or((r[2] - r[0], r[3] - r[1]));
+            (TextSel { story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(fid)), cell: None }, w, Some(h), Some(fid))
+        }
+        None => {
+            let Some(t) = caret else { return Err(bad("table.insert", "no insertion point")) };
+            let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| column_width(s, &t));
+            (t, width, None, None)
+        }
+    };
     s.edit(|d, sel| {
         let id = d.alloc();
         let mut table = Table::new(id, rows, cols, header, footer, width);
         table.options.direction = explicit_dir.unwrap_or_else(|| para_direction(d, t.story, t.range().start));
+        table.options.header_cols = u32::try_from(header_cols.min(table.ncols().saturating_sub(1))).unwrap_or(0);
+        table.options.header_cols_side = header_side;
         let st = d.story_mut(t.story).ok_or_else(|| bad("table.insert", "no story"))?;
         // Cells start with the paragraph format at the caret.
         let pf = st.paras[st.para_at(t.range().start)].clone();
         let cf = st.char_format_at(t.range().start).clone();
         for c in &mut table.cells {
-            c.text.paras[0] = designcraft_doc::ParaFormat { table: None, ..pf.clone() };
+            c.text.paras[0] = designcraft_doc::ParaFormat { table: None, caption_of: None, ..pf.clone() };
             c.text.chars[0].format = cf.clone();
         }
         if let Some((ts, cells)) = &style {
             ts.apply_to(&mut table, cells);
+        }
+        // A drawn table's rows share the frame's height.
+        if let Some(h) = area_height {
+            let row = (h / table.nrows() as f64).max(3.0);
+            for r in &mut table.rows {
+                r.height = row;
+                r.mode = RowHeightMode::AtLeast;
+            }
         }
         let r = t.range();
         let len0 = st.len();
@@ -82,7 +152,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let ins_len = st.len().saturating_sub(len0.saturating_sub(r.len()));
         d.adjust_text_ranges(t.story, r, ins_len);
         *sel = Selection::text(TextSel { story: t.story, anchor: 0, focus: 0, frame: t.frame, cell: Some(CellAddr { table: id, row: 0, col: 0 }) });
-        Ok(json!({"story": t.story.0, "table": id}))
+        let mut out = json!({"story": t.story.0, "table": id});
+        if let Some(f) = frame {
+            out["frame"] = json!(f);
+        }
+        Ok(out)
     })
 }
 
