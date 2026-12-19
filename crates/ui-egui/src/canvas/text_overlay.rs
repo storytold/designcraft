@@ -124,7 +124,7 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
 /// cell: it is the only signal, since the cell and its caret are clipped away. The cell last
 /// announced is kept, so each move into it announces again but a redraw does not.
 fn announce_hidden_cell(app: &DesignApp, ctx: &egui::Context, story: designcraft_doc::StoryId, cell: designcraft_doc::CellAddr, hidden: bool) {
-    let key = egui::Id::new("hidden-cell-announced");
+    let key = egui::Id::unique("hidden-cell-announced");
     let now = (story, cell);
     let last: Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)> =
         ctx.data(|d| d.get_temp::<Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)>>(key)).flatten();

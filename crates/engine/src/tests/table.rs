@@ -2054,7 +2054,7 @@ fn a_nested_table_fits_its_cell() {
         let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
         let o = st.find_table(outer).unwrap();
         let c = o.cell(0, 0).unwrap();
-        (st.find_table(inner).unwrap().columns.iter().sum::<f64>(), o.columns[0] - c.insets[1] - c.insets[3])
+        (st.find_table(inner).unwrap().columns.iter().map(|c| c.width).sum::<f64>(), o.columns[0].width - c.insets[1] - c.insets[3])
     };
     let (plain, content) = nested(None);
     assert!(plain <= content + 1e-6, "the nested table fits its cell: {plain} in {content}");
