@@ -380,6 +380,50 @@ mod page_size_tests {
     }
 
     #[test]
+    fn document_setup_without_adjust_layout_keeps_parent_guides_aligned_with_their_frame() {
+        for binding in ["leftToRight", "rightToLeft"] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+            s.execute("layout.documentSetup", &json!({"binding": binding})).unwrap();
+            let right = s.doc().unwrap().doc.parents[0].pages.iter().position(|page| page.x > 0.0).unwrap();
+            let frame = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [800, 80, 850, 100]})).unwrap();
+            let id = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+            for spread in [false, true] {
+                s.execute("guide.add", &json!({"spread": {"kind": "parent", "index": 0}, "page": right, "orientation": "vertical", "position": 800, "spreadGuide": spread}))
+                    .unwrap();
+            }
+
+            s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let frame = d.item(id).unwrap().bounds();
+            let parent = &d.parents[0];
+            assert_eq!(parent.pages[right].guides.len(), 2);
+            for guide in &parent.pages[right].guides {
+                assert!((guide.position - frame.x0).abs() < 1e-6, "{binding}, spread guide: {}", guide.spread);
+            }
+        }
+    }
+
+    #[test]
+    fn inserting_pages_keeps_a_spread_guide_over_the_original_page() {
+        let mut session = crate::Session::new();
+        session.execute("file.new", &json!({"pages":7,"width":612,"height":792,"facingPages":true})).unwrap();
+        let page = &session.doc().unwrap().doc.spreads[2].pages[0];
+        let id = page.id;
+        let offset = page.width - 76.0;
+        session.execute("guide.add", &json!({"spread":2,"page":1,"orientation":"vertical","position":page.x + offset,"spreadGuide":true})).unwrap();
+
+        session.execute("layout.pages.insert", &json!({"count":2,"after":2})).unwrap();
+
+        let document = &session.doc().unwrap().doc;
+        let (spread, page) =
+            document.spreads.iter().find_map(|spread| spread.pages.iter().find(|page| page.id == id).map(|page| (spread, page))).unwrap();
+        let guide =
+            spread.pages.iter().flat_map(|page| &page.guides).find(|guide| guide.spread).expect("the guide stays in the original page's spread");
+        assert!((guide.position - page.x - offset).abs() < 1e-6);
+    }
+
+    #[test]
     fn resizing_a_left_page_keeps_spread_guides_with_their_page() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
