@@ -781,6 +781,10 @@ pub struct Session {
     pub book: Option<cmd::book::Book>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_book_toc: Option<cmd::book::PendingToc>,
+    /// What `book.list` read from each member of the open book, by canonical path; a file is read again only when
+    /// its length or modified time changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) book_members: std::collections::HashMap<std::path::PathBuf, cmd::book::MemberInfo>,
     /// Content Collector conveyor: collected objects as snippets (name, bytes).
     pub conveyor: Vec<(String, Vec<u8>)>,
     /// New Document's Preview: the preview document's uid and the uid of the document that was
@@ -854,6 +858,8 @@ impl Session {
             book: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_book_toc: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            book_members: Default::default(),
             untitled: 0,
             new_document_preview: None,
         }
