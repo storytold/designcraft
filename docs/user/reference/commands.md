@@ -678,6 +678,14 @@ How to read an entry:
 {}
 ```
 
+### `document.history.states`
+
+**History States**
+
+```text
+{}
+```
+
 ### `document.inspect`
 
 **Inspect Document**
@@ -760,12 +768,44 @@ How to read an entry:
 {}
 ```
 
+### `edit.history.clear`
+
+**Clear History**
+
+```text
+{}
+```
+
+### `edit.history.delete`
+
+**Delete History State**
+
+```text
+{index: integer from 1 (the state to delete; it and every later state go; the starting state 0 can't be deleted)}
+```
+
+### `edit.history.go`
+
+**Go to History State**
+
+```text
+{index: integer}
+```
+
+### `edit.history.newDocument`
+
+**New Document from History State**
+
+```text
+{index?: integer (default: the current state)}
+```
+
 ### `edit.paste`
 
 **Paste** · menu: Edit · shortcut: `Cmd+V`
 
 ```text
-{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (pastes it unless it is what was copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}
+{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}
 ```
 
 ### `edit.pasteImage`
@@ -773,7 +813,7 @@ How to read an entry:
 **Paste Image**
 
 ```text
-{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP) as base64, name?: its name in the Links panel ending in an image extension (default "Pasted image.png"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width
+{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP) or a PDF or EPS as base64, name?: its name in the Links panel ending in an image extension (.pdf or .eps for a PDF or EPS; default "Pasted image.png"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width
 ```
 
 ### `edit.pasteInPlace`
@@ -1233,7 +1273,7 @@ How to read an entry:
 **Save Recovery Data**
 
 ```text
-{dir?, background?} — write every unsaved document to the recovery folder (the app does this on a timer; `background` queues the writes and returns at once) → {saved} or {queued}
+{dir?, background?} — write the unsaved documents that changed since their last checkpoint to the recovery folder (the app does this on a timer; `background` queues the writes and returns at once) → {saved} or {queued}; each counts the documents written or queued by this call, so it is 0 when every unsaved document's checkpoint is already current
 ```
 
 ### `file.revert`
@@ -2037,7 +2077,7 @@ How to read an entry:
 **New Parent…** · menu: Layout › Pages
 
 ```text
-{prefix?: 1–4 characters without `-` (default: the next free letter), name?: "Parent", basedOn?: id|"A-Parent"|"A"|null} → {id, prefix}
+{prefix?: 1–4 characters without `-` (default: the next free letter), name?: "Parent", basedOn?: id|"A-Parent"|"A"|null, pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} → {id, prefix}
 ```
 
 ### `layout.parents.options`
@@ -2045,7 +2085,7 @@ How to read an entry:
 **Parent Options…**
 
 ```text
-{parent: id|"B-Parent"|"B", prefix?: 1–4 characters without `-`, name?, basedOn?: id|"A-Parent"|"A"|null (= [None])} — rename the parent; with a base it shows the base's items under its own, and so do the pages that use it → {parent, prefix, name, basedOn}
+{parent: id|"B-Parent"|"B", prefix?: 1–4 characters without `-`, name?, basedOn?: id|"A-Parent"|"A"|null (= [None]), pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} — edit a parent spread's name, base, page count, size and orientation → {parent, prefix, name, basedOn}
 ```
 
 ### `layout.removeOverrides`
