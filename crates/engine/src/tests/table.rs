@@ -2154,3 +2154,32 @@ fn merging_cells_keeps_a_nested_table() {
     let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
     back.check().unwrap();
 }
+
+#[test]
+fn a_frame_pasted_at_a_cell_caret_is_anchored_in_that_cell() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    caret_in_cell(&mut s, sid, tid, 1, 0);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let list = s.execute("anchored.list", &json!({"story": sid})).unwrap();
+    let objects = list.as_array().unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!((objects[0]["table"].as_u64(), objects[0]["row"].as_u64(), objects[0]["col"].as_u64()), (Some(tid), Some(1), Some(0)));
+    let height = objects[0]["size"][1].as_f64().unwrap();
+    // The row grows to the object's height.
+    let st = s.doc().unwrap();
+    let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+    let tf = &cs.frames[0].tables[0];
+    assert!(tf.cell(1, 0).unwrap().rect.height() >= height);
+    // The caret follows the objects, in the same cell.
+    let caret = st.selection.text.unwrap();
+    assert_eq!(caret.cell, Some(doc::CellAddr { table: tid, row: 1, col: 0 }));
+    assert!(caret.focus > 0);
+    // One undo removes the object.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.execute("anchored.list", &json!({"story": sid})).unwrap().as_array().unwrap().is_empty());
+}

@@ -159,17 +159,19 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     let clip = s.text_clipboard.clone();
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
     if own
-        && t.cell.is_none()
+        && t.cell.is_none_or(|c| c.footnote_id().is_none())
         && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
         if !list.is_empty() {
             return s.edit(|d, sel| {
-                let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
+                let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let del = r.start.min(st.len())..r.end.min(st.len());
                 st.delete(del.clone());
-                d.adjust_text_ranges(t.story, del, 0);
+                if t.cell.is_none() {
+                    d.adjust_text_ranges(t.story, del, 0);
+                }
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
                 let mut fresh = list.clone();
@@ -184,7 +186,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
                 d.adopt_item_styles_and_swatches(&items, &mut fresh);
-                let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
+                let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 Ok(json!({"pos": end, "anchored": list.len()}))
             });
