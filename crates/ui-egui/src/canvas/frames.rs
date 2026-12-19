@@ -92,7 +92,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         }
-        draw_overset_cells(app, painter, xf, doc, layout, &seen);
+        draw_overset_cells(app, &painter, xf, doc, layout, &seen);
         // Tagged frames in their tag's colour.
         if app.ui.tagged_frames {
             for top in &sp.items {
