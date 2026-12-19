@@ -130,12 +130,17 @@ fn story_cell_param(d: &Document, p: &Value, cmd: &str) -> Result<Option<(StoryI
         }
     };
     // Footnote texts aren't table cells, though `text_story` reaches them by a cell address.
-    if let Some(c) = cell
-        && (c.footnote_id().is_some() || d.text_story(sid, cell).is_none())
-    {
+    let Some(c) = cell else { return Ok(Some((sid, None))) };
+    if c.footnote_id().is_some() {
         return Err(bad(cmd, "no such cell"));
     }
-    Ok(Some((sid, cell)))
+    let t = d.story(sid).and_then(|st| st.find_table(c.table)).ok_or_else(|| bad(cmd, "no such cell"))?;
+    if c.row >= t.nrows() || c.col >= t.ncols() {
+        return Err(bad(cmd, format!("cell range out of bounds ({}×{} table)", t.nrows(), t.ncols())));
+    }
+    // A position covered by a merged cell names the cell that shows there.
+    let (row, col) = t.owner(c.row, c.col);
+    Ok(Some((sid, Some(CellAddr { table: c.table, row, col }))))
 }
 
 /// Whether table cell `c` of story `sid` is a graphic cell (its text is hidden).
@@ -320,14 +325,15 @@ pub(crate) fn anchor_items(
 ) -> Result<usize> {
     let count = items.len();
     let st = text_scope_mut(d, sid, cell)?;
-    let mut at = pos.min(st.len());
+    let start = designcraft_doc::story::floor_char_boundary(&st.text, pos.min(st.len()));
+    let mut at = start;
     for it in items {
         st.insert_object(at, AnchoredObject::new(it, position.clone()));
         at += OBJECT_MARK.len_utf8();
     }
     // Text ranges (hyperlinks, bookmarks, conditions' spans) index the document story only.
     if cell.is_none() {
-        d.adjust_text_ranges(sid, pos..pos, count * OBJECT_MARK.len_utf8());
+        d.adjust_text_ranges(sid, start..start, count * OBJECT_MARK.len_utf8());
     }
     Ok(at)
 }

@@ -15,6 +15,9 @@ pub struct Placed {
     pub spread: SpreadRef,
     pub spread_rect: Rect,
     pub canvas_rect: Rect,
+    /// The part of `canvas_rect` a click selects: all of it, except for an object in a nested
+    /// table, whose part outside the container cells is hidden.
+    pub hit_rect: Rect,
     pub turned: bool,
     /// The text frame it was composed in.
     pub frame: designcraft_doc::ItemId,
@@ -58,7 +61,7 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
             let xf = doc.parent_xf(&loc) * doc.text_xf(frame);
             let [a, b, c, d, _, _] = xf.as_coeffs();
             let turned = b.abs() > 1e-9 || c.abs() > 1e-9 || a <= 0.0 || d <= 0.0;
-            let mut push = |o: &PlacedObject, origin: Point, cell: Option<CellAddr>| {
+            let mut push = |o: &PlacedObject, origin: Point, cell: Option<CellAddr>, clip: Option<Rect>| {
                 // A locked object (or one on a locked layer) can't be selected, as other items; a
                 // hidden one isn't drawn, so it can't be clicked.
                 let it = &o.object.item;
@@ -75,14 +78,15 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
                     spread: loc.spread,
                     spread_rect,
                     canvas_rect: slot.xf.transform_rect_bbox(spread_rect),
+                    hit_rect: slot.xf.transform_rect_bbox(xf.transform_rect_bbox(clip.map_or(r, |k| k.intersect(r)))),
                     turned,
                     frame: ft.frame,
                 });
             };
             for o in &ft.objects {
-                push(o, o.origin, None);
+                push(o, o.origin, None, None);
             }
-            cell_objects(ft, Vec2::ZERO, None, 0, &mut |o, origin, cell| push(o, origin, Some(cell)));
+            cell_objects(ft, Vec2::ZERO, None, 0, &mut |o, origin, cell, clip| push(o, origin, Some(cell), clip));
         }
     }
     out
@@ -92,7 +96,7 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
 /// its top-left in frame inner space (`offset` moves `ft`'s coordinates there) and its cell.
 /// `clip` is where `ft` shows (the intersection of its container cells' rectangles); an object
 /// entirely outside it is hidden, so it is left out. A graphic cell hides its text and objects.
-fn cell_objects(ft: &FrameText, offset: Vec2, clip: Option<Rect>, depth: usize, f: &mut impl FnMut(&PlacedObject, Point, CellAddr)) {
+fn cell_objects(ft: &FrameText, offset: Vec2, clip: Option<Rect>, depth: usize, f: &mut impl FnMut(&PlacedObject, Point, CellAddr, Option<Rect>)) {
     for t in &ft.tables {
         for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
             let Some(inner) = c.text.frames.first() else { continue };
@@ -102,7 +106,7 @@ fn cell_objects(ft: &FrameText, offset: Vec2, clip: Option<Rect>, depth: usize, 
                 let origin = o.origin + at;
                 let r = Affine::translate(origin.to_vec2()).transform_rect_bbox(o.object.item.bounds());
                 if clip.is_none_or(|k| k.intersect(r).area() > 0.0) {
-                    f(o, origin, cell);
+                    f(o, origin, cell, clip);
                 }
             }
             if depth < designcraft_doc::TABLE_LOOKUP_DEPTH && !inner.tables.is_empty() {
@@ -134,5 +138,5 @@ pub fn selected(doc: &Document, cache: &Cache, layout: &CanvasLayout, sel: Optio
 /// The anchored object under canvas point `p` (the last placed, so an object drawn over another
 /// wins).
 pub fn at(doc: &Document, cache: &Cache, layout: &CanvasLayout, p: designcraft_geom::Point) -> Option<Placed> {
-    placed(doc, cache, layout, None).into_iter().rev().find(|o| o.canvas_rect.contains(p))
+    placed(doc, cache, layout, None).into_iter().rev().find(|o| o.hit_rect.contains(p))
 }

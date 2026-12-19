@@ -164,6 +164,16 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
         if !list.is_empty() {
+            // A graphic cell hides its text, so objects anchored there would not show.
+            let graphic_cell = t.cell.is_some_and(|c| {
+                s.doc()
+                    .ok()
+                    .and_then(|st| st.doc.story(t.story)?.find_table(c.table)?.cell(c.row, c.col).map(|x| x.graphic.is_some()))
+                    .unwrap_or(false)
+            });
+            if graphic_cell {
+                return Err(super::bad("edit.paste", "this cell holds a graphic; convert it to a text cell first"));
+            }
             return s.edit(|d, sel| {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
