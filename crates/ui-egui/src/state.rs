@@ -454,8 +454,8 @@ pub struct UiState {
     /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
     #[serde(skip)]
     pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
-    /// A change the style dialogs made away from the panel's focus (a load's result, a deleted group), for the next style
-    /// panel pass to announce through the polite live region.
+    /// A change the style dialogs made away from the panel's focus (a load's result, a deleted group), for the next pass
+    /// of the window to announce through the polite live region.
     #[serde(skip)]
     pub style_announcement: Option<String>,
     /// The Pages panel's Panel Options.

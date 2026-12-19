@@ -45,7 +45,7 @@ pub(crate) mod framework {
     use craft_behavior::{DisplayOrder, IconId, ItemSource};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{
-        ActivateOn, Bind, CollectionEvent, Politeness, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+        ActivateOn, Bind, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
     };
     use craft_ui_widgets::display::{Divider, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
@@ -455,7 +455,8 @@ pub(crate) mod framework {
         pub(in crate::panels) fn of(store: &ListSelection<StyleRow>, kind: StyleKind, current: Option<&str>) -> Self {
             let styles = || store.keys().iter().filter_map(StyleRow::style);
             let mut copies: Vec<String> = styles().filter(|n| duplicable(n)).map(str::to_owned).collect();
-            if copies.is_empty() {
+            // The current style stands in only when no style row is picked: a picked [None] copies nothing.
+            if styles().next().is_none() {
                 copies.extend(current.filter(|n| duplicable(n)).map(str::to_owned));
             }
             Picked {
@@ -585,12 +586,8 @@ pub(crate) mod framework {
         egui::Id::unique("style_panel_dialog_opener")
     }
 
-    /// Before a panel draws its list: announces a change a style dialog made away from the focus, and gives the list the
-    /// focus back once the dialog it opened has closed.
+    /// Before a panel draws its list: gives the list the focus back once the dialog it opened has closed.
     pub(in crate::panels) fn before_list(app: &mut DesignApp, ctx: &egui::Context, list: egui::Id) {
-        if let Some(text) = app.ui.style_announcement.take() {
-            craft_ui_widgets::contract::announce(ctx, text, Politeness::Polite);
-        }
         if app.ui.dialog.is_none() && ctx.data(|d| d.get_temp::<egui::Id>(opener_id())) == Some(list) {
             ctx.data_mut(|d| d.remove::<egui::Id>(opener_id()));
             focus::request(ctx, FocusTarget::Id(list));
@@ -909,8 +906,14 @@ pub(crate) mod framework {
                         let is_current = current.as_ref().is_some_and(|(c, _)| c == n);
                         let label = shown(n, is_current && current.as_ref().is_some_and(|c| c.1));
                         let (graphic, text) = (*n == default_graphic, *n == default_text);
+                        // The marks' meaning, for a screen reader.
+                        let marks: Vec<String> =
+                            [graphic.then(|| tr("Default style for new graphic frames")), text.then(|| tr("Default style for new text frames"))]
+                                .into_iter()
+                                .flatten()
+                                .collect();
                         // The default styles of new graphic and text frames, as InDesign marks them.
-                        ListRow::new(label).depth(line.depth).state(icx.row.clone()).lead_painter(
+                        let row = ListRow::new(label).depth(line.depth).state(icx.row.clone()).lead_painter(
                             move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
                                 if graphic || text {
                                     let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
@@ -920,7 +923,8 @@ pub(crate) mod framework {
                                     }
                                 }
                             },
-                        )
+                        );
+                        if marks.is_empty() { row } else { row.description(marks.join(", ")) }
                     });
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);

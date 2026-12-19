@@ -106,6 +106,10 @@ impl DesignApp {
             let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
             announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
         }
+        // A change a style dialog made away from the focus, read whichever panels are open.
+        if let Some(text) = self.ui.style_announcement.take() {
+            craft_ui::runtime::access::announce(ctx, text, craft_ui::runtime::access::Politeness::Polite);
+        }
         if self.restyle {
             self.ui.brightness = self.appearance.look().level();
             theme::apply(ctx, &self.appearance.look().tokens);

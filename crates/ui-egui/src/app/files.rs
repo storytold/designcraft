@@ -191,15 +191,20 @@ impl DesignApp {
             for k in ["paragraph", "character", "object", "table", "cell"] {
                 fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
             }
-            app.ui.dialog = Some(dialogs::Dialog::new("loadStyles", fields));
+            // Bound to the document the listing compared against: OK loads into no other.
+            let mut dialog = dialogs::Dialog::new("loadStyles", fields);
+            dialog.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            app.ui.dialog = Some(dialog);
             Ok(Value::Null)
         })
     }
 
     /// After a Load Styles from the window (the dialog's OK, a dropped or delivered file): the status line says how many
-    /// styles came, or that the document already has them, and the polite live region reads it; what the load could not
-    /// keep (an IDML file's warnings, a shortcut not kept) opens an alert titled Load Styles.
-    pub(crate) fn report_styles_loaded(&mut self, result: &Value) {
+    /// styles came, or, when none did, that the document's own definitions were kept (`kept`: the request kept some of
+    /// the document's styles over the incoming ones) or that the document already has them, and the polite live region
+    /// reads it; what the load could not keep (an IDML file's warnings, a shortcut not kept) opens an alert titled Load
+    /// Styles.
+    pub(crate) fn report_styles_loaded(&mut self, result: &Value, kept: bool) {
         let n: usize = designcraft_doc::StyleKind::ALL
             .iter()
             .map(|kind| {
@@ -208,7 +213,9 @@ impl DesignApp {
                 len("added") + len("replaced") + len("renamed")
             })
             .sum();
-        let text = if n == 0 {
+        let text = if n == 0 && kept {
+            crate::i18n::tr(&self.ui.language, "No styles loaded: the existing definitions were kept").to_owned()
+        } else if n == 0 {
             crate::i18n::tr(&self.ui.language, "No styles loaded: this document already has them").to_owned()
         } else {
             crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string())
@@ -550,7 +557,7 @@ impl DesignApp {
             let params = json!({"name": file.name, "base64": designcraft_engine::cmd::base64_encode(&file.bytes)});
             let loaded = self.load_delivered_styles(kind, params);
             match &loaded {
-                Ok(done) => self.report_styles_loaded(done),
+                Ok(done) => self.report_styles_loaded(done, false),
                 Err(e) => self.report_styles_failed(e),
             }
             return loaded;
