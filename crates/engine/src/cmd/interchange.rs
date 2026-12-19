@@ -782,6 +782,8 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
         import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope)
             .map_err(|e| EngineError::Other(e.to_string()))?;
     d.font_scope = font_scope;
+    // An auto-size frame the file stores shorter than its text needs grows, as in InDesign.
+    crate::autosize::grow_overset(&mut d);
     warnings.extend(import_warnings);
     if !title.is_empty() {
         d.title = title;

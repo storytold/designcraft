@@ -2,8 +2,9 @@
 //!
 //! [`apply`] runs after every undoable command (so the resize is part of the same undo step). Opening
 //! a file leaves frames at the sizes it gives them: those were fitted to the document's own fonts,
-//! and a substitute font would otherwise move frames around text nobody edited. It measures each auto-size frame whose story, styles or own item changed,
-//! with the frame opened to [`MAX_SIDE`], and resizes it in its inner space around its reference
+//! and a substitute font would otherwise move frames around text nobody edited; only an IDML
+//! frame whose text is overset grows on open ([`grow_overset`]). It measures each auto-size frame
+//! whose story, styles or own item changed, with the frame opened to [`MAX_SIDE`], and resizes it in its inner space around its reference
 //! point, so that point stays put in spread space whatever the frame's transform.
 //!
 //! Scope: an unthreaded frame or the last frame of a thread. Vertical (Japanese) frames and type
@@ -32,6 +33,42 @@ const STEPS: usize = 24;
 pub fn apply(d: &mut Document, before: Option<&Document>) -> bool {
     let todo = candidates(d, before);
     fit(d, todo)
+}
+
+/// Grow the auto-size frames of a document just read from a file whose text does not fit them.
+/// A file written by a converter or a script (or by InDesign with other fonts) can store an
+/// auto-size frame shorter than its text needs, and InDesign grows such a frame when it opens the
+/// file. Opening still leaves every frame whose text fits at the size the file gives it (see the
+/// module comment), so only a frame whose story is overset is fitted, and only taller, never
+/// narrower or shorter. The reference point, the minimum height and the other options apply as in
+/// [`fitted`]. Returns whether any frame grew.
+pub fn grow_overset(d: &mut Document) -> bool {
+    let todo: Vec<(ItemId, StoryId)> = candidates(d, None)
+        .into_iter()
+        .filter(|&(_, sid)| designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset())
+        .collect();
+    let mut changed = false;
+    // Growing a frame can pull text out of the one before it or leave room for the next, so the
+    // frames are refitted from the same list a few times, as `fit` does.
+    for _ in 0..3 {
+        let mut grew = false;
+        for &(fid, sid) in &todo {
+            let Some(item) = d.item(fid) else { continue };
+            let old = item.inner_bounds();
+            if let Some(r) = fitted(d, fid, sid)
+                && r.height() > old.height() + EPS
+                && (r.width() - old.width()).abs() < EPS
+                && resize(d, fid, r)
+            {
+                grew = true;
+            }
+        }
+        changed |= grew;
+        if !grew {
+            break;
+        }
+    }
+    changed
 }
 
 /// Resize the frames `todo` to fit their text. Measuring is exact, so the second pass only

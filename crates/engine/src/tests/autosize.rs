@@ -194,14 +194,14 @@ fn a_threaded_frame_before_the_last_does_not_auto_size() {
 
 #[test]
 fn opening_leaves_auto_size_frames_as_they_are() {
-    // A 36 pt label in a frame 0.8 × its size tall: overset until an edit fits it.
+    // A label in a frame much taller than its text: opening keeps the size the file gives it (it
+    // was fitted to the document's own fonts); the first edit fits the frame. A frame whose text
+    // is overset is the exception, see `opening_idml_grows_an_auto_size_frame_whose_text_is_overset`.
     let mut s = session();
-    let r = s.execute("frame.create", &json!({"rect": [36.0, 36.0, 300.0, 64.8], "content": "text"})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36.0, 36.0, 300.0, 236.0], "content": "text"})).unwrap();
     let (id, sid) = (ItemId(r["id"].as_u64().unwrap()), StoryId(r["story"].as_u64().unwrap()));
     let orig = bounds(&s, id);
     s.execute("text.insert", &json!({"text": "Brand Bible"})).unwrap();
-    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 11})).unwrap();
-    s.execute("type.char", &json!({"attrs": {"size": 36}})).unwrap();
     // Set the option without running a command, as a file written elsewhere would have it.
     s.edit(|d, _| {
         if let Some(tf) = d.item_mut(id).and_then(designcraft_doc::Item::text_frame_mut) {
@@ -211,20 +211,18 @@ fn opening_leaves_auto_size_frames_as_they_are() {
         Ok(())
     })
     .unwrap();
-    assert!(overset(&s, sid));
+    assert!(!overset(&s, sid));
     let idml = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].clone();
     s.execute("file.openIdml", &json!({"base64": idml, "name": "labels.idml"})).unwrap();
     let d = &s.doc().unwrap().doc;
     let (fid, story) = d.stories.values().find(|st| st.text == "Brand Bible").map(|st| (st.frames[0], st.id)).unwrap();
     let b = bounds(&s, fid);
     assert!((b.height() - orig.height()).abs() < 1e-3 && (b.y0 - orig.y0).abs() < 1e-3, "{b:?}");
-    assert!(overset(&s, story));
     // The first edit to the story fits the frame.
     s.execute("text.select", &json!({"story": story.0, "anchor": 11, "focus": 11})).unwrap();
     s.execute("text.insert", &json!({"text": "!"})).unwrap();
-    assert!(!overset(&s, story));
     let b = bounds(&s, fid);
-    assert!(b.height() > 36.0 && (b.y0 - orig.y0).abs() < 1e-3, "{b:?}");
+    assert!(b.height() < orig.height() - 1.0 && (b.y0 - orig.y0).abs() < 1e-3, "{b:?}");
 }
 
 #[test]
@@ -262,4 +260,82 @@ fn fit_frame_to_content_leaves_an_auto_size_frame_as_auto_size_set_it() {
     s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
     s.execute("object.fit", &json!({"ids": [id.0], "mode": "fitFrameToContent"})).unwrap();
     assert_eq!(bounds(&s, id), fitted);
+}
+
+/// An IDML with three unthreaded 170 x 40 pt frames at y = 30, 130 and 230, each with its own story:
+/// frame `k` has the auto-sizing `modes[k]`, its text `texts[k]`, and, when given, a minimum height.
+fn autosize_idml(modes: [&str; 3], texts: [&str; 3], extra: &str) -> Vec<u8> {
+    use std::io::Write;
+    let stories: String = texts
+        .iter()
+        .enumerate()
+        .map(|(k, t)| {
+            format!(
+                r#"<Story Self="s{k}"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>{t}</Content></CharacterStyleRange></ParagraphStyleRange></Story>"#
+            )
+        })
+        .collect();
+    let frames: String = modes
+        .iter()
+        .enumerate()
+        .map(|(k, mode)| {
+            let (x, y) = (30.0, 30.0 + 100.0 * k as f64);
+            let pts: String = [(x, y), (x, y + 40.0), (x + 170.0, y + 40.0), (x + 170.0, y)]
+                .iter()
+                .map(|(x, y)| format!(r#"<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>"#))
+                .collect();
+            format!(
+                r#"<TextFrame Self="t{k}" ParentStory="s{k}" PreviousTextFrame="n" NextTextFrame="n" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{pts}</PathPointArray></GeometryPathType></PathGeometry></Properties><TextFramePreference AutoSizingType="{mode}" AutoSizingReferencePoint="TopCenterPoint" {extra}/></TextFrame>"#
+            )
+        })
+        .collect();
+    let designmap = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0" Self="d">
+<DocumentPreference PageWidth="260" PageHeight="400" FacingPages="false"/>
+<RootCharacterStyleGroup Self="rc"><CharacterStyle Self="CharacterStyle/$ID/[No character style]" Name="$ID/[No character style]"/></RootCharacterStyleGroup>
+<RootParagraphStyleGroup Self="rp"><ParagraphStyle Self="ParagraphStyle/$ID/[No paragraph style]" Name="$ID/[No paragraph style]" PointSize="12"/></RootParagraphStyleGroup>
+{stories}
+<Spread Self="sp1" ItemTransform="1 0 0 1 0 0"><Page Self="p1" GeometricBounds="0 0 400 260" ItemTransform="1 0 0 1 0 0"/>{frames}</Spread>
+</Document>"#
+    );
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    w.start_file("mimetype", stored).unwrap();
+    w.write_all(b"application/vnd.adobe.indesign-idml-package").unwrap();
+    w.start_file("designmap.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    w.write_all(designmap.as_bytes()).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+/// The frames of an opened IDML in file order: (inner height, y of the top, text overset).
+fn opened_frames(bytes: &[u8]) -> Vec<(f64, f64, bool)> {
+    let mut s = Session::new();
+    s.execute("file.openIdml", &json!({"base64": crate::cmd::base64_encode(bytes), "name": "in.idml"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let mut frames: Vec<(f64, f64, bool)> = d
+        .stories
+        .keys()
+        .map(|&sid| {
+            let fid = d.story(sid).unwrap().frames[0];
+            let b = d.item(fid).unwrap().bounds();
+            (b.height(), b.y0, designcraft_compose::compose_story(d, sid, &Default::default()).is_overset())
+        })
+        .collect();
+    frames.sort_by(|a, b| a.1.total_cmp(&b.1));
+    frames
+}
+
+/// A frame stored shorter than its text keeps the text on open: a height-auto-size frame grows
+/// downward from its top reference point (issues #3286 and #4487), while a frame whose text fits,
+/// or that does not auto-size, keeps the size the file gave it.
+#[test]
+fn opening_idml_grows_an_auto_size_frame_whose_text_is_overset() {
+    let long = LONG.repeat(3);
+    let bytes = autosize_idml(["HeightOnly", "HeightOnly", "Off"], [&long, "short", &long], "");
+    let f = opened_frames(&bytes);
+    assert!(f[0].0 > 40.0 + 1.0 && !f[0].2, "the overset auto-size frame grows to hold its text: {f:?}");
+    assert!((f[0].1 - 30.0).abs() < 1e-3, "it grows from its top: {f:?}");
+    assert!((f[1].0 - 40.0).abs() < 1e-3 && !f[1].2, "a frame whose text fits keeps its height, not shrunk to the text: {f:?}");
+    assert!((f[2].0 - 40.0).abs() < 1e-3 && f[2].2, "a frame without auto-size keeps its height and stays overset: {f:?}");
 }
