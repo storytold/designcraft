@@ -1,4 +1,5 @@
 use super::{Deserialize, FirstBaseline, ParaFormat, Serialize, Story, StoryId, StrokeType, VerticalJustification};
+use crate::StartParagraph;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,11 +25,38 @@ pub struct Row {
     pub height: f64,
     pub mode: RowHeightMode,
     pub kind: RowKind,
+    /// Keep Options › Start Row: where the row starts (the next column, frame or page).
+    #[serde(skip_serializing_if = "is_anywhere")]
+    pub start: StartParagraph,
+    /// Keep Options › Keep with Next Row: the row breaks to another column only with the next.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_with_next: bool,
+    /// Cell Options › Rows and Columns › Maximum: the most an At Least row grows to.
+    #[serde(skip_serializing_if = "is_default_max")]
+    pub max_height: f64,
+}
+
+/// The maximum height of a growing row unless a document sets another.
+pub const DEFAULT_MAX_ROW_HEIGHT: f64 = 600.0;
+
+fn is_default_max(v: &f64) -> bool {
+    *v == DEFAULT_MAX_ROW_HEIGHT
+}
+
+fn is_anywhere(s: &StartParagraph) -> bool {
+    *s == StartParagraph::Anywhere
 }
 
 impl Default for Row {
     fn default() -> Self {
-        Row { height: 3.0, mode: RowHeightMode::AtLeast, kind: RowKind::Body }
+        Row {
+            height: 3.0,
+            mode: RowHeightMode::AtLeast,
+            kind: RowKind::Body,
+            start: StartParagraph::Anywhere,
+            keep_with_next: false,
+            max_height: DEFAULT_MAX_ROW_HEIGHT,
+        }
     }
 }
 
@@ -51,6 +79,12 @@ pub struct CellStroke {
     pub gap_color: String,
     #[serde(skip_serializing_if = "is_full")]
     pub gap_tint: f32,
+    /// Overprint Stroke.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overprint: bool,
+    /// Overprint Gap.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gap_overprint: bool,
 }
 
 fn is_no_swatch(s: &str) -> bool {
@@ -70,6 +104,8 @@ impl Default for CellStroke {
             kind: StrokeType::Solid,
             gap_color: designcraft_color::swatch::NONE.into(),
             gap_tint: 1.0,
+            overprint: false,
+            gap_overprint: false,
         }
     }
 }
@@ -159,6 +195,19 @@ impl Default for AltStrokes {
 }
 
 impl AltStrokes {
+    /// The stroke this pattern gives grid line `i` of the `n` lines it can govern (body row `i`'s
+    /// bottom line, or logical column `i`'s end line), as [`AltFills::fill_for`] picks a fill.
+    /// `None` leaves the line to the cells; an invisible stroke still governs it (drawn as nothing).
+    pub fn stroke_for(&self, i: usize, n: usize) -> Option<&CellStroke> {
+        let (sf, sl) = (self.skip_first as usize, self.skip_last as usize);
+        let period = u64::from(self.first) + u64::from(self.next);
+        if period == 0 || i < sf || i >= n.saturating_sub(sl) {
+            return None;
+        }
+        let k = (i - sf) as u64 % period;
+        Some(if k < u64::from(self.first) { &self.first_stroke } else { &self.next_stroke })
+    }
+
     /// A phase-independent stroke for unskipped, visually uniform patterns. Unequal
     /// patterns and skip settings are preserved for round trips until their boundary
     /// phase is supported; they must not be rendered with a guessed phase.
@@ -209,6 +258,18 @@ fn default_insets() -> [f64; 4] {
     [4.0; 4]
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
@@ -222,18 +283,34 @@ pub struct Cell {
     pub fill: String,
     #[serde(default = "full")]
     pub fill_tint: f32,
+    /// Cell Options › Strokes and Fills › Overprint Fill.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fill_overprint: bool,
     /// Top, left, bottom, right.
     #[serde(default = "default_insets")]
     pub insets: [f64; 4],
     #[serde(default)]
     pub vj: VerticalJustification,
+    /// Cell Options › Text › Paragraph Spacing Limit (pt): the most Justify adds between
+    /// paragraphs before it spreads the lines.
+    #[serde(default, skip_serializing_if = "is_zero_min")]
+    pub paragraph_spacing_limit: f64,
+    /// Cell Options › Text › Clip Contents to Cell: a text cell's ink is clipped to the cell.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clip_text: bool,
+    /// Cell Options › Graphics › Clip Contents to Cell: a graphic cell's image is clipped to the cell.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub clip_graphic: bool,
+    /// Cell Options › Graphics › Cell Insets (top, left, bottom, right); `None` follows `insets`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphic_insets: Option<[f64; 4]>,
     /// Cell Options › Text › First Baseline: how far the first line's baseline sits below the
     /// top inset (IDML `FirstBaselineOffset`), and its minimum (`MinimumFirstBaselineOffset`).
     #[serde(default, skip_serializing_if = "is_ascent")]
     pub first_baseline: FirstBaseline,
     #[serde(default, skip_serializing_if = "is_zero_min")]
     pub first_baseline_min: f64,
-    /// Text rotation in degrees (only 0 is composed for now).
+    /// Text rotation in degrees, clockwise: 0, 90, 180 or 270.
     #[serde(default)]
     pub rotation: f64,
     /// Edge strokes: top, left, bottom, right.
@@ -269,8 +346,13 @@ impl Default for Cell {
             text: Story::new(StoryId(0)),
             fill: no_fill(),
             fill_tint: 1.0,
+            fill_overprint: false,
             insets: default_insets(),
             vj: VerticalJustification::Top,
+            paragraph_spacing_limit: 0.0,
+            clip_text: false,
+            clip_graphic: true,
+            graphic_insets: None,
             first_baseline: FirstBaseline::Ascent,
             first_baseline_min: 0.0,
             rotation: 0.0,
@@ -301,6 +383,10 @@ impl Cell {
     }
     pub fn has_fill(&self) -> bool {
         self.fill != designcraft_color::swatch::NONE
+    }
+    /// The insets of a graphic cell's content box (top, left, bottom, right).
+    pub fn graphic_box_insets(&self) -> [f64; 4] {
+        self.graphic_insets.unwrap_or(self.insets)
     }
 }
 

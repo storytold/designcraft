@@ -422,6 +422,10 @@ mod framework {
                     let current = if stroke { &stroke_sw } else { &fill_sw };
                     let mut fields = crate::panels::swatches::picker_fields(doc.as_ref().and_then(|d| d.resolve_color(current, 1.0)), stroke);
                     fields["text"] = json!(crate::panels::colors_affect_text(app));
+                    if crate::panels::colors_affect_cells(app) {
+                        fields["cells"] = json!(true);
+                        fields["edges"] = crate::panels::cell_stroke_edges(app);
+                    }
                     app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
                 }
             });

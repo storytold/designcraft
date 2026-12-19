@@ -500,7 +500,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     // The selection moves to another cell while the dialog is open: OK still edits cell (0, 0).
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
     app.run("table.select", json!({"rows": [1, 1], "cols": [1, 1]})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     confirm(&mut app).unwrap();
     assert!(app.ui.dialog.is_none());
     assert_eq!(diagonal_lines_of(&app, 0, a), [Crossed, No, No, No]);
@@ -509,7 +509,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     app.run("table.select", json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
     let b = table_document_for_diagonals(&mut app);
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("topRight"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("topRight");
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_some(), "the dialog stays open while its document is open");
     assert_eq!(diagonal_lines_of(&app, 1, b), [No; 4]);
@@ -521,7 +521,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     // A row is added above the target cell while the dialog is open: the document changed and the
     // saved range would name another cell, so OK is refused, nothing changes and the dialog closes.
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     app.run("table.insertRowAbove", json!({})).unwrap();
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_none(), "a dialog whose table changed closes");
@@ -529,7 +529,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     assert_eq!(diagonal_lines_of(&app, 0, a), [TopRight, No, TopRight, No, No, No]);
     // The first document is closed while the dialog is open: OK is refused and the dialog closes.
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     app.run("file.close", json!({"index": 0})).unwrap();
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_none(), "a dialog whose document was closed closes");
@@ -542,7 +542,7 @@ fn diagonal_lines_dialog_is_refused_when_new_contents_reuse_the_old_address() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     let tid = table_document_for_diagonals(&mut app);
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     // A row is added above the target cell, and the edit is undone: the contents the dialog
     // opened with are back, and the undo stack no longer holds them.
     app.run("table.insertRowAbove", json!({})).unwrap();
@@ -564,9 +564,9 @@ fn diagonal_lines_dialog_ok_edits_nothing_when_the_picked_stroke_type_is_the_cel
     table_document_for_diagonals(&mut app);
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
     let d = app.ui.dialog.as_mut().unwrap();
-    assert_eq!(d.fields["seed"]["type"], json!({"kind": "solid"}));
+    assert_eq!(d.fields["seed"]["diagonal"]["type"], json!({"kind": "solid"}));
     // The Type list picks a stroke type by name.
-    d.fields.insert("type".into(), json!("solid"));
+    d.fields["diagonal"]["type"] = json!("solid");
     let (undo, revision) = {
         let st = app.session.active().unwrap();
         (st.history.undo.len(), st.revision)
@@ -586,7 +586,7 @@ fn diagonal_lines_dialog_is_refused_after_its_document_is_reverted() {
     app.run("file.saveAs", json!({"path": dir.path().join("diagonal.designcraft")})).unwrap();
     app.run("table.setCell", json!({"row": 1, "col": 1, "text": "unsaved"})).unwrap();
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     app.session.execute("file.revert", &json!({})).unwrap();
     // The reverted document holds the same table; a selection in it does not let OK through.
     let story = app.session.active().unwrap().doc.stories.iter().find(|(_, s)| s.tables.contains_key(&tid)).map(|(k, _)| k.0).unwrap();

@@ -1501,6 +1501,8 @@ fn round_trips_tables() {
     t.cell_mut(2, 1).unwrap().vj = designcraft_doc::VerticalJustification::Center;
     t.rows[2].mode = designcraft_doc::RowHeightMode::Exactly;
     t.rows[2].height = 30.0;
+    t.rows[1].keep_with_next = true;
+    t.rows[2].start = designcraft_doc::StartParagraph::NextColumn;
     t.columns[0].width = 50.0;
     t.merge(designcraft_doc::CellRange::new(2, 1, 3, 2)).unwrap();
     t.options.alt_rows = Some(designcraft_doc::AltFills { first: 1, first_color: "Brand".into(), first_tint: 0.2, ..Default::default() });
@@ -1519,8 +1521,83 @@ fn round_trips_tables() {
     assert_eq!((bt.cell(2, 1).unwrap().row_span, bt.cell(2, 1).unwrap().col_span), (2, 2));
     assert_eq!(bt.rows[2].mode, designcraft_doc::RowHeightMode::Exactly);
     assert!((bt.rows[2].height - 30.0).abs() < 1e-6);
+    assert!(bt.rows[1].keep_with_next && !bt.rows[2].keep_with_next);
+    assert_eq!((bt.rows[1].start, bt.rows[2].start), (designcraft_doc::StartParagraph::Anywhere, designcraft_doc::StartParagraph::NextColumn));
     assert!((bt.columns[0].width - 50.0).abs() < 1e-6);
     assert_eq!(bt.options.alt_rows.as_ref().map(|a| a.first_color.as_str()), Some("Brand"));
+}
+
+/// Cell Options: overprints, clipping, graphic insets and a row's maximum
+/// survive export and import, and cells and rows that set none come back with the defaults.
+#[test]
+fn cell_options_round_trip() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Brand", Color::rgb(1.0, 0.0, 0.0)));
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 2, 2, 0, 0, 200.0);
+    {
+        let c = t.cell_mut(0, 0).unwrap();
+        c.text.insert(0, "Set");
+        c.fill = "Brand".into();
+        c.fill_overprint = true;
+        c.clip_text = true;
+        c.clip_graphic = false;
+        c.graphic_insets = Some([1.0, 2.0, 3.0, 4.0]);
+        c.strokes[0] = designcraft_doc::CellStroke {
+            weight: 2.0,
+            kind: designcraft_doc::StrokeType::ThickThin,
+            gap_color: "Brand".into(),
+            overprint: true,
+            gap_overprint: true,
+            ..Default::default()
+        };
+        c.strokes[2].overprint = true;
+    }
+    t.rows[0].max_height = 120.0;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let get = |doc: &Document| doc.stories.values().flat_map(|s| s.tables.values()).next().unwrap().clone();
+    let (sent, got) = (get(&d), get(&back));
+    let options = |c: &designcraft_doc::Cell| {
+        let overprints = c.strokes.clone().map(|s| (s.overprint, s.gap_overprint));
+        (c.fill_overprint, c.clip_text, c.clip_graphic, c.graphic_insets, overprints)
+    };
+    for (r, c) in [(0, 0), (0, 1), (1, 1)] {
+        assert_eq!(options(got.cell(r, c).unwrap()), options(sent.cell(r, c).unwrap()), "cell {r},{c}");
+    }
+    assert_eq!(got.rows.iter().map(|r| r.max_height).collect::<Vec<_>>(), sent.rows.iter().map(|r| r.max_height).collect::<Vec<_>>());
+}
+
+/// Hostile values for the Cell Options attributes come in as the defaults or inside their ranges.
+#[test]
+fn cell_option_attributes_clamp_or_default() {
+    let row = |name: usize, max: &str| format!(r#"<Row Name="{name}" MinimumHeight="12" MaximumHeight="{max}"/>"#);
+    let maxima = ["inf", "-5", "1e300", "abc"];
+    let story = format!(
+        r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange>
+<Table HeaderRowCount="0" FooterRowCount="0">
+  {}
+  <Column Name="0" SingleColumnWidth="60"/>
+  <Cell Name="0:0" ParagraphSpacingLimit="NaN" GraphicTopInset="-1" GraphicLeftInset="1e300" TextBottomInset="5">
+    <ParagraphStyleRange><CharacterStyleRange><Content>A</Content></CharacterStyleRange></ParagraphStyleRange>
+  </Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#,
+        maxima.iter().enumerate().map(|(i, m)| row(i, m)).collect::<String>()
+    );
+    let d = import_idml(&fixture_with_story(&story)).unwrap();
+    d.check().unwrap();
+    let t = d.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+    for (row, given) in t.rows.iter().zip(maxima) {
+        assert!((0.0..=10_000.0).contains(&row.max_height), "MaximumHeight={given} gave {}", row.max_height);
+    }
+    assert_eq!(t.rows[0].max_height, designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, "inf");
+    assert_eq!(t.rows[3].max_height, designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, "abc");
+    let cell = t.cell(0, 0).unwrap();
+    assert_eq!(cell.paragraph_spacing_limit, designcraft_doc::Cell::default().paragraph_spacing_limit, "NaN");
+    let insets = cell.graphic_insets.expect("graphic insets given");
+    assert!(insets.iter().all(|v| (0.0..=8640.0).contains(v)), "{insets:?}");
+    assert_eq!(insets[2], cell.insets[2], "a side the file leaves out follows the text inset");
 }
 
 #[test]
@@ -6887,11 +6964,10 @@ fn non_finite_number_lists_never_reach_the_model() {
     assert_eq!(doc.non_finite_item(), None);
 }
 
-/// Cell Options › Text › Rotation: the angle survives the round trip, and the import says it is
-/// not composed — narrow header columns of vertical labels come in horizontal and wrap mid-word,
-/// and nothing said so (#1468).
+/// Cell Options › Text › Rotation: quarter turns survive the round trip without a word, and an
+/// angle between them is set to the nearest quarter turn, said once for the file (#1468).
 #[test]
-fn rotated_cell_text_round_trips_and_the_import_says_it_is_not_composed() {
+fn rotated_cell_text_round_trips_and_other_angles_snap_to_a_quarter_turn() {
     let mut d = Document::new(&NewDocument::default());
     let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), d.default_layer(), "", ParaFormat::default()).unwrap();
     let mut t = designcraft_doc::Table::new(7, 1, 3, 0, 0, 300.0);
@@ -6905,18 +6981,22 @@ fn rotated_cell_text_round_trips_and_the_import_says_it_is_not_composed() {
     let back = import_idml_report(&bytes, &|_| None).unwrap();
     let t = back.document.stories.values().find(|st| !st.tables.is_empty()).unwrap().tables.values().next().unwrap().clone();
     assert_eq!((t.cell(0, 0).unwrap().rotation, t.cell(0, 1).unwrap().rotation, t.cell(0, 2).unwrap().rotation), (90.0, 270.0, 0.0));
-    let about: Vec<&String> = back.warnings.iter().filter(|w| w.contains("rotated text")).collect();
-    assert_eq!(about.len(), 1, "one line for the file, not one per cell: {:?}", back.warnings);
-    assert!(about[0].starts_with("2 table cell(s)"), "{}", about[0]);
-    assert!(about[0].contains("composed horizontally"), "{}", about[0]);
+    assert!(back.warnings.iter().all(|w| !w.contains("quarter turn")), "{:?}", back.warnings);
 
-    // A file with no rotated cell says nothing.
-    let mut plain = Document::new(&NewDocument::default());
-    let (_, sid) =
-        plain.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), plain.default_layer(), "", ParaFormat::default()).unwrap();
-    plain.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(8, 1, 2, 0, 0, 200.0));
-    let quiet = import_idml_report(&export_idml(&plain), &|_| None).unwrap();
-    assert!(quiet.warnings.iter().all(|w| !w.contains("rotated text")), "{:?}", quiet.warnings);
+    // Angles between quarter turns: each goes to the nearest one, and one line says so.
+    let mut odd = Document::new(&NewDocument::default());
+    let (_, sid) = odd.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), odd.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(8, 1, 3, 0, 0, 300.0);
+    for (c, angle) in [100.0, 200.0, -100.0].into_iter().enumerate() {
+        t.cell_mut(0, c).unwrap().rotation = angle;
+    }
+    odd.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml_report(&export_idml(&odd), &|_| None).unwrap();
+    let t = back.document.stories.values().find(|st| !st.tables.is_empty()).unwrap().tables.values().next().unwrap().clone();
+    assert_eq!([0, 1, 2].map(|c| t.cell(0, c).unwrap().rotation), [90.0, 180.0, 270.0]);
+    let about: Vec<&String> = back.warnings.iter().filter(|w| w.contains("quarter turn")).collect();
+    assert_eq!(about.len(), 1, "one line for the file, not one per cell: {:?}", back.warnings);
+    assert!(about[0].starts_with("3 table cell(s)"), "{}", about[0]);
 }
 
 #[test]

@@ -101,10 +101,8 @@ impl<'r> Importer<'r> {
         } else {
             designcraft_doc::TextDirection::LeftToRight
         };
-        for (r, re) in rows.iter().enumerate() {
-            let auto = re.auto_grow().unwrap_or(true);
-            t.rows[r].mode = if auto { RowHeightMode::AtLeast } else { RowHeightMode::Exactly };
-            t.rows[r].height = if auto { re.minimum_height().unwrap_or(3.0) } else { re.single_row_height().unwrap_or(12.0) };
+        for (row, re) in t.rows.iter_mut().zip(rows) {
+            read_row(row, re);
         }
         for (c, ce) in cols.iter().enumerate() {
             t.columns[c].width = ce.single_column_width().unwrap_or(72.0).max(3.0);
@@ -175,7 +173,7 @@ impl<'r> Importer<'r> {
             cell.style = if cell_style == designcraft_doc::NO_CELL_STYLE { String::new() } else { cell_style };
             let default_para = cell.text.paras.first().cloned().unwrap_or_default();
             cell.text = self.story_with_para(StoryId(0), &cell_el, default_para);
-            self.read_cell_attrs(&mut cell, &options, border_unset);
+            self.read_cell_attrs(&mut cell, &options, &model_cell.values, border_unset);
             if let Some(slot) = t.cell_mut(r, c) {
                 *slot = cell;
             }
@@ -189,18 +187,48 @@ impl<'r> Importer<'r> {
         Some(t)
     }
 
-    /// A cell's local fill, insets, alignment, rotation and edge strokes.
-    fn read_cell_attrs(&mut self, cell: &mut designcraft_doc::Cell, options: &craft_idml::model::CellOptions, border_unset: bool) {
+    /// A cell's local fill, insets, alignment, rotation, clipping and edge strokes.
+    fn read_cell_attrs(
+        &mut self,
+        cell: &mut designcraft_doc::Cell,
+        options: &craft_idml::model::CellOptions,
+        values: &craft_idml::model::Values,
+        border_unset: bool,
+    ) {
         if let Some(fc) = options.fill_color.as_deref() {
             cell.fill = self.swatch_ref(fc);
         }
         if let Some(tint) = tint(options.fill_tint) {
             cell.fill_tint = tint;
         }
+        if let Some(on) = values.boolean("OverprintFill") {
+            cell.fill_overprint = on;
+        }
         for (i, inset) in options.insets.iter().enumerate() {
             if let Some(v) = inset {
                 cell.insets[i] = v.max(0.0);
             }
+        }
+        // Any graphic inset given makes the cell's graphic insets its own; a side left out keeps its current value.
+        let graphic = ["GraphicTopInset", "GraphicLeftInset", "GraphicBottomInset", "GraphicRightInset"].map(|key| values.num(key));
+        if graphic.iter().any(Option::is_some) {
+            let mut insets = cell.graphic_box_insets();
+            for (slot, v) in insets.iter_mut().zip(graphic) {
+                if let Some(v) = v {
+                    *slot = v.clamp(0.0, 8640.0);
+                }
+            }
+            cell.graphic_insets = Some(insets);
+        }
+        // `ClipContentToCell` is the older name of the text cell's switch.
+        if let Some(on) = values.boolean("ClipContentToTextCell").or_else(|| values.boolean("ClipContentToCell")) {
+            cell.clip_text = on;
+        }
+        if let Some(on) = values.boolean("ClipContentToGraphicCell") {
+            cell.clip_graphic = on;
+        }
+        if let Some(v) = values.num("ParagraphSpacingLimit") {
+            cell.paragraph_spacing_limit = v.clamp(0.0, 8640.0);
         }
         if let Some(vj) = options.vertical_justification.as_deref() {
             cell.vj = names::vj_in(vj);
@@ -211,12 +239,16 @@ impl<'r> Importer<'r> {
         if let Some(min) = options.minimum_first_baseline_offset {
             cell.first_baseline_min = min.clamp(0.0, 8640.0);
         }
-        cell.rotation = options.rotation_angle.unwrap_or(cell.rotation);
-        if cell.rotation != 0.0 {
-            self.rotated_cells += 1;
+        let rotation = options.rotation_angle.unwrap_or(cell.rotation);
+        let (quarter, snapped) = quarter_turn(rotation);
+        cell.rotation = quarter;
+        if snapped {
+            self.off_quarter_rotations += 1;
         }
-        for (i, values) in options.edge_strokes.iter().cloned().enumerate() {
-            let attrs = self.map_stroke_values(values);
+        for (i, (stroke, side)) in options.edge_strokes.iter().cloned().zip(["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"]).enumerate() {
+            let mut attrs = self.map_stroke_values(stroke);
+            attrs.overprint = values.boolean(&format!("{side}StrokeOverprint"));
+            attrs.gap_overprint = values.boolean(&format!("{side}StrokeGapOverprint"));
             attrs.apply_to(&mut cell.strokes[i]);
             cell.stroke_defined[i] |= !attrs.is_empty();
             let priority = options.edge_stroke_priorities[i];
@@ -229,6 +261,29 @@ impl<'r> Importer<'r> {
             cell.border_overrides[i] |= border_unset && hidden;
         }
     }
+}
+
+/// A row's height and kind, Keep Options and Maximum. Kept out of the table reader, which recurses through its
+/// cells' stories, so its stack frame stays small.
+#[inline(never)]
+fn read_row(row: &mut designcraft_doc::Row, re: &craft_idml::model::TableRow) {
+    let auto = re.auto_grow().unwrap_or(true);
+    row.mode = if auto { RowHeightMode::AtLeast } else { RowHeightMode::Exactly };
+    row.height = if auto { re.minimum_height().unwrap_or(3.0) } else { re.single_row_height().unwrap_or(12.0) };
+    // Keep Options: unknown values (including the "StartAnywhere" spelling) read as Anywhere.
+    row.start = re.values.prop("StartRow").and_then(|v| names::start_para_in(v.trim())).unwrap_or_default();
+    row.keep_with_next = re.values.boolean("KeepWithNextRow").unwrap_or(false);
+    row.max_height = re.values.num("MaximumHeight").map_or(designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, |v| v.clamp(0.0, 10_000.0));
+}
+
+/// `degrees` as 0, 90, 180 or 270, and whether it had to be moved to get there (it was not a whole quarter turn).
+fn quarter_turn(degrees: f64) -> (f64, bool) {
+    if !degrees.is_finite() {
+        return (0.0, true);
+    }
+    let turns = (degrees / 90.0).round();
+    let snapped = (degrees - turns * 90.0).abs() > 1e-6;
+    (turns.rem_euclid(4.0) * 90.0 + 0.0, snapped)
 }
 
 #[cfg(test)]

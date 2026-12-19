@@ -1,5 +1,6 @@
 use super::Table;
 use super::cell::{Cell, Column, RowKind};
+use crate::StartParagraph;
 
 impl Table {
     /// Insert `n` rows before row `at` (formatted like the neighbouring row).
@@ -11,6 +12,8 @@ impl Table {
         let nc = self.ncols();
         let src = if at < self.nrows() { at } else { at.saturating_sub(1) };
         let mut row = self.rows.get(src).cloned().unwrap_or_default();
+        // Inserted rows don't repeat the neighbour's Start Row option.
+        row.start = StartParagraph::Anywhere;
         // A row inserted between body rows (or after the last header / before the first footer) is a body row.
         if at > 0 && at < self.nrows() && self.rows[at - 1].kind != self.rows[at].kind {
             row.kind = RowKind::Body;
