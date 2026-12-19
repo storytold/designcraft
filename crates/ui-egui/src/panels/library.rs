@@ -623,6 +623,12 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                         continue;
                     }
                 }
+                // The list's lead and anchor follow their documents, as the engine's selection does.
+                let marks_id = egui::Id::new(BOOK_SELECTION_MARKS);
+                if let Some((book, lead, anchor)) = ctx.data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id)) {
+                    let follow = |k: Option<usize>| k.map(|k| moved_index(k, from, to));
+                    ctx.data_mut(|d| d.insert_temp(marks_id, (book, follow(lead), follow(anchor))));
+                }
                 let (path, total) =
                     app.session.book.as_ref().map(|b| (b.documents.get(to).cloned().unwrap_or_default(), b.documents.len())).unwrap_or_default();
                 let message = crate::i18n::tr(&app.ui.language, "{name} moved to position {n} of {total}")
@@ -750,6 +756,19 @@ pub(crate) fn with_saved_book(
             if save { save_book(app, false, Some(Box::new(move |app: &mut DesignApp| then(app, false)))) } else { then(app, true) }
         },
     )
+}
+
+/// Where the document at index `k` sits after the document at `from` moved to final index `to`.
+fn moved_index(k: usize, from: usize, to: usize) -> usize {
+    if k == from {
+        to
+    } else if from < to && (from + 1..=to).contains(&k) {
+        k - 1
+    } else if to < from && (to..from).contains(&k) {
+        k + 1
+    } else {
+        k
+    }
 }
 
 /// `params` with `"discard": true` when `discard`.
