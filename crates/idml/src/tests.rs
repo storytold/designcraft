@@ -7331,10 +7331,19 @@ fn a_table_in_a_path_story_imports_as_text() {
     it.shape = Shape::Path;
     it.path = shapes::line(designcraft_geom::Point::new(40.0, 80.0), designcraft_geom::Point::new(400.0, 80.0));
     it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+    // A cell holding an anchored text frame: the frame stays anchored in the text.
+    let (inner, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 60.0, 30.0), lid, "Inside", ParaFormat::default()).unwrap();
+    let child = d.item(inner).unwrap().clone();
+    d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != inner);
     let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
     t.cell_mut(0, 0).unwrap().text.insert(0, "Left");
+    t.cell_mut(0, 0)
+        .unwrap()
+        .text
+        .insert_object(4, designcraft_doc::AnchoredObject::new(child, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
     t.cell_mut(0, 1).unwrap().text.insert(0, "Right");
     d.story_mut(sid).unwrap().insert_table(5, t);
+    d.check().unwrap();
     let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
     r.document.check().unwrap();
     let path_story = r
@@ -7347,6 +7356,10 @@ fn a_table_in_a_path_story_imports_as_text() {
     let story = r.document.story(path_story).unwrap();
     assert!(story.tables.is_empty() && !story.text.contains(st::TABLE_ANCHOR), "{:?}", story.text);
     assert!(story.text.contains("Left") && story.text.contains("Right"), "{:?}", story.text);
+    let shows = |o: &std::sync::Arc<designcraft_doc::AnchoredObject>| {
+        o.item.text_frame().and_then(|tf| r.document.story(tf.story)).is_some_and(|s| s.text.contains("Inside"))
+    };
+    assert!(story.objects.iter().any(shows), "{:?}", story.objects);
     let name = r.story_ids.iter().find(|(_, v)| **v == path_story).map(|(k, _)| k.as_str()).unwrap();
     assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
 }
