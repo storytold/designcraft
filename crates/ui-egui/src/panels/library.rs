@@ -723,7 +723,7 @@ fn save_book(app: &mut DesignApp, overwrite: bool, after: Option<AfterSave>) -> 
 /// Runs `then` once the open book's unsaved changes are dealt with. With none it runs now, with `discard` false.
 /// Otherwise it asks Save / Don't Save / Cancel (`question` names the book as `{name}`): Save saves first, Don't Save
 /// runs `then` with `discard` true, Cancel runs nothing.
-fn with_saved_book(
+pub(crate) fn with_saved_book(
     app: &mut DesignApp,
     question: &str,
     then: impl FnOnce(&mut DesignApp, bool) -> Result<serde_json::Value, String> + 'static,
@@ -753,7 +753,7 @@ fn with_saved_book(
 }
 
 /// `params` with `"discard": true` when `discard`.
-fn with_discard(mut params: serde_json::Value, discard: bool) -> serde_json::Value {
+pub(crate) fn with_discard(mut params: serde_json::Value, discard: bool) -> serde_json::Value {
     if discard {
         params["discard"] = json!(true);
     }
