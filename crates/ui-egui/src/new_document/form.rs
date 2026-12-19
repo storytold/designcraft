@@ -3,7 +3,8 @@
 //! browser window does, so Create and Close go through the host to [`create`](super::create) and the dialog's cancel.
 
 use super::{
-    Card, DEFAULT_CARD, EDGES, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units, size_text, units,
+    Card, DEFAULT_CARD, EDGES, EDIT_PRESET, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units,
+    size_text, units,
 };
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -106,6 +107,7 @@ impl ItemSource<usize> for Cards<'_> {}
 /// [`PANE_ROOM`], and a window too narrow for the two panes side by side shows the details, then the presets, in one
 /// column that the dialog's body scrolls.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    edit_preset(app, d);
     let mut create = false;
     let window = crate::dialogs::framework::main_window_rect(ui.ctx());
     if one_column(ui.ctx()) {
@@ -390,6 +392,18 @@ fn cell(ui: &mut Ui, caption: String, add: impl FnOnce(&mut Ui)) {
             add(ui);
         }
     });
+}
+
+/// The saved preset `editPreset` names, once: picked on the Saved tab, with Save Document Preset open on its name.
+fn edit_preset(app: &DesignApp, d: &mut Dialog) {
+    let Some(name) = d.fields.remove(EDIT_PRESET).and_then(|v| v.as_str().map(str::to_owned)) else { return };
+    d.fields.insert("tab".into(), json!("saved"));
+    let key = format!("saved:{name}");
+    if let Some(card) = cards(app, "saved").into_iter().find(|card| card.key == key) {
+        select(d, &card);
+    }
+    d.fields.insert("presetName".into(), json!(name));
+    d.fields.insert(PRESET_POPOVER.into(), json!(true));
 }
 
 /// The Save Document Preset button and its popover: the preset's name, then Save Preset (or Enter in the name).

@@ -10,6 +10,10 @@ use crate::app::file_dialogs::Bound;
 use crate::dialogs::Dialog;
 
 pub const ID: &str = "exportBatch";
+/// The preset kind of the dialog's jobs.
+const PRESET_KIND: &str = "exportJob";
+/// Set by Manage Presets…: OK then opens the preset manager in place of exporting.
+const MANAGE_PRESETS: &str = "_managePresets";
 /// The most files the preview lists.
 const PREVIEW_ROWS: usize = 200;
 /// How high the list of files may grow before it scrolls.
@@ -24,12 +28,16 @@ enum Note {
     Strong,
 }
 
-/// Open the dialog: the last job used (or the Print + Screen preset), on `layouts` when given.
-pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>) {
+/// Open the dialog: the export preset `preset` when given (its name filled in as the name to save under, so Save Preset
+/// replaces it), else the last job used (or the Print + Screen preset), on `layouts` when given.
+pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>, preset: Option<&str>) {
     let names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
-    let (mut job, preset) = match app.ui.export_batch.clone() {
-        Some(j) => (j, String::new()),
-        None => {
+    let chosen = preset.and_then(|name| presets(app).into_iter().find(|p| p.name == name));
+    let editing = chosen.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+    let (mut job, preset) = match (chosen, app.ui.export_batch.clone()) {
+        (Some(p), _) => (p.job, p.name),
+        (None, Some(j)) => (j, String::new()),
+        (None, None) => {
             let p = builtin_presets().into_iter().next().unwrap_or_default();
             (p.job, p.name)
         }
@@ -41,7 +49,7 @@ pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>) {
     if job.layouts.len() == names.len() {
         job.layouts.clear();
     }
-    app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset})));
+    app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset, "presetName": editing})));
 }
 
 fn job_of(d: &Dialog) -> ExportJob {
@@ -308,7 +316,8 @@ pub(crate) const FORM: crate::dialogs::framework::Form = crate::dialogs::framewo
 
 fn form(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
     show(app, ui, d);
-    None
+    // Manage Presets… goes through OK: the host writes the dialog back after this pass, so only `confirm` can replace it.
+    d.b(MANAGE_PRESETS).then_some(true)
 }
 
 /// The dialog's body.
@@ -329,6 +338,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let layout_names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
 
     // ---- Preset.
+    let mut manage = false;
     let all = presets(app);
     let mut preset = d.s("preset");
     controls.row(ui, "export_preset", false, |ui| {
@@ -348,6 +358,9 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     d.fields.insert("status".into(), json!(e));
                 }
             }
+        }
+        if controls.button(ui, &tr("Manage Presets…"), true).clicked {
+            manage = true;
         }
     });
     controls.row(ui, "export_preset_name", false, |ui| {
@@ -548,6 +561,9 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     d.fields.insert("job".into(), json!(job));
     d.fields.insert("preset".into(), json!(preset));
     d.fields.insert("_sdkVersionGeneration".into(), json!(version_generation));
+    if manage {
+        d.fields.insert(MANAGE_PRESETS.into(), json!(true));
+    }
 }
 
 /// The dialog `d` open again, saying `e`.
@@ -560,6 +576,12 @@ fn reopen(app: &mut DesignApp, d: &Dialog, e: &str) {
 /// Export: ask for a folder (the web downloads each file), write every file, remember the job.
 /// The folder dialog answers on a later frame; the export runs then.
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    if d.b(MANAGE_PRESETS) {
+        let mut back = d.clone();
+        back.fields.remove(MANAGE_PRESETS);
+        let preset = d.s("preset");
+        return crate::presets_dialog::open(app, PRESET_KIND, Some(&preset), Some(back));
+    }
     let job = job_of(d);
     if job.layouts.iter().any(String::is_empty) {
         let e = "Choose at least one layout.".to_string();
@@ -662,7 +684,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app();
         app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().to_string_lossy().to_string())));
-        open(&mut app, Some(vec!["Tablet H".into()]));
+        open(&mut app, Some(vec!["Tablet H".into()]), None);
         // The folder dialog answers on a later frame.
         assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
         assert!(!dir.path().join("PNG").exists());
@@ -672,7 +694,7 @@ mod tests {
         assert!(dir.path().join("PNG/Mag - Tablet H - 1.png").is_file());
         assert_eq!(app.ui.export_batch.as_ref().unwrap().layouts, ["Tablet H"]);
         // Reopened, it is the same job.
-        open(&mut app, None);
+        open(&mut app, None, None);
         assert_eq!(job_of(app.ui.dialog.as_ref().unwrap()).layouts, ["Tablet H"]);
     }
 
@@ -696,7 +718,7 @@ mod tests {
             })
             .unwrap();
         app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().to_string_lossy().to_string())));
-        open(&mut app, None);
+        open(&mut app, None, None);
         assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
         app.settle_dialogs();
         assert!(app.ui.status.starts_with("Exported") && app.ui.status.contains("gone.svg"), "{}", app.ui.status);
@@ -710,7 +732,7 @@ mod tests {
         let written = Arc::new(Mutex::new(Vec::<String>::new()));
         let mut app = app();
         app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
-        open(&mut app, None);
+        open(&mut app, None, None);
         assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
         app.settle_dialogs();
         assert!(!app.ui.status.starts_with("Exported"), "{}", app.ui.status);
@@ -719,7 +741,7 @@ mod tests {
             w.lock().unwrap().push(p.to_string());
             Ok(())
         }));
-        open(&mut app, Some(vec!["Print".into()]));
+        open(&mut app, Some(vec!["Print".into()]), None);
         crate::dialogs::confirm(&mut app).unwrap();
         let names = written.lock().unwrap().clone();
         assert_eq!(names.len(), 1 + 1 + 2);
@@ -729,7 +751,7 @@ mod tests {
     #[test]
     fn presets_are_saved_and_chosen() {
         let mut app = app();
-        open(&mut app, None);
+        open(&mut app, None, None);
         let mut h = crate::test_window::open(app, egui::vec2(1400.0, 1000.0));
         h.run_steps(3);
         if let Some(d) = h.state_mut().app.ui.dialog.as_mut() {
@@ -775,7 +797,7 @@ mod tests {
     #[test]
     fn no_layout_chosen_keeps_the_dialog_open() {
         let mut app = app();
-        open(&mut app, None);
+        open(&mut app, None, None);
         if let Some(d) = app.ui.dialog.as_mut() {
             let mut job = job_of(d);
             job.layouts = vec![String::new()];
@@ -796,7 +818,7 @@ mod ui223_export_batch_workflow_tests {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"pages": pages, "facingPages": false, "width": 300, "height": 400, "title": "Mag"})).unwrap();
         app.run("layout.createAlternate", json!({"name": alternate, "width": 400, "height": 300, "fromName": "Print"})).unwrap();
-        open(&mut app, None);
+        open(&mut app, None, None);
         app
     }
 

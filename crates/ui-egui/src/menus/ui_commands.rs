@@ -134,6 +134,19 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{layouts?: [names]} — the Export Layouts and Versions dialog (several formats and layouts at once, presets)",
     ),
+    (
+        "app.managePresets",
+        "Manage Presets…",
+        None,
+        "{kind: document|exportJob|… (preset.kinds), select?: name} — the preset manager on that kind: rename, delete, duplicate, import, export and edit named presets",
+    ),
+    ("app.importPresets", "Import Presets…", None, "{kind, path?} — choose a preset file (.json) or a document and import its presets of that kind (preset.import)"),
+    (
+        "app.exportPresets",
+        "Export Preset…",
+        None,
+        "{kind, name, source?: user|document, path?} — choose where to write the preset as <name>.json (a browser downloads it; preset.export)",
+    ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
     (
         "window.quickApplyTypes",

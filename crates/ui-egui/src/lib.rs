@@ -45,6 +45,7 @@ mod panel_docking;
 pub mod panels;
 mod preflight_worker;
 mod prefs;
+mod presets_dialog;
 pub mod render_worker;
 mod rtl;
 mod screen_picker;

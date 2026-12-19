@@ -1,0 +1,627 @@
+//! The preset manager (dialog `presets`): every kind of named preset in one dialog, on the framework's
+//! `PresetManager`. The pattern lists, renames and deletes; the app adds New…, Edit…, Duplicate, Import…, Export…
+//! and, for presets that can travel in a document, Embed in Document and Remove from Document. Every change runs a
+//! `preset.*` command.
+//!
+//! Also the UI-only commands `app.managePresets`, `app.importPresets` and `app.exportPresets`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use craft_behavior::SelectionChange;
+use craft_ui::contract::Bind;
+use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetFooterEvent, PresetManager, PresetRow, PresetSource};
+use craft_ui::runtime::access::{Politeness, announce};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui_widgets::contract::Entry;
+use designcraft_engine::presets::{self, KindOps, Listed, Source};
+use serde_json::{Map, Value, json};
+
+use crate::DesignApp;
+use crate::app::file_dialogs::Bound;
+use crate::dialogs::Dialog;
+
+pub const ID: &str = "presets";
+
+/// Dialog fields: the kind shown, the selected row of each kind, the preset to start from, the Export Layouts dialog
+/// to go back to, the last result, and which opening of the dialog this is.
+const KIND: &str = "kind";
+const SELECTED: &str = "selected";
+const SELECT: &str = "select";
+const RETURN_TO: &str = "returnTo";
+const STATUS: &str = "status";
+const OPENING: &str = "_opening";
+
+/// Counts the openings: each one gets fresh list state (selection, scroll) under its own id.
+static OPENINGS: AtomicU64 = AtomicU64::new(0);
+
+/// How a dialog changes a preset of a kind in its own dialog: `new` with nothing chosen, `edit` on the named user
+/// preset so its Save Preset replaces it. A kind without one shows no New… or Edit….
+pub(crate) struct Editor {
+    pub(crate) new: fn(&mut DesignApp),
+    pub(crate) edit: fn(&mut DesignApp, &str),
+}
+
+const EDITORS: &[(&str, Editor)] = &[
+    ("document", Editor { new: new_document_preset, edit: edit_document_preset }),
+    ("exportJob", Editor { new: new_export_preset, edit: edit_export_preset }),
+];
+
+/// The editor of each kind that has one.
+pub(crate) fn editors() -> &'static [(&'static str, Editor)] {
+    EDITORS
+}
+
+fn editor(kind: &str) -> Option<&'static Editor> {
+    editors().iter().find(|(id, _)| *id == kind).map(|(_, editor)| editor)
+}
+
+fn new_document_preset(app: &mut DesignApp) {
+    crate::new_document::open_for_preset(app, None);
+}
+
+fn edit_document_preset(app: &mut DesignApp, name: &str) {
+    crate::new_document::open_for_preset(app, Some(name));
+}
+
+fn new_export_preset(app: &mut DesignApp) {
+    if app.session.active().is_none() {
+        say(app, "Open a document to set up an export preset.");
+        return;
+    }
+    crate::export_batch_dialog::open(app, None, None);
+}
+
+fn edit_export_preset(app: &mut DesignApp, name: &str) {
+    if app.session.active().is_none() {
+        say(app, "Open a document to edit an export preset.");
+        return;
+    }
+    crate::export_batch_dialog::open(app, None, Some(name));
+}
+
+fn tr<'a>(app: &DesignApp, s: &'a str) -> &'a str {
+    crate::i18n::tr(&app.ui.language, s)
+}
+
+/// The kind the dialog shows: its `kind` field, else the first registered kind.
+fn kind_of(d: &Dialog) -> Option<&'static dyn KindOps> {
+    presets::kind(&d.s(KIND)).or_else(|| presets::kinds().first().copied())
+}
+
+/// The dialog's title: the kind's label ("Document Presets").
+pub(crate) fn title(d: &Dialog) -> &'static str {
+    kind_of(d).map_or("Presets", |kind| kind.label())
+}
+
+/// Opens the manager on `kind`. `select` names the preset the opener had chosen; `return_to` is the Export Layouts
+/// dialog that Done goes back to.
+pub(crate) fn open(app: &mut DesignApp, kind: &str, select: Option<&str>, return_to: Option<Dialog>) -> Result<Value, String> {
+    let Some(kind) = presets::kind(kind) else { return Err(unknown_kind(kind)) };
+    let mut fields = Map::new();
+    fields.insert(KIND.into(), json!(kind.id()));
+    if let Some(select) = select.filter(|s| !s.is_empty()) {
+        fields.insert(SELECT.into(), json!(select));
+    }
+    if let Some(back) = return_to {
+        fields.insert(RETURN_TO.into(), Value::Object(back.fields));
+    }
+    fields.insert(OPENING.into(), json!(OPENINGS.fetch_add(1, Ordering::Relaxed)));
+    app.ui.dialog = Some(Dialog::new(ID, Value::Object(fields)));
+    Ok(Value::Null)
+}
+
+fn unknown_kind(kind: &str) -> String {
+    let ids: Vec<&str> = presets::kinds().iter().map(|k| k.id()).collect();
+    format!("unknown preset kind `{kind}` ({})", ids.join(", "))
+}
+
+/// Done, Escape or the close button: the manager closes, and Export Layouts opens again when it came from there.
+pub(crate) fn closed(app: &mut DesignApp, d: &Dialog) {
+    if let Some(Value::Object(back)) = d.fields.get(RETURN_TO) {
+        app.ui.dialog = Some(Dialog::new(crate::export_batch_dialog::ID, Value::Object(back.clone())));
+    }
+}
+
+/// Says what a step did: in the status line, and once through the polite live region while the manager is open.
+fn report(app: &mut DesignApp, message: String) {
+    if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
+        d.fields.insert(STATUS.into(), json!(message));
+        d.announce_status = true;
+    }
+    app.status(message);
+}
+
+/// [`report`] of the English `text`, translated.
+fn say(app: &mut DesignApp, text: &str) {
+    let message = tr(app, text).to_owned();
+    report(app, message);
+}
+
+/// The key of a row: its source and name, so a name that is both a built-in's and a document's names two rows.
+fn key_of(listed: &Listed) -> String {
+    format!("{}:{}", source_word(listed.source), listed.name)
+}
+
+fn source_word(source: Source) -> &'static str {
+    match source {
+        Source::BuiltIn => "builtIn",
+        Source::User => "user",
+        Source::Document => "document",
+    }
+}
+
+fn parse_key(key: &str) -> Option<(Source, &str)> {
+    let (source, name) = key.split_once(':')?;
+    let source = match source {
+        "builtIn" => Source::BuiltIn,
+        "user" => Source::User,
+        "document" => Source::Document,
+        _ => return None,
+    };
+    Some((source, name))
+}
+
+/// Built-in presets are neither renamed nor deleted.
+fn changeable(key: &str) -> bool {
+    parse_key(key).is_some_and(|(source, _)| source != Source::BuiltIn)
+}
+
+fn rows_of(rows: &&Vec<PresetRow<String>>, _: &Env) -> Vec<PresetRow<String>> {
+    rows.to_vec()
+}
+
+/// The rows of `kind`: the name, its summary as the detail line and tooltip, and the words that set it apart
+/// ("built-in", "in document", "default") as a muted tag and in the accessible name.
+fn rows(app: &DesignApp, kind: &'static dyn KindOps) -> Vec<PresetRow<String>> {
+    let lang = app.ui.language.as_str();
+    kind.list(&app.session, true)
+        .iter()
+        .map(|listed| {
+            let mut words: Vec<&str> = Vec::new();
+            match listed.source {
+                Source::BuiltIn => words.push(crate::i18n::tr(lang, "built-in")),
+                Source::Document => words.push(crate::i18n::tr(lang, "in document")),
+                Source::User => {}
+            }
+            if listed.is_default {
+                words.push(crate::i18n::tr(lang, "default"));
+            }
+            let lines: Vec<(String, String)> = listed
+                .settings
+                .as_ref()
+                .and_then(|settings| kind.summary(settings))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(label, value)| (crate::i18n::tr(lang, label).to_owned(), value))
+                .collect();
+            let caption = lines.iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>().join(", ");
+            let mut spoken = listed.name.clone();
+            for word in &words {
+                spoken.push_str(", ");
+                spoken.push_str(word);
+            }
+            if !caption.is_empty() {
+                spoken.push_str(", ");
+                spoken.push_str(&caption);
+            }
+            let key = key_of(listed);
+            let mut row = PresetRow::item(key.clone(), listed.name.clone(), 0).accessible_name(spoken).automation_key(key);
+            if !caption.is_empty() {
+                row = row.caption(caption);
+                row = row.tooltip(lines.iter().map(|(label, value)| format!("{label}: {value}")).collect::<Vec<_>>().join("\n"));
+            }
+            if !words.is_empty() {
+                row = row.tag(words.join(", "));
+            }
+            row
+        })
+        .collect()
+}
+
+/// The host's buttons, in order, before the pattern's Done.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Action {
+    New,
+    Edit,
+    Duplicate,
+    Import,
+    Export,
+    Embed,
+    Unembed,
+}
+
+fn actions(app: &DesignApp, kind: &'static dyn KindOps, selected: Option<(Source, &str)>) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if editor(kind.id()).is_some() {
+        actions.extend([Action::New, Action::Edit]);
+    }
+    actions.extend([Action::Duplicate, Action::Import, Action::Export]);
+    if kind.travels() && app.session.active().is_some() {
+        actions.push(if selected.is_some_and(|(source, _)| source == Source::Document) { Action::Unembed } else { Action::Embed });
+    }
+    actions
+}
+
+fn action_label(action: Action, selected: Option<(Source, &str)>) -> &'static str {
+    match action {
+        Action::New => "New…",
+        // A built-in or a document's preset is edited as a copy: the copy is a user preset.
+        Action::Edit if selected.is_some_and(|(source, _)| source != Source::User) => "Edit a Copy…",
+        Action::Edit => "Edit…",
+        Action::Duplicate => "Duplicate",
+        Action::Import => "Import…",
+        Action::Export => "Export…",
+        Action::Embed => "Embed in Document",
+        Action::Unembed => "Remove from Document",
+    }
+}
+
+/// The selected row of the kind shown, as the list last reported it.
+fn selected_key(d: &Dialog, kind: &str) -> Option<String> {
+    d.fields.get(SELECTED)?.get(kind)?.as_str().map(str::to_owned)
+}
+
+fn set_selected(d: &mut Dialog, kind: &str, key: Option<String>) {
+    let entry = d.fields.entry(SELECTED).or_insert_with(|| json!({}));
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    if let Some(map) = entry.as_object_mut() {
+        match key {
+            Some(key) => map.insert(kind.to_owned(), json!(key)),
+            None => map.remove(kind),
+        };
+    }
+}
+
+/// Draws the manager and runs what the user did in it.
+pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
+    let Some(mut d) = app.ui.dialog.clone().filter(|d| d.id == ID) else { return };
+    let Some(kind) = kind_of(&d) else {
+        app.ui.dialog = None;
+        app.status(tr(app, "No kinds of preset are registered."));
+        return;
+    };
+    if d.announce_status {
+        d.announce_status = false;
+        announce(ctx, d.s(STATUS), Politeness::Polite);
+    }
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    let selected = selected_key(&d, kind.id());
+    let chosen = selected.as_deref().and_then(parse_key);
+    let actions = actions(app, kind, chosen);
+    let labels: Vec<(Label, Option<Label>)> = actions.iter().map(|action| (Label::from(tr(action_label(*action, chosen))), None)).collect();
+    let kinds: Vec<Entry<String>> = presets::kinds().iter().map(|k| Entry::new(k.id().to_owned(), tr(k.label()))).collect();
+    let rows = rows(app, kind);
+    let source = PresetSource::new(&rows, PresetFns::new(rows_of).can_rename(|_, key| changeable(key)).can_delete(|_, key| changeable(key)));
+    let mut picked_kind = kind.id().to_owned();
+    let opening = d.fields.get(OPENING).and_then(Value::as_u64).unwrap_or(0);
+    // The area only gives the dialog a parent: the pattern mounts its own modal layer. Its id names the opening, so
+    // each opening starts with a fresh list.
+    let shown = egui::Area::new(egui::Id::new(("designcraft_presets_host", opening))).order(egui::Order::Foreground).show(ctx, |ui| {
+        if !enabled {
+            ui.disable();
+        }
+        PresetManager::new(tr(kind.label()), &kinds, Bind::bound(&mut picked_kind), &source)
+            .actions(labels)
+            .empty(tr("No presets of this kind yet."))
+            .show(ui)
+    });
+    let out = shown.inner;
+    let mut kind = kind;
+    if let Some(next) = out.taken.kind.as_deref().and_then(presets::kind).filter(|next| next.id() != kind.id()) {
+        kind = next;
+        d.fields.insert(KIND.into(), json!(kind.id()));
+    }
+    let mut steps = Vec::new();
+    for event in out.taken.events {
+        match event {
+            PresetEvent::Selection(SelectionChange::Set(keys)) => set_selected(&mut d, kind.id(), keys.last().cloned()),
+            PresetEvent::Selection(SelectionChange::Toggle(key)) => {
+                let now = (selected_key(&d, kind.id()).as_ref() != Some(&key)).then_some(key);
+                set_selected(&mut d, kind.id(), now);
+            }
+            PresetEvent::Selection(SelectionChange::Clear) => set_selected(&mut d, kind.id(), None),
+            PresetEvent::Select { key, .. } => set_selected(&mut d, kind.id(), Some(key)),
+            PresetEvent::Activate { key, .. } => {
+                set_selected(&mut d, kind.id(), Some(key.clone()));
+                steps.push(Step::Edit(key));
+            }
+            PresetEvent::Rename { key, text, .. } => steps.push(Step::Rename(key, text)),
+            PresetEvent::Delete(key) => steps.push(Step::Delete(key)),
+            PresetEvent::Footer(PresetFooterEvent::New) => steps.push(Step::Action(Action::New)),
+            PresetEvent::Footer(PresetFooterEvent::Delete) => {
+                if let Some(key) = selected_key(&d, kind.id()) {
+                    steps.push(Step::Delete(key));
+                } else {
+                    steps.push(Step::Say("Choose a preset to delete."));
+                }
+            }
+            PresetEvent::Footer(PresetFooterEvent::NewGroup) => steps.push(Step::Say("Presets aren't kept in groups.")),
+            _ => {}
+        }
+    }
+    steps.extend(out.taken.actions.into_iter().filter_map(|at| actions.get(at).copied()).map(Step::Action));
+    let close = out.closed.is_some();
+    app.ui.dialog = Some(d);
+    for step in steps {
+        // An editor hook replaces the manager: what follows it has nothing left to act on.
+        if app.ui.dialog.as_ref().is_none_or(|d| d.id != ID) {
+            break;
+        }
+        run_step(app, kind, step);
+    }
+    if close && let Some(d) = app.ui.dialog.take_if(|d| d.id == ID) {
+        closed(app, &d);
+    }
+}
+
+/// What the user asked for in a pass, run once the dialog is written back.
+enum Step {
+    Action(Action),
+    Edit(String),
+    Rename(String, String),
+    Delete(String),
+    Say(&'static str),
+}
+
+fn run_step(app: &mut DesignApp, kind: &'static dyn KindOps, step: Step) {
+    let selected = app.ui.dialog.as_ref().and_then(|d| selected_key(d, kind.id()));
+    match step {
+        Step::Action(action) => run_action(app, kind, action, selected),
+        Step::Edit(key) => run_action(app, kind, Action::Edit, Some(key)),
+        Step::Rename(key, text) => rename(app, kind, &key, &text),
+        Step::Delete(key) => delete(app, kind, &key),
+        Step::Say(message) => say(app, message),
+    }
+}
+
+fn run_action(app: &mut DesignApp, kind: &'static dyn KindOps, action: Action, selected: Option<String>) {
+    let chosen = selected.as_deref().and_then(parse_key).map(|(source, name)| (source, name.to_owned()));
+    let id = kind.id();
+    match (action, chosen) {
+        (Action::New, _) => match editor(id) {
+            Some(editor) => (editor.new)(app),
+            None => say(app, "These presets have no editor."),
+        },
+        (Action::Import, _) => {
+            if let Err(e) = app.run("app.importPresets", json!({"kind": id})) {
+                report(app, e);
+            }
+        }
+        (_, None) => say(app, "Choose a preset first."),
+        (Action::Edit, Some((source, name))) => {
+            let Some(editor) = editor(id) else {
+                say(app, "These presets have no editor.");
+                return;
+            };
+            let name = if source == Source::User {
+                name
+            } else {
+                match app.run("preset.duplicate", json!({"kind": id, "name": name, "source": source_word(source)})) {
+                    Ok(r) => r["name"].as_str().unwrap_or(&name).to_owned(),
+                    Err(e) => {
+                        report(app, e);
+                        return;
+                    }
+                }
+            };
+            (editor.edit)(app, &name);
+        }
+        (Action::Duplicate, Some((source, name))) => {
+            match app.run("preset.duplicate", json!({"kind": id, "name": name, "source": source_word(source)})) {
+                Ok(r) => {
+                    let copy = r["name"].as_str().unwrap_or_default();
+                    let message = tr(app, "Duplicated {name} as {copy}.").replace("{name}", &name).replace("{copy}", copy);
+                    report(app, message);
+                }
+                Err(e) => report(app, e),
+            }
+        }
+        (Action::Export, Some((Source::BuiltIn, _))) => say(app, "Built-in presets can't be exported: every copy of DesignCraft has them."),
+        (Action::Export, Some((source, name))) => {
+            if let Err(e) = app.run("app.exportPresets", json!({"kind": id, "name": name, "source": source_word(source)})) {
+                report(app, e);
+            }
+        }
+        (Action::Embed, Some((source, name))) => match app.run("preset.embed", json!({"kind": id, "name": name, "source": source_word(source)})) {
+            Ok(_) => {
+                let message = tr(app, "{name} is kept in the document.").replace("{name}", &name);
+                report(app, message);
+            }
+            Err(e) => report(app, e),
+        },
+        (Action::Unembed, Some((_, name))) => match app.run("preset.unembed", json!({"kind": id, "name": name})) {
+            Ok(_) => {
+                if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
+                    set_selected(d, id, None);
+                }
+                let message = tr(app, "{name} was removed from the document.").replace("{name}", &name);
+                report(app, message);
+            }
+            Err(e) => report(app, e),
+        },
+    }
+}
+
+fn rename(app: &mut DesignApp, kind: &'static dyn KindOps, key: &str, text: &str) {
+    let Some((source, name)) = parse_key(key) else { return };
+    let new_name = text.trim();
+    if new_name.is_empty() || new_name == name {
+        return;
+    }
+    let params = json!({"kind": kind.id(), "name": name, "newName": new_name, "source": source_word(source)});
+    match app.run("preset.rename", params) {
+        Ok(r) => {
+            let renamed = r["name"].as_str().unwrap_or(new_name);
+            // The list keeps no row under the old key.
+            if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
+                set_selected(d, kind.id(), None);
+            }
+            let message = tr(app, "Renamed {name} to {newName}.").replace("{name}", name).replace("{newName}", renamed);
+            report(app, message);
+        }
+        Err(e) => report(app, e),
+    }
+}
+
+fn delete(app: &mut DesignApp, kind: &'static dyn KindOps, key: &str) {
+    let Some((source, name)) = parse_key(key) else { return };
+    if source == Source::BuiltIn {
+        say(app, "Built-in presets can't be deleted.");
+        return;
+    }
+    match app.run("preset.delete", json!({"kind": kind.id(), "names": [name], "source": source_word(source)})) {
+        Ok(_) => {
+            if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
+                set_selected(d, kind.id(), None);
+            }
+            let message = match source {
+                Source::Document => tr(app, "Deleted {name} from the document."),
+                _ => tr(app, "Deleted {name}."),
+            };
+            report(app, message.replace("{name}", name));
+        }
+        Err(e) => report(app, e),
+    }
+}
+
+/// `app.managePresets`, `app.importPresets` and `app.exportPresets`; `None` for any other command.
+pub(crate) fn command(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    let kind = p.get("kind").and_then(Value::as_str);
+    Some(match id {
+        "app.managePresets" => {
+            let first = presets::kinds().first().map(|k| k.id());
+            match kind.or(first) {
+                Some(kind) => open(app, kind, p.get("select").and_then(Value::as_str), None),
+                None => Err(unknown_kind("")),
+            }
+        }
+        "app.importPresets" => match kind {
+            Some(kind) => import(app, kind, p.get("path").and_then(Value::as_str)),
+            None => Err("`kind` is required".into()),
+        },
+        "app.exportPresets" => match (kind, p.get("name").and_then(Value::as_str)) {
+            (Some(kind), Some(name)) => export(app, kind, name, p.get("source").and_then(Value::as_str), p.get("path").and_then(Value::as_str)),
+            _ => Err("`kind` and `name` are required".into()),
+        },
+        _ => return None,
+    })
+}
+
+/// Import…: the file chosen (or `path`) goes to `preset.import`. In a browser the file arrives later through the
+/// inbox, with the purpose `presets:<kind>` ([`import_delivered`]).
+fn import(app: &mut DesignApp, kind: &str, path: Option<&str>) -> Result<Value, String> {
+    let Some(kind) = presets::kind(kind) else { return Err(unknown_kind(kind)) };
+    let id = kind.id();
+    if let Some(path) = path {
+        return import_with(app, json!({"kind": id, "path": path}));
+    }
+    let request = app.import_request(&format!("presets:{id}"));
+    if let Some(open) = app.services.open_async.as_mut() {
+        open(request);
+        return Ok(Value::Null);
+    }
+    app.ask_open("presets", Bound::App, move |app, path| import_with(app, json!({"kind": id, "path": path})))
+}
+
+/// A preset file a browser delivered for Import….
+pub(crate) fn import_delivered(app: &mut DesignApp, kind: &str, name: &str, bytes: &[u8]) {
+    let params = json!({"kind": kind, "base64": designcraft_engine::cmd::base64_encode(bytes), "name": name});
+    // `import_with` has already said why when it fails.
+    let _ = import_with(app, params);
+}
+
+fn import_with(app: &mut DesignApp, params: Value) -> Result<Value, String> {
+    match app.run("preset.import", params) {
+        Ok(r) => {
+            let message = import_summary(&app.ui.language, &r);
+            report(app, message);
+            Ok(r)
+        }
+        Err(e) => {
+            report(app, e.clone());
+            Err(e)
+        }
+    }
+}
+
+/// "Imported 3 presets. 1 renamed: Newsletter 2.", then each error in full.
+fn import_summary(lang: &str, r: &Value) -> String {
+    let tr = |s: &'static str| crate::i18n::tr(lang, s);
+    let names = |key: &str| -> Vec<String> {
+        r[key].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    };
+    let (added, replaced, skipped, unchanged) = (names("added"), names("replaced"), names("skipped"), names("unchanged"));
+    let renamed: Vec<String> = r["renamed"].as_array().map(|list| list.iter().filter_map(|v| v["to"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let count = added.len() + replaced.len();
+    let mut parts = vec![if count == 1 { tr("Imported 1 preset.").to_owned() } else { tr("Imported {n} presets.").replace("{n}", &count.to_string()) }];
+    if !renamed.is_empty() {
+        parts.push(tr("{n} renamed: {names}.").replace("{n}", &renamed.len().to_string()).replace("{names}", &renamed.join(", ")));
+    }
+    for (list, words) in [(&replaced, "{n} replaced."), (&skipped, "{n} skipped."), (&unchanged, "{n} already there.")] {
+        if !list.is_empty() {
+            parts.push(tr(words).replace("{n}", &list.len().to_string()));
+        }
+    }
+    for error in r["errors"].as_array().into_iter().flatten() {
+        parts.push(format!("{}: {}", error["name"].as_str().unwrap_or_default(), error["message"].as_str().unwrap_or_default()));
+    }
+    parts.join(" ")
+}
+
+/// Export…: the preset `name` as `<name>.json`, where the user chooses (or at `path`); a browser downloads it.
+fn export(app: &mut DesignApp, kind: &str, name: &str, source: Option<&str>, path: Option<&str>) -> Result<Value, String> {
+    let Some(kind) = presets::kind(kind) else { return Err(unknown_kind(kind)) };
+    let mut params = json!({"kind": kind.id(), "name": name});
+    if let Some(source) = source {
+        params["source"] = json!(source);
+    }
+    if let Some(path) = path {
+        params["path"] = json!(path);
+        return export_with(app, params, path.to_owned());
+    }
+    let file_name = format!("{name}.json");
+    if app.services.download.is_some() {
+        let r = match app.run("preset.export", params) {
+            Ok(r) => r,
+            Err(e) => {
+                report(app, e.clone());
+                return Err(e);
+            }
+        };
+        let file_name = r["fileName"].as_str().map_or(file_name, str::to_owned);
+        let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+        let download = app.services.download.as_mut().ok_or("no download service")?;
+        if let Err(e) = download(&file_name, &bytes) {
+            let e = format!("could not download {file_name}: {e}");
+            report(app, e.clone());
+            return Err(e);
+        }
+        let message = tr(app, "Exported {name} to {file}.").replace("{name}", name).replace("{file}", &file_name);
+        report(app, message);
+        return Ok(r);
+    }
+    app.ask_save(&file_name, Bound::App, move |app, path| {
+        let mut params = params;
+        params["path"] = json!(path);
+        export_with(app, params, path)
+    })
+}
+
+fn export_with(app: &mut DesignApp, params: Value, path: String) -> Result<Value, String> {
+    let name = params["name"].as_str().unwrap_or_default().to_owned();
+    match app.run("preset.export", params) {
+        Ok(r) => {
+            let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
+            let message = tr(app, "Exported {name} to {file}.").replace("{name}", &name).replace("{file}", &file);
+            report(app, message);
+            Ok(r)
+        }
+        Err(e) => {
+            report(app, e.clone());
+            Err(e)
+        }
+    }
+}
