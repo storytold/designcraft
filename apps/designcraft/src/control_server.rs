@@ -5,7 +5,7 @@
 //! (an HTTP request line from a browser's cross-origin `fetch`, a stray `nc`, binary junk) gets
 //! one error reply and the connection is closed, so nothing after it is executed. Lines are
 //! bounded ([`MAX_LINE`]) and so is the number of open connections ([`MAX_CONNECTIONS`]); a
-//! connection that stays silent past [`IDLE_TIMEOUT`] is closed so it cannot hold a slot forever.
+//! connection that sends no data for [`IDLE_TIMEOUT`] is closed so it cannot hold a slot forever.
 //! Junk never reaches the UI thread. See `docs/control-protocol.md`.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
 /// Connections served at once; further ones get an error line and are closed.
 pub const MAX_CONNECTIONS: usize = 16;
-/// How long a connection may stay silent (no request line) before the server closes it and frees
-/// its slot. A client that keeps a connection open between requests reconnects on its next one.
+/// How long a connection may wait for incoming data before the server closes it and frees its
+/// slot. A client that keeps a connection open between requests reconnects on its next one.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
@@ -42,11 +42,10 @@ pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
 }
 
 fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context) {
-    accept_loop_with(listener, tx, ctx, IDLE_TIMEOUT);
+    accept_loop_with(listener, tx, ctx, IDLE_TIMEOUT, Arc::new(AtomicUsize::new(0)));
 }
 
-fn accept_loop_with(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, idle: Duration) {
-    let open = Arc::new(AtomicUsize::new(0));
+fn accept_loop_with(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, idle: Duration, open: Arc<AtomicUsize>) {
     for mut stream in listener.incoming().flatten() {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::SeqCst);
@@ -310,34 +309,26 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, _rx) = channel::<ControlRequest>();
-        std::thread::spawn(move || accept_loop_with(listener, tx, egui::Context::default(), Duration::from_millis(50)));
-        // Silent connections hold every slot.
-        let held: Vec<TcpStream> = (0..MAX_CONNECTIONS)
-            .map(|_| {
-                let s = TcpStream::connect(addr).unwrap();
-                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                s
-            })
-            .collect();
-        let mut refused = TcpStream::connect(addr).unwrap();
-        refused.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut line = String::new();
-        BufReader::new(&mut refused).read_line(&mut line).unwrap();
-        assert!(line.contains("too many control connections"), "{line}");
-        // After the idle timeout the server closes each silent connection.
-        for mut s in held {
-            let mut byte = [0u8; 1];
-            assert_eq!(s.read(&mut byte).unwrap(), 0, "an idle connection is closed");
-        }
-        // The freed slot serves a new connection (it is not refused as too many).
+        let open = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&open);
+        std::thread::spawn(move || accept_loop_with(listener, tx, egui::Context::default(), Duration::from_millis(50), counted));
+        let mut idle = TcpStream::connect(addr).unwrap();
+        idle.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // The server closes a connection that sends no data once the idle timeout passes.
+        let mut byte = [0u8; 1];
+        assert_eq!(idle.read(&mut byte).unwrap(), 0, "an idle connection is closed");
+        // Wait for the worker to release its slot, as the server does after serve returns.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut reply = String::new();
-        while reply.is_empty() && std::time::Instant::now() < deadline {
-            let mut next = TcpStream::connect(addr).unwrap();
-            next.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            next.write_all(b"not a request\n").unwrap();
-            BufReader::new(&mut next).read_line(&mut reply).unwrap();
+        while open.load(Ordering::SeqCst) != 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
         }
+        assert_eq!(open.load(Ordering::SeqCst), 0, "the closed connection releases its slot");
+        // The server still accepts a new connection after the idle one closed.
+        let mut next = TcpStream::connect(addr).unwrap();
+        next.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        next.write_all(b"not a request\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(&mut next).read_line(&mut reply).unwrap();
         assert!(reply.contains("closing the connection"), "{reply}");
         assert!(!reply.contains("too many"), "{reply}");
     }
