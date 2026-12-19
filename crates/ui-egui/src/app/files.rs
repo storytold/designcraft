@@ -242,6 +242,15 @@ impl DesignApp {
             *files = rest;
             folders
         };
+        if folders.is_empty() {
+            return;
+        }
+        // A dialog already open when the folders arrive cancels them. Alerts that the folders'
+        // own imports show (import warnings, for example) must not cancel the folders after them.
+        if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
+            self.status(crate::i18n::tr(&self.ui.language, "Folder cancelled while a dialog is open; choose it again"));
+            return;
+        }
         let mut folders = folders;
         while let Some((purpose, batch)) = folders.first().map(|f| (f.request.purpose.clone(), f.request.batch)) {
             let (folder, rest): (Vec<ImportedFile>, Vec<ImportedFile>) =
@@ -249,10 +258,6 @@ impl DesignApp {
             folders = rest;
             let Some(first) = folder.first() else { continue };
             let request = ImportRequest { purpose: purpose.trim_start_matches("folder:").to_string(), ..first.request.clone() };
-            if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
-                self.status(crate::i18n::tr(&self.ui.language, "Folder cancelled while a dialog is open; choose it again"));
-                continue;
-            }
             if let Err(e) = self.import_folder(&request, folder) {
                 self.status(e);
             }
@@ -281,15 +286,19 @@ impl DesignApp {
         let r = self.run("font.loadDocumentFonts", json!({"files": list, "index": index}))?;
         let faces = r.get("documentFonts").and_then(Value::as_u64).unwrap_or(0);
         let title = self.session.documents().get(index).map(|d| d.title()).unwrap_or_default();
-        self.status(
-            crate::i18n::tr(&self.ui.language, "{count} document fonts loaded for “{title}”")
-                .replace("{count}", &faces.to_string())
-                .replace("{title}", &title),
-        );
+        let loaded = crate::i18n::tr(&self.ui.language, "{count} document fonts loaded for “{title}”")
+            .replace("{count}", &faces.to_string())
+            .replace("{title}", &title);
         // Font files skipped by the load (damaged, oversized or surplus) are reported, not dropped.
-        if r.get("warnings").and_then(Value::as_array).is_some_and(|w| !w.is_empty()) {
-            let file = if folder.is_empty() { &title } else { &folder };
-            self.show_warnings("Import Warnings", file, &r);
+        // The loaded count and document stay in the status and the alert, so a partial load is clear.
+        let warnings: Vec<&str> =
+            r.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|w| !w.is_empty()).collect();
+        if warnings.is_empty() {
+            self.status(loaded);
+        } else {
+            let label = if folder.is_empty() { loaded } else { format!("{loaded} ({folder})") };
+            self.show_warnings("Import Warnings", &label, &r);
+            self.status(format!("{label}: {}", warnings.join("; ")));
         }
         // Find Font, if open, lists the fonts again: the missing ones may be found now.
         if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont") {
@@ -2137,6 +2146,43 @@ mod folder_tests {
         assert_eq!(d.id, "alert");
         assert_eq!(d.s("title"), "Import Warnings");
         assert!(d.s("message").contains("broken.ttf"), "{}", d.s("message"));
+        assert!(d.s("file").contains("1 document fonts loaded for “Issue”"), "{}", d.s("file"));
+        assert!(app.ui.status.contains("1 document fonts loaded for “Issue”"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+    }
+
+    /// A folder whose Document Fonts load reports warnings does not cancel another folder handed
+    /// over at the same time: both loads still run.
+    #[test]
+    fn a_warnings_alert_does_not_cancel_the_next_folder() {
+        const FIRST: &str = "UI Package First Family";
+        const SECOND: &str = "UI Package Second Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FIRST));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        for (batch, folder, family) in [(1, "First", FIRST), (2, "Second", SECOND)] {
+            inbox.lock().unwrap().extend([
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{folder}/Document Fonts/{family}.ttf"),
+                    bytes: font(family),
+                },
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{folder}/Document Fonts/broken.ttf"),
+                    bytes: b"not a font".to_vec(),
+                },
+            ]);
+        }
+        app.drain_inbox();
+        assert!(!app.ui.status.contains("cancelled"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("1 document fonts loaded for “Issue” (Second)"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("Second/Document Fonts/broken.ttf"), "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().expect("the second folder's warning alert");
+        assert!(d.s("message").contains("Second/Document Fonts/broken.ttf"), "{}", d.s("message"));
     }
 
     /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
