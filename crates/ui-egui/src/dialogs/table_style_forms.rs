@@ -6,8 +6,8 @@
 //! an attribute put on "(Ignore)" as `null`). In new mode (`new` in the draft) the form starts from the look of the
 //! target cell or table (`prefill`, a style holding it) and OK sends every attribute not on "(Ignore)" to
 //! `style.cell.create` or `style.table.create`. An attribute the style leaves to its Based On style shows the inherited
-//! value and says where it comes from. The delete forms choose what the cells or tables using the style take, and
-//! whether they keep the style's formatting, and OK runs `style.cell.delete` or `style.table.delete`.
+//! value and says where it comes from. Delete Cell Style and Delete Table Style are the Delete Style form every style kind
+//! shares (`style_forms`).
 
 use craft_ui_panels::sections::{GroupBox, Section};
 use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::Dialog;
 use super::framework::Form;
-use super::framework::style_forms::{ShortcutKind, shortcut_field};
+use super::framework::style_forms::{self, ShortcutKind, shortcut_field};
 use super::text_forms::{Attrs, Spec, field, line, message, number_edit, pick, text, toggle};
 use crate::DesignApp;
 use crate::panels::cell_stroke::framework as stroke;
@@ -27,10 +27,10 @@ use crate::panels::cell_stroke::framework as stroke;
 pub(crate) const CELL_STYLE_OPTIONS: Form = Form::new(cell_style_options).width(480.0);
 /// Table Style Options, and New Table Style.
 pub(crate) const TABLE_STYLE_OPTIONS: Form = Form::new(table_style_options).width(480.0);
-/// Delete Cell Style: what the cells using it take.
-pub(crate) const DELETE_CELL_STYLE: Form = Form::new(delete_cell_style).width(380.0).fixed_size();
-/// Delete Table Style: what the tables using it take.
-pub(crate) const DELETE_TABLE_STYLE: Form = Form::new(delete_table_style).width(380.0).fixed_size();
+/// Delete Cell Style: the Delete Style form of every kind.
+pub(crate) const DELETE_CELL_STYLE: Form = style_forms::DELETE_STYLE;
+/// Delete Table Style: the Delete Style form of every kind.
+pub(crate) const DELETE_TABLE_STYLE: Form = style_forms::DELETE_STYLE;
 
 /// The form ids and what each is for.
 pub(crate) const IDS: [&str; 4] = ["cellStyleOptions", "tableStyleOptions", "deleteCellStyle", "deleteTableStyle"];
@@ -122,10 +122,8 @@ fn table_look(t: &designcraft_doc::Table) -> TableStyle {
 
 /// The delete dialog of cell style (`cell`) or table style `name`.
 pub(crate) fn open_delete(app: &mut DesignApp, cell: bool, name: &str) {
-    let id = if cell { "deleteCellStyle" } else { "deleteTableStyle" };
-    let mut d = Dialog::new(id, json!({"name": name}));
-    d.document = active_document(app);
-    app.ui.dialog = Some(d);
+    let kind = if cell { designcraft_doc::StyleKind::Cell } else { designcraft_doc::StyleKind::Table };
+    style_forms::open_delete(app, kind, &[name.to_owned()]);
 }
 
 /// The document a dialog edits: its `(uid, identity_epoch)`. A dialog opened on one document never reads or
@@ -880,75 +878,6 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Delete styles
-
-/// Whether the delete form's replacement is the built-in "no style" one, the only one Preserve Formatting applies to.
-fn replaces_with_built_in(d: &Dialog, cell: bool) -> bool {
-    let replace = d.s("replaceWith");
-    replace.is_empty() || replace == if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE }
-}
-
-fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool) -> Option<bool> {
-    if !on_opening_document(app, ui, d) {
-        return None;
-    }
-    let name = d.s("name");
-    let before = fields_before(d);
-    let lang = app.ui.language.clone();
-    let question = crate::i18n::tr(&lang, if cell { "Delete the cell style \"{name}\"?" } else { "Delete the table style \"{name}\"?" })
-        .replace("{name}", crate::i18n::style_name(&lang, &name));
-    let st = app.session.active()?;
-    let in_use =
-        st.doc.stories.values().any(|s| s.tables.values().any(|t| if cell { t.cells.iter().any(|c| c.style == name) } else { t.style == name }));
-    let names: Vec<String> = if cell { cell_style_names(app) } else { table_style_names(app) }.into_iter().filter(|n| *n != name).collect();
-    let default = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
-    if !d.fields.contains_key("replaceWith") {
-        d.fields.insert("replaceWith".into(), json!(default));
-    }
-    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
-    let replace = d.s("replaceWith");
-    let prompt = crate::i18n::tr(
-        &lang,
-        match (in_use, cell) {
-            (true, true) => "This style is in use. Cells using it will be reassigned to:",
-            (true, false) => "This style is in use. Tables using it will be reassigned to:",
-            (false, _) => "Replace with:",
-        },
-    )
-    .to_string();
-    let (preserve_label, only_built_in) = (
-        tr(app, "Preserve Formatting"),
-        tr(app, if cell { "Applies only when replacing with [None]" } else { "Applies only when replacing with [Basic Table]" }),
-    );
-    Stack::new().id_salt(("delete_table_style", cell)).fill_width().show(ui, |ui, _| {
-        line(ui, &question);
-        message(ui, &prompt, false);
-        if let Some(next) = pick(ui, if cell { "delete_cell_replace" } else { "delete_table_replace" }, &prompt, &replace, &entries, true) {
-            d.fields.insert("replaceWith".into(), json!(next));
-        }
-        // Keeping the look only means something when the cells or tables take no other style.
-        let built_in = replaces_with_built_in(d, cell);
-        let preserve = built_in && d.fields.get("preserveFormatting").and_then(Value::as_bool).unwrap_or(true);
-        if let Some(on) = toggle(ui, if cell { "delete_cell_preserve" } else { "delete_table_preserve" }, &preserve_label, Some(preserve), built_in) {
-            d.fields.insert("preserveFormatting".into(), json!(on));
-        }
-        if !built_in {
-            message(ui, &only_built_in, false);
-        }
-        status_line(app, ui, d, &before);
-    });
-    None
-}
-
-fn delete_cell_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    delete_style(app, ui, d, true)
-}
-
-fn delete_table_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    delete_style(app, ui, d, false)
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // OK
 
 /// The draft's Shortcut, when it was changed (`""` clears it).
@@ -1046,26 +975,28 @@ fn edit_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
     params
 }
 
-/// OK of an options form or a delete form; the form stays open, with the reason, when the command refuses.
+/// OK of an options form or a delete form; the form stays open, with the reason, when the command refuses. The delete
+/// forms confirm as every Delete Style form does.
 pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let cell = matches!(d.id.as_str(), "cellStyleOptions" | "deleteCellStyle");
     let kind = if cell { "cell" } else { "table" };
+    if d.id.starts_with("delete") {
+        return style_forms::confirm_delete(app, d);
+    }
     let result = if active_document(app) != d.document {
         Err(tr(app, "The document this dialog opened on is no longer active."))
-    } else if d.id.starts_with("delete") {
-        let replace = d.s("replaceWith");
-        let default = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
-        let mut params = json!({"name": d.s("name"), "replaceWith": if replace.is_empty() { default } else { replace.as_str() }});
-        if replaces_with_built_in(&d, cell) {
-            params["preserveFormatting"] = json!(d.fields.get("preserveFormatting").and_then(Value::as_bool).unwrap_or(true));
-        }
-        app.run(&format!("style.{kind}.delete"), params)
     } else if d.b("new") {
         let params = create_params(app, &d, cell);
         app.run(&format!("style.{kind}.create"), params)
     } else {
         let params = edit_params(app, &d, cell);
-        app.run(&format!("style.{kind}.edit"), params)
+        let renamed = params.get("rename").and_then(Value::as_str).map(str::to_owned);
+        app.run(&format!("style.{kind}.edit"), params).inspect(|_| {
+            // A selected row follows its style's new name.
+            if let Some(to) = &renamed {
+                crate::list_select::style_renamed(app, kind, &d.s("name"), to);
+            }
+        })
     };
     if let Err(e) = &result {
         // Keep the dialog open with the reason (a taken name, a based-on loop, a taken shortcut).
@@ -1210,7 +1141,7 @@ mod tests {
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert!(cell_style(&h, "Shaded").is_none());
-        assert_eq!(journal(&h, "style.cell.delete"), [json!({"name": "Shaded", "replaceWith": "Plain"})]);
+        assert_eq!(journal(&h, "style.delete"), [json!({"kind": "cell", "name": "Shaded", "replaceWith": "Plain"})]);
     }
 
     #[test]

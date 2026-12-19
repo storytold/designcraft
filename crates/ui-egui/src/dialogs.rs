@@ -3651,12 +3651,10 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "findChange" => crate::i18n::tr(&app.ui.language, "Find/Change"),
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
-        "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
+        id if framework::style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, framework::style_forms::title(d)),
         id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(d)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
-        "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
-        "deleteObjectStyle" => crate::i18n::tr(&app.ui.language, "Delete Object Style"),
         "footnoteOptions" => crate::i18n::tr(&app.ui.language, "Footnote Options"),
         "paragraphRules" => crate::i18n::tr(&app.ui.language, "Paragraph Rules"),
         "paragraphLocal" => crate::i18n::tr(
@@ -3727,6 +3725,9 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
 
 /// The labels of the dialog's accept and cancel buttons.
 pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static str) {
+    if let Some((ok, cancel)) = framework::style_forms::footer_labels(d) {
+        return (crate::i18n::tr(&app.ui.language, ok).to_string(), cancel);
+    }
     let ok_label = match d.id.as_str() {
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
@@ -4362,15 +4363,8 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        id if framework::style_forms::IDS.contains(&id) => framework::style_forms::confirm(app, d),
         id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
-        "deleteParagraphStyle" => {
-            let name = d.s("name");
-            let replace = d.s("replaceWith");
-            app.run(
-                "style.paragraph.delete",
-                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::BASIC_PARAGRAPH) } else { json!(replace) }}),
-            )
-        }
         "paragraphLocal" => {
             let attrs: Map<String, Value> = d.fields.iter().filter_map(|(k, v)| k.strip_prefix("p.").map(|a| (a.to_string(), v.clone()))).collect();
             if attrs.is_empty() {
@@ -4473,29 +4467,6 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
             }
             r
-        }
-        "deleteObjectStyle" => {
-            if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
-                let message = "the active document changed after Delete Object Style opened".to_string();
-                let mut d = d;
-                d.fields.insert("status".into(), json!(message));
-                app.ui.dialog = Some(d);
-                return Err(message);
-            }
-            let name = d.s("name");
-            let replace = d.s("replaceWith");
-            app.run(
-                "style.object.delete",
-                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_OBJECT_STYLE) } else { json!(replace) }}),
-            )
-        }
-        "deleteCharacterStyle" => {
-            let name = d.s("name");
-            let replace = d.s("replaceWith");
-            app.run(
-                "style.character.delete",
-                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_CHAR_STYLE) } else { json!(replace) }}),
-            )
         }
         "swatchOptions" | "colorGroupOptions" | "layerSettings" => {
             let r = match d.id.as_str() {
@@ -5172,35 +5143,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.run("file.activate", json!({"index": i}))?;
             crate::menus::save_then(app, close)
         }
-        "loadStyles" => {
-            let checked = |key: &str| -> Vec<&str> {
-                let rows = d.fields.get(key).and_then(Value::as_array).into_iter().flatten();
-                rows.filter(|row| row["on"] != false).filter_map(|row| row["name"].as_str()).collect()
-            };
-            let done = app.run(
-                "style.load",
-                json!({
-                    "path": d.s("path"),
-                    "paragraph": checked("paragraph"),
-                    "character": checked("character"),
-                    "table": checked("table"),
-                    "cell": checked("cell"),
-                    "conflicts": d.s("conflicts"),
-                }),
-            )?;
-            // The styles land in panels away from the dialog, so the status bar says how many came.
-            let n: usize = ["paragraph", "character", "cell", "table"]
-                .iter()
-                .map(|kind| {
-                    let r = &done[*kind];
-                    let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
-                    len("added") + len("replaced") + len("renamed")
-                })
-                .sum();
-            let text = crate::i18n::tr(&app.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
-            app.status(text);
-            Ok(done)
-        }
+        "loadStyles" => framework::style_forms::confirm_load(app, d),
         "importOptions" => app.open_file(
             "file.place",
             json!({"path": d.s("path"), "removeStyles": d.b("removeStyles"), "styleConflicts": d.s("styleConflicts"), "styleMap": d.fields.get("map").cloned().unwrap_or(json!({}))}),
@@ -5884,7 +5827,7 @@ pub fn open_new_style(app: &mut DesignApp, para: bool) {
 }
 
 /// An attribute's name as Style Settings shows it: the field's label where the name reads poorly.
-fn setting_label(lang: &str, key: &str) -> String {
+pub(crate) fn setting_label(lang: &str, key: &str) -> String {
     match key {
         "hScale" => crate::i18n::tr(lang, "Horizontal Scale:").trim_end_matches([':', '：']).to_string(),
         "vScale" => crate::i18n::tr(lang, "Vertical Scale:").trim_end_matches([':', '：']).to_string(),
@@ -5895,7 +5838,7 @@ fn setting_label(lang: &str, key: &str) -> String {
 }
 
 /// An attribute value as Style Settings shows it.
-fn setting_text(v: &Value) -> String {
+pub(crate) fn setting_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |x| format!("{}", (x * 1000.0).round() / 1000.0)),
