@@ -71,6 +71,26 @@ fn redefine_copies_the_changed_attribute_to_every_cell_using_the_style() {
     assert_eq!(other.insets, own_insets, "a cell's own insets survive a redefine of the fill");
 }
 
+#[test]
+fn redefine_from_a_table_whose_fills_start_at_zero_keeps_the_fills() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let made = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = made["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 4, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let striped = json!({"first": 1, "firstColor": "[Black]", "next": 1, "nextColor": "[Paper]"});
+    s.execute("style.table.create", &json!({"name": "Striped", "altRows": striped})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Striped", "table": table})).unwrap();
+    // A first count of 0 with a second run paints every body row in the second run's colour.
+    let every_row =
+        json!({"first": 0, "firstColor": "[Paper]", "firstTint": 1, "next": 2, "nextColor": "[Black]", "nextTint": 1, "skipFirst": 0, "skipLast": 0});
+    s.execute("table.options", &json!({"table": table, "altRows": every_row})).unwrap();
+    s.execute("style.table.redefine", &json!({"table": table})).unwrap();
+    let t = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].clone();
+    assert!(t.options.alt_rows.is_some(), "the fills the redefine captured stay on the table");
+}
+
 /// The composed height of the table's first row.
 fn first_row_height(s: &Session, sid: u64) -> f64 {
     let cs = compose_story(&s.doc().unwrap().doc, StoryId(sid), &ComposeOptions::default());

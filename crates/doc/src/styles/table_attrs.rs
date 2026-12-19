@@ -221,18 +221,22 @@ impl AltFillsAttrs {
     /// The attributes set here, holding the values of `fills`. No fills reads as zero counts for
     /// both runs, so applying the result gives no fills again.
     fn taken_from(&self, fills: &Option<AltFills>) -> Self {
-        let off = AltFills { first: 0, next: 0, ..AltFills::default() };
-        let v = fills.as_ref().unwrap_or(&off);
-        let count = |set: Option<u32>, n: u32| if fills.is_none() { Some(0) } else { set.map(|_| n) };
+        let Some(fills) = fills else {
+            let off = AltFills { first: 0, next: 0, ..AltFills::default() };
+            return Self { first: Some(0), next: Some(0), ..self.taken_from(&Some(off)) };
+        };
+        // The table's look as a style holds it (a first count of 0 with a second run becomes the same look with the
+        // first run set).
+        let v = AltFillsAttrs::from_table_fills(fills);
         Self {
-            first: count(self.first, v.first),
-            first_color: self.first_color.as_ref().map(|_| v.first_color.clone()),
-            first_tint: self.first_tint.map(|_| v.first_tint),
-            next: count(self.next, v.next),
-            next_color: self.next_color.as_ref().map(|_| v.next_color.clone()),
-            next_tint: self.next_tint.map(|_| v.next_tint),
-            skip_first: self.skip_first.map(|_| v.skip_first),
-            skip_last: self.skip_last.map(|_| v.skip_last),
+            first: self.first.and(v.first),
+            first_color: self.first_color.as_ref().and(v.first_color),
+            first_tint: self.first_tint.and(v.first_tint),
+            next: self.next.and(v.next),
+            next_color: self.next_color.as_ref().and(v.next_color),
+            next_tint: self.next_tint.and(v.next_tint),
+            skip_first: self.skip_first.and(v.skip_first),
+            skip_last: self.skip_last.and(v.skip_last),
         }
     }
 

@@ -433,6 +433,18 @@ impl AltFillsAttrs {
     }
 
     /// Every attribute of `fills`, as a style that sets the whole pattern holds it.
+    /// The pattern a style takes from a table's own fills. A table's pattern with a first count of 0 and a second run
+    /// paints every row in the second run's colour, while a style reads a first count of 0 as no fills (as IDML does),
+    /// so the style takes it as the same look with the first run set.
+    pub fn from_table_fills(fills: &crate::table::AltFills) -> Self {
+        if fills.first == 0 && fills.next > 0 {
+            let same =
+                crate::table::AltFills { first: fills.next, first_color: fills.next_color.clone(), first_tint: fills.next_tint, ..fills.clone() };
+            return Self::from_fills(&same);
+        }
+        Self::from_fills(fills)
+    }
+
     pub fn from_fills(fills: &crate::table::AltFills) -> Self {
         Self {
             first: Some(fills.first),
@@ -656,7 +668,7 @@ impl TableStyle {
     pub fn from_table(o: &crate::table::TableOptions) -> Self {
         // A table without a fill pattern gives the style a pattern whose runs both count zero, which applies as none.
         let fills = |f: &Option<crate::table::AltFills>| match f {
-            Some(f) => AltFillsAttrs::from_fills(f),
+            Some(f) => AltFillsAttrs::from_table_fills(f),
             None => AltFillsAttrs { first: Some(0), next: Some(0), ..Default::default() },
         };
         // A table without a stroke pattern has the default one, whose counts of zero draw nothing.
