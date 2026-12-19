@@ -10,6 +10,7 @@
 
 mod docx;
 pub mod export;
+mod html;
 mod markdown;
 mod ods;
 mod rtf;
@@ -101,6 +102,9 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
     }
     if markdown::is_markdown(name) {
         return markdown::import(bytes);
+    }
+    if html::is_html(name) {
+        return html::import(bytes);
     }
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
@@ -222,6 +226,20 @@ mod tests {
         assert!(i.warnings.iter().any(|w| w.contains("Link targets")), "{:?}", i.warnings);
         let i = import("anchor.md", b"<a id=\"top\"></a>\n\nJust text\n\n| A |\n|---|\n| <a name=\"x\"></a>b |\n").unwrap();
         assert!(i.warnings.is_empty(), "an anchor loses nothing: {:?}", i.warnings);
+    }
+
+    #[test]
+    fn oversized_or_malformed_html_tables_import_without_panic() {
+        let nested = format!("{}deep", "<table><tr><td>".repeat(500));
+        let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(5_000));
+        let unclosed = "<table><tr><td>a<td>b<tr><td>c".to_string();
+        for html in [nested, wide, unclosed] {
+            let i = import("clipboard.html", html.as_bytes()).unwrap();
+            assert!(!i.story.tables.is_empty(), "{}", &html[..40.min(html.len())]);
+            for t in i.story.tables.values() {
+                assert!(t.ncols() <= craft_wordmodel::table::MAX_COLS && t.nrows() <= craft_wordmodel::table::MAX_ROWS);
+            }
+        }
     }
 
     #[test]

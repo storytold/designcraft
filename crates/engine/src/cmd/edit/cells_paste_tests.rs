@@ -153,3 +153,22 @@ fn oversized_or_malformed_pastes_are_refused_without_building_the_grid() {
     }
     s.doc().unwrap().doc.check().unwrap();
 }
+
+#[test]
+fn text_only_paste_ignores_the_html_flavour() {
+    let html = "<table><tr><td><b>Item</b></td><td>Price</td></tr><tr><td>Tea</td><td>4.50</td></tr></table>";
+    let tables_after_paste = |paste_from: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        s.execute("prefs.set", &json!({"clipboardPaste": paste_from})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.insert", &json!({"text": "Intro "})).unwrap();
+        s.execute("edit.paste", &json!({"text": "Item\tPrice\nTea\t4.50\n", "html": html})).unwrap();
+        s.doc().unwrap().doc.check().unwrap();
+        let story = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        (story.tables.len(), story.text.contains("Tea"))
+    };
+    assert_eq!(tables_after_paste("textOnly"), (0, true), "the plain text, no table");
+    assert_eq!(tables_after_paste("formatted"), (1, false), "the HTML's table; its text is in the cells");
+}
