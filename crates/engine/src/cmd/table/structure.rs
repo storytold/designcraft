@@ -262,11 +262,11 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
         .and_then(|st| st.tables.get(&g.table))
         .is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft);
     let n = count(p);
-    let at = if left != rtl { g.range.c0 } else { g.range.c1 + 1 };
+    let (at, beside) = if left != rtl { (g.range.c0, g.range.c0) } else { (g.range.c1 + 1, g.range.c1) };
     let width = p.get("width").and_then(Value::as_f64);
     let r = edit_table(s, &g, "table.insertColumn", |t| {
         let w = width.unwrap_or_else(|| t.columns[g.range.c0.min(t.ncols() - 1)].width);
-        t.insert_cols(at, n, w);
+        t.insert_cols_beside(at, n, w, beside);
         Ok(json!({"columns": t.ncols()}))
     })?;
     shift_selection(s, g.table, at, n, false);
@@ -353,5 +353,28 @@ pub(super) fn convert_rows(s: &mut Session, p: &Value, kind: RowKind) -> Result<
         let (h, f) = t.convert_rows_counts(g.range.r0, g.range.r1, kind).map_err(|e| bad(ID, e))?;
         t.set_header_footer(h, f);
         Ok(json!({"headerRows": h, "footerRows": f}))
+    })
+}
+
+/// To Header Columns is greyed out unless the selected cells (or the caret's cell) are columns
+/// that can become header columns.
+pub(super) fn can_convert_cols(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    if st.selection.cells.is_none() {
+        in_cell(s)?;
+    }
+    let g = target(s, &Value::Null, "table.convertColumnsToHeader").map_err(|e| e.to_string())?;
+    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or("no table")?;
+    t.convert_cols_counts(g.range.c0, g.range.c1).map(|_| ())
+}
+
+pub(super) fn convert_cols(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "table.convertColumnsToHeader";
+    let g = target(s, p, ID)?;
+    edit_table(s, &g, ID, |t| {
+        let (n, side) = t.convert_cols_counts(g.range.c0, g.range.c1).map_err(|e| bad(ID, e))?;
+        t.options.header_cols = u32::try_from(n).unwrap_or(u32::MAX);
+        t.options.header_cols_side = side;
+        Ok(json!({"headerColumns": n, "side": side}))
     })
 }

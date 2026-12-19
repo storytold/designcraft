@@ -1972,3 +1972,27 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+#[test]
+fn header_columns_track_column_edits() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 5})).unwrap()["table"].as_u64().unwrap();
+    let header_cols = |s: &mut Session| s.execute("table.get", &json!({"story": sid, "table": tid})).unwrap()["headerColumns"].as_u64().unwrap();
+    let at = |cols: [usize; 2]| json!({"story": sid, "table": tid, "cols": cols});
+
+    s.execute("table.convertColumnsToHeader", &at([0, 0])).unwrap();
+    let one = header_cols(&mut s);
+    assert!(one > 0);
+    s.execute("table.convertColumnsToHeader", &at([1, 1])).unwrap();
+    let two = header_cols(&mut s);
+    assert!(two > one);
+    assert!(s.execute("table.convertColumnsToHeader", &at([3, 3])).is_err(), "a range in the middle is refused");
+    assert_eq!(header_cols(&mut s), two);
+
+    s.execute("table.insertColumn", &json!({"story": sid, "table": tid, "cols": [0, 0], "where": "right"})).unwrap();
+    let inserted = header_cols(&mut s);
+    assert!(inserted > two);
+    s.execute("table.deleteColumn", &at([1, 1])).unwrap();
+    assert!(header_cols(&mut s) < inserted);
+    check(&s);
+}

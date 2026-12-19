@@ -1,5 +1,5 @@
 use super::Table;
-use super::cell::{Cell, Column, RowKind};
+use super::cell::{Cell, Column, HeaderSide, RowKind};
 
 impl Table {
     /// Insert `n` rows before row `at` (formatted like the neighbouring row).
@@ -76,11 +76,23 @@ impl Table {
         self.set_regions(&regions);
     }
 
-    /// Insert `n` columns of `width` before column `at`.
+    /// Insert `n` columns of `width` before column `at`, as if inserted beside column `at - 1`
+    /// (see [`Table::insert_cols_beside`]).
     pub fn insert_cols(&mut self, at: usize, n: usize, width: f64) {
+        self.insert_cols_beside(at, n, width, at.saturating_sub(1));
+    }
+
+    /// Insert `n` columns of `width` before column `at`, next to column `beside` (the column the
+    /// user inserted from). The header columns grow when the new columns land inside their block,
+    /// at its outer edge, or at its inner edge when inserted from a header column.
+    pub fn insert_cols_beside(&mut self, at: usize, n: usize, width: f64, beside: usize) {
         let at = at.min(self.ncols());
         if n == 0 {
             return;
+        }
+        let (b0, b1) = self.header_col_block();
+        if b0 < b1 && ((b0 < at && at < b1) || ((at == b0 || at == b1) && (b0..b1).contains(&beside))) {
+            self.options.header_cols = self.options.header_cols.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
         }
         let nc = self.ncols();
         let src = if at < nc { at } else { at.saturating_sub(1) };
@@ -116,6 +128,7 @@ impl Table {
             self.columns.insert(at + k, Column { width });
         }
         self.set_regions(&regions);
+        self.clamp_header_cols();
     }
 
     /// Delete columns `at..at+n` (at least one column always remains).
@@ -127,6 +140,9 @@ impl Table {
             return;
         }
         let end = at + n;
+        let (b0, b1) = self.header_col_block();
+        let deleted_headers = end.min(b1).saturating_sub(at.max(b0));
+        self.options.header_cols = self.options.header_cols.saturating_sub(u32::try_from(deleted_headers).unwrap_or(u32::MAX));
         let mut regions = Vec::new();
         for (r, c, rs, cs) in self.regions() {
             let c1 = c + cs;
@@ -155,6 +171,23 @@ impl Table {
         self.cells = cells;
         self.columns.drain(at..end);
         self.set_regions(&regions);
+        self.clamp_header_cols();
+    }
+
+    /// The header columns as a logical column range `b0..b1` (empty when there are none). They sit
+    /// at the physical left or right edge, which in a right-to-left table is the logical end or
+    /// start.
+    fn header_col_block(&self) -> (usize, usize) {
+        let nc = self.ncols();
+        let h = usize::try_from(self.options.header_cols).unwrap_or(usize::MAX).min(nc.saturating_sub(1));
+        let rtl = self.options.direction == crate::TextDirection::RightToLeft;
+        if (self.options.header_cols_side == HeaderSide::Left) != rtl { (0, h) } else { (nc - h, nc) }
+    }
+
+    /// At least one column stays a body column.
+    fn clamp_header_cols(&mut self) {
+        let max = u32::try_from(self.ncols().saturating_sub(1)).unwrap_or(u32::MAX);
+        self.options.header_cols = self.options.header_cols.min(max);
     }
 
     /// Make the body `n` rows long. New rows go after the last body row and are formatted like
@@ -223,7 +256,8 @@ impl Table {
         Ok(())
     }
 
-    /// Move column `from` to position `to`. Refused when merged cells span columns.
+    /// Move column `from` to position `to`. Refused when merged cells span columns. The header
+    /// column count stays: the header block is the edge columns, whichever columns those are.
     pub fn move_col(&mut self, from: usize, to: usize) -> Result<(), String> {
         let (nr, nc) = (self.nrows(), self.ncols());
         if from >= nc || to >= nc {
@@ -296,5 +330,40 @@ impl Table {
             return Err("unmerge the cells that span header, body and footer rows first".into());
         }
         Ok((nh, nf))
+    }
+
+    /// The header column count and side after Table ▸ Convert Rows ▸ To Header Columns turns
+    /// logical columns `c0..=c1` into header columns. The columns must touch the existing header
+    /// columns (which then grow), or else the left or right edge (which then holds the header
+    /// columns). Sides are physical: in a right-to-left table, logical column 0 is the rightmost.
+    /// One body column stays. Merged cells may straddle the new boundary.
+    pub fn convert_cols_counts(&self, c0: usize, c1: usize) -> Result<(usize, HeaderSide), String> {
+        let (c0, c1) = (c0.min(c1), c0.max(c1));
+        let nc = self.ncols();
+        if c1 >= nc {
+            return Err("column out of range".into());
+        }
+        let rtl = self.options.direction == crate::TextDirection::RightToLeft;
+        // Physical columns, counted from the left.
+        let (p0, p1) = if rtl { (nc - 1 - c1, nc - 1 - c0) } else { (c0, c1) };
+        let h = usize::try_from(self.options.header_cols).unwrap_or(usize::MAX).min(nc.saturating_sub(1));
+        let side = self.options.header_cols_side;
+        let left = |n: usize| (n, HeaderSide::Left);
+        let right = |n: usize| (n, HeaderSide::Right);
+        let (n, new_side) = match side {
+            HeaderSide::Left if h > 0 && p0 <= h => left(h.max(p1 + 1)),
+            HeaderSide::Right if h > 0 && p1 + 1 >= nc - h => right(h.max(nc - p0)),
+            _ if p0 == 0 && p1 + 1 == nc => return Err("at least one column must stay a body column".into()),
+            _ if p0 == 0 => left(p1 + 1),
+            _ if p1 + 1 == nc => right(nc - p0),
+            _ => return Err("select columns at the left or right edge of the table, or next to its header columns".into()),
+        };
+        if n >= nc {
+            return Err("at least one column must stay a body column".into());
+        }
+        if (n, new_side) == (h, side) {
+            return Err("the columns already are header columns".into());
+        }
+        Ok((n, new_side))
     }
 }
