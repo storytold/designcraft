@@ -180,7 +180,7 @@ pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, 
         workbook.defined_names.iter().map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula }).collect();
     let (at, window) = sheet::resolve(opts, &sheets, &names)?;
     let entry = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
-    let data = read_sheet(&mut package, entry, workbook.date_1904, opts)?;
+    let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window)?;
     Ok(sheet::build(data, opts, window))
 }
 
@@ -211,12 +211,13 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
 }
 
 /// The cells, looks, sizes, hidden rows and columns, merges and pictures of one worksheet, under
-/// the place caps.
+/// the place caps; with a `window`, only its cells, so the caps count the range alone.
 fn read_sheet(
     package: &mut craft_xlsx::Package,
     entry: &craft_xlsx::SheetEntry,
     date_1904: bool,
     opts: &SheetImport,
+    window: Option<craft_xlsx::Range>,
 ) -> Result<SheetData, ImportError> {
     let strings = package.shared_strings().map_err(corrupt)?;
     let styles = package.styles().map_err(corrupt)?;
@@ -236,7 +237,7 @@ fn read_sheet(
         if row.hidden || row.height.is_some() {
             data.rows.insert(row.index, (row.hidden, row.height));
         }
-        for cell in row.cells {
+        for cell in row.cells.into_iter().filter(|c| window.is_none_or(|w| w.contains(c.at))) {
             let in_cell = cell.value_metadata.and_then(|vm| cell_pictures.get((vm as usize).checked_sub(1)?)).and_then(Option::as_ref);
             let has_picture = in_cell.is_some();
             if let Some(p) = in_cell {
@@ -288,6 +289,12 @@ fn read_sheet(
     });
     let part = match result {
         Ok(part) => Some(part),
+        // Hidden columns are known from a finished read only.
+        Err(_) if cut && !opts.hidden => {
+            return Err(ImportError::TooLarge(
+                "the worksheet is too large to leave out hidden columns: include them or choose a smaller range".into(),
+            ));
+        }
         Err(_) if cut => None,
         Err(error) => return Err(corrupt(error)),
     };

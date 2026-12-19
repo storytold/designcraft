@@ -198,6 +198,17 @@ pub(crate) fn is_cell_range(text: &str) -> bool {
     }
 }
 
+/// A range name picked from the Range Names list: its name goes into Cell Range, and a name kept
+/// by one sheet chooses that sheet too (the Sheet list's own change, which would put that sheet's
+/// used range in Cell Range, happens only when the list itself changes).
+fn pick_name(d: &mut Dialog, entry: &Value) {
+    let Some(name) = entry["name"].as_str() else { return };
+    d.fields.insert("range".into(), json!(name));
+    if let Some(sheet) = entry["sheet"].as_str() {
+        d.fields.insert("sheet".into(), json!(sheet));
+    }
+}
+
 fn spreadsheet_import_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.as_str();
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
@@ -260,8 +271,8 @@ fn spreadsheet_import_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) 
                             .events
                             .committed()
                             .and_then(|i| i.parse::<usize>().ok());
-                        if let Some(name) = picked.and_then(|i| entries(d, "names").get(i).and_then(|n| n["name"].as_str().map(str::to_owned))) {
-                            d.fields.insert("range".into(), json!(name));
+                        if let Some(entry) = picked.and_then(|i| entries(d, "names").into_iter().nth(i)) {
+                            pick_name(d, &entry);
                         }
                     });
                 });

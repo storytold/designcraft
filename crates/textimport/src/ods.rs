@@ -26,7 +26,7 @@ fn cell_display(cell: &craft_ods::Cell, decimals: Option<u8>) -> (String, Kind) 
             Some(craft_ods::ValueType::Error) => Kind::Error,
             _ => Kind::Text,
         };
-        (cell.text.clone(), kind)
+        (rounded_general(cell, decimals).unwrap_or_else(|| cell.text.clone()), kind)
     } else {
         match cell.value_type {
             Some(craft_ods::ValueType::Float | craft_ods::ValueType::Currency) => match cell.value() {
@@ -56,6 +56,19 @@ fn cell_display(cell: &craft_ods::Cell, decimals: Option<u8>) -> (String, Kind) 
     };
     let kind = if text.is_empty() { Kind::Empty } else { kind };
     (text, kind)
+}
+
+/// A number cell whose shown text is its stored value in General form (or as stored), with at
+/// most `decimals` fraction digits; `None` for any other cell, and for a number its format shows
+/// another way, which keeps its text.
+fn rounded_general(cell: &craft_ods::Cell, decimals: Option<u8>) -> Option<String> {
+    let d = decimals?;
+    if cell.value_type != Some(craft_ods::ValueType::Float) {
+        return None;
+    }
+    let Some(craft_ods::Value::Number(n)) = cell.value() else { return None };
+    let general = cell.text == crate::xlsx::general(n) || cell.raw.as_deref() == Some(cell.text.as_str());
+    general.then(|| crate::sheet::round_decimals(&cell.text, d))
 }
 
 /// The workbook under the place caps: the cells of sheet `only_sheet` only, or of every sheet

@@ -45,7 +45,10 @@ fn read(bytes: &[u8], opts: &SheetImport, limits: craft_xls::Limits, max_cells: 
     let mut look_of: HashMap<u16, Option<usize>> = HashMap::new();
     let mut other_family = false;
     let mut text_bytes = 0usize;
-    for (&pos, cell) in &ws.cells {
+    // Only the chosen range's cells count toward the caps.
+    let origins = sheet::outside_origins(window, &ws.merges);
+    let keep = |at: CellRef| window.is_none_or(|w| w.contains(at)) || origins.contains(&at);
+    for (&pos, cell) in ws.cells.iter().filter(|(at, _)| keep(**at)) {
         let format = cell.format.and_then(|i| book.formats.get(usize::from(i)));
         let (text, kind) = match &cell.value {
             craft_xls::Value::Empty => (String::new(), Kind::Empty),

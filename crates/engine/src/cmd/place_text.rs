@@ -227,8 +227,9 @@ fn text_link(
 
 /// Update Link of a linked text file: `bytes` (read from `path`) imported again into the story
 /// with the import options it was placed with, keeping its frames. Returns the import's warnings,
-/// and whether the story kept its formatting: a spreadsheet placed Formatted on First Import has
-/// only its table's cell texts replaced. A file that no longer has the linked worksheet or range
+/// and whether the update replaced what the story held: a spreadsheet placed Formatted on First
+/// Import keeps its formatting and has only its table's cell texts replaced, so it replaces only
+/// when a text it held changed or a row or column went. A file that no longer has the linked worksheet or range
 /// name fails with the import error before anything changes.
 pub(crate) fn reimport(
     d: &mut Document,
@@ -263,8 +264,8 @@ pub(crate) fn reimport(
         Some(story) if once => refresh::refresh(story, &imp.story),
         _ => None,
     };
-    let kept = refreshed.is_some();
-    if let Some(more) = refreshed {
+    let replaced = refreshed.as_ref().is_none_or(|(_, changed)| *changed);
+    if let Some((more, _)) = refreshed {
         imp.warnings.extend(more);
     } else {
         if spreadsheet {
@@ -277,7 +278,7 @@ pub(crate) fn reimport(
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
     let sheet = spreadsheet.then(|| Box::new(options));
     story.file_link = Some(TextFileLink { sheet, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
-    Ok((imp.warnings, kept))
+    Ok((imp.warnings, replaced))
 }
 
 /// Is the story overset in its frames, how much text do its full frames hold (bytes, frames), and

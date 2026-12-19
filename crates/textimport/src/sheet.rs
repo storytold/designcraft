@@ -228,6 +228,14 @@ pub(crate) fn sheet_range(sheet: &str, range: Range) -> String {
     format!("{}!{}", craft_xlsx::quote_sheet(sheet), range.a1())
 }
 
+/// The top left cells outside `window` of the merges that reach into it. A reader that skips the
+/// cells outside the window keeps these: the merged cells show their text.
+pub(crate) fn outside_origins(window: Option<Range>, merges: &[Range]) -> HashSet<CellRef> {
+    let Some(w) = window else { return HashSet::new() };
+    let reaches = |m: &Range| m.first.row <= w.last.row && m.last.row >= w.first.row && m.first.col <= w.last.col && m.last.col >= w.first.col;
+    merges.iter().filter(|m| !w.contains(m.first) && reaches(m)).map(|m| m.first).collect()
+}
+
 /// The warning for a read the cell or text budget stopped.
 pub(crate) fn cut_warning() -> String {
     format!(
@@ -273,7 +281,7 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
     let filled = data.cells.iter().filter(|(_, c)| c.kind != Kind::Empty).map(|(at, _)| *at);
     let pictures = data.pictures.iter().filter(|_| opts.pictures).map(|p| p.at);
     let window = window.or_else(|| used_range(filled.chain(pictures), &data.merges));
-    let Some(window) = window else { return empty(opts, warnings) };
+    let Some(window) = window else { return empty(opts, &data, warnings) };
     let skip_hidden = !opts.hidden && data.formatting;
 
     let mut cols = Vec::new();
@@ -289,7 +297,7 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
         cols.push(c);
     }
     if cols.is_empty() {
-        return empty(opts, warnings);
+        return empty(opts, &data, warnings);
     }
     let row_limit = (MAX_CELLS / cols.len()).clamp(1, MAX_TABLE_ROWS);
     let mut rows = Vec::new();
@@ -305,7 +313,7 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
         rows.push(r);
     }
     if rows.is_empty() {
-        return empty(opts, warnings);
+        return empty(opts, &data, warnings);
     }
     if more_cols {
         warnings.push(format!("only the first {} columns were placed", cols.len()));
@@ -322,14 +330,16 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
             grid[r * nc + c] = cell.clone();
         }
     }
-    let merges = clip_merges(&data.merges, &rows, &cols, &mut grid, &mut warnings);
+    let mut moved = HashMap::new();
+    let merges = clip_merges(&data.merges, (rows.as_slice(), cols.as_slice()), &mut grid, &mut moved, &mut warnings);
+    move_merge_origins(&data, &moved, &mut grid);
     for cell in &mut grid {
         if cell.text.chars().any(|ch| ('\u{E000}'..='\u{E1FF}').contains(&ch)) {
             cell.text = crate::drop_story_markers(&cell.text);
         }
     }
     if merges.is_empty() && grid.iter().all(|c| c.text.is_empty()) && !data.pictures.iter().any(|p| place(p.at).is_some()) {
-        return empty(opts, warnings);
+        return empty(opts, &data, warnings);
     }
 
     if opts.table == SheetTable::TabbedText {
@@ -378,9 +388,13 @@ fn imported(story: Story, warnings: Vec<String>, pictures: Vec<ImportedPicture>,
     Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings, pictures, colors }
 }
 
-/// An empty sheet or range: a 1×1 empty table (an empty paragraph as tabbed text).
-fn empty(opts: &SheetImport, mut warnings: Vec<String>) -> Imported {
+/// An empty sheet or range: a 1×1 empty table (an empty paragraph as tabbed text). None of the
+/// sheet's pictures is placed.
+fn empty(opts: &SheetImport, data: &SheetData, mut warnings: Vec<String>) -> Imported {
     warnings.push("the worksheet is empty".into());
+    if opts.pictures {
+        warnings.extend(unplaced_pictures(data.loose_pictures.saturating_add(data.pictures.len())));
+    }
     let story = if opts.table == SheetTable::TabbedText {
         Story::with_text(StoryId(0), "", ParaFormat::default())
     } else {
@@ -392,8 +406,16 @@ fn empty(opts: &SheetImport, mut warnings: Vec<String>) -> Imported {
 }
 
 /// The merges as table spans (row, column, row span, column span), shrunk to the rows and
-/// columns placed; a merge left with one cell is none. Covered cells lose their text.
-fn clip_merges(merges: &[Range], rows: &[u32], cols: &[u32], grid: &mut [GridCell], warnings: &mut Vec<String>) -> Vec<(usize, usize, u32, u32)> {
+/// columns placed; a merge left with one cell is none. Covered cells lose their text. A kept
+/// merge whose own top left cell was not placed goes into `moved`: that cell, and the grid slot
+/// of the merge's new top left cell.
+fn clip_merges(
+    merges: &[Range],
+    (rows, cols): (&[u32], &[u32]),
+    grid: &mut [GridCell],
+    moved: &mut HashMap<CellRef, usize>,
+    warnings: &mut Vec<String>,
+) -> Vec<(usize, usize, u32, u32)> {
     let nc = cols.len();
     let mut taken = vec![false; grid.len()];
     let mut out = Vec::new();
@@ -417,6 +439,9 @@ fn clip_merges(merges: &[Range], rows: &[u32], cols: &[u32], grid: &mut [GridCel
                 }
             }
         }
+        if rows.get(r0) != Some(&m.first.row) || cols.get(c0) != Some(&m.first.col) {
+            moved.insert(m.first, r0 * nc + c0);
+        }
         let span = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         out.push((r0, c0, span(rs), span(cs)));
     }
@@ -426,12 +451,28 @@ fn clip_merges(merges: &[Range], rows: &[u32], cols: &[u32], grid: &mut [GridCel
     out
 }
 
+/// A kept merge whose top left cell was not placed (hidden, or outside the range) shows that
+/// cell's text and look in the merge's new top left cell, as the merged cell showed it. `moved`
+/// gives those cells' grid slots by their worksheet cell.
+fn move_merge_origins(data: &SheetData, moved: &HashMap<CellRef, usize>, grid: &mut [GridCell]) {
+    if moved.is_empty() {
+        return;
+    }
+    for (at, cell) in &data.cells {
+        if let Some(slot) = moved.get(at).and_then(|&i| grid.get_mut(i)) {
+            slot.clone_from(cell);
+        }
+    }
+}
+
 /// Column widths, row heights and each cell's look.
 fn format_table(table: &mut Table, data: &SheetData, grid: &[GridCell], rows: &[u32], cols: &[u32], colors: &mut Colors) {
     for (i, &c) in cols.iter().enumerate() {
-        let chars = data.col(c).and_then(|s| s.width).or(data.default_width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(DEFAULT_COL_CHARS);
+        let chars = data.col(c).and_then(|s| s.width).or(data.default_width).filter(|w| w.is_finite() && *w > 0.0);
+        // A file's width already holds the cell padding; the default's 8.43 characters do not.
+        let px = chars.map_or(DEFAULT_COL_CHARS * 7.0 + 5.0, |chars| chars * 7.0);
         if let Some(col) = table.columns.get_mut(i) {
-            col.width = ((chars * 7.0 + 5.0) * 0.75).min(MAX_SIZE);
+            col.width = (px * 0.75).min(MAX_SIZE);
         }
     }
     for (i, &r) in rows.iter().enumerate() {
@@ -559,10 +600,13 @@ fn place_pictures(
             None => left += 1,
         }
     }
-    if left > 0 {
-        warnings.push(format!("{left} pictures were not placed: a cell holds text or another picture"));
-    }
+    warnings.extend(unplaced_pictures(left));
     out
+}
+
+/// The warning for `n` pictures left out, if any.
+fn unplaced_pictures(n: usize) -> Option<String> {
+    (n > 0).then(|| format!("{n} pictures were not placed: outside the range, on no cell, or on a cell that holds text or another picture"))
 }
 
 /// `text`, a number in General form, with at most `decimals` fraction digits: rounded half away
@@ -721,13 +765,15 @@ mod tests {
 
     #[test]
     fn decimals_round_only_longer_fractions() {
-        let body = r#"<sheetData><row r="1"><c r="A1"><v>3.14159</v></c><c r="B1"><v>2.5</v></c><c r="C1" t="inlineStr"><is><t>1.23456</t></is></c></row></sheetData>"#;
-        let book = xlsx(&[("S", body)], "", "");
+        // D1 is a number in the Text format (built-in 49, `@`).
+        let body = r#"<sheetData><row r="1"><c r="A1"><v>3.14159</v></c><c r="B1"><v>2.5</v></c><c r="C1" t="inlineStr"><is><t>1.23456</t></is></c><c r="D1" s="1"><v>42</v></c></row></sheetData>"#;
+        let book = xlsx(&[("S", body)], "", r#"<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="49" applyNumberFormat="1"/></cellXfs>"#);
         let imp = crate::import_with("b.xlsx", &book, &with(|o| o.decimals = Some(2))).unwrap();
         let t = table(&imp);
         assert!(text(t, 0, 0).len() < "3.14159".len(), "a long fraction is shortened: {}", text(t, 0, 0));
         assert_eq!(text(t, 0, 1), "2.5", "a short one is left alone");
         assert_eq!(text(t, 0, 2), "1.23456", "text is never rounded");
+        assert_eq!(text(t, 0, 3), "42", "a number in the Text format keeps its value");
     }
 
     #[test]

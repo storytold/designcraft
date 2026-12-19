@@ -17,11 +17,12 @@ pub(crate) fn param(p: &Value, cmd: &str) -> Result<SheetImport> {
     let mut out = SheetImport::default();
     let Some(o) = p.get("sheet").filter(|v| !v.is_null()) else { return Ok(out) };
     let o = o.as_object().ok_or_else(|| bad(cmd, "sheet must be an object"))?;
+    // Names stay as given (a worksheet name may start or end with a space); all spaces is none.
     let text = |key: &str| -> Result<Option<String>> {
         match o.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
             Some(_) => Err(bad(cmd, format!("sheet.{key} must be a string"))),
         }
     };
@@ -33,7 +34,7 @@ pub(crate) fn param(p: &Value, cmd: &str) -> Result<SheetImport> {
         }
     };
     out.sheet = text("sheet")?;
-    out.range = text("range")?;
+    out.range = text("range")?.map(|r| r.trim().to_string());
     out.table_style = text("tableStyle")?.filter(|n| n != designcraft_doc::BASIC_TABLE);
     out.hidden = flag("hidden", out.hidden)?;
     out.pictures = flag("pictures", out.pictures)?;
