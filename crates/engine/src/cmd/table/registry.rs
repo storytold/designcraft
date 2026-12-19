@@ -38,7 +38,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Apply Cell Style",
             [],
             None,
-            "{name, clearOverrides?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it); clearOverrides drops the cells' local formatting",
+            "{name, clearOverrides?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it); clearOverrides clears the cells' own values of the attributes the old or new style defines (they take the new style's value, or a new cell's where it leaves one open)",
             in_table,
             cell_style_apply
         ),
@@ -83,7 +83,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Apply Table Style",
             [],
             None,
-            "{name, clearOverrides?: bool, clearCellStyles?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — clearOverrides drops table and cell local formatting; clearCellStyles drops directly applied cell styles",
+            "{name, clearOverrides?: bool, clearCellStyles?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — clearOverrides clears the table's and cells' own values of the options and attributes the old or new styles define (they take the new styles' values, or a new table's or cell's where they leave one open); clearCellStyles drops directly applied cell styles",
             in_table,
             table_style_apply
         ),

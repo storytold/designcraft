@@ -86,15 +86,22 @@ impl CellChain {
 /// Moves `cell` from `old` to `new`. Overrides are the cell's overrides under `old` when `keep`,
 /// else none. Every attribute `old` or `new` defines that is not an override takes its expected
 /// value under `new` (a new cell's value when `new` leaves it open); overrides keep the cell's
-/// value. Paragraph styles are set per paragraph; character and paragraph overrides inside the
-/// text stay. `cell.style` and `cell.unlinked` are left to the caller. True when a value changed.
+/// value. On an overridden edge only the stroke attributes the cell holds its own values for
+/// keep them; the rest move. Paragraph styles are set per paragraph; character and paragraph
+/// overrides inside the text stay. `cell.style` and `cell.unlinked` are left to the caller. True
+/// when a value changed.
 pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: bool) -> bool {
     let (from, to) = (old.layered(), new.layered());
     let overrides = if keep { from.differs(cell) } else { Vec::new() };
     let blank = Cell::default();
     let mut changed = false;
     for a in CellAttr::ALL {
-        if (from.sets(a) || to.sets(a)) && !overrides.contains(&a) {
+        if !(from.sets(a) || to.sets(a)) {
+            continue;
+        }
+        if !overrides.contains(&a) {
+            changed |= from.move_attr(&to, a, cell, &blank);
+        } else if let Some((from, to)) = from.keeping_overrides(&to, a, cell) {
             changed |= from.move_attr(&to, a, cell, &blank);
         }
     }
@@ -108,14 +115,20 @@ pub fn table_overrides(ts: &TableStyle, t: &Table) -> Vec<TableAttr> {
 }
 
 /// [`restyle_cell`] for table options: moves `t` from the resolved table style `old` to `new`.
-/// Cells and `t.style` are left as they are. True when a value changed.
+/// On an overridden border side or fill or stroke pattern only the attributes `t` holds its own
+/// values for keep them. Cells and `t.style` are left as they are. True when a value changed.
 pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bool) -> bool {
     let overrides = if keep { old.differs(t) } else { Vec::new() };
     let blank = TableOptions::default();
     let mut changed = false;
     for a in TableAttr::ALL {
-        if (old.sets(a) || new.sets(a)) && !overrides.contains(&a) {
+        if !(old.sets(a) || new.sets(a)) {
+            continue;
+        }
+        if !overrides.contains(&a) {
             changed |= old.move_attr(new, a, t, &blank);
+        } else if let Some((from, to)) = old.keeping_overrides(new, a, t) {
+            changed |= from.move_attr(&to, a, t, &blank);
         }
     }
     changed

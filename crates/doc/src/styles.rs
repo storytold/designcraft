@@ -724,7 +724,9 @@ impl TableStyle {
             for c in 0..nc {
                 let names = self.region_styles(t, r, c);
                 if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                    for name in &names {
+                    // A region naming no style in the catalog is skipped, as `CellChain::build`
+                    // skips it, so `cell.style` never names a missing style.
+                    for name in names.iter().filter(|name| cells.iter().any(|s| s.name == **name)) {
                         resolve_cell_style(cells, name).apply_to(cell);
                     }
                 }

@@ -188,7 +188,10 @@ impl DesignApp {
             for k in ["paragraph", "character", "table", "cell"] {
                 fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
             }
-            app.ui.dialog = Some(dialogs::Dialog::new("loadStyles", fields));
+            // The styles load into the document active now; OK in another one is refused.
+            let mut d = dialogs::Dialog::new("loadStyles", fields);
+            d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            app.ui.dialog = Some(d);
             Ok(Value::Null)
         })
     }

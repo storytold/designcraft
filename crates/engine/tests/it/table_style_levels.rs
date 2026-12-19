@@ -40,6 +40,22 @@ fn a_style_edit_keeps_cell_overrides_and_passes_on_the_rest() {
     assert_eq!(own.insets, other.insets);
 }
 
+/// A value the cell sets on one part of an edge keeps only that part: an edit of the style's
+/// edge colour still reaches a cell whose edge weight is its own.
+#[test]
+fn a_style_edit_moves_the_parts_of_an_edge_the_cell_leaves_to_it() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Ruled", "stroke": {"weight": 1, "color": "[Black]"}})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Ruled", "table": table})).unwrap();
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 3, "edges": "top"}})).unwrap();
+    let before = cell(&s, sid, table, 0, 0).strokes[0].clone();
+
+    s.execute("style.cell.edit", &json!({"name": "Ruled", "stroke": {"weight": 1, "color": CYAN}})).unwrap();
+    let top = cell(&s, sid, table, 0, 0).strokes[0].clone();
+    assert_eq!(top.color, CYAN, "the colour the cell leaves to the style follows the edit");
+    assert_eq!(top.weight, before.weight, "the weight the cell set stays");
+}
+
 /// A cell style applied to a cell directly sits above the region styles of the table style, so
 /// an edit of the table's body region leaves it, while the body cells follow the new region.
 #[test]
