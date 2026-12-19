@@ -464,6 +464,21 @@ impl DesignApp {
             match kind {
                 ":paragraph" => params["character"] = json!([]),
                 ":character" => params["paragraph"] = json!([]),
+                ":cell" | ":table" | ":tableAndCell" => {
+                    // Cell and table styles load by name only: every one of the kinds asked for.
+                    let found = self.run("style.load.list", params.clone())?;
+                    let names = |k: &str| -> Vec<String> {
+                        found[k].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()).map(str::to_string).collect()
+                    };
+                    params["paragraph"] = json!([]);
+                    params["character"] = json!([]);
+                    if kind != ":table" {
+                        params["cell"] = json!(names("cell"));
+                    }
+                    if kind != ":cell" {
+                        params["table"] = json!(names("table"));
+                    }
+                }
                 _ => {}
             }
             return self.run("style.load", params);

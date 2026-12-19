@@ -5174,7 +5174,14 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run(
                 "style.load",
-                json!({"path": d.s("path"), "paragraph": checked("paragraph"), "character": checked("character"), "conflicts": d.s("conflicts")}),
+                json!({
+                    "path": d.s("path"),
+                    "paragraph": checked("paragraph"),
+                    "character": checked("character"),
+                    "table": checked("table"),
+                    "cell": checked("cell"),
+                    "conflicts": d.s("conflicts"),
+                }),
             )
         }
         "importOptions" => app.open_file(
