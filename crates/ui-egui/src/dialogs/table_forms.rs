@@ -156,6 +156,10 @@ pub(crate) fn confirm_insert_tracks(app: &mut DesignApp, d: Dialog) -> Result<Va
         let mut d = d;
         d.fields.insert("status".into(), json!(e));
         d.announce_status = true;
+        app.ui.dialog = Some(d);
+    }
+    r
+}
 
 /// Whether Table › Insert Table is available: there is a text caret to insert at.
 pub(crate) fn insert_table_enabled(app: &DesignApp) -> bool {
