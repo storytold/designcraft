@@ -2980,6 +2980,42 @@ fn a_save_waits_for_the_checks_of_linked_files() {
     assert_ne!(std::fs::read(&doc).unwrap(), before);
 }
 
+/// Polling the background checks of linked files, which can run for as long as an opened
+/// package's proxies take, leaves an IME composition alone and resumes once it has ended.
+#[test]
+fn link_checks_wait_for_an_ime_composition() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let doc = dir.path().join("doc.designcraft");
+    let mut first = DesignApp::new(Session::new(), Services::default());
+    first.run("file.new", json!({})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": doc.to_string_lossy()})).unwrap();
+
+    let mut app = DesignApp::new(Session::new(), Services::default());
+    app.run("file.open", json!({"path": doc.to_string_lossy()})).unwrap();
+    app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
+    app.session.set_tool("type");
+    let view = designcraft_engine::ViewInfo::default();
+    app.session.tool_preedit("が", None, view).unwrap();
+    assert!(app.session.tool_composing());
+    assert!(app.session.active().unwrap().links.checking());
+    let ctx = crate::test_window::context();
+    app.poll_link_checks(&ctx);
+    assert!(app.session.tool_composing(), "the poll doesn't cut the composition off");
+
+    app.session.tool_preedit("", None, view).unwrap();
+    for _ in 0..1000 {
+        app.poll_link_checks(&ctx);
+        if !app.session.active().unwrap().links.checking() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!app.session.active().unwrap().links.checking(), "the results are taken once nothing is composed");
+}
+
 /// The window keeps one interface scale from frame to frame at any UI Size. The framework's per-frame input sets egui's
 /// zoom too, so it has to carry the app's UI Size, or the two settings alternate and the whole UI flashes between two
 /// sizes (#3682, reported on macOS at a UI Size other than 100%).

@@ -265,8 +265,8 @@ fn merge_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         validate(&options).map_err(|e| bad("data.merge", e))?;
         let selected =
             select_records(table.rows.len(), &options.records, options.one, &options.range, options.limit).map_err(|e| bad("data.merge", e))?;
-        if options.per_page == "multiple" && (st.doc.settings.facing_pages || st.doc.page_count() != 1) {
-            return Err(bad("data.merge", "multiple records on a page need one page with facing pages off"));
+        if options.per_page == "multiple" && st.doc.page_count() != 1 {
+            return Err(bad("data.merge", "multiple records on a page need a document with one page"));
         }
         let doc_dir = st.path.as_deref().and_then(parent_dir);
         let src = (*st.doc).clone();
@@ -338,6 +338,15 @@ fn copy_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
     for (k, &idx) in selected.iter().skip(1).enumerate() {
         let maps = append_copy(dst, src, first_new + k * n, &dst_starts, &src_starts)?;
         fill_at(dst, table, idx, sources, &maps, sink);
+    }
+    // The guides last: they hold the template's coordinates, and a page that moves while a later
+    // page settles to its size would carry them along.
+    for k in 0..rest {
+        for i in 0..n {
+            if let Some(pg) = src.page(i) {
+                assign_guides(dst, loc_of(dst, &dst_starts, (first_new + k * n).saturating_add(i)), pg);
+            }
+        }
     }
     Ok(())
 }
@@ -411,9 +420,15 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             for i in 1..plan.pages {
                 assign_page(dst, loc_of(dst, &starts, i), &pg);
             }
+            for i in 1..plan.pages {
+                assign_guides(dst, loc_of(dst, &starts, i), &pg);
+            }
         }
     }
     let starts = spread_starts(dst);
+    // With facing pages a page sits left or right in its spread, so each copy also moves by
+    // where its page is in its spread.
+    let src_x = src.page(0).map(|p| p.x).unwrap_or(0.0);
     for hit in plan.hits {
         let Some(&idx) = selected.get(hit.index) else { continue };
         if hit.index == 0 && hit.page == 0 && hit.col == 0 && hit.row == 0 {
@@ -421,11 +436,12 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             fill_at(dst, table, idx, sources, &maps, sink);
             continue;
         }
-        let Some((dsi, _)) = loc_of(dst, &starts, hit.page) else { continue };
+        let Some((dsi, dpi)) = loc_of(dst, &starts, hit.page) else { continue };
+        let dst_x = dst.spreads.get(dsi).and_then(|s| s.pages.get(dpi)).map(|p| p.x).unwrap_or(0.0);
         let mut maps = Maps::default();
         for id in &ids {
             let Some(it) = src.item(*id) else { continue };
-            copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx, hit.dy), &mut maps)?;
+            copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx + dst_x - src_x, hit.dy), &mut maps)?;
         }
         fill_at(dst, table, idx, sources, &maps, sink);
     }
@@ -488,7 +504,6 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     let sp = Arc::make_mut(sp);
     let Some(p) = sp.pages.get_mut(pi) else { return };
     let size_changed = (p.width - from.width).abs() > 0.01 || (p.height - from.height).abs() > 0.01;
-    p.guides = from.guides.clone();
     p.parent = from.parent;
     p.margins = from.margins;
     p.columns = p.columns_from(from);
@@ -497,6 +512,14 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     p.height = from.height;
     if size_changed {
         sp.relayout();
+    }
+}
+
+fn assign_guides(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
+    let Some((si, pi)) = loc else { return };
+    let Some(sp) = dst.spreads.get_mut(si) else { return };
+    if let Some(p) = Arc::make_mut(sp).pages.get_mut(pi) {
+        p.guides = from.guides.clone();
     }
 }
 

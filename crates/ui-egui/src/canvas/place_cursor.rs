@@ -30,8 +30,8 @@ pub(super) fn draw_loaded_text_preview(app: &DesignApp, painter: &egui::Painter,
     painter.rect_stroke(r, 2.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);
 
     let badge = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(16.0, 12.0));
-    painter.rect_filled(badge, 2.0, t.measure_bg);
-    let ink = Stroke::new(1.2, t.measure_text);
+    painter.rect_filled(badge, 2.0, super::marks::MEASURE_BG);
+    let ink = Stroke::new(1.2, super::marks::MEASURE_TEXT);
     for (dy, w) in [(3.5, 10.0), (6.0, 10.0), (8.5, 6.5)] {
         painter.line_segment([pos2(badge.min.x + 3.0, badge.min.y + dy), pos2(badge.min.x + 3.0 + w, badge.min.y + dy)], ink);
     }
@@ -126,8 +126,8 @@ mod tests {
             let t = Tokens::for_brightness(b);
             assert!(contrast(t.text, t.panel) >= 4.5, "{b:?}: text on panel");
             assert!(contrast(t.text_dim, t.panel) >= 3.0, "{b:?}: card border on panel");
-            let badge_bg = composite_over(t.measure_bg, t.panel);
-            assert!(contrast(t.measure_text, badge_bg) >= 4.5, "{b:?}: badge ink on badge bg");
+            let badge_bg = composite_over(super::super::marks::MEASURE_BG, t.panel);
+            assert!(contrast(super::super::marks::MEASURE_TEXT, badge_bg) >= 4.5, "{b:?}: badge ink on badge bg");
         }
     }
 
