@@ -300,6 +300,21 @@ impl Exporter<'_> {
         story: &str,
         objects: Option<(Affine, Option<usize>, designcraft_doc::StoryId)>,
     ) -> bool {
+        self.frame_text_clipped(s, cs, ft, story, objects, None)
+    }
+
+    /// [`Self::frame_text`] with the frame's tables clipped to `table_clip` (frame text space).
+    /// A cell holding nested tables passes its own rectangle, so a nested table wider than the
+    /// cell shows only the part inside it. The cell's text and objects keep their own clipping.
+    fn frame_text_clipped(
+        &mut self,
+        s: &mut Surface,
+        cs: &ComposedStory,
+        ft: &FrameText,
+        story: &str,
+        objects: Option<(Affine, Option<usize>, designcraft_doc::StoryId)>,
+        table_clip: Option<Rect>,
+    ) -> bool {
         // Paragraph shading and rules under the text.
         self.as_artifact(s, |me, s| {
             for d in ft.decos.iter().filter(|d| !d.nonprinting) {
@@ -316,7 +331,14 @@ impl Exporter<'_> {
                 }
             }
             if !ft.tables.is_empty() {
+                let clip = table_clip.and_then(|r| to_path(&r.to_path(0.1)));
+                if let Some(clip) = &clip {
+                    s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
+                }
                 me.tables(s, ft);
+                if clip.is_some() {
+                    s.pop();
+                }
             }
         });
         // Anchored objects under the text (as InDesign draws them): a picture whose frame reaches
@@ -386,7 +408,8 @@ impl Exporter<'_> {
         } else if let Some(cft) = c.text.frames.first() {
             s.push_transform(&tf(Affine::translate(c.origin.to_vec2())));
             let area = std::mem::replace(&mut self.text_area, lines_area(cft));
-            self.frame_text(s, &c.text, cft, &c.source, None);
+            let clip = c.rect - c.origin.to_vec2();
+            self.frame_text_clipped(s, &c.text, cft, &c.source, None, Some(clip));
             self.text_area = area;
             s.pop();
         }

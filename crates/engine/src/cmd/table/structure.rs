@@ -1,4 +1,4 @@
-use super::target::{clamp_selection, column_width, count, edit_table, in_cell, insert_width, para_direction, para_indents, target};
+use super::target::{clamp_selection, column_width, count, edit_table, in_cell, para_direction, para_indents, target};
 use super::{CellAddr, Result, RowHeightMode, RowKind, Selection, Session, Table, TextSel, Value, bad, compose, json, ok, str_param};
 
 /// The most body rows, columns, and header or footer rows `table.insert` makes (the Insert Table
@@ -59,14 +59,47 @@ fn refuse_path(s: &Session, t: &TextSel, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The default width of a new table: in a table cell, the cell's content width (the columns it
+/// spans less its left and right insets), at least `cols` minimum tracks wide; elsewhere
+/// [`super::target::insert_width`].
+fn insert_width(s: &Session, t: &TextSel, cols: usize) -> f64 {
+    let Some(c) = t.cell.filter(|c| c.footnote_id().is_none()) else { return super::target::insert_width(s, t, cols) };
+    let cell_width = s.doc().ok().and_then(|d| d.doc.story(t.story)).and_then(|st| st.find_table(c.table)).and_then(|tb| {
+        let cell = tb.cell(c.row, c.col)?;
+        let span = (cell.col_span.max(1) as usize).min(tb.columns.len().saturating_sub(c.col));
+        let across: f64 = tb.columns.iter().skip(c.col).take(span).map(|col| col.width).sum();
+        Some((across - cell.insets[1] - cell.insets[3]).max(cols as f64 * super::MIN_TRACK))
+    });
+    cell_width.unwrap_or_else(|| super::target::insert_width(s, t, cols))
+}
+
+/// Refuse a table insertion point in a cell the new table can't go into.
+fn check_insert_cell(s: &Session, t: &TextSel) -> Result<()> {
+    let Some(c) = t.cell else { return Ok(()) };
+    if c.footnote_id().is_some() {
+        return Err(bad("table.insert", "tables can't be placed in footnotes"));
+    }
+    let story = s.doc()?.doc.story(t.story).ok_or_else(|| bad("table.insert", "no story"))?;
+    let depth = story.table_depth(c.table).ok_or_else(|| bad("table.insert", format!("no table {}", c.table)))?;
+    if depth >= designcraft_doc::MAX_TABLE_NESTING {
+        return Err(bad("table.insert", "tables nest at most 8 deep"));
+    }
+    if story.find_table(c.table).and_then(|tb| tb.cell(c.row, c.col)).is_some_and(|x| x.graphic.is_some()) {
+        return Err(bad("table.insert", "this cell holds a graphic; convert it to a text cell first"));
+    }
+    Ok(())
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let rect = rect_arg(p)?;
     let caret = s.doc()?.selection.text;
     if rect.is_none() {
         match caret {
             None => return Err(bad("table.insert", "place the insertion point in a text frame, or give `rect` to draw the table's frame")),
-            Some(t) if t.cell.is_some() => return Err(bad("table.insert", "tables can't be nested in cells")),
-            Some(t) => refuse_path(s, &t, "table.insert")?,
+            Some(t) => {
+                check_insert_cell(s, &t)?;
+                refuse_path(s, &t, "table.insert")?;
+            }
         }
     }
     // A size that is given but is not one a table can have used to be corrected in silence:
@@ -136,12 +169,18 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     s.edit(|d, sel| {
-        let id = d.alloc();
+        // A table pasted without a document to allocate from may hold an id past the allocator.
+        let id = loop {
+            let id = d.alloc();
+            if d.story(t.story).is_none_or(|st| st.find_table(id).is_none()) {
+                break id;
+            }
+        };
         let mut table = Table::new(id, rows, cols, header, footer, width);
-        table.options.direction = explicit_dir.unwrap_or_else(|| para_direction(d, t.story, t.range().start));
+        table.options.direction = explicit_dir.unwrap_or_else(|| para_direction(d, t.story, t.cell, t.range().start));
         table.options.header_cols = u32::try_from(header_cols.min(table.ncols().saturating_sub(1))).unwrap_or(0);
         table.options.header_cols_side = header_side;
-        let st = d.story_mut(t.story).ok_or_else(|| bad("table.insert", "no story"))?;
+        let st = d.text_story_mut(t.story, t.cell).ok_or_else(|| bad("table.insert", "no story"))?;
         // Cells start with the paragraph format at the caret.
         let pf = st.paras[st.para_at(t.range().start)].clone();
         let cf = st.char_format_at(t.range().start).clone();
@@ -172,9 +211,13 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         st.delete(r.clone());
         st.insert_table(r.start, table);
         let ins_len = st.len().saturating_sub(len0.saturating_sub(r.len()));
-        d.adjust_text_ranges(t.story, r, ins_len);
+        // Text ranges (conditions, hyperlinks, bookmarks) index story text, not cell text.
+        if t.cell.is_none() {
+            d.adjust_text_ranges(t.story, r, ins_len);
+        }
         *sel = Selection::text(TextSel { story: t.story, anchor: 0, focus: 0, frame: t.frame, cell: Some(CellAddr { table: id, row: 0, col: 0 }) });
-        let mut out = json!({"story": t.story.0, "table": id});
+        let parent = t.cell.map(|c| json!({"table": c.table, "row": c.row, "col": c.col}));
+        let mut out = json!({"story": t.story.0, "table": id, "parent": parent});
         if let Some(f) = frame {
             out["frame"] = json!(f);
         }
@@ -221,7 +264,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
     let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| column_width(s, &t));
     s.edit(|d, sel| {
         let id = d.alloc();
-        let direction = para_direction(d, t.story, t.range().start);
+        let direction = para_direction(d, t.story, None, t.range().start);
         let st = d.story_mut(t.story).ok_or_else(|| bad("table.convertFromText", "no story"))?;
         let ranges = st.para_ranges();
         let (pa, pb) = (st.para_at(t.range().start), st.para_at(t.range().end));
@@ -266,18 +309,24 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Where table `table` of `story`'s tree is anchored: the cell holding it, or `None` for the
+/// story's own text.
+fn table_parent(d: &designcraft_doc::Document, story: designcraft_doc::StoryId, table: u64, cmd: &str) -> Result<Option<CellAddr>> {
+    d.story(story).and_then(|st| st.table_parent(table)).ok_or_else(|| bad(cmd, format!("no table {table}")))
+}
+
 pub(super) fn convert_to_text(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.convertToText")?;
     let col_sep = separator(p, "columnSeparator", "\t", "table.convertToText")?;
     let row_sep = separator(p, "rowSeparator", "\n", "table.convertToText")?;
     s.edit(|d, sel| {
-        let st = d.story_mut(g.story).ok_or_else(|| bad("table.convertToText", "no story"))?;
-        let text = st.tables.get(&g.table).map(|t| t.text_with(&col_sep, &row_sep)).unwrap_or_default();
-        let a = st.table_anchor(g.table).ok_or_else(|| bad("table.convertToText", "no anchor"))?;
-        let len0 = designcraft_doc::TABLE_ANCHOR.len_utf8();
-        st.replace(a..a + len0, &text);
-        d.adjust_text_ranges(g.story, a..a + len0, text.len());
-        *sel = Selection::text(TextSel::caret(g.story, a + text.len()));
+        let parent = table_parent(d, g.story, g.table, "table.convertToText")?;
+        let st = d.text_story_mut(g.story, parent).ok_or_else(|| bad("table.convertToText", "no story"))?;
+        let (a, n) = st.table_to_text(g.table, &col_sep, &row_sep).ok_or_else(|| bad("table.convertToText", "no anchor"))?;
+        if parent.is_none() {
+            d.adjust_text_ranges(g.story, a..a + designcraft_doc::TABLE_ANCHOR.len_utf8(), n);
+        }
+        *sel = Selection::text(TextSel { cell: parent, ..TextSel::caret(g.story, a + n) });
         ok()
     })
 }
@@ -285,8 +334,9 @@ pub(super) fn convert_to_text(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.delete")?;
     s.edit(|d, sel| {
+        let parent = table_parent(d, g.story, g.table, "table.delete")?;
         let (caption, r, len) = {
-            let st = d.story_mut(g.story).ok_or_else(|| bad("table.delete", "no story"))?;
+            let st = d.text_story_mut(g.story, parent).ok_or_else(|| bad("table.delete", "no story"))?;
             // The caption paragraphs go with the table.
             let caption = super::caption::remove(st, g.table);
             let a = st.table_anchor(g.table).ok_or_else(|| bad("table.delete", "no anchor"))?;
@@ -305,11 +355,13 @@ pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
             st.delete(r.clone());
             (caption, r, st.len())
         };
-        if let Some(c) = caption {
-            d.adjust_text_ranges(g.story, c, 0);
+        if parent.is_none() {
+            if let Some(c) = caption {
+                d.adjust_text_ranges(g.story, c, 0);
+            }
+            d.adjust_text_ranges(g.story, r.clone(), 0);
         }
-        d.adjust_text_ranges(g.story, r.clone(), 0);
-        *sel = Selection::text(TextSel::caret(g.story, r.start.min(len)));
+        *sel = Selection::text(TextSel { cell: parent, ..TextSel::caret(g.story, r.start.min(len)) });
         ok()
     })
 }
@@ -379,7 +431,7 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
         .doc()?
         .doc
         .story(g.story)
-        .and_then(|st| st.tables.get(&g.table))
+        .and_then(|st| st.find_table(g.table))
         .is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft);
     let n = count(p, "table.insertColumn")?;
     // In logical order: the new columns copy the target's first column before it, its last after it.
@@ -395,7 +447,7 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
 
 pub(super) fn delete_rows(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.deleteRow")?;
-    let all = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).is_some_and(|t| g.range.r0 == 0 && g.range.r1 + 1 >= t.nrows());
+    let all = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).is_some_and(|t| g.range.r0 == 0 && g.range.r1 + 1 >= t.nrows());
     if all {
         return delete_table(s, p);
     }
@@ -407,7 +459,7 @@ pub(super) fn delete_rows(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn delete_cols(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.deleteColumn")?;
-    let all = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).is_some_and(|t| g.range.c0 == 0 && g.range.c1 + 1 >= t.ncols());
+    let all = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).is_some_and(|t| g.range.c0 == 0 && g.range.c1 + 1 >= t.ncols());
     if all {
         return delete_table(s, p);
     }
@@ -462,7 +514,7 @@ pub(super) fn can_convert_rows(s: &Session, kind: RowKind) -> std::result::Resul
         in_cell(s)?;
     }
     let g = target(s, &Value::Null, "table.convertRows").map_err(|e| e.to_string())?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or("no table")?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or("no table")?;
     t.convert_rows_counts(g.range.r0, g.range.r1, kind).map(|_| ())
 }
 

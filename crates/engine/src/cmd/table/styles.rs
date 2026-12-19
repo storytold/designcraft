@@ -82,7 +82,7 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
         let d = &s.doc()?.doc;
         let cell = d
             .story(g.story)
-            .and_then(|st| st.tables.get(&g.table))
+            .and_then(|st| st.find_table(g.table))
             .and_then(|t| {
                 let (r, c) = t.owner(g.range.r0, g.range.c0);
                 t.cell(r, c)

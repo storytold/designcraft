@@ -178,6 +178,8 @@ pub fn import_idml_linked(
     })?;
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
+    // A file can repeat a table's id inside its own cells; commands find tables by id.
+    document.repair_table_ids();
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
     Ok(Imported { document, warnings, story_ids, style_warnings, story_warnings })
 }

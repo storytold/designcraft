@@ -28,6 +28,7 @@ pub use cell::{
     StrokeOrder, TableOptions,
 };
 pub use grid::CellRange;
+pub(crate) use story::FreeTableIds;
 
 /// Most rows a table holds, as InDesign allows.
 pub const MAX_TABLE_ROWS: usize = 10_000;
@@ -42,6 +43,14 @@ pub const MAX_TABLE_COLS: usize = 1_000;
 /// the process through `handle_alloc_error`, which no `catch_unwind` can save, so every open
 /// document's unsaved work goes with it (#1583).
 pub const MAX_TABLE_CELLS: usize = 250_000;
+
+/// Deepest a command nests a table: a table anchored in a story's own text is depth 1, one in
+/// its cell depth 2. Documents read from files keep deeper tables.
+pub const MAX_TABLE_NESTING: usize = 8;
+
+/// How deep the table lookups and id repairs follow tables inside cells: the IDML reader's
+/// story nesting limit, so a hostile file cannot overflow the stack.
+pub const TABLE_LOOKUP_DEPTH: usize = 32;
 
 /// The rows and columns a table of `rows × cols` is actually given, inside the limits above.
 ///

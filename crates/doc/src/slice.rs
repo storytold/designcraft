@@ -141,18 +141,21 @@ impl Story {
                 *slot = Arc::new(crate::xref::TextAnchor { id, name: a.name.clone() });
             }
         }
-        // Tables: re-attach at their anchors (fresh ids so a pasted copy never shares an id).
+        // Tables: re-attach at their anchors, with the tables nested in them, under ids free in
+        // this story's tree, so a pasted copy never shares an id with anything in it.
         let mut ids = std::collections::HashMap::new();
         if !src.tables.is_empty() {
-            let mut next = self.tables.keys().max().copied().unwrap_or(0) + 1;
+            let mut free = crate::table::FreeTableIds::of(self);
             let ranges = src.para_ranges();
             for (pf, r) in src.paras.iter().zip(ranges) {
                 let Some(tid) = pf.table else { continue };
                 let Some(t) = src.tables.get(&tid) else { continue };
                 let Some(k) = src.text.get(r.clone()).and_then(|t| t.find(TABLE_ANCHOR)) else { continue };
                 let mut t = (**t).clone();
-                t.id = next;
-                next += 1;
+                t.id = free.take();
+                for c in &mut t.cells {
+                    c.text.fresh_table_ids(&mut || free.take());
+                }
                 claims.push((pos + r.start + k, t.id));
                 ids.insert(tid, t.id);
                 self.tables.insert(t.id, Arc::new(t));
@@ -172,8 +175,9 @@ impl Story {
 
     /// Append the whole of `other` as new paragraphs after this story's text (threading two
     /// stories merges them this way). Its formatting, notes, endnotes, editorial notes, markers,
-    /// anchored objects and tables come along; footnotes, endnotes, editorial notes and tables get
-    /// ids that are free in this story. An empty story simply takes `other`'s content. Frames stay.
+    /// anchored objects and tables come along; footnotes, endnotes and editorial notes get ids
+    /// that are free in this story, tables (and the tables nested in them) ids free in its tree.
+    /// An empty story simply takes `other`'s content. Frames stay.
     pub fn append_story(&mut self, mut other: Story) {
         if other.text.is_empty() {
             return;
@@ -188,19 +192,17 @@ impl Story {
         }
         let mut ids = std::collections::HashMap::new();
         if !other.tables.is_empty() {
-            let mut next = crate::ids::next_local_id(self.tables.keys().copied());
+            // Ids free in this story's tree, for the tables and the tables nested in them.
+            let mut free = crate::table::FreeTableIds::of(self);
             for (old, t) in std::mem::take(&mut other.tables) {
-                let new = next;
+                let new = free.take();
                 let mut t = Arc::unwrap_or_clone(t);
                 t.id = new;
+                for c in &mut t.cells {
+                    c.text.fresh_table_ids(&mut || free.take());
+                }
                 ids.insert(old, new);
                 self.tables.insert(new, Arc::new(t));
-                // Continue through free ids without rescanning the table map for its maximum.
-                // On exhaustion wrap to gaps; an allocated map cannot occupy every u64 id.
-                next = next.checked_add(1).unwrap_or(1);
-                while self.tables.contains_key(&next) {
-                    next = next.checked_add(1).unwrap_or(1);
-                }
             }
             for p in &mut other.paras {
                 p.table = p.table.and_then(|id| ids.get(&id).copied());

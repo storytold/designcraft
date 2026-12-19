@@ -203,6 +203,7 @@ impl Notes {
             xrefs: opts.xrefs.clone(),
             placed: Vec::new(),
             starts: opts.starts.clone(),
+            table_depth: opts.table_depth,
             cell: false,
             list_starts: None,
         };

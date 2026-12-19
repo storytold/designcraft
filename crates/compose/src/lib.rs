@@ -58,8 +58,8 @@ use crate::parabox::ParaBox;
 pub use crate::placed::Placement;
 use crate::shape::{Glyph, StyleTable, SubstCtx};
 pub use crate::table::{
-    BorderHit, PlacedCell, StrokeSeg, TableEdge, TableEdgeHit, TableFrag, cell_caret, find_cell, hit_border, hit_cell, hit_cell_with, hit_table_edge,
-    table_column_at_x, table_row_at_y,
+    BorderHit, FoundCell, PlacedCell, StrokeSeg, TableEdge, TableEdgeHit, TableFrag, cell_caret, find_cell, find_cell_placed, hit_border, hit_cell,
+    hit_cell_with, hit_table_edge, table_column_at_x, table_frags, table_row_at_y,
 };
 
 /// Character appearance shared by many glyphs (indexed from [`PlacedGlyph::style`]).
@@ -1504,6 +1504,10 @@ pub struct ComposeOptions {
     /// cell's text: the lists run on through the cells of the host story. A list not named here
     /// starts as it does in any story.
     pub list_starts: Option<Arc<designcraft_doc::numbering::ListCounters>>,
+    /// How many tables enclose the story being composed (0 for a story outside any table). A
+    /// table anchored where this reaches [`designcraft_doc::TABLE_LOOKUP_DEPTH`] is not laid
+    /// out, so a file nesting tables without end cannot overflow the stack.
+    pub table_depth: usize,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
@@ -4477,7 +4481,7 @@ fn compose_run(
         // A break character that ends the previous paragraph sends this one on, like a start option.
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
         let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
-        if let Some(t) = story.para_table(pi) {
+        if let Some(t) = story.para_table(pi).filter(|_| opts.table_depth < designcraft_doc::TABLE_LOOKUP_DEPTH) {
             let start = after_break.unwrap_or(pp.start_paragraph);
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
             match place_table_paragraph(TableParagraphInput {
