@@ -102,7 +102,6 @@ pub use services::{
     CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardObjectsFn, ClipboardOwnFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn,
     Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
-pub(crate) use state::second_window_viewport;
 pub use state::{
     CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PropertiesMore, SavedWorkspace, ScreenMode,
     Shown, UiState, View, next_import_batch,
