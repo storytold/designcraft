@@ -725,7 +725,7 @@ How to read an entry:
 **Clear** · menu: Edit · shortcut: `Delete`
 
 ```text
-{ids?} — delete selected items (or the selected text, points or ruler guides)
+{ids?} — delete selected items (or the selected text, points or ruler guides); selected table cells are emptied (table.clearCells)
 ```
 
 ### `edit.commitPreview`
@@ -805,7 +805,7 @@ How to read an entry:
 **Paste** · menu: Edit · shortcut: `Cmd+V`
 
 ```text
-{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}
+{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre)} — with cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, such a copy is refused. Result for a cell paste: {cells, rows, cols, skipped, warnings?}
 ```
 
 ### `edit.pasteImage`
@@ -821,7 +821,7 @@ How to read an entry:
 **Paste in Place** · menu: Edit · shortcut: `Cmd+Alt+Shift+V`
 
 ```text
-{spread?: index (0)}
+{spread?: index (0), text?: the system clipboard's text (at an insertion point)}
 ```
 
 ### `edit.pasteInto`
@@ -829,7 +829,7 @@ How to read an entry:
 **Paste Into** · menu: Edit · shortcut: `Cmd+Alt+V`
 
 ```text
-{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it
+{id?, text?: the system clipboard's text (at an insertion point; as edit.paste)} — the copied objects become the content of the selected frame (or `id`), clipped by it
 ```
 
 ### `edit.pasteSvg`
@@ -3185,7 +3185,7 @@ How to read an entry:
 **Preferences**
 
 ```text
-{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents)} → all application preferences
+{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), clipboardPaste?: formatted|textOnly (content from other applications pastes with its formatting or as plain text)} → all application preferences
 ```
 
 ## script
@@ -3531,7 +3531,7 @@ How to read an entry:
 **Apply Cell Style**
 
 ```text
-{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)
+{name, clearOverrides?: bool (first reset the cells' fill, tint, insets, vertical justification, first baseline, rotation, strokes and diagonal to a new cell's), story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)
 ```
 
 ### `style.cell.create`
@@ -3898,6 +3898,14 @@ How to read an entry:
 
 ## table
 
+### `table.clearCells`
+
+**Clear Cells**
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selected cells, else the caret's cell, else the table at the caret)} → {cleared: n}: empties each target cell's text, keeping its formatting, and turns graphic cells into empty text cells; rows and columns stay
+```
+
 ### `table.convertFromText`
 
 **Convert Text to Table** · menu: Table
@@ -3984,6 +3992,14 @@ How to read an entry:
 
 ```text
 {frame, from: [x, y], to: [x, y]} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`; otherwise a text drag
+```
+
+### `table.extendSelection`
+
+**Extend Cell Selection**
+
+```text
+{dir: left|right|up|down} → {range}: moves the selected range's corner opposite the anchor cell one cell that way (with no cells selected, starts from the current cell)
 ```
 
 ### `table.get`
@@ -4098,6 +4114,14 @@ How to read an entry:
 {from?, to, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} (0-based; from defaults to the target row) — like dragging a row
 ```
 
+### `table.moveToCell`
+
+**Move to Cell**
+
+```text
+{to: firstInRow|lastInRow|firstInColumn|lastInColumn|firstRowInFrame|lastRowInFrame} → {row, col, frame}: puts the caret at the start of that cell of the current row, column or frame (header and footer rows repeated in a frame are not counted)
+```
+
 ### `table.nextCell`
 
 **Next Cell**
@@ -4144,6 +4168,14 @@ How to read an entry:
 
 ```text
 {story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}
+```
+
+### `table.selectCell`
+
+**Select Cell** · menu: Table › Select · shortcut: `Cmd+/`
+
+```text
+{} → {story, table, range}: selects the cell with the caret (a merged cell as one); with several cells selected, the anchor cell
 ```
 
 ### `table.selectColumn`
@@ -4231,7 +4263,7 @@ How to read an entry:
 **Toggle Text and Cell Selection**
 
 ```text
-{} — Esc in a table, as InDesign: the insertion point or text in a cell selects that cell; selected cells select the text of the first one
+{} — Esc in a table: the insertion point or text in a cell selects that cell; selected cells select the text of the first one; a graphic cell stays selected as a cell
 ```
 
 ### `table.unmerge`
