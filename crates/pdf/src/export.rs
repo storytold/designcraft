@@ -37,6 +37,7 @@ mod metadata;
 mod paint;
 mod pipeline;
 mod walk;
+pub(crate) use walk::reaches;
 
 pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, merge_pdfs};
 use common::TagEntry;

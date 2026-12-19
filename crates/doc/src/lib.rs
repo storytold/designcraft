@@ -1256,6 +1256,13 @@ impl TocEntry {
     }
 }
 
+/// A heading's text as a table of contents lists it: without markers, on one line.
+pub fn toc_heading_text(paragraph: &str) -> String {
+    let text: String =
+        paragraph.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    text.trim().to_string()
+}
+
 /// Where an entry's page number goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1586,7 +1593,14 @@ impl Document {
         self.stories.get(&id).map(|s| &**s)
     }
     pub fn story_mut(&mut self, id: StoryId) -> Option<&mut Story> {
-        self.stories.get_mut(&id).map(Arc::make_mut)
+        let story = Arc::make_mut(self.stories.get_mut(&id)?);
+        if story.generated_toc_title.is_none()
+            && let Some(toc) = self.tocs.iter().find(|toc| toc.story == id)
+        {
+            // Pin the doubtful legacy paragraph before an edit can move or replace it.
+            story.generated_toc_title = Some(story.toc_title_range(&toc.title));
+        }
+        Some(story)
     }
 
     pub fn swatch(&self, name: &str) -> Option<&Swatch> {

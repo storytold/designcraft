@@ -330,6 +330,9 @@ fn export_with_form_fields(
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
     }
+    let page_sheets = crate::links::PageSheets::new(doc, &sheets);
+    // PDF/X allows no link annotations on the page.
+    let toc_links = if opts.standard.is_pdfx() { Default::default() } else { crate::links::toc_links(&ex, &sheets, &page_sheets) };
     // Link annotations on tagged text by (story, paragraph), for the structure tree.
     let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
     for (sheet_idx, sh) in sheets.iter().enumerate() {
@@ -363,7 +366,7 @@ fn export_with_form_fields(
         }
         s.pop();
         s.finish();
-        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx);
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, &toc_links, &page_sheets);
         for a in plain {
             page.add_annotation(a);
         }

@@ -197,10 +197,12 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let r = r.start.min(st.len())..r.end.min(st.len());
-                st.delete(r.clone());
-                let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
+                // The caret paragraph is the one the deletion leaves, so read it from a deleted copy.
+                let mut after = st.clone();
+                after.delete(r.clone());
+                let caret = after.paras.get(after.para_at(r.start)).cloned().unwrap_or_default();
                 pad_end_tables(&mut slice, &caret);
-                let end = st.insert_story(r.start, &slice);
+                let end = st.replace_with_story(r.clone(), &slice);
                 (end, r, slice.text.len())
             };
             if t.cell.is_none() {
