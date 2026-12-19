@@ -5,7 +5,9 @@
 
 use craft_behavior::{EditEvents, Value as Bindable};
 use craft_theme::{Rgba, Srgba};
-use craft_ui::patterns::preferences::{PageSpec, PrefValue, PreferencesDraft, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow};
+use craft_ui::patterns::preferences::{
+    PageSpec, PrefValue, PreferencesDraft, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow,
+};
 use craft_ui_widgets::choice::{Checkbox, Swatch};
 use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Shade, Text};
