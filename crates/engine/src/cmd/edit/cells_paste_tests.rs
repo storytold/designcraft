@@ -1,5 +1,5 @@
 use super::*;
-use designcraft_doc::{StoryId, Table};
+use designcraft_doc::{CellRange, StoryId, Table};
 
 /// A text frame holding a `rows` × `cols` table whose cells all read "old", with the caret in its
 /// first cell.
@@ -103,6 +103,34 @@ fn copied_cells_paste_into_another_table_with_their_fills() {
         assert_ne!(cell.fill, before.cell(r, c).unwrap().fill, "{r},{c}");
     }
     assert_eq!(after.cell(2, 2), before.cell(2, 2), "outside the copied cells");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+/// Cut takes the range grown over merged cells, as Copy does, and empties all of it.
+#[test]
+fn cut_empties_every_cell_it_copied_and_nothing_else() {
+    let (mut s, sid, tid) = table(3, 3);
+    for r in 0..3 {
+        for c in 0..3 {
+            s.execute("table.setCell", &json!({"row": r, "col": c, "text": format!("r{r}c{c}")})).unwrap();
+        }
+    }
+    // A merged cell over rows 0-1 of the first column reaches above the selected row.
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 0]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    s.execute("table.select", &json!({"rows": [1, 1], "cols": [0, 1]})).unwrap();
+    let before = tbl(&s, sid, tid);
+    let cut = s.execute("edit.cut", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(cut.contains("r0c1"), "the copy grows over the merged cell: {cut:?}");
+    let after = tbl(&s, sid, tid);
+    for (r, c) in before.selected_owners(CellRange::new(0, 0, 2, 2)) {
+        let (was, now) = (before.cell(r, c).unwrap(), after.cell(r, c).unwrap());
+        if !was.text.text.is_empty() && cut.contains(was.text.text.as_str()) {
+            assert!(now.text.is_empty(), "{r},{c} was copied, so it is cut: {:?}", now.text.text);
+        } else {
+            assert_eq!(now, was, "{r},{c} was not copied");
+        }
+    }
     s.doc().unwrap().doc.check().unwrap();
 }
 

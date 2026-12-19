@@ -64,12 +64,11 @@ fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
 /// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
 /// Select › Table), the table's anchor, with the paragraph's separator when the paragraph holds
 /// only the anchor. A selected table is copied and cut as a text selection of its anchor is.
+/// With cells selected the cells count, not a text range beside them (a drag from one cell into
+/// another keeps the first cell's); a range of some cells is [`cells_copy`]'s.
 fn clipboard_text(st: &crate::DocState) -> Option<TextSel> {
     let sel = &st.selection;
-    if let Some(t) = sel.text.filter(|t| !t.is_caret()) {
-        return Some(t);
-    }
-    let cells = sel.cells?;
+    let Some(cells) = sel.cells else { return sel.text.filter(|t| !t.is_caret()) };
     let story = st.doc.story(cells.story)?;
     let table = story.tables.get(&cells.table)?;
     let every_cell = CellRange::new(0, 0, table.nrows().checked_sub(1)?, table.ncols().checked_sub(1)?);
@@ -92,7 +91,7 @@ fn plain(st: &designcraft_doc::Story) -> String {
 /// Copy the selected text with its formatting, or the selected cell range as a table of its own.
 /// Returns its plain text (for the system clipboard).
 fn copy_text(s: &mut Session) -> Result<Option<String>> {
-    if let Some(text) = cells_copy::copy_cells(s)? {
+    if let Some((text, _)) = cells_copy::copy_cells(s)? {
         return Ok(Some(text));
     }
     let st = s.doc()?;
