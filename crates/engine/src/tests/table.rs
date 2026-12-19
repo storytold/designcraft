@@ -1988,3 +1988,45 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+/// The one table in the session's document.
+fn only_table(s: &Session) -> doc::Table {
+    let st = s.doc().unwrap();
+    (**st.doc.stories.values().flat_map(|x| x.tables.values()).next().unwrap()).clone()
+}
+
+#[test]
+fn turning_off_preserve_local_clears_only_governed_cells() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 4, "cols": 2})).unwrap();
+    // Rows 0 and 1 get their own fill and bottom edge; the patterns skip body row 0.
+    for row in [0, 1] {
+        s.execute("table.setCell", &json!({"row": row, "col": 0, "fill": "[Black]", "stroke": {"weight": 2, "edges": "bottom"}})).unwrap();
+    }
+    let patterns = json!({"altRows": {"first": 1, "next": 1, "skipFirst": 1}, "rowStrokes": {"skipFirst": 1}});
+    let state = |s: &Session| {
+        let t = only_table(s);
+        let c = |r: usize| t.cell(r, 0).unwrap().clone();
+        ((c(0).has_fill(), c(0).stroke_defined[2]), (c(1).has_fill(), c(1).stroke_defined[2], c(2).stroke_defined[0]))
+    };
+    s.execute("table.options", &patterns).unwrap();
+    assert_eq!(state(&s), ((true, true), (true, true, true)), "preserveLocal omitted keeps every cell's own formatting");
+    let mut off = patterns.clone();
+    off["preserveLocal"] = json!(false);
+    s.execute("table.options", &off).unwrap();
+    assert_eq!(state(&s), ((true, true), (false, false, false)), "the skipped row keeps its fill and edge; the governed one loses both");
+}
+
+#[test]
+fn pattern_counts_refuse_junk() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+    let before = only_table(&s);
+    for junk in [json!(-1), json!(1.5), json!("2"), json!(10000)] {
+        for (axis, key) in [("rowStrokes", "first"), ("columnStrokes", "next"), ("rowStrokes", "skipLast")] {
+            let r = s.execute("table.options", &json!({axis: {key: junk.clone()}, "preserveLocal": false}));
+            assert!(r.is_err(), "{axis}.{key} = {junk} is refused");
+        }
+    }
+    assert_eq!(only_table(&s), before);
+}
