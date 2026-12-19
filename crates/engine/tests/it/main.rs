@@ -38,6 +38,7 @@ mod stroke_tint_range;
 mod text_decorations;
 mod text_frame_options_enabled;
 mod text_insert_memory;
+mod text_move_markers;
 mod text_thread_regressions;
 mod thread_color_safety;
 

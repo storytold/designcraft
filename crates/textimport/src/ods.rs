@@ -39,11 +39,7 @@ fn cell_display(cell: &craft_ods::Cell) -> String {
         }
     };
     // Drop private-use characters (U+E000–U+E1FF) reserved for story markers.
-    if text.chars().any(designcraft_doc::is_story_marker) {
-        designcraft_doc::without_markers(&text).collect()
-    } else {
-        text
-    }
+    if text.chars().any(designcraft_doc::is_story_marker) { designcraft_doc::without_markers(&text).collect() } else { text }
 }
 
 fn used_bounds(cells: &[(usize, usize, String)], merges: &[craft_ods::Range]) -> Option<(usize, usize, usize, usize)> {

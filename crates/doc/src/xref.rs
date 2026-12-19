@@ -298,8 +298,7 @@ impl Document {
 
 /// Paragraph text without markers, tabs and breaks.
 pub fn clean(s: &str) -> String {
-    let t: String =
-        crate::marks::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    let t: String = crate::marks::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
     t.trim().to_string()
 }
 

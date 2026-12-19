@@ -54,8 +54,7 @@ pub struct RunningIndex {
 }
 
 fn clean(s: &str) -> String {
-    let t: String =
-        designcraft_doc::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    let t: String = designcraft_doc::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
     t.trim().to_string()
 }
 

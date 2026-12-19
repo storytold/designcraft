@@ -902,7 +902,6 @@ pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboar
         all
     })?;
     // As DesignCraft's own text copies: markers (table anchors) left out.
-    let plain: String =
-        designcraft_doc::without_markers(&slice.text).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
+    let plain: String = designcraft_doc::without_markers(&slice.text).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
     Some((Arc::new(slice), plain, Arc::new(r.doc)))
 }
