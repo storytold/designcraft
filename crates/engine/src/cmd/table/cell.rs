@@ -106,6 +106,8 @@ impl StrokeEdit {
             gap_color: swatch_in(doc, v, &["gapColor", "gapSwatch"], cmd)?,
             gap_tint: num_in(v, "gapTint", 0.0, 1.0, cmd)?.map(|t| t as f32),
             kind: None,
+            overprint: None,
+            gap_overprint: None,
         };
         let mut scaled_dashes = false;
         match v.get("type") {

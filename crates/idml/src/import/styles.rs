@@ -431,6 +431,8 @@ impl<'r> Importer<'r> {
             kind: values.kind.map(|v| names::stroke_type_in(&v)),
             gap_color: values.gap_color.map(|v| self.swatch_ref(&v)),
             gap_tint: tint(values.gap_tint),
+            overprint: None,
+            gap_overprint: None,
         }
     }
 
