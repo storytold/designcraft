@@ -50,7 +50,9 @@ impl Exporter<'_> {
             return self.item(s, it, parent, page);
         }
         let story = it.text_frame().map(|t| t.story);
-        let figure = !it.alt_text.is_empty() || matches!(it.content, Content::Graphic(_)) || it.has_nested_items();
+        // A tagged object is content (an Artifact tag is caught below), so a tagged group or shape
+        // is a Figure too.
+        let figure = !it.alt_text.is_empty() || matches!(it.content, Content::Graphic(_)) || it.has_nested_items() || !it.xml_tag.is_empty();
         if on_parent || it.is_artifact() || (story.is_none() && !figure) {
             // Page furniture and decoration.
             let kind = if on_parent { ArtifactType::Page } else { ArtifactType::Other };

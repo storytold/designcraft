@@ -4,7 +4,7 @@
 //! The stored model follows the shape of storytold/designcraft#2595 (r31lin), so the two
 //! share one model.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,14 @@ impl Item {
     }
 }
 
+impl crate::XmlSettings {
+    /// A fresh element id: above every stored one, or the first free one when a file holds the
+    /// largest id.
+    pub fn next_element_id(&self) -> u64 {
+        crate::ids::next_local_id(self.elements.keys().copied().chain([0]))
+    }
+}
+
 impl Document {
     /// Tagged items in layout order (pages, then top to bottom, left to right), nested ones
     /// included.
@@ -255,24 +263,25 @@ impl Document {
     /// new ids, Story and Item element tags set to the resolved tag. Every structure-editing
     /// command calls it first.
     pub fn materialize_structure(&mut self) {
-        fn store(n: &StructNode, parent: u64, next: &mut u64, out: &mut BTreeMap<u64, XmlElement>) -> Option<u64> {
+        fn store(n: &StructNode, parent: u64, used: &mut BTreeSet<u64>, out: &mut BTreeMap<u64, XmlElement>) -> Option<u64> {
             if n.derived {
                 return None;
             }
             let id = n.element.unwrap_or_else(|| {
-                let id = *next;
-                *next = next.saturating_add(1);
+                let id = crate::ids::next_local_id(used.iter().copied());
+                used.insert(id);
                 id
             });
-            let children = n.children.iter().filter_map(|c| store(c, id, next, out)).collect();
+            let children = n.children.iter().filter_map(|c| store(c, id, used, out)).collect();
             out.insert(id, XmlElement { tag: n.tag.clone(), attrs: n.attrs.clone(), parent, content: n.content, children });
             Some(id)
         }
         let nodes = self.structure();
-        // Above every id the document has held so far, the dead ones included.
-        let mut next = self.xml.elements.keys().next_back().map_or(1, |max| max.saturating_add(1));
+        // New ids go above every id the document has held so far, the dead ones included (or
+        // into a gap when a file holds the largest id).
+        let mut used: BTreeSet<u64> = self.xml.elements.keys().copied().chain([0]).collect();
         let mut elements = BTreeMap::new();
-        let root_children = nodes.iter().filter_map(|n| store(n, 0, &mut next, &mut elements)).collect();
+        let root_children = nodes.iter().filter_map(|n| store(n, 0, &mut used, &mut elements)).collect();
         self.xml.elements = elements;
         self.xml.root_children = root_children;
     }

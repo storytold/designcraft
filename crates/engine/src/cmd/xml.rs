@@ -277,7 +277,7 @@ fn attach(x: &mut XmlSettings, id: u64, parent: u64, index: usize) {
 
 /// The root, or an element that holds others (not a story or a frame).
 fn is_container(x: &XmlSettings, id: u64) -> bool {
-    id == 0 || x.elements.get(&id).is_some_and(|e| matches!(e.content, XmlContent::None | XmlContent::Unknown))
+    id == 0 || x.elements.get(&id).is_some_and(|e| e.content == XmlContent::None)
 }
 
 /// Whether element `a` is `b` or one of `b`'s ancestors.
@@ -307,7 +307,7 @@ fn remove_element(x: &mut XmlSettings, id: u64) {
 
 /// An id above every stored one.
 fn next_id(x: &XmlSettings) -> u64 {
-    x.elements.keys().next_back().map_or(1, |m| m.saturating_add(1))
+    x.next_element_id()
 }
 
 /// Stored element ids in pre-order.
@@ -755,7 +755,7 @@ fn tag_frames(s: &mut Session, p: &Value) -> Result<Value> {
         return s.edit(|d, _| {
             d.materialize_structure();
             match d.xml.elements.get_mut(&el) {
-                Some(e) if matches!(e.content, XmlContent::None | XmlContent::Unknown) => e.tag = tag.clone(),
+                Some(e) if e.content == XmlContent::None => e.tag = tag.clone(),
                 Some(_) => return Err(bad(ID, format!("structure element {el} stands for a story or a frame: tag the frame"))),
                 None => return Err(bad(ID, format!("no structure element {{\"element\":{el}}}"))),
             }

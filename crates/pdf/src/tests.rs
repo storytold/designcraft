@@ -998,7 +998,8 @@ fn tagged_pdf_follows_the_stored_structure_order() {
     assert!(art < lower_at && lower_at < upper_at, "{tree}");
 }
 
-/// An Artifact-tagged graphic is decoration, not a figure; a Story-tagged frame is a section.
+/// An Artifact-tagged graphic is decoration, not a figure; a Story-tagged frame is a section; a
+/// Figure-tagged group is a figure.
 #[test]
 fn artifact_and_story_tags_in_tagged_pdf() {
     let (mut d, ids) = text_frames(&[(36.0, "Story words")]);
@@ -1011,6 +1012,17 @@ fn artifact_and_story_tags_in_tagged_pdf() {
     assert!(!tree.contains("Figure("), "{tree}");
     let sect = tree.find("Sect(").expect("a Sect element");
     assert!(tree.find("Story").is_some_and(|at| at > sect), "{tree}");
+    // A group of plain shapes tagged Figure (as Add Untagged Items tags groups) is a figure.
+    use designcraft_doc::{Content, Shape};
+    let lid = d.default_layer();
+    let shape = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+    let (a, b) = (shape(&mut d, Rect::new(100.0, 400.0, 200.0, 460.0)), shape(&mut d, Rect::new(300.0, 400.0, 400.0, 460.0)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b)] };
+    group.xml_tag = "Figure".into();
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let tree = tagged_structure(&d);
+    assert!(tree.contains("Figure("), "a tagged group is a figure: {tree}");
 }
 
 /// A paragraph style mapped to the preset `H2` gives an `H2`; an untagged story is still in the
