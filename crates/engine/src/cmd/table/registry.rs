@@ -1,7 +1,7 @@
 use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
 use super::options::{get, options};
-use super::selection::{go_to_row, move_rc, select, step_cell, toggle_selection};
+use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
 use super::sizing::{distribute_cols, distribute_rows, resize_border, set_col_width, set_row_height};
 use super::structure::{
     can_convert_rows, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
@@ -434,7 +434,7 @@ fn table_specs() -> Vec<CommandSpec> {
             |s| can_convert_rows(s, RowKind::Footer),
             |s, p| convert_rows(s, p, RowKind::Footer)
         ),
-        cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}", in_table_or_ids, select),
+        cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table|header|body|footer (header, body, footer: all rows of that section)}", in_table_or_ids, select),
         cmd!(noundo "table.selectTable", "Select Table", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {
             select(s, &crate::cmd::with_param(p, "what", json!("table")))
         }),
@@ -443,6 +443,15 @@ fn table_specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "table.selectColumn", "Select Column", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {
             select(s, &crate::cmd::with_param(p, "what", json!("column")))
+        }),
+        cmd!(noundo "table.selectHeaderRows", "Header Rows", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", |s| has_section_rows(s, "header"), |s, p| {
+            select(s, &crate::cmd::with_param(p, "what", json!("header")))
+        }),
+        cmd!(noundo "table.selectBodyRows", "Body Rows", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", |s| has_section_rows(s, "body"), |s, p| {
+            select(s, &crate::cmd::with_param(p, "what", json!("body")))
+        }),
+        cmd!(noundo "table.selectFooterRows", "Footer Rows", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", |s| has_section_rows(s, "footer"), |s, p| {
+            select(s, &crate::cmd::with_param(p, "what", json!("footer")))
         }),
         cmd!(
             noundo "table.goToRow",
