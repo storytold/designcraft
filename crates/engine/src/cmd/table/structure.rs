@@ -10,16 +10,25 @@ pub const MAX_HEADER_FOOTER_ROWS: u64 = 100;
 /// makes, however the rows and columns divide them (a long list can make a long table).
 pub const MAX_CONVERTED_CELLS: u64 = MAX_BODY_ROWS * MAX_COLUMNS;
 
-/// A command's `tableStyle`: none for an absent one or [Basic Table] (a new table's look), else the
-/// resolved style and the cell styles it names. Anything but an existing style's name is an error.
+/// A command's `tableStyle`: none for `null` or [Basic Table] (a new table's look), else the
+/// resolved style and the cell styles it names. An absent one is the document's default table
+/// style, or none when that names no existing style. Anything but an existing style's name is an
+/// error.
 fn table_style_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<(designcraft_doc::TableStyle, Vec<designcraft_doc::CellStyle>)>> {
+    let styles = &s.doc()?.doc.styles;
     let name = match p.get("tableStyle") {
-        None | Some(Value::Null) => return Ok(None),
+        None => {
+            let default = &styles.default_table;
+            if default.is_empty() || default == designcraft_doc::BASIC_TABLE || !styles.table.iter().any(|x| x.name == *default) {
+                return Ok(None);
+            }
+            default
+        }
+        Some(Value::Null) => return Ok(None),
         Some(Value::String(n)) if n == designcraft_doc::BASIC_TABLE => return Ok(None),
         Some(Value::String(n)) => n,
         Some(_) => return Err(bad(cmd, "`tableStyle` must be a table style's name")),
     };
-    let styles = &s.doc()?.doc.styles;
     if !styles.table.iter().any(|x| x.name == *name) {
         return Err(bad(cmd, format!("no table style `{name}`")));
     }
