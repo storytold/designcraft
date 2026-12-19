@@ -341,6 +341,7 @@ fn reordered_manifest_requires_numbering_then_drives_existing_toc_traversal() {
     f.session.execute("file.close", &json!({})).unwrap();
     f.session.execute("book.paginate", &json!({})).unwrap();
     assert!(!f.session.book.as_ref().unwrap().numbering_needs_update);
+    f.session.execute("book.save", &json!({})).unwrap();
     f.session.execute("book.close", &json!({})).unwrap();
     f.session.execute("book.open", &json!({"path": f.dir.path().join("test.dcbook")})).unwrap();
     assert!(!f.session.book.as_ref().unwrap().numbering_needs_update);

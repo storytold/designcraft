@@ -15,6 +15,7 @@ fn a_rewrite_keeps_the_keys_a_later_build_wrote() {
     let mut s = Session::new();
     s.execute("book.open", &json!({"path": path})).unwrap();
     s.execute("book.styleSource", &json!({"index": 1})).unwrap();
+    s.execute("book.save", &json!({})).unwrap();
     let saved = read_json(&path);
     assert_ne!(saved["styleSource"], manifest["styleSource"], "the manifest was rewritten");
     assert_eq!(saved["cover"], manifest["cover"]);
@@ -23,7 +24,7 @@ fn a_rewrite_keeps_the_keys_a_later_build_wrote() {
 }
 
 #[test]
-fn a_change_refuses_a_book_file_another_session_saved_until_save_overwrites_it() {
+fn save_book_refuses_a_book_file_another_session_saved_until_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let p = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
     let doc = designcraft_doc::Document::new(&Default::default());
@@ -33,17 +34,49 @@ fn a_change_refuses_a_book_file_another_session_saved_until_save_overwrites_it()
     let mut other = Session::new();
     other.execute("book.open", &json!({"path": p("book.dcbook")})).unwrap();
     other.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap();
+    other.execute("book.save", &json!({})).unwrap();
     let theirs = std::fs::read(p("book.dcbook")).unwrap();
 
-    let e = s.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap_err().to_string();
+    s.execute("book.syncOptions", &json!({"swatches": false})).unwrap();
+    assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), theirs, "a book change stays in this session");
+    let e = s.execute("book.save", &json!({})).unwrap_err().to_string();
     assert!(e.contains("changed on disk") && e.contains("overwrite"), "{e}");
     assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), theirs, "the other session's manifest is kept");
-    assert!(s.book.as_ref().unwrap().documents.is_empty(), "the refused add changed nothing");
+    assert!(s.book.as_ref().unwrap().modified, "the refused save leaves the change unsaved");
 
     s.execute("book.save", &json!({"overwrite": true})).unwrap();
-    assert_ne!(std::fs::read(p("book.dcbook")).unwrap(), theirs);
-    assert_eq!(read_json(dir.path().join("book.dcbook").as_path())["documents"], json!([]), "this session's book replaced it");
+    let saved = read_json(dir.path().join("book.dcbook").as_path());
+    assert_eq!(saved["documents"], json!([]), "this session's book replaced it");
+    assert_eq!(saved["syncOptions"]["swatches"], json!(false));
+    assert!(!s.book.as_ref().unwrap().modified);
+}
+
+#[test]
+fn a_book_change_waits_for_save_book_and_close_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+    let doc = designcraft_doc::Document::new(&Default::default());
+    std::fs::write(p("a.designcraft"), designcraft_format::save(&doc).unwrap()).unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
+    let created = std::fs::read(p("book.dcbook")).unwrap();
+
     s.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap();
+    assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), created, "the add is not on disk before Save Book");
+    assert_eq!(s.execute("book.list", &json!({})).unwrap()["modified"], json!(true));
+    for command in ["book.close", "book.open", "book.new"] {
+        let e = s.execute(command, &json!({"path": p("other.dcbook")})).unwrap_err().to_string();
+        assert!(e.contains("unsaved changes"), "{command}: {e}");
+    }
+    assert!(s.book.as_ref().is_some_and(|b| !b.documents.is_empty()), "a refused close keeps the book and its change");
+
+    s.execute("book.save", &json!({})).unwrap();
+    assert_ne!(std::fs::read(p("book.dcbook")).unwrap(), created, "Save Book writes the add");
+    let saved = std::fs::read(p("book.dcbook")).unwrap();
+    s.execute("book.remove", &json!({"index": 0})).unwrap();
+    s.execute("book.close", &json!({"discard": true})).unwrap();
+    assert!(s.book.is_none());
+    assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), saved, "a discarded change is never written");
 }
 
 #[test]
