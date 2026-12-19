@@ -32,7 +32,7 @@ pub(crate) fn hold(path: &Path) -> Option<WriteLock> {
 fn lock_file(path: &Path) -> Option<PathBuf> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
-    let dir = crate::recovery::default_dir()?.with_file_name("locks");
+    let dir = locks_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
     let mut name = String::with_capacity(64 + 5);
     for b in Sha256::digest(canonical(path)?.as_os_str().as_encoded_bytes()) {
@@ -40,6 +40,17 @@ fn lock_file(path: &Path) -> Option<PathBuf> {
     }
     name.push_str(".lock");
     Some(dir.join(name))
+}
+
+#[cfg(not(test))]
+fn locks_dir() -> Option<PathBuf> {
+    Some(crate::recovery::default_dir()?.with_file_name("locks"))
+}
+
+/// Unit tests write many throwaway files; their locks stay out of the user's data folder.
+#[cfg(test)]
+fn locks_dir() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join("designcraft-test-locks"))
 }
 
 /// The destination's canonical path; for a file not created yet, its canonical folder and name,
