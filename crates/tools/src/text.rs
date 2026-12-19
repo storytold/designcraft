@@ -190,7 +190,7 @@ fn edge_anchor(cx: &ToolContext, story: StoryId, table: u64, axis: EdgeAxis, idx
     if !shift || axis == EdgeAxis::Table {
         return (idx, idx);
     }
-    let Some(t) = cx.doc.story(story).and_then(|s| s.tables.get(&table)) else {
+    let Some(t) = cx.doc.story(story).and_then(|s| s.find_table(table)) else {
         return (idx, idx);
     };
     let (nr, nc) = (t.nrows(), t.ncols());
@@ -302,7 +302,7 @@ impl BorderDrag {
 /// Are whole rows or whole columns of a table selected?
 fn whole_rows_or_cols(cx: &ToolContext) -> bool {
     let Some(ts) = cx.selection.cells else { return false };
-    let Some(t) = cx.doc.story(ts.story).and_then(|s| s.tables.get(&ts.table)) else { return false };
+    let Some(t) = cx.doc.story(ts.story).and_then(|s| s.find_table(ts.table)) else { return false };
     let r = ts.range;
     (r.c0 == 0 && r.c1 + 1 == t.ncols()) || (r.r0 == 0 && r.r1 + 1 == t.nrows())
 }
@@ -384,7 +384,7 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Poi
         Some(c) => {
             let found = match c.footnote_id() {
                 Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone())),
-                None => compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, _, pc)| (fi, pc.origin, pc.text.clone())),
+                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| (f.frame, f.origin(), f.cell.text.clone())),
             };
             if let Some((fi, origin, text)) = found
                 && let Some(m) = cs.frames.get(fi).and_then(|ft| text_canvas_xf(cx, ft.frame))
@@ -500,7 +500,7 @@ impl TypeTool {
             return b.drag(ev.pos, ev.mods.shift);
         }
         if let Some(e) = self.edge.as_mut() {
-            let Some(table) = cx.doc.story(e.story).and_then(|s| s.tables.get(&e.table)) else {
+            let Some(table) = cx.doc.story(e.story).and_then(|s| s.find_table(e.table)) else {
                 return vec![];
             };
             let (frame, next) = match e.axis {
