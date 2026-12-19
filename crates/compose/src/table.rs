@@ -414,9 +414,7 @@ pub(crate) fn place_table(
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
     let cell_opts = ComposeOptions { cell: true, ..opts.clone() };
     // A cell's named lists continue from where the cells before it left them.
-    let cell_opts_of = |i: usize| -> ComposeOptions {
-        ComposeOptions { list_starts: list_starts.get(i).cloned().flatten(), ..cell_opts.clone() }
-    };
+    let cell_opts_of = |i: usize| -> ComposeOptions { ComposeOptions { list_starts: list_starts.get(i).cloned().flatten(), ..cell_opts.clone() } };
     let cell_w = |r: usize, c: usize| {
         let cell = &table.cells[r * nc + c];
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
@@ -1090,11 +1088,8 @@ fn fragment_strokes(
     // Shared edges have a single winner; at crossings the stroke priority decides first, then the
     // table's stroke drawing order. Later segments draw on top; the sort is stable.
     let order = table.options.stroke_order;
-    let mut keyed: Vec<_> = strokes
-        .into_iter()
-        .enumerate()
-        .map(|(i, (seg, priority))| (stroke_order_key(order, i < row_segments, &seg.stroke), priority, seg))
-        .collect();
+    let mut keyed: Vec<_> =
+        strokes.into_iter().enumerate().map(|(i, (seg, priority))| (stroke_order_key(order, i < row_segments, &seg.stroke), priority, seg)).collect();
     keyed.sort_by_key(|&(key, priority, _)| (priority, key));
     keyed.into_iter().map(|(_, _, seg)| seg).collect()
 }

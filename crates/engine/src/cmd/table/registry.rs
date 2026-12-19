@@ -4,8 +4,8 @@ use super::options::{get, options};
 use super::selection::{go_to_row, move_rc, select, step_cell, toggle_selection};
 use super::sizing::{distribute_cols, distribute_rows, resize_border, set_col_width, set_row_height};
 use super::structure::{
-    can_convert_cols, can_convert_rows, convert_cols, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
-    merge, split, unmerge,
+    can_convert_cols, can_convert_rows, convert_cols, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table,
+    insert, insert_col, insert_row, merge, split, unmerge,
 };
 use super::styles::{
     cell_style_apply, cell_style_create, cell_style_delete, cell_style_duplicate, cell_style_edit, table_style_apply, table_style_create,

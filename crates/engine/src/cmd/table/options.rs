@@ -1,6 +1,6 @@
 use super::cell::StrokeEdit;
-use super::target::{color_param, edit_table, target};
 use super::structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOTER_ROWS};
+use super::target::{color_param, edit_table, target};
 use super::{AltFills, Result, Session, Value, bad, f64_or, json};
 use designcraft_doc::{Break, CaptionPosition, CellStroke, HeaderSide, StrokeOrder};
 
@@ -66,9 +66,8 @@ fn parse_caption(s: &Session, p: &Value) -> Result<Option<CaptionEdit>> {
             Some(name.to_string())
         }
     };
-    let paragraphs = count_param(c, "paragraphs", 0, MAX_CAPTION_PARAGRAPHS).map_err(|_| {
-        bad(CMD, format!("`caption.paragraphs` must be a whole number from 0 to {MAX_CAPTION_PARAGRAPHS}"))
-    })?;
+    let paragraphs = count_param(c, "paragraphs", 0, MAX_CAPTION_PARAGRAPHS)
+        .map_err(|_| bad(CMD, format!("`caption.paragraphs` must be a whole number from 0 to {MAX_CAPTION_PARAGRAPHS}")))?;
     let position = enum_param(c, "position", "before or after").map_err(|_| bad(CMD, "`caption.position` must be before or after"))?;
     Ok(Some(CaptionEdit { paragraphs, position, style }))
 }
