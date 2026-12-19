@@ -5,11 +5,14 @@
 //! The editor is a float-only panel of the dock (`dock::FLOATING_PANELS`): a floating window that takes no other
 //! panel.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use egui::pos2;
 use serde_json::json;
 
 use designcraft_compose::ComposedStory;
-use designcraft_doc::{CellAddr, Story, StoryId};
+use designcraft_doc::{CellAddr, Document, Story, StoryId, Table};
 
 use crate::DesignApp;
 use crate::theme::Tokens;
@@ -41,8 +44,131 @@ const PARAGRAPH_MARK: &str = "¶";
 const TEXT_ROWS: usize = 20;
 /// How far a table's cells are indented from its header, in screen points.
 const INDENT: f32 = 16.0;
+/// The most owning cells a table has for its block to start expanded: a larger one starts collapsed, so that opening
+/// the editor on a long price list stays fast.
+const EXPANDED_CELLS: usize = 400;
+/// Passes a focus move waits for its stop to show and take the focus before it is given up.
+const FOCUS_PASSES: u8 = 60;
 
 mod blocks;
+
+/// The order a table block lists its cells in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Arrange {
+    /// Row by row.
+    #[default]
+    Rows,
+    /// Column by column.
+    Columns,
+}
+
+/// How a table block shows its table. It is kept in memory per document, story and table while the app runs, and is
+/// not saved in the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableView {
+    /// The block lists its cells.
+    pub expanded: bool,
+    pub arrange: Arrange,
+}
+
+impl TableView {
+    /// `table`'s view until the person changes it: arranged by rows, and expanded unless it has more than 400 owning
+    /// cells.
+    pub fn of(table: &Table) -> TableView {
+        TableView { expanded: blocks::shown_cells(table).len() <= EXPANDED_CELLS, arrange: Arrange::Rows }
+    }
+}
+
+/// A focus stop of the editor's body. The stops follow the blocks: a text block, a table's header row, its cell fields
+/// while it is expanded, the next text block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// The text block counted from 0.
+    Text(usize),
+    /// The header row of a table.
+    Header(u64),
+    /// The field of a table cell.
+    Cell(CellAddr),
+}
+
+/// Where the caret goes in the field a focus move lands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaretAt {
+    Start,
+    End,
+    /// A byte of the field's text, moved back to a character boundary inside it.
+    At(usize),
+}
+
+/// A focus move the body makes over the next passes: the stop it asks for focus until the stop takes it, which can
+/// take more than one pass when the stop has to scroll into view first.
+#[derive(Clone, Copy, Debug)]
+struct PendingFocus {
+    target: Target,
+    stop: Stop,
+    /// Where the caret goes; `None` for a header row.
+    caret: Option<CaretAt>,
+    /// The scroll container brings the stop into view: a cell field that is not shown yet.
+    reveal: bool,
+    passes: u8,
+}
+
+/// The stop that held the focus in the last pass, and where the focus goes when its table is gone: the text block
+/// before the table, at the end of the text it had.
+#[derive(Clone, Copy, Debug)]
+struct FocusedStop {
+    target: Target,
+    stop: Stop,
+    text_before: usize,
+    at: usize,
+}
+
+/// The Story Editor's view state on the app.
+#[derive(Default)]
+pub struct EditorView {
+    /// Each table block's view, by document uid, story and table id.
+    pub tables: HashMap<(u64, StoryId, u64), TableView>,
+    focus: Option<PendingFocus>,
+    focused: Option<FocusedStop>,
+}
+
+/// Sets the view of table `table` (a table of the editor's story or of one of its cells): whether its block is expanded
+/// and the order it lists its cells in, each when given. Returns the view, also when neither is given.
+pub fn set_table_view(app: &mut DesignApp, table: u64, expanded: Option<bool>, arrange: Option<Arrange>) -> Result<TableView, String> {
+    let target = app.story_editor.filter(|_| visible(app)).ok_or("the Story Editor is not open")?;
+    let default = app
+        .session
+        .active()
+        .and_then(|st| st.doc.story(target.story))
+        .and_then(|story| story.find_table(table))
+        .map(TableView::of)
+        .ok_or_else(|| format!("no table {table} in the story in the Story Editor"))?;
+    let view = app.story_editor_view.tables.entry((target.doc, target.story, table)).or_insert(default);
+    if let Some(expanded) = expanded {
+        view.expanded = expanded;
+    }
+    if let Some(arrange) = arrange {
+        view.arrange = arrange;
+    }
+    Ok(*view)
+}
+
+/// Opens table cell `cell` of the editor's story in the editor: the table's block expands, the editor scrolls to the
+/// cell's field, and the field takes the focus with the caret at byte `caret` of the cell's text. A position a merged
+/// cell covers names that cell.
+pub fn reveal_cell(app: &mut DesignApp, cell: CellAddr, caret: usize) {
+    let Some(target) = app.story_editor else { return };
+    let Some(st) = app.session.active().filter(|st| st.uid == target.doc) else { return };
+    let Some(table) = st.doc.story(target.story).and_then(|story| story.tables.get(&cell.table)) else { return };
+    if cell.col >= table.ncols() {
+        return;
+    }
+    let Some(&(row, col)) = table.owners().get(cell.row * table.ncols() + cell.col) else { return };
+    let default = TableView::of(table);
+    app.story_editor_view.tables.entry((target.doc, target.story, cell.table)).or_insert(default).expanded = true;
+    let stop = Stop::Cell(CellAddr { table: cell.table, row, col });
+    app.story_editor_view.focus = Some(PendingFocus { target, stop, caret: Some(CaretAt::At(caret)), reveal: true, passes: FOCUS_PASSES });
+}
 
 /// The story open in the Story Editor. Story ids are counted per document, so the editor is bound
 /// to the document the story belongs to.
@@ -109,7 +235,16 @@ enum CellItem {
     Graphic(String),
 }
 
-/// A table of the story, as the editor lists it.
+/// A cell a table block lists: its grid position, and whether it holds a graphic, which has no field to focus.
+#[derive(Clone, Copy, Debug)]
+struct CellSpot {
+    row: usize,
+    col: usize,
+    graphic: bool,
+}
+
+/// A table of the story, as the editor lists it. Its cells' fields are built while they show
+/// ([`cell_item`]), so a long table costs what the view shows.
 struct TableItem {
     id: u64,
     /// `Table: {rows} rows, {columns} columns`.
@@ -118,7 +253,17 @@ struct TableItem {
     style: String,
     /// The story's text stops fitting at the table.
     overset: bool,
-    cells: Vec<CellItem>,
+    view: TableView,
+    /// The owning cells it lists while expanded, in the order it lists them; none while collapsed.
+    cells: Vec<CellSpot>,
+    /// For each placed cell, where its text stops fitting in its first placement that is not a repeat.
+    oversets: HashMap<(usize, usize), Option<usize>>,
+    /// The table does not fit its frames: a cell with no placement is overset from its start.
+    clipped: bool,
+    /// The text block before the table, counted from 0.
+    text_before: usize,
+    /// The length of that block's text.
+    before_len: usize,
 }
 
 /// A block of the editor's body.
@@ -129,7 +274,10 @@ enum Item {
 
 /// What the editor shows of its story this frame.
 struct Snapshot {
+    target: Target,
     sid: StoryId,
+    doc: Arc<Document>,
+    lang: String,
     /// The story's own text.
     text: String,
     /// The first byte of the story's text that does not fit its frames.
@@ -158,15 +306,32 @@ impl Snapshot {
         let depths = view.ruler.then(|| line_depths(&cs));
         let split = blocks::blocks(story);
         let last = split.len().saturating_sub(1);
-        let items = split
-            .iter()
-            .enumerate()
-            .map(|(i, block)| match block {
-                blocks::Block::Text(range) => Item::Text(text_block(lang, story, range, cs.overset_at, depths.as_deref(), i == last)),
-                blocks::Block::Table { range, table, para } => Item::Table(table_item(lang, story, &cs, range, *table, *para)),
-            })
-            .collect();
-        Some(Snapshot { sid, text: story.text.clone(), overset: cs.overset_at, view, items })
+        let mut items = Vec::with_capacity(split.len());
+        let (mut texts, mut before_len) = (0usize, 0usize);
+        for (i, block) in split.iter().enumerate() {
+            match block {
+                blocks::Block::Text(range) => {
+                    items.push(Item::Text(text_block(lang, story, range, cs.overset_at, depths.as_deref(), i == last)));
+                    texts += 1;
+                    before_len = range.len();
+                }
+                blocks::Block::Table { range, table, para } => {
+                    let view = app.story_editor_view.tables.get(&(target.doc, sid, *table)).copied();
+                    let place = (texts.saturating_sub(1), before_len);
+                    items.push(Item::Table(table_item(lang, story, &cs, range, (*table, *para), view, place)));
+                }
+            }
+        }
+        Some(Snapshot {
+            target,
+            sid,
+            doc: st.doc.clone(),
+            lang: lang.to_owned(),
+            text: story.text.clone(),
+            overset: cs.overset_at,
+            view,
+            items,
+        })
     }
 
     /// The characters of the text after the overset point.
@@ -177,6 +342,14 @@ impl Snapshot {
     /// The story has tables, so its blocks are listed in a scroll container rather than as one text filling the panel.
     fn has_tables(&self) -> bool {
         self.items.iter().any(|item| matches!(item, Item::Table(_)))
+    }
+
+    /// The table block of table `id`.
+    fn table(&self, id: u64) -> Option<&TableItem> {
+        self.items.iter().find_map(|item| match item {
+            Item::Table(table) if table.id == id => Some(table),
+            _ => None,
+        })
     }
 }
 
@@ -209,49 +382,104 @@ fn text_block(
     }
 }
 
-/// The table block of table `id`, anchored in paragraph `para` of `story`, covering `range`: its header and its
-/// cells in row order, each named by its row and column. A cell's overset point is where its first placement that is
-/// not a repeat stops fitting; a cell with no placement in a table that does not fit is overset from its start.
-fn table_item(lang: &str, story: &Story, cs: &ComposedStory, range: &std::ops::Range<usize>, id: u64, para: usize) -> TableItem {
+/// The table block of table `id`, anchored in paragraph `para` of `story`, covering `range`, shown as `view` says (as
+/// the table starts when `None`). `place` is the index and the text length of the text block before it. While
+/// expanded it lists the owning cells in row order, with where each placed cell's text stops fitting.
+fn table_item(
+    lang: &str,
+    story: &Story,
+    cs: &ComposedStory,
+    range: &std::ops::Range<usize>,
+    (id, para): (u64, usize),
+    view: Option<TableView>,
+    (text_before, before_len): (usize, usize),
+) -> TableItem {
     let tr = |text: &str| crate::i18n::tr(lang, text).to_owned();
     let style = style_names(lang, story, para..para + 1).pop().unwrap_or_default();
-    let Some(table) = story.tables.get(&id) else {
-        return TableItem { id, header: String::new(), style, overset: false, cells: Vec::new() };
+    let overset = cs.overset_at.is_some_and(|at| range.contains(&at));
+    let mut item = TableItem {
+        id,
+        header: String::new(),
+        style,
+        overset,
+        view: view.unwrap_or_default(),
+        cells: Vec::new(),
+        oversets: HashMap::new(),
+        clipped: false,
+        text_before,
+        before_len,
     };
-    let header =
+    let Some(table) = story.tables.get(&id) else { return item };
+    item.header =
         tr("Table: {rows} rows, {columns} columns").replace("{rows}", &table.nrows().to_string()).replace("{columns}", &table.ncols().to_string());
+    item.view = view.unwrap_or_else(|| TableView::of(table));
+    if !item.view.expanded {
+        return item;
+    }
     let frags: Vec<_> = cs.frames.iter().flat_map(|frame| frame.tables.iter()).filter(|frag| frag.table == id).collect();
-    let table_overset = !frags.iter().any(|frag| frag.last);
-    let cell_overset =
-        |row: usize, col: usize| match frags.iter().flat_map(|frag| frag.cells.iter()).find(|p| p.row == row && p.col == col && !p.repeated) {
-            Some(placed) => placed.text.overset_at,
-            None => table_overset.then_some(0),
-        };
-    let cells = blocks::shown_cells(table)
+    item.clipped = !frags.iter().any(|frag| frag.last);
+    for placed in frags.iter().flat_map(|frag| frag.cells.iter()).filter(|placed| !placed.repeated) {
+        item.oversets.entry((placed.row, placed.col)).or_insert(placed.text.overset_at);
+    }
+    item.cells = blocks::shown_cells(table)
         .into_iter()
-        .filter_map(|(row, col)| {
-            let cell = table.cell(row, col)?;
-            let overset = cell_overset(row, col);
-            let name = cell_label(lang, blocks::cell_name(table, row, col), overset.is_some());
-            if cell.graphic.is_some() {
-                return Some(CellItem::Graphic(name));
-            }
-            let text = &cell.text;
-            let all = 0..text.len();
-            Some(CellItem::Text(Field {
-                cell: Some(CellAddr { table: id, row, col }),
-                styles: style_names(lang, text, blocks::label_paras(text, &all)),
-                range: all,
-                text: text.text.clone(),
-                overset,
-                depths: None,
-                name: name.clone(),
-                caption: Some(name),
-                indent: INDENT,
-            }))
-        })
+        .map(|(row, col)| CellSpot { row, col, graphic: table.cell(row, col).is_some_and(|cell| cell.graphic.is_some()) })
         .collect();
-    TableItem { id, header, style, overset: cs.overset_at.is_some_and(|at| range.contains(&at)), cells }
+    item
+}
+
+/// The cell `spot` of the table block `item` of `story`, each named by its row and column: its field, or the line of a
+/// graphic cell.
+fn cell_item(lang: &str, story: &Story, item: &TableItem, spot: CellSpot) -> Option<CellItem> {
+    let table = story.tables.get(&item.id)?;
+    let cell = table.cell(spot.row, spot.col)?;
+    let overset = match item.oversets.get(&(spot.row, spot.col)) {
+        Some(&at) => at,
+        None => item.clipped.then_some(0),
+    };
+    let name = cell_label(lang, blocks::cell_name(table, spot.row, spot.col), overset.is_some());
+    if cell.graphic.is_some() {
+        return Some(CellItem::Graphic(name));
+    }
+    let text = &cell.text;
+    let all = 0..text.len();
+    Some(CellItem::Text(Field {
+        cell: Some(CellAddr { table: item.id, row: spot.row, col: spot.col }),
+        styles: style_names(lang, text, blocks::label_paras(text, &all)),
+        range: all,
+        text: text.text.clone(),
+        overset,
+        depths: None,
+        name: name.clone(),
+        caption: Some(name),
+        indent: INDENT,
+    }))
+}
+
+/// The cells a table block lists, in the order it lists them.
+fn shown_cells(table: &TableItem) -> impl Iterator<Item = CellSpot> + '_ {
+    table.cells.iter().copied()
+}
+
+/// The body's focus stops in focus order: graphic cells take no focus.
+fn stops(items: &[Item]) -> Vec<Stop> {
+    let mut out = Vec::new();
+    let mut texts = 0;
+    for item in items {
+        match item {
+            Item::Text(_) => {
+                out.push(Stop::Text(texts));
+                texts += 1;
+            }
+            Item::Table(table) => {
+                out.push(Stop::Header(table.id));
+                out.extend(
+                    shown_cells(table).filter(|spot| !spot.graphic).map(|spot| Stop::Cell(CellAddr { table: table.id, row: spot.row, col: spot.col })),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// A cell's label line and accessible name: `Row {row}, Column {column}`, a merged cell's rows and columns, ` (header)`
@@ -295,15 +523,41 @@ struct Changes {
     edit: Option<FieldEdit>,
     /// The style name column's width the bar was dragged to.
     width: Option<f32>,
+    /// The table whose header row asked to expand (`true`) or collapse.
+    expand: Option<(u64, bool)>,
+    /// The stop that Up or Down left at its first or last row, and whether it was Down.
+    cross: Option<(Stop, bool)>,
+    /// The stop that holds the focus.
+    focused: Option<Stop>,
+    /// The pending focus move's stop took the focus, with its caret where the move put it.
+    arrived: bool,
+    /// The pending focus move's stop is a cell field the scroll container did not show.
+    unshown: bool,
 }
 
-/// Applies `changes` to the story `sid`: the column width, then the text edit. A text block's edit is shifted to the
-/// story's text, with the returns that keep tables in paragraphs of their own; a cell's edit goes to the cell.
-fn apply(app: &mut DesignApp, sid: StoryId, changes: Changes) {
-    if let Some(w) = changes.width {
+/// Applies `changes` to the editor's story: the column width, the table views and the focus moves, then the text edit.
+/// A text block's edit is shifted to the story's text, with the returns that keep tables in paragraphs of their own; a
+/// cell's edit goes to the cell.
+fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
+    let Changes { edit, width, expand, cross, focused, arrived, unshown } = changes;
+    if let Some(w) = width {
         let _ = app.run("view.storyEditorStyleColumn", json!({"width": w}));
     }
-    let Some(FieldEdit { cell, range, edit }) = changes.edit else { return };
+    if let Some((table, expanded)) = expand {
+        let _ = set_table_view(app, table, Some(expanded), None);
+    }
+    move_focus(&mut app.story_editor_view, s, cross, (arrived, unshown));
+    app.story_editor_view.focused = focused.map(|stop| {
+        let table = match stop {
+            Stop::Text(_) => None,
+            Stop::Header(id) => s.table(id),
+            Stop::Cell(cell) => s.table(cell.table),
+        };
+        let (text_before, at) = table.map_or((0, 0), |table| (table.text_before, table.before_len));
+        FocusedStop { target: s.target, stop, text_before, at }
+    });
+    let Some(FieldEdit { cell, range, edit }) = edit else { return };
+    let sid = s.sid;
     let (a, b, text) = match cell {
         Some(_) => (edit.0 + range.start, edit.1 + range.start, edit.2),
         None => {
@@ -316,6 +570,63 @@ fn apply(app: &mut DesignApp, sid: StoryId, changes: Changes) {
         params["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
     }
     let _ = app.run("story.replaceRange", params);
+}
+
+/// Moves the pending focus move on by one pass: it ends when its stop took the focus, its editor shows another story,
+/// or its passes run out, and a cell field the scroll container did not show asks to be scrolled into view. Then Up or
+/// Down out of stop `cross.0` asks for the next stop down (caret at its start) or the one before (caret at its end).
+fn move_focus(view: &mut EditorView, s: &Snapshot, cross: Option<(Stop, bool)>, (arrived, unshown): (bool, bool)) {
+    if let Some(pending) = view.focus.as_mut() {
+        if arrived || pending.target != s.target || pending.passes == 0 {
+            view.focus = None;
+        } else {
+            pending.passes -= 1;
+            pending.reveal |= unshown;
+        }
+    }
+    let Some((from, down)) = cross else { return };
+    let stops = stops(&s.items);
+    let Some(at) = stops.iter().position(|&stop| stop == from) else { return };
+    let next = if down { stops.get(at + 1) } else { at.checked_sub(1).and_then(|before| stops.get(before)) };
+    let Some(&stop) = next else { return };
+    let caret = match stop {
+        Stop::Header(_) => None,
+        Stop::Text(_) | Stop::Cell(_) => Some(if down { CaretAt::Start } else { CaretAt::End }),
+    };
+    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: false, passes: FOCUS_PASSES });
+}
+
+/// The focus of a stop that is gone: the header row or a cell field of a table that was deleted goes to the text block
+/// that took the table's place, at the end of the text the block before the table had; a cell field of a table that
+/// collapsed goes to its header row.
+fn refocus_lost_stop(view: &mut EditorView, s: &Snapshot) {
+    let Some(held) = view.focused.filter(|held| held.target == s.target) else { return };
+    if view.focus.is_some() {
+        return;
+    }
+    let (table, cell) = match held.stop {
+        Stop::Text(_) => return,
+        Stop::Header(id) => (id, false),
+        Stop::Cell(addr) => (addr.table, true),
+    };
+    let (stop, caret) = match s.table(table) {
+        Some(item) if cell && !item.view.expanded => (Stop::Header(table), None),
+        Some(_) => return,
+        None => {
+            let texts = s.items.iter().filter(|item| matches!(item, Item::Text(_))).count();
+            (Stop::Text(held.text_before.min(texts.saturating_sub(1))), Some(CaretAt::At(held.at)))
+        }
+    };
+    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: false, passes: FOCUS_PASSES });
+}
+
+/// The table views of documents that are closed and of tables no longer in the editor's story.
+fn prune_table_views(app: &mut DesignApp, s: &Snapshot) {
+    let open: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
+    let story = s.doc.story(s.sid);
+    app.story_editor_view.tables.retain(|&(doc, sid, table), _| {
+        open.contains(&doc) && (doc != s.target.doc || sid != s.sid || story.is_some_and(|story| story.find_table(table).is_some()))
+    });
 }
 
 /// Floats the editor's panel while it has a story, and closes it while it has none: `app.storyEditor` calls it after
@@ -415,8 +726,38 @@ fn sync_panel(app: &mut DesignApp, ctx: &egui::Context) {
 /// The editor's contents in its panel.
 pub fn body(app: &mut DesignApp, ui: &mut egui::Ui) {
     let Some(s) = Snapshot::of(app) else { return };
+    prune_table_views(app, &s);
+    refocus_lost_stop(&mut app.story_editor_view, &s);
     let changes = framework::body(app, ui, &s);
-    apply(app, s.sid, changes);
+    apply(app, &s, changes);
+}
+
+/// The byte of `text` that `at` puts the caret at, on a character boundary.
+fn caret_byte(text: &str, at: CaretAt) -> usize {
+    let at = match at {
+        CaretAt::Start => 0,
+        CaretAt::End => text.len(),
+        CaretAt::At(at) => at.min(text.len()),
+    };
+    (0..=at).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0)
+}
+
+/// Whether the rows of `galley` (laid out from `text`) that hold the caret at byte `caret` are its first and its last.
+/// A caret at a soft wrap is at the start of the row after it.
+fn caret_edges(galley: &egui::Galley, text: &str, caret: usize) -> (bool, bool) {
+    let at = char_offsets(text, std::iter::once(caret)).first().copied().unwrap_or(0);
+    let rows = galley.rows.len();
+    let mut start = 0;
+    let mut row = rows.saturating_sub(1);
+    for (i, r) in galley.rows.iter().enumerate() {
+        let end = start + r.char_count_including_newline().0;
+        if at < end {
+            row = i;
+            break;
+        }
+        start = end;
+    }
+    (row == 0, row + 1 >= rows)
 }
 
 /// The edit that turns `old` into `new` as one range replacement: the bytes of `old` between their common prefix and
@@ -630,17 +971,20 @@ fn paragraph_start_offsets(rows: impl Iterator<Item = (f32, bool)>) -> Vec<f32> 
 /// The OVERSET line under them is framework text.
 mod framework {
     use super::{
-        CellItem, Changes, Field, FieldEdit, Item, LABEL_HEIGHT, LABEL_SIZE, OVERSET_RED, RULER_WIDTH, STYLE_BAR_WIDTH, Snapshot, TEXT_ROWS,
-        TableItem, View, char_offsets, minimal_edit, paint_ruler, paragraph_start_offsets, start_rows, style_column_width,
+        CellAddr, CellItem, Changes, Field, FieldEdit, Item, LABEL_HEIGHT, LABEL_SIZE, OVERSET_RED, PendingFocus, RULER_WIDTH, STYLE_BAR_WIDTH,
+        Snapshot, Stop, TEXT_ROWS, TableItem, View, caret_byte, caret_edges, cell_item, char_offsets, minimal_edit, paint_ruler,
+        paragraph_start_offsets, shown_cells, start_rows, style_column_width,
     };
     use crate::DesignApp;
     use crate::theme::Tokens;
-    use craft_behavior::{CursorIcon, Metrics, PartKey, PlainText, PressPhase, Proposal, Sense};
+    use craft_behavior::{CursorIcon, Metrics, MoveMods, NavMove, PartKey, PlainText, PressPhase, Proposal, Sense};
     use craft_theme::variant::Tone;
     use craft_ui_widgets::contract::{
-        Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
-        Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+        Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, Lazy, MeasureCx, Name, NoValue, Outcome, PaintUi,
+        PartsCx, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
     };
+    use craft_ui_widgets::controls::disclosure::DisclosureGlyph;
+    use craft_ui_widgets::runtime::focus::{FocusRequest, KeepKeys, KeyUse};
     use craft_ui_widgets::display::{Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::primitives::{TextKey, TextLayout, TextOptions, TextRun, Wrap};
@@ -683,11 +1027,22 @@ mod framework {
         drag: Option<(f32, f32)>,
     }
 
-    /// What a field reports: the text's edit and the column width the bar was dragged to in this pass.
+    /// Whether the caret was on the text's first row and on its last, as the last pass laid the text out: an Up or
+    /// Down there leaves the field.
+    #[derive(Clone, Default)]
+    struct Edges {
+        first: bool,
+        last: bool,
+    }
+
+    /// What a field reports: the text's edit, the column width the bar was dragged to in this pass, whether Up (`false`)
+    /// or Down (`true`) left the field at its first or last row, and whether it holds the focus.
     #[derive(Debug)]
     pub(super) struct StoryTextOutput {
         pub(super) edit: EditResponse<String>,
         pub(super) width: Option<f32>,
+        pub(super) cross: Option<bool>,
+        pub(super) focused: bool,
     }
 
     impl Outcome for StoryTextOutput {
@@ -782,7 +1137,10 @@ mod framework {
         /// The field fills the room it is given, as the one text of a story without tables does; otherwise it is as
         /// tall as its text, at least one row.
         fill: bool,
+        /// The byte the caret is put at in this pass, when a focus move lands here.
+        caret: Option<usize>,
         width: Option<f32>,
+        cross: Option<bool>,
     }
 
     impl Component for StoryText<'_> {
@@ -852,6 +1210,7 @@ mod framework {
             options.top = true;
             // The editor has no edit menu of its own, as the native editor has none.
             options.own_menu = true;
+            options.caret = self.caret;
             if let Some(value) = cx.value() {
                 let rect = text_rect(self.view, self.field, value, g.text);
                 cx.text(text_key(), rect, &PlainText, value, &options);
@@ -862,9 +1221,27 @@ mod framework {
             Some(self.value.reborrow())
         }
 
-        /// A drag of the bar sets the column's width: the width it had when the drag started plus how far the pointer
-        /// has moved since, so the bar comes back with the pointer after the drag passes the narrowest or widest width.
+        /// A plain Up with the caret on the first row, or Down on the last, as the last pass laid the text out, leaves the
+        /// field: the body moves the focus to the stop before or after it. A drag of the bar sets the column's width:
+        /// the width it had when the drag started plus how far the pointer has moved since, so the bar comes back with the
+        /// pointer after the drag passes the narrowest or widest width.
         fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            let edges = cx.memory::<Edges>().clone();
+            if cx.is_focused() {
+                let leaves = |mv: NavMove, mods: MoveMods| {
+                    mods == MoveMods::PLAIN && ((mv == NavMove::Up && edges.first) || (mv == NavMove::Down && edges.last))
+                };
+                self.cross = cx.intents().take_move_where(leaves).map(|(mv, _)| mv == NavMove::Down);
+            }
+            let caret = cx.edit_response().caret;
+            let now = match (caret, cx.text(&text_key()).and_then(|outcome| outcome.layout.as_ref())) {
+                (Some(caret), Some(layout)) => {
+                    let (first, last) = caret_edges(&layout.galley, layout.full(), caret);
+                    Edges { first, last }
+                }
+                _ => Edges::default(),
+            };
+            *cx.memory::<Edges>() = now;
             let Some(width) = self.view.style_width else { return };
             let mut held = cx.memory::<Held>().clone();
             let to = |held: &Held, x: f32| held.drag.map(|(width, origin)| style_column_width(width + x - origin));
@@ -954,29 +1331,21 @@ mod framework {
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> StoryTextOutput {
-            StoryTextOutput { edit: cx.edit_response(), width: self.width }
+            StoryTextOutput { edit: cx.edit_response(), width: self.width, cross: self.cross, focused: cx.is_focused() }
         }
     }
 
-    /// A line of a table block that is not a text field, laid out on the editor's columns: a table's header (its icon
-    /// and size, its anchor paragraph's style in the column) or a graphic cell (its name above `Graphic cell`). With
-    /// `overset`, the overset line goes above it: the story's text stops fitting at the table.
+    /// The line of a graphic cell, laid out on the editor's columns: its name above `Graphic cell`, in the faint text.
     #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
     #[component(content_painter)]
     pub(super) struct BlockLine<'a> {
         #[common]
         common: Common,
         view: &'a View,
-        /// The style name the column shows beside the line.
-        style: Option<&'a str>,
         /// The label line above the text, at the label size.
-        caption: Option<&'a str>,
+        caption: &'a str,
         text: &'a str,
-        /// The icon before the text, in the faint text colour; a line with an icon sets its text in the text colour,
-        /// one without in the faint one.
-        icon: Option<&'static str>,
         indent: f32,
-        overset: bool,
     }
 
     impl Component for BlockLine<'_> {
@@ -1001,8 +1370,7 @@ mod framework {
         }
 
         fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-            let caption = if self.caption.is_some() { LABEL_HEIGHT } else { 0.0 };
-            vec2(LEAST_TEXT.x, caption + LINE_HEIGHT)
+            vec2(LEAST_TEXT.x, LABEL_HEIGHT + LINE_HEIGHT)
         }
 
         fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -1011,33 +1379,167 @@ mod framework {
             let t = Tokens::get(painter.ctx());
             let rect = cx.content_rect;
             let g = geometry(self.view, rect, self.indent);
-            let mut top = rect.min.y;
-            if let Some(caption) = self.caption {
-                let galley = crate::rtl::truncated(painter.ctx(), caption, FontId::proportional(LABEL_SIZE), t.text_dim, g.text.width());
-                painter.galley(pos2(g.text.min.x, top), galley, t.text_dim);
-                top += LABEL_HEIGHT;
-            }
+            let caption = crate::rtl::truncated(painter.ctx(), self.caption, FontId::proportional(LABEL_SIZE), t.text_dim, g.text.width());
+            painter.galley(pos2(g.text.min.x, rect.min.y), caption, t.text_dim);
+            let top = rect.min.y + LABEL_HEIGHT;
             let row = Rect::from_x_y_ranges(g.text.x_range(), top..=rect.max.y.max(top));
-            if let (Some(column), Some(style)) = (g.column, self.style) {
-                let galley = crate::rtl::truncated(painter.ctx(), style, FontId::proportional(LABEL_SIZE), t.text_dim, column.width());
-                painter.galley(pos2(column.min.x, row.center().y - galley.size().y / 2.0), galley, t.text_dim);
-            }
-            let mut x = row.min.x;
-            if let Some(icon) = self.icon {
-                let square = Rect::from_min_size(pos2(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
-                crate::icons::paint_with(&content, square, icon, t.text_dim);
-                x += ICON + 4.0;
-            }
-            let ink = if self.icon.is_some() { t.text } else { t.text_dim };
-            let galley = crate::rtl::truncated(painter.ctx(), self.text, FontId::proportional(LINE_TEXT_SIZE), ink, (row.max.x - x).max(0.0));
-            painter.galley(pos2(x, row.center().y - galley.size().y / 2.0), galley, ink);
-            if self.overset {
-                paint_overset(painter, &g, rect.min.y + 1.0);
-            }
+            let galley = crate::rtl::truncated(painter.ctx(), self.text, FontId::proportional(LINE_TEXT_SIZE), t.text_dim, row.width());
+            painter.galley(pos2(row.min.x, row.center().y - galley.size().y / 2.0), galley, t.text_dim);
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> Response {
             cx.response.clone()
+        }
+    }
+
+    /// Where the pieces of a table's header row go in its text column `row`: the disclosure triangle, the table icon
+    /// and the label after them, mirrored in a right-to-left interface; and the span from the triangle to the label's
+    /// end, which a primary click toggles.
+    struct HeaderPlaces {
+        triangle: Rect,
+        icon: Rect,
+        label: Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        span: Rect,
+    }
+
+    fn header_places(ctx: &egui::Context, row: Rect, label: &str, ink: egui::Color32, rtl: bool) -> HeaderPlaces {
+        const GAP: f32 = 4.0;
+        let square = |x: f32| Rect::from_min_size(pos2(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
+        let room = (row.width() - 2.0 * (ICON + GAP)).max(0.0);
+        let galley = crate::rtl::truncated(ctx, label, FontId::proportional(LINE_TEXT_SIZE), ink, room);
+        let y = row.center().y - galley.size().y / 2.0;
+        let (triangle, icon, label) = if rtl {
+            let triangle = square(row.max.x - ICON);
+            let icon = square(triangle.min.x - GAP - ICON);
+            (triangle, icon, pos2(icon.min.x - GAP - galley.size().x, y))
+        } else {
+            let triangle = square(row.min.x);
+            let icon = square(triangle.max.x + GAP);
+            (triangle, icon, pos2(icon.max.x + GAP, y))
+        };
+        let span = triangle.union(Rect::from_min_size(label, galley.size())).union(Rect::from_x_y_ranges(triangle.x_range(), row.y_range()));
+        HeaderPlaces { triangle, icon, label, galley, span }
+    }
+
+    /// What a table's header row reports: the expanded state a key or a click asked for, whether Up (`false`) or Down
+    /// (`true`) left it, and whether it holds the focus. Its response is the opener of the table's context menu.
+    #[derive(Debug)]
+    pub(super) struct HeaderOutput {
+        pub(super) response: Response,
+        pub(super) set: Option<bool>,
+        pub(super) cross: Option<bool>,
+        pub(super) focused: bool,
+    }
+
+    impl Outcome for HeaderOutput {
+        type Value = NoValue;
+
+        fn response(&self) -> &Response {
+            &self.response
+        }
+    }
+
+    /// A table block's header row: the disclosure triangle, the table icon and the table's size, with its anchor
+    /// paragraph's style in the column and the overset line above it while the story's text stops fitting at the table.
+    /// It is one focus stop, a tree item with the expanded state. A primary click on the triangle or the label, Enter
+    /// and Space toggle the block; Right Arrow expands it and Left Arrow collapses it (swapped in a right-to-left
+    /// interface); Up and Down leave it for the stop before or after it.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(content_painter)]
+    pub(super) struct TableHeader<'a> {
+        #[common]
+        common: Common,
+        view: &'a View,
+        table: &'a TableItem,
+        set: Option<bool>,
+        cross: Option<bool>,
+    }
+
+    impl TableHeader<'_> {
+        fn places(&self, cx: &Cx<'_, Self>) -> (Geometry, HeaderPlaces) {
+            let g = geometry(self.view, cx.content_rect, 0.0);
+            let ink = Tokens::get(&cx.ctx).text;
+            let places = header_places(&cx.ctx, g.text, &self.table.header, ink, cx.env.direction().is_rtl());
+            (g, places)
+        }
+    }
+
+    impl Component for TableHeader<'_> {
+        const ROLE: Role = Role::TREE_ITEM;
+        const PARTS: bool = false;
+        const OVERLAYS: bool = false;
+        const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_moves();
+        type Style = StoryTextStyle;
+        type Output = HeaderOutput;
+
+        fn style(_: &StyleCx<'_>, _: TableHeaderStyleKey) -> StoryTextStyle {
+            StoryTextStyle
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+        }
+
+        fn fills(&self) -> Option<craft_behavior::Axis> {
+            Some(craft_behavior::Axis::X)
+        }
+
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+            vec2(LEAST_TEXT.x, LINE_HEIGHT)
+        }
+
+        fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            let mut expanded = self.table.view.expanded;
+            let start = expanded;
+            if let Some(activation) = cx.activation() {
+                let released = match cx.press().phase {
+                    PressPhase::Release { pos, .. } => Some(pos),
+                    _ => None,
+                };
+                if activation.by_key || released.is_none_or(|pos| self.places(cx).1.span.contains(pos)) {
+                    expanded = !expanded;
+                }
+            }
+            let ours = |mv: NavMove, mods: MoveMods| mods == MoveMods::PLAIN && matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward);
+            while let Some((mv, _)) = cx.intents().take_move_where(ours) {
+                match mv {
+                    NavMove::Forward => expanded = true,
+                    NavMove::Back => expanded = false,
+                    _ => self.cross = Some(mv == NavMove::Down),
+                }
+            }
+            if expanded != start {
+                self.set = Some(expanded);
+            }
+        }
+
+        fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+            access.expanded(self.set.unwrap_or(self.table.view.expanded));
+        }
+
+        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+            let (g, places) = self.places(cx);
+            let content = ui.content_painter(cx);
+            let painter = &content.painter;
+            let t = Tokens::get(painter.ctx());
+            let rect = cx.content_rect;
+            if let Some(column) = g.column {
+                let galley = crate::rtl::truncated(painter.ctx(), &self.table.style, FontId::proportional(LABEL_SIZE), t.text_dim, column.width());
+                painter.galley(pos2(column.min.x, rect.center().y - galley.size().y / 2.0), galley, t.text_dim);
+            }
+            let open = if self.set.unwrap_or(self.table.view.expanded) { 1.0 } else { 0.0 };
+            let points = DisclosureGlyph::new(open).path(places.triangle, cx.env.direction());
+            painter.add(egui::Shape::convex_polygon(points, t.text_dim, Stroke::NONE));
+            crate::icons::paint_with(&content, places.icon, "panel-table", t.text_dim);
+            painter.galley(places.label, places.galley, t.text);
+            if self.table.overset {
+                paint_overset(painter, &g, rect.min.y + 1.0);
+            }
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> HeaderOutput {
+            HeaderOutput { response: cx.response.clone(), set: self.set, cross: self.cross, focused: cx.is_focused() }
         }
     }
 
@@ -1089,24 +1591,46 @@ mod framework {
         }
     }
 
-    /// Shows `field`, salted with `salt`, and records its edit and bar drag in `changes`. `divider` names the field's
-    /// bar; a filling field takes the room left in the panel.
-    fn show_field(
+    /// Where a field shows: its id salt and focus stop, its bar's name, and whether it fills the panel.
+    struct FieldSlot<S> {
+        salt: S,
+        stop: Stop,
+        divider: Option<String>,
+        fill: bool,
+    }
+
+    /// Shows `field` at `slot` and records in `changes` its edit, its bar drag, its focus and an Up or Down that left it.
+    /// While the pending focus move `pending` names its stop, it asks for the focus and puts its caret where the move
+    /// says.
+    fn show_field<S: egui::AsIdSalt>(
         ui: &mut egui::Ui,
         view: &View,
         field: &Field,
-        salt: impl egui::AsIdSalt,
-        divider: Option<String>,
-        fill: bool,
+        slot: FieldSlot<S>,
+        pending: Option<&PendingFocus>,
         changes: &mut Changes,
     ) {
-        let output = StoryText { common: Common::new(), value: Bind::given(field.text.clone()), view, field, divider, fill, width: None }
-            .label(field.name.clone())
-            .id_salt(salt)
-            .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth })
-            .show(ui);
+        let FieldSlot { salt, stop, divider, fill } = slot;
+        let asked = pending.filter(|p| p.stop == stop).map(|p| p.caret);
+        let caret = asked.flatten().map(|at| caret_byte(&field.text, at));
+        let mut text =
+            StoryText { common: Common::new(), value: Bind::given(field.text.clone()), view, field, divider, fill, caret, width: None, cross: None }
+                .label(field.name.clone())
+                .id_salt(salt)
+                .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth });
+        if asked.is_some() {
+            text = text.request_focus(FocusRequest::Take);
+        }
+        let output = text.show(ui);
         if output.width.is_some() {
             changes.width = output.width;
+        }
+        if output.focused {
+            changes.focused = Some(stop);
+            changes.arrived |= asked.is_some() && (caret.is_none() || output.edit.caret == caret);
+        }
+        if let Some(down) = output.cross {
+            changes.cross = Some((stop, down));
         }
         if changes.edit.is_none()
             && let Some(edit) = output.edit.value().and_then(|text| minimal_edit(&field.text, text))
@@ -1115,55 +1639,72 @@ mod framework {
         }
     }
 
-    /// The cells a table block lists, in the order it lists them.
-    fn shown_cells(table: &TableItem) -> impl Iterator<Item = &CellItem> {
-        table.cells.iter()
+    /// The height a cell's field is taken to have before it first shows: its label line and one row of text, a row being
+    /// about 1.25 times the text size.
+    fn cell_estimate(view: &View) -> f32 {
+        LABEL_HEIGHT + view.size * 1.25 + TEXT_SLACK
     }
 
-    /// A table block's header line: its icon, its size and its anchor paragraph's style, with the overset line above it
-    /// while the story's text stops fitting at the table.
-    fn table_header(ui: &mut egui::Ui, view: &View, table: &TableItem) {
-        BlockLine {
-            common: Common::new(),
-            view,
-            style: Some(table.style.as_str()),
-            caption: None,
-            text: &table.header,
-            icon: Some("panel-table"),
-            indent: 0.0,
-            overset: table.overset,
+    /// A table block's header row, asking for the focus while `asked`.
+    fn table_header(ui: &mut egui::Ui, view: &View, table: &TableItem, asked: bool) -> HeaderOutput {
+        let mut header = TableHeader { common: Common::new(), view, table, set: None, cross: None }
+            .label(table.header.clone())
+            .id_salt(("story_editor_table_header", table.id));
+        if asked {
+            header = header.request_focus(FocusRequest::Take);
         }
-        .label(table.header.clone())
-        .id_salt(("story_editor_table_header", table.id))
-        .show(ui);
+        header.show(ui)
     }
 
-    /// A table block: a group named like its header, holding the header line, the cells' fields and the closing rule.
-    fn table_block(ui: &mut egui::Ui, view: &View, table: &TableItem, tr: &dyn Fn(&str) -> String, changes: &mut Changes) {
+    /// A table block: a group named like its header, holding the header row, the cells' fields while it is expanded and
+    /// the closing rule. A cell's field runs only while it is in view; out of view it keeps the height it last had.
+    fn table_block(
+        ui: &mut egui::Ui,
+        s: &Snapshot,
+        table: &TableItem,
+        pending: Option<&PendingFocus>,
+        tr: &dyn Fn(&str) -> String,
+        changes: &mut Changes,
+    ) {
+        let view = &s.view;
+        let story = s.doc.story(s.sid);
         Stack::new().id_salt(("story_editor_table", table.id)).label(table.header.clone()).fill_width().show(ui, |ui, _| {
-            table_header(ui, view, table);
-            for (i, cell) in shown_cells(table).enumerate() {
-                match cell {
-                    CellItem::Text(field) => {
-                        let addr = field.cell.map(|c| (c.row, c.col));
-                        show_field(ui, view, field, ("story_editor_cell", table.id, addr), None, false, changes);
-                    }
-                    CellItem::Graphic(name) => {
-                        let line = tr("Graphic cell");
-                        BlockLine {
-                            common: Common::new(),
-                            view,
-                            style: None,
-                            caption: Some(name.as_str()),
-                            text: &line,
-                            icon: None,
-                            indent: super::INDENT,
-                            overset: false,
-                        }
-                        .label(format!("{name}: {line}"))
-                        .id_salt(("story_editor_graphic_cell", table.id, i))
-                        .show(ui);
-                    }
+            let stop = Stop::Header(table.id);
+            let asked = pending.is_some_and(|p| p.stop == stop);
+            let header = table_header(ui, view, table, asked);
+            if header.focused {
+                changes.focused = Some(stop);
+                changes.arrived |= asked;
+            }
+            if let Some(expanded) = header.set {
+                changes.expand = Some((table.id, expanded));
+            }
+            if let Some(down) = header.cross {
+                changes.cross = Some((stop, down));
+            }
+            if let Some(story) = story {
+                let estimate = cell_estimate(view);
+                for spot in shown_cells(table) {
+                    let addr = CellAddr { table: table.id, row: spot.row, col: spot.col };
+                    let target = pending.filter(|p| p.stop == Stop::Cell(addr));
+                    let ran = Lazy::new(("story_editor_cell", table.id, spot.row, spot.col), estimate).reveal(target.is_some_and(|p| p.reveal)).show(
+                        ui,
+                        |ui| match cell_item(&s.lang, story, table, spot) {
+                            Some(CellItem::Text(field)) => {
+                                let salt = ("story_editor_cell", table.id, Some((spot.row, spot.col)));
+                                show_field(ui, view, &field, FieldSlot { salt, stop: Stop::Cell(addr), divider: None, fill: false }, target, changes);
+                            }
+                            Some(CellItem::Graphic(name)) => {
+                                let line = tr("Graphic cell");
+                                BlockLine { common: Common::new(), view, caption: &name, text: &line, indent: super::INDENT }
+                                    .label(format!("{name}: {line}"))
+                                    .id_salt(("story_editor_graphic_cell", table.id, spot.row, spot.col))
+                                    .show(ui);
+                            }
+                            None => {}
+                        },
+                    );
+                    changes.unshown |= ran.is_none() && target.is_some();
                 }
             }
             BlockRule { common: Common::new(), view }.id_salt(("story_editor_table_rule", table.id)).show(ui);
@@ -1175,6 +1716,7 @@ mod framework {
     pub(super) fn body(app: &DesignApp, ui: &mut egui::Ui, s: &Snapshot) -> Changes {
         let lang = app.ui.language.as_str();
         let tr = |text: &str| crate::i18n::tr(lang, text).to_owned();
+        let pending = app.story_editor_view.focus.as_ref().filter(|p| p.target == s.target);
         let mut changes = Changes::default();
         let room = ui.available_rect_before_wrap();
         let tables = s.has_tables();
@@ -1186,22 +1728,26 @@ mod framework {
                     for item in &s.items {
                         match item {
                             Item::Text(field) => {
+                                let stop = Stop::Text(texts);
                                 // The first text block keeps the id of a story's one text, so it keeps its focus and caret
                                 // when a table is added after it.
                                 if texts == 0 {
-                                    show_field(ui, &s.view, field, "story_editor_text", divider.take(), false, &mut changes);
+                                    let slot = FieldSlot { salt: "story_editor_text", stop, divider: divider.take(), fill: false };
+                                    show_field(ui, &s.view, field, slot, pending, &mut changes);
                                 } else {
-                                    show_field(ui, &s.view, field, ("story_editor_text", texts), divider.take(), false, &mut changes);
+                                    let slot = FieldSlot { salt: ("story_editor_text", texts), stop, divider: divider.take(), fill: false };
+                                    show_field(ui, &s.view, field, slot, pending, &mut changes);
                                 }
                                 texts += 1;
                             }
-                            Item::Table(table) => table_block(ui, &s.view, table, &tr, &mut changes),
+                            Item::Table(table) => table_block(ui, s, table, pending, &tr, &mut changes),
                         }
                     }
                 });
             } else if let Some(Item::Text(field)) = s.items.first() {
                 // The text has a fixed id, so it keeps its focus and caret when the columns before it show or hide.
-                show_field(ui, &s.view, field, "story_editor_text", Some(tr("Style name column divider")), true, &mut changes);
+                let slot = FieldSlot { salt: "story_editor_text", stop: Stop::Text(0), divider: Some(tr("Style name column divider")), fill: true };
+                show_field(ui, &s.view, field, slot, pending, &mut changes);
             }
             if let Some(o) = s.overset {
                 Row::new().id_salt("story_editor_overset").show(ui, |ui, _| {
@@ -1852,6 +2398,24 @@ mod framework_tests {
         assert!(!st.text.contains("Before"), "the text before the table is deleted: {:?}", st.text);
         assert!(st.find_table(table).is_some() && st.text.contains(designcraft_doc::TABLE_ANCHOR), "the table stays: {:?}", st.text);
         assert!(st.text.contains("After"), "the text after the table stays: {:?}", st.text);
+    }
+
+    /// Down Arrow on the last row of the text before a table moves the focus to the table's header row, and Down Arrow
+    /// again to the field of its first cell.
+    #[test]
+    fn down_arrow_crosses_from_text_to_the_table_header_and_into_its_cells() {
+        use egui::accesskit::Role;
+        let (mut h, _) = open_with_table();
+        h.get_by(|n| n.role() == Role::MultilineTextInput && n.value().as_deref() == Some("Before")).focus();
+        steps(&mut h, 2);
+        key(&mut h, Key::ArrowDown);
+        steps(&mut h, 3);
+        let header = h.get_by(|n| n.role() == Role::TreeItem && n.label().is_some_and(|label| label.starts_with("Table:")));
+        assert!(header.is_focused(), "Down on the text's last row focuses the table's header row");
+        key(&mut h, Key::ArrowDown);
+        steps(&mut h, 3);
+        let cell = h.get_by(|n| n.role() == Role::MultilineTextInput && n.label().is_some_and(|label| label.starts_with("Row 1, Column 1")));
+        assert!(cell.is_focused(), "Down on the header row focuses the first cell's field");
     }
 
     /// Text that does not fit its frames shows the overset line and the OVERSET label; a story that fits shows
