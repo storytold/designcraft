@@ -14,7 +14,7 @@ use designcraft_doc::{
 };
 use designcraft_geom::{Affine, Point, Rect};
 
-use crate::{ComposeOptions, ComposedStory, Cursor, FrameSpec, Line};
+use crate::{ComposeOptions, ComposedStory, Cursor, Deco, DecoRole, FrameSpec, Line};
 
 /// A cell placed in a frame (frame inner space).
 #[derive(Clone, Debug)]
@@ -106,6 +106,18 @@ fn text_rotation(cell: &Cell) -> u16 {
     (((cell.rotation.rem_euclid(360.0) / 90.0).round() as u16) % 4) * 90
 }
 
+/// The inset on the side where a cell's text depth ends (below its last line): the bottom, the
+/// left at 90, the top at 180 and the right at 270.
+fn trailing_inset(cell: &Cell) -> f64 {
+    let [top, left, bottom, right] = cell.insets;
+    match text_rotation(cell) {
+        90 => left,
+        180 => top,
+        270 => right,
+        _ => bottom,
+    }
+}
+
 /// Text turned 90 or 270: its lines run along the rows the cell spans.
 fn runs_across_rows(cell: &Cell) -> bool {
     text_rotation(cell) % 180 == 90
@@ -130,11 +142,12 @@ fn longest_line(doc: &Document, story: &designcraft_doc::Story, cs: &ComposedSto
 /// Justify: the lines of a cell's text spread over `room` more depth. The first line stays, the
 /// last moves by all of it. Each paragraph start takes up to `limit` (Paragraph Spacing Limit) of
 /// it and the rest goes evenly between all the lines, as in a justified frame. What sits on a line
-/// moves with it: anchored objects positioned from their anchor, nested tables, and the rules,
-/// borders and shading of its paragraphs (top with their first line, bottom with their last).
-/// Objects positioned against the frame, column, margin or page stay. Footnotes and the
-/// separator move by `room`, keeping their gap below the last line. Text with fewer than two
-/// lines, or no room, stays as set (Top).
+/// moves with it: anchored objects positioned from their anchor and nested tables. A rule above
+/// moves with its paragraph's first line and a rule below with its last; shading and borders
+/// stretch over their paragraphs' lines (see [`Spread`]). Objects positioned against the frame,
+/// column, margin or page stay. Footnotes, the separator and the frame's other decorations move
+/// by `room`, keeping their gap below the last line. Text with fewer than two lines, or no room,
+/// stays as set (Top).
 fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
     let n = lay.text.frames.first().map_or(0, |f| f.lines.len());
     if n < 2 || room.partial_cmp(&0.01) != Some(std::cmp::Ordering::Greater) {
@@ -174,23 +187,12 @@ fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
     }
     let lines = &frame.lines;
     for d in &mut frame.decos {
-        let (top, bottom) = match &d.paras {
-            Some(paras) => {
-                let mut on = lines.iter().enumerate().filter(|(_, l)| paras.contains(&l.para)).map(|(k, _)| k);
-                let Some(first) = on.next() else { continue };
-                (at(first), at(on.next_back().unwrap_or(first)))
-            }
-            None => (room, room),
+        let spread = match &d.paras {
+            Some(paras) => Spread::of(lines, &shift, paras),
+            None => Some(Spread { top: room, bottom: room, from: 0.0, to: 0.0 }),
         };
-        match &mut d.path {
-            Some(path) => {
-                *path = Affine::translate((0.0, top)) * path.clone();
-                d.rect = d.rect + designcraft_geom::Vec2::new(0.0, top);
-            }
-            None => {
-                d.rect.y0 += top;
-                d.rect.y1 += bottom;
-            }
+        if let Some(spread) = spread {
+            spread.apply(d);
         }
     }
     for note in &mut frame.notes {
@@ -198,6 +200,86 @@ fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
         note.rect = note.rect + designcraft_geom::Vec2::new(0.0, room);
     }
     Arc::new(t)
+}
+
+/// How a paragraph decoration follows its lines (Justify spreads them, an overset cut ends them):
+/// its paragraphs' first line moves down by `top` and their last by `bottom`; `from` and `to` are
+/// those lines' baselines before the move.
+struct Spread {
+    top: f64,
+    bottom: f64,
+    from: f64,
+    to: f64,
+}
+
+impl Spread {
+    /// The spread of the decorations of paragraphs `paras`, from `lines` already moved by `shift`.
+    /// `None` when none of their lines is in the frame.
+    fn of(lines: &[Line], shift: &[f64], paras: &std::ops::Range<usize>) -> Option<Spread> {
+        let mut on = lines.iter().zip(shift).filter(|(l, _)| paras.contains(&l.para));
+        let (first, &top) = on.next()?;
+        let (last, &bottom) = on.next_back().unwrap_or((first, &top));
+        Some(Spread { top, bottom, from: first.baseline - top, to: last.baseline - bottom })
+    }
+
+    /// Where depth `y` of a box goes: what is above the first line's baseline moves with that
+    /// line, what is below the last line's baseline moves with that line, and what lies between
+    /// stretches evenly. A box's top edge and corners stay as drawn, and its sides and fill
+    /// reach from the first line to the last.
+    fn y(&self, y: f64) -> f64 {
+        let span = self.to - self.from;
+        let t = if span > 1e-9 {
+            ((y - self.from) / span).clamp(0.0, 1.0)
+        } else if y <= self.from {
+            0.0
+        } else {
+            1.0
+        };
+        y + self.top + (self.bottom - self.top) * t
+    }
+
+    /// Move decoration `d`: a rule with its line, a box (shading, a border or its edges) stretched
+    /// over its lines.
+    fn apply(&self, d: &mut Deco) {
+        let dy = match d.role {
+            DecoRole::RuleAbove => self.top,
+            DecoRole::RuleBelow => self.bottom,
+            DecoRole::Box => return self.stretch(d),
+        };
+        if let Some(path) = &mut d.path {
+            path.apply_affine(Affine::translate((0.0, dy)));
+        }
+        d.rect = d.rect + designcraft_geom::Vec2::new(0.0, dy);
+    }
+
+    /// Stretch box decoration `d` (its outline, or its rect) through [`Spread::y`].
+    fn stretch(&self, d: &mut Deco) {
+        if let Some(path) = &mut d.path {
+            self.map_path(path);
+        }
+        (d.rect.y0, d.rect.y1) = (self.y(d.rect.y0), self.y(d.rect.y1));
+    }
+
+    /// Every point of `path` through [`Spread::y`].
+    fn map_path(&self, path: &mut designcraft_geom::BezPath) {
+        use designcraft_geom::PathEl;
+        let map = |p: &mut Point| p.y = self.y(p.y);
+        for el in path.elements_mut() {
+            match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => map(p),
+                PathEl::QuadTo(a, p) => {
+                    map(a);
+                    map(p);
+                }
+                PathEl::CurveTo(a, b, p) => {
+                    map(a);
+                    map(b);
+                    map(p);
+                }
+                PathEl::ClosePath => {}
+            }
+        }
+    }
 }
 
 /// One cell edge (or the table border) to stroke.
@@ -294,7 +376,7 @@ struct CellLayout {
 }
 
 /// Cell text fits by its baseline, while its ink and inline objects must still remain inside the
-/// physical cell. The bottom inset can contain ordinary descenders; adding both the inset and
+/// physical cell. The inset below the text ([`trailing_inset`]) can contain ordinary descenders; adding both the inset and
 /// the full descent unnecessarily grows every row. The ink counts, not the font's descent: a
 /// font with a deep descent (many Arabic fonts) grows no row its letters don't reach, as in
 /// InDesign.
@@ -494,8 +576,9 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
                     extent.align_bottom = extent.align_bottom.max(y);
                 }
             }
-            let align = extents.iter().map(|e| e.align_height(cell.insets[2])).fold(0.0, f64::max);
-            (extents.iter().map(|e| e.fit_height(cell.insets[2])).collect(), align)
+            let trailing = trailing_inset(cell);
+            let align = extents.iter().map(|e| e.align_height(trailing)).fold(0.0, f64::max);
+            (extents.iter().map(|e| e.fit_height(trailing)).collect(), align)
         })
         .unwrap_or_default();
     // Check all lines: a large descender or lowered inline object on an earlier line can
@@ -529,7 +612,8 @@ fn measure_turned(doc: &Document, table: &Table, layouts: &mut [Option<CellLayou
     }
 }
 
-/// Row-spanning cells grow the last At Least row they span, up to its maximum.
+/// Row-spanning cells grow the last At Least row they span, up to its maximum, then the At Least
+/// rows above it in turn.
 fn grow_spanned_rows(table: &Table, owners: &[(usize, usize)], need: &dyn Fn(usize, usize) -> f64, heights: &mut [f64]) {
     let (nr, nc) = (table.nrows(), table.ncols());
     for r in 0..nr {
@@ -540,13 +624,20 @@ fn grow_spanned_rows(table: &Table, owners: &[(usize, usize)], need: &dyn Fn(usi
             }
             let end = (r + cell.row_span as usize).min(nr);
             let have: f64 = heights[r..end].iter().sum();
-            let n = need(r, c);
-            if n > have
-                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
-            {
-                heights[i] = (heights[i] + n - have).min(row_max(&table.rows[i]));
-            }
+            grow_rows(table, r..end, need(r, c) - have, heights);
         }
+    }
+}
+
+/// Add `short` to the At Least rows of `rows`, last first, each up to its maximum.
+fn grow_rows(table: &Table, rows: std::ops::Range<usize>, mut short: f64, heights: &mut [f64]) {
+    for i in rows.rev().filter(|&i| table.rows[i].mode == RowHeightMode::AtLeast) {
+        if short.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return;
+        }
+        let add = (row_max(&table.rows[i]) - heights[i]).max(0.0).min(short);
+        heights[i] += add;
+        short -= add;
     }
 }
 
@@ -842,6 +933,9 @@ pub(crate) fn place_table(
             return false;
         }
         col = col_rect(cur);
+        // A row its start option moved aligns in the column it moved to, as a table kept whole
+        // does (no `if`: `place_table` is at its complexity limit).
+        (x_off, pinned_to_start) = (started == Some(r)).then_some(col).map_or((x_off, pinned_to_start), offset_in);
         reserve = column_reserve(notes, cur, col);
         y = col.y0;
         top = y;
@@ -971,19 +1065,44 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.lines.truncate(keep);
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
-        // The rules, shading and borders of paragraphs that are all overset go with them, and
-        // the footnote separator (a frame-level decoration) goes when every note does.
+        // The rules, shading and borders of paragraphs that are all overset go with them, those
+        // of a paragraph the cut splits end at its last line kept, and the footnote separator (a
+        // frame-level decoration) goes when every note does.
         let had_notes = !frame.notes.is_empty();
         frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
         let separator = !had_notes || !frame.notes.is_empty();
         let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
         frame.decos.retain(|d| d.paras.as_ref().map_or(separator, |paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
+        trim_cut_decos(&mut frame.decos, &f.lines, keep);
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
     if let Some(at) = overset_at {
         t.overset_at = Some(at);
     }
     Arc::new(t)
+}
+
+/// The decorations of paragraphs that the cut before line `keep` (of `lines`, the lines before the
+/// cut) splits: a box (shading, a border) ends at the last line kept, its bottom moving up with
+/// it, and a rule below goes with the paragraph's overset end.
+fn trim_cut_decos(decos: &mut Vec<Deco>, lines: &[Line], keep: usize) {
+    decos.retain_mut(|d| {
+        let Some(paras) = &d.paras else { return true };
+        let on: Vec<(usize, &Line)> = lines.iter().enumerate().filter(|(_, l)| paras.contains(&l.para)).collect();
+        let (Some(&(_, first)), Some(&(last_k, last))) = (on.first(), on.last()) else { return true };
+        let Some(&(kept_k, kept)) = on.iter().rev().find(|(k, _)| *k < keep) else { return true };
+        if kept_k == last_k {
+            return true;
+        }
+        match d.role {
+            DecoRole::RuleAbove => true,
+            DecoRole::RuleBelow => false,
+            DecoRole::Box => {
+                Spread { top: 0.0, bottom: kept.baseline - last.baseline, from: first.baseline, to: last.baseline }.apply(d);
+                true
+            }
+        }
+    });
 }
 
 /// Build one fragment from its rows and push it (with its glyph-less line) to the current frame.
@@ -2355,6 +2474,30 @@ mod height_tests {
         }
     }
 
+    /// A row maximum that cuts a shaded paragraph ends its shading at the last line kept, inside
+    /// the cell, and its rule below goes with the overset end.
+    #[test]
+    fn a_maximum_that_cuts_a_paragraph_ends_its_shading_in_the_cell() {
+        let text = (1..=50).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\u{2028}");
+        let mut cell = text_cell(&text, 4.0);
+        let below = designcraft_doc::Rule { on: true, weight: 1.0, offset: 2.0, ..Default::default() };
+        cell.text.format_paras(0..cell.text.len(), |p| {
+            p.para.shading_on = Some(true);
+            p.para.rule_below = Some(below.clone());
+        });
+        let mut table = single_table(cell);
+        table.rows[0].max_height = 120.0;
+        let composed = compose_table(table, 1000.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset);
+        let frame = &placed.text.frames[0];
+        let shading = frame.decos.iter().find(|d| d.role == DecoRole::Box).expect("the shading of the lines kept");
+        let last = frame.lines.last().unwrap();
+        assert!(shading.rect.y1 >= last.baseline, "it reaches the last line kept");
+        assert!(placed.origin.y + shading.rect.y1 <= placed.rect.y1 + 0.01, "and ends inside the cell");
+        assert!(frame.decos.iter().all(|d| d.role != DecoRole::RuleBelow), "the rule below is overset with the paragraph's end");
+    }
+
     #[test]
     fn a_graphic_cell_oversets_a_short_exact_row_unless_it_fills() {
         for (fit, overset) in [(designcraft_doc::Fitting::FitProportionally, true), (designcraft_doc::Fitting::FillProportionally, false)] {
@@ -2408,6 +2551,52 @@ mod height_tests {
         assert!(((e[1] - e[0]) - (e[2] - e[1])).abs() < 0.01, "with no limit the gaps are equal");
         let limited = baselines(&justify_cell(text, VerticalJustification::Justify, 12.0, |_| {}));
         assert!(limited[2] - limited[1] > limited[1] - limited[0] + 1.0, "with a limit the paragraph gap is wider than the line gap");
+    }
+
+    /// Justify moves a rule above with its paragraph's first line and a rule below with its last,
+    /// and a (path-drawn) border stretches from the first line to the last.
+    #[test]
+    fn justify_moves_rules_with_their_lines_and_stretches_the_border() {
+        use designcraft_geom::corners::{Corner, CornerShape};
+        let decorate = |cell: &mut Cell| {
+            let above = designcraft_doc::Rule { on: true, weight: 1.0, offset: 16.0, ..Default::default() };
+            let below = designcraft_doc::Rule { on: true, weight: 1.0, offset: 4.0, ..Default::default() };
+            let rounded = [Corner { shape: CornerShape::Rounded, size: 3.0 }; 4];
+            cell.text.format_paras(0..cell.text.len(), |p| {
+                p.para.rule_above = Some(above.clone());
+                p.para.rule_below = Some(below.clone());
+                p.para.border_on = Some(true);
+                p.para.border_weights = Some([1.0; 4]);
+                p.para.border_corners = Some(rounded);
+            });
+        };
+        let text = "one\u{2028}two\u{2028}three";
+        let top = justify_cell(text, VerticalJustification::Top, 0.0, decorate);
+        let just = justify_cell(text, VerticalJustification::Justify, 0.0, decorate);
+        let (tf, jf) = (&top.text.frames[0], &just.text.frames[0]);
+        let deco = |f: &crate::FrameText, role: DecoRole| f.decos.iter().find(|d| d.role == role).expect("decoration").clone();
+        let (first, last) = (jf.lines.first().unwrap(), jf.lines.last().unwrap());
+        let moved = last.baseline - tf.lines.last().unwrap().baseline;
+        assert!(moved > 1.0, "the last line moves down");
+
+        let (ta, ja) = (deco(tf, DecoRole::RuleAbove).rect, deco(jf, DecoRole::RuleAbove).rect);
+        assert!((ja.y0 - ta.y0).abs() < 1e-6 && (ja.height() - ta.height()).abs() < 1e-6, "the rule above stays with the first line");
+        assert!(ja.y1 <= first.baseline - first.ascent + 1e-6, "above it");
+
+        let (tb, jb) = (deco(tf, DecoRole::RuleBelow).rect, deco(jf, DecoRole::RuleBelow).rect);
+        assert!(((jb.y0 - tb.y0) - moved).abs() < 1e-6, "the rule below moves with the last line");
+        assert!((jb.height() - tb.height()).abs() < 1e-6, "and keeps its weight");
+        assert!(jb.y0 > last.baseline, "below it");
+
+        let border = deco(jf, DecoRole::Box);
+        let outline = designcraft_geom::kurbo::Shape::bounding_box(border.path.as_ref().expect("a rounded border is drawn as a path"));
+        for r in [border.rect, outline] {
+            assert!(
+                r.y0 < first.baseline - first.ascent && r.y1 > last.baseline + last.descent,
+                "the border spans the first line to the last: {r:?}"
+            );
+        }
+        assert!(outline.height() > deco(tf, DecoRole::Box).rect.height() + 1.0, "it is taller than set at the top");
     }
 
     #[test]

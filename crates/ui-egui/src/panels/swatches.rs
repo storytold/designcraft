@@ -19,7 +19,7 @@ fn set_tint(app: &mut DesignApp, percent: f64) -> Result<serde_json::Value, Stri
     let v = percent.clamp(0.0, 100.0) / 100.0;
     let stroke = app.ui.stroke_front;
     if super::colors_affect_cells(app) {
-        let p = if stroke { json!({"stroke": {"tint": v, "edges": super::cell_stroke_edges(app)}}) } else { json!({ "tint": v }) };
+        let p = if stroke { json!({"stroke": {"tint": v, "edges": super::chosen_cell_stroke_edges(app)?}}) } else { json!({ "tint": v }) };
         app.run("table.setCell", p)
     } else if super::colors_affect_text(app) {
         app.run("type.char", json!({"attrs": {if stroke { "strokeTint" } else { "fillTint" }: v}}))
@@ -1488,7 +1488,11 @@ mod framework {
                     fields["cells"] = json!(true);
                     fields["edges"] = crate::panels::cell_stroke_edges(app);
                 }
-                app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                // A stroke with no edge chosen in the Stroke panel has nothing to edit.
+                let no_edge = k && crate::panels::colors_affect_cells(app) && crate::panels::chosen_cell_stroke_edges(app).is_err();
+                if !no_edge {
+                    app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                }
             }
         }
         if let Some(m) = chosen {
@@ -1545,7 +1549,7 @@ mod framework {
             }
         }
         if let Some((color, _)) = channels(ui, "color", mode, c) {
-            let _ = app.run("object.color", color_params(app, color, target));
+            apply_color(app, color, target);
         }
         spectrum_or_wheel(app, ui, target, Some(c));
         let unnamed = sw.as_ref().is_some_and(|w| w.hidden);
@@ -1595,20 +1599,21 @@ mod framework {
         ui.data_mut(|d| d.insert_temp(kept_id, [next.values[0], next.values[1], next.values[2]]));
         let picked = HsbModel.to_srgb(&next.values);
         let [r, g, b] = [picked.r, picked.g, picked.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0);
-        let _ = app.run("object.color", color_params(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target));
+        apply_color(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target);
     }
 
-    /// `object.color` params for an unnamed colour on `target` (fill or stroke) of what colour edits apply to: the
-    /// text, the selected cells (their fill or the edges chosen in the Stroke panel) or the selected objects.
-    fn color_params(app: &DesignApp, color: serde_json::Value, target: &str) -> serde_json::Value {
+    /// `object.color` with an unnamed colour on `target` (fill or stroke) of what colour edits apply to: the text,
+    /// the selected cells (their fill or the edges chosen in the Stroke panel) or the selected objects.
+    fn apply_color(app: &mut DesignApp, color: serde_json::Value, target: &str) {
         let mut p = json!({"color": color, "target": target, "text": crate::panels::colors_affect_text(app)});
         if crate::panels::colors_affect_cells(app) {
             p["cells"] = json!(true);
             if target == "stroke" {
-                p["edges"] = crate::panels::cell_stroke_edges(app);
+                let Ok(edges) = crate::panels::chosen_cell_stroke_edges(app) else { return };
+                p["edges"] = edges;
             }
         }
-        p
+        let _ = app.run("object.color", p);
     }
 
     /// `c` in 8-bit RGB, the precision a colour is applied with.
@@ -1620,7 +1625,7 @@ mod framework {
     fn spectrum(app: &mut DesignApp, ui: &mut Ui, target: &str) {
         let lang = app.ui.language.clone();
         if let Some([r, g, b]) = spectrum_pick(ui, &lang, "color") {
-            let _ = app.run("object.color", color_params(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target));
+            apply_color(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target);
         }
     }
 

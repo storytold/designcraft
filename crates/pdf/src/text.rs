@@ -380,9 +380,19 @@ impl Exporter<'_> {
             s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
         }
         if let Some(g) = &c.graphic {
+            // With Clip Contents to Cell on, Fill Proportionally crops the image to its content box, as
+            // graphic cells always did; off, it overhangs like any other fit.
+            let crop =
+                if c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally { to_path(&c.clip.to_path(0.1)) } else { None };
+            if let Some(crop) = &crop {
+                s.push_clip_path(crop, &krilla::paint::FillRule::NonZero);
+            }
             s.push_transform(&tf(Affine::translate((c.clip.x0, c.clip.y0))));
             self.graphic(s, g, None);
             s.pop();
+            if crop.is_some() {
+                s.pop();
+            }
         } else if let Some(cft) = c.text.frames.first() {
             s.push_transform(&tf(c.text_xf()));
             let area = std::mem::replace(&mut self.text_area, lines_area(cft));
@@ -400,8 +410,14 @@ impl Exporter<'_> {
         for t in &ft.tables {
             for c in &t.cells {
                 if let Some((sw, tint)) = &c.fill {
-                    let fill =
-                        designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, gradient_angle: c.fill_angle, ..designcraft_doc::Fill::none() };
+                    // The overprint flag also picks a gradient's colour space, so it goes in the paint too.
+                    let fill = designcraft_doc::Fill {
+                        swatch: sw.clone(),
+                        tint: *tint,
+                        overprint: c.fill_overprint,
+                        gradient_angle: c.fill_angle,
+                        ..designcraft_doc::Fill::none()
+                    };
                     if let Some(paint) = self.fill_paint(&fill, t.rect)
                         && let Some(path) = to_path(&c.rect.to_path(0.1))
                     {

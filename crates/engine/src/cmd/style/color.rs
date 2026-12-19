@@ -235,6 +235,10 @@ pub(super) fn apply_color(s: &mut Session, p: &Value) -> Result<Value> {
 /// `object.color` on the selected cells: the colour's swatch, then `table.setCell` with it (the fill,
 /// or the stroke of the `edges` given), in the one undo step of `object.color`.
 fn color_cells(s: &mut Session, p: &Value, color: designcraft_color::Color, stroke: bool) -> Result<Value> {
+    // Checked first: a refused edit leaves no new swatch behind.
+    if stroke {
+        crate::cmd::table::check_stroke_edges(p.get("edges"), "object.color")?;
+    }
     let name = s.edit(|d, _| Ok(color_swatch(d, color)))?;
     let cell = if stroke {
         let mut st = json!({"color": name, "tint": 1.0});

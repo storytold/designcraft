@@ -4023,17 +4023,30 @@ fn cell_options_params(d: &Dialog) -> Map<String, Value> {
 }
 
 /// Whether the target table of the open Cell Options has the grid it had when the dialog opened (the same rows,
-/// columns and merged cells) in the active document, so its saved range still names the same cells after an edit
-/// elsewhere (a stroke style deleted while the dialog was open).
+/// columns and merged cells) in the active document, and its target cells the same text, so its saved range still
+/// names the same cells after an edit elsewhere (a stroke style deleted while the dialog was open). Rows sorted, or a
+/// row inserted above and another deleted, keep the grid but move other text into the range.
 fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
     let cells = d.fields.get("cells");
     let id = |k: &str| cells.and_then(|c| c.get(k)).and_then(Value::as_u64);
-    let (Some(story), Some(table), Some(before)) = (id("story"), id("table"), d.contents.as_ref()) else { return false };
+    let (Some(story), Some(table), Some(range), Some(before)) = (id("story"), id("table"), cells.and_then(cell_range_of), d.contents.as_ref()) else {
+        return false;
+    };
     let grid = |doc: &designcraft_doc::Document| {
-        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table)).map(|t| (t.nrows(), t.ncols(), t.owners()))
+        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table)).map(|t| {
+            let texts: Vec<Option<String>> = t.selected_owners(range).into_iter().map(|(r, c)| t.cell(r, c).map(|x| x.text.text.clone())).collect();
+            (t.nrows(), t.ncols(), t.owners(), texts)
+        })
     };
     let now = app.session.active().and_then(|st| grid(&st.doc));
     now.is_some() && now == grid(before)
+}
+
+/// The `rows: [a, b]` and `cols: [a, b]` of a dialog's target cells.
+fn cell_range_of(cells: &Value) -> Option<designcraft_doc::CellRange> {
+    let pair = |k: &str| cells.get(k)?.as_array().and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
+    let ((r0, r1), (c0, c1)) = (pair("rows")?, pair("cols")?);
+    Some(designcraft_doc::CellRange { r0, c0, r1, c1 })
 }
 
 /// Whether a refused Cell Options stays open to be corrected: its document is open and its cells are still there.
@@ -4064,10 +4077,10 @@ fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String
     }
     let mut params = cells.clone();
     params.extend(edits);
-    let steps = app.session.active().map(|st| st.history.undo.len());
+    let before = app.session.active().map(|st| st.doc.clone());
     let r = app.run("table.setCell", Value::Object(params))?;
-    // The cells may already have every value: then there is no undo step and nothing to announce.
-    if app.session.active().map(|st| st.history.undo.len()) == steps {
+    // The cells may already have every value: then the document is the one it was and there is nothing to announce.
+    if before.zip(app.session.active()).is_some_and(|(b, st)| std::sync::Arc::ptr_eq(&b, &st.doc)) {
         return Ok(r);
     }
     let lang = app.ui.language.clone();
