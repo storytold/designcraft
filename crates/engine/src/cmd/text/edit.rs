@@ -76,7 +76,8 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::cmd::table::step_cell(s, true);
     }
     // The caret of a cell selection is in its first cell, so this also covers a selected graphic cell.
-    if !text.is_empty() {
+    // An empty insert over a range is a deletion, so it is refused too.
+    if !text.is_empty() || s.doc()?.selection.text.is_some_and(|t| !t.is_caret()) {
         refuse_graphic_cell(s, "text.insert")?;
     }
     // Typing with one cell selected replaces its text, as InDesign.
