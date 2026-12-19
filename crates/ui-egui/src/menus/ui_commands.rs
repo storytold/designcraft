@@ -185,6 +185,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.convertTableToTextDialog", "Convert Table to Text…", None, "{} — Convert Table to Text dialog (column and row separators)"),
     (
+        "app.tableOptionsDialog",
+        "Table Options…",
+        Some("Cmd+Alt+Shift+B"),
+        "{section?: setup|headers|fills|caption (default setup)} — Table Options of the table at the selection: Table Setup (body, header and footer rows, columns, border, spacing, stroke drawing order), Headers and Footers (repeat, skip first/last, header columns), Alternating Fills, Caption (paragraphs, position, style); OK runs one table.options with the changed values",
+    ),
+    (
         "app.alternatingFillsDialog",
         "Alternating Fills…",
         None,

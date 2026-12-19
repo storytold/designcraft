@@ -250,7 +250,7 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
     }
-    if id == "app.alternatingFillsDialog" {
+    if matches!(id, "app.alternatingFillsDialog" | "app.tableOptionsDialog") {
         return enabled(app, "table.options");
     }
     if id == "app.graphicCell" {
