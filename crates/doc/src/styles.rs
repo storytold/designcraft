@@ -475,8 +475,8 @@ impl AltFillsAttrs {
         if let Some(v) = self.skip_last {
             value.skip_last = v;
         }
-        // A pattern paints while either run has a count; both zero is no fills.
-        *fills = (value.first > 0 || value.next > 0).then_some(value);
+        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
+        *fills = (value.first > 0).then_some(value);
     }
 }
 
