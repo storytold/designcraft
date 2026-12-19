@@ -562,7 +562,7 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: 
         ts.border = Some(b);
         ts.borders = Default::default();
     }
-    // `altRows` and `altColumns` are whole fill patterns: each replaces what the style had, partial settings
+    // `altRows` and `altCols` are whole fill patterns: each replaces what the style had, partial settings
     // included.
     match p.get("altRows") {
         None => {}
@@ -576,11 +576,11 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: 
         }
         Some(_) => return Err(bad(cmd, "altRows: {first, firstColor, next, nextColor, …}, or null to remove it")),
     }
-    match p.get("altColumns") {
+    match p.get("altCols") {
         None => {}
         Some(Value::Null) => ts.column_fills = Default::default(),
         Some(a @ Value::Object(_)) => ts.column_fills = designcraft_doc::AltFillsAttrs::from_fills(&alt_fills(a)),
-        Some(_) => return Err(bad(cmd, "altColumns: {first, firstColor, next, nextColor, …}, or null to remove it")),
+        Some(_) => return Err(bad(cmd, "altCols: {first, firstColor, next, nextColor, …}, or null to remove it")),
     }
     for (pattern, attrs) in [(strokes.rows, &mut ts.row_strokes), (strokes.columns, &mut ts.column_strokes)] {
         if let Some(pattern) = pattern {
@@ -601,7 +601,7 @@ fn pattern_count(a: &Value, key: &str, default: u32) -> u32 {
     a.get(key).and_then(Value::as_u64).map_or(default, |v| u32::try_from(v).unwrap_or(u32::MAX))
 }
 
-/// The fill pattern of `altRows` or `altColumns`; tints are clamped to 0..1.
+/// The fill pattern of `altRows` or `altCols`; tints are clamped to 0..1.
 fn alt_fills(a: &Value) -> designcraft_doc::AltFills {
     let c = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or(designcraft_color::swatch::NONE).to_string();
     let t = |k: &str| a.get(k).and_then(Value::as_f64).map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
