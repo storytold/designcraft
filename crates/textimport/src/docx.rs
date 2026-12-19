@@ -723,6 +723,10 @@ pub fn import_doc(bytes: &[u8]) -> Result<Imported, ImportError> {
 }
 
 fn import_doc_with_limits(bytes: &[u8], limits: craft_doc_binary::Limits) -> Result<Imported, ImportError> {
+    // Word 2007+ (.docx/ZIP) packages are sometimes saved or renamed with a `.doc` extension.
+    if bytes.starts_with(b"PK\x03\x04") {
+        return import(bytes);
+    }
     let doc = craft_doc_binary::read_with_limits(bytes, None, limits).map_err(|e| match e {
         craft_doc_binary::DocbinError::PasswordRequired
         | craft_doc_binary::DocbinError::WrongPassword

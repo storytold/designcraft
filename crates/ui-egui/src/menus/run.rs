@@ -375,6 +375,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ) {
                 return Some(app.place_path(path, false));
             }
+            crate::dialogs::end_open_dialog_preview(app);
             let info = match app.open_file("place.styles", json!({"path": path})) {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),

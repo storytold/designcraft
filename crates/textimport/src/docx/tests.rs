@@ -929,6 +929,11 @@ fn legacy_doc_rejects_password_protected_and_malformed_files() {
     // An RTF document saved with a .doc extension still sniffs as RTF.
     let rtf_doc = crate::import("legacy.doc", br"{\rtf1 RTF inside doc}").unwrap();
     assert_eq!(rtf_doc.story.text, "RTF inside doc");
+
+    // A Word 2007+ (.docx/ZIP) package saved with a .doc extension falls through to the .docx reader.
+    let ooxml_doc = docx(&format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>OOXML inside doc</w:t></w:r></w:p></w:body></w:document>"#), "", "");
+    let modern_doc = crate::import("modern.doc", &ooxml_doc).unwrap();
+    assert_eq!(modern_doc.story.text, "OOXML inside doc");
 }
 
 #[test]
