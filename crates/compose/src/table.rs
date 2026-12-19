@@ -384,6 +384,11 @@ fn header_shows(o: &designcraft_doc::TableOptions, frames: &[FrameSpec], first: 
     if first { !o.skip_first_header } else { o.repeat_header && parted(frames, o.header_break, fi, prev_fi) }
 }
 
+/// `rows` when they show in a fragment, else none.
+fn shown(on: bool, rows: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    if on { rows } else { rows.start..rows.start }
+}
+
 /// Make `rows` editable in the table fragment `at` (frame, fragment index) of `out`.
 fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::ops::Range<usize>) {
     if let Some(frag) = at.and_then(|(fi, i)| out.frames.get_mut(fi)?.tables.get_mut(i)) {
@@ -610,9 +615,7 @@ pub(crate) fn place_table(
     let mut header_shown = false;
     let mut last_footer: Option<(usize, usize)> = None;
     let mut header_here = !o.skip_first_header;
-    if header_here {
-        place_rows(0..header, &mut y, false, &mut frag_rows);
-    }
+    place_rows(shown(header_here, 0..header), &mut y, false, &mut frag_rows);
     let mut footer_here = footer_in(cur);
     // Table rows do not add story footnotes; cell-local notes are composed separately.
     let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
@@ -691,14 +694,10 @@ pub(crate) fn place_table(
         // Headers: the first fragment's header moves along with it; later fragments repeat it
         // where the break mode says. The first one shown is the one to edit.
         header_here = header_shows(o, frames, first_frag, cur.fi, prev_fi);
-        if header_here {
-            place_rows(0..header, &mut y, header_shown, &mut frag_rows);
-        }
+        place_rows(shown(header_here, 0..header), &mut y, header_shown, &mut frag_rows);
         footer_here = footer_in(cur);
     }
-    if !o.skip_last_footer {
-        place_rows(body_end..nr, &mut y, false, &mut frag_rows);
-    }
+    place_rows(shown(!o.skip_last_footer, body_end..nr), &mut y, false, &mut frag_rows);
     let relaid = relaid_for(cur, &frag_rows);
     emit(
         table,
