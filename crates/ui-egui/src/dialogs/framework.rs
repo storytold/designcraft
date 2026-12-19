@@ -296,6 +296,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),
         "swatchOptions" => Some(super::color_forms::SWATCH_OPTIONS),
+        "deleteSwatch" => Some(super::color_forms::DELETE_SWATCH),
         "colorGroupOptions" => Some(super::color_forms::COLOR_GROUP_OPTIONS),
         "layerSettings" => Some(super::color_forms::LAYER_SETTINGS),
         "colorTheme" => Some(super::color_forms::COLOR_THEME),

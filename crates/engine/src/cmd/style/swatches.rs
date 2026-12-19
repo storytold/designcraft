@@ -106,6 +106,62 @@ pub(super) fn new_swatch(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// `swatch.delete`: the swatch leaves the Swatches panel. What used it takes `replaceWith` (tints and gradient stops
+/// made from it need a colour swatch, which their colour then follows), keeps the colour as an unnamed colour
+/// (`keepColor`: the swatch stays in the document, hidden, as Add Unnamed Colors can list it again), or, with neither,
+/// loses it.
+pub(super) fn delete_swatch(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "swatch.delete";
+    let name = str_param(p, "name").unwrap_or("").to_string();
+    let replace = str_param(p, "replaceWith").map(str::to_string);
+    let keep = p.get("keepColor").and_then(Value::as_bool).unwrap_or(false);
+    if replace.is_some() && keep {
+        return Err(bad(ID, "give replaceWith or keepColor, not both"));
+    }
+    s.edit(|d, _| {
+        let w = d.swatch(&name).ok_or_else(|| bad(ID, format!("no swatch named `{name}`")))?;
+        if w.locked {
+            return Err(bad(ID, "special swatches can't be deleted"));
+        }
+        let in_use = d.swatch_in_use(&name);
+        if let Some(to) = &replace {
+            let t = d.swatch(to).ok_or_else(|| bad(ID, format!("no swatch named `{to}`")))?;
+            if *to == name || t.hidden {
+                return Err(bad(ID, format!("`{to}` can't take the place of `{name}`: give another swatch of the panel")));
+            }
+            if t.is_made_from(&name) {
+                return Err(bad(ID, format!("`{to}` is made from `{name}`, so it can't take its place")));
+            }
+            if !matches!(t.value, SwatchValue::Color { .. }) && d.swatches.iter().any(|w| w.is_made_from(&name)) {
+                return Err(bad(ID, format!("tints or gradients are made from `{name}`: only a colour swatch can take its place")));
+            }
+            // Its own ink settings go with it rather than passing to the swatch that takes its place.
+            d.inks.to_process.retain(|i| *i != name);
+            d.inks.aliases.retain(|(ink, plate)| *ink != name && *plate != name);
+            d.swatches.retain(|w| w.name != name);
+            for g in &mut d.color_groups {
+                g.swatches.retain(|w| *w != name);
+            }
+            d.rename_swatch_refs(&name, to);
+            d.refresh_gradient_stops();
+        } else if keep {
+            for w in d.swatches.iter_mut().filter(|w| w.name == name) {
+                w.hidden = true;
+            }
+            for g in &mut d.color_groups {
+                g.swatches.retain(|w| *w != name);
+            }
+        } else {
+            d.swatches.retain(|w| w.name != name);
+            d.forget_gradient_stop_swatch(&name);
+            for g in &mut d.color_groups {
+                g.swatches.retain(|w| *w != name);
+            }
+        }
+        Ok(json!({"deleted": name, "inUse": in_use}))
+    })
+}
+
 pub fn parse_color(v: &Value) -> Option<designcraft_color::Color> {
     use designcraft_color::Color;
     match v {

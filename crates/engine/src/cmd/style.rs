@@ -341,20 +341,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"added": n}))
             })
         }),
-        cmd!("swatch.delete", "Delete Swatch", [], None, "{name}", has_doc, |s, p| {
-            let name = str_param(p, "name").unwrap_or("").to_string();
-            s.edit(|d, _| {
-                if d.swatch(&name).is_some_and(|w| w.locked) {
-                    return Err(bad("swatch.delete", "special swatches can't be deleted"));
-                }
-                d.swatches.retain(|w| w.name != name);
-                d.forget_gradient_stop_swatch(&name);
-                for g in &mut d.color_groups {
-                    g.swatches.retain(|w| *w != name);
-                }
-                ok()
-            })
-        }),
+        cmd!(
+            "swatch.delete",
+            "Delete Swatch",
+            [],
+            None,
+            "{name, replaceWith?: swatch (what used it takes this swatch instead), keepColor?: bool (what used it keeps the colour, as an unnamed colour)} → {deleted, inUse} — without either, what used it loses the colour",
+            has_doc,
+            swatches::delete_swatch
+        ),
         cmd!(query "ink.list", "Ink Manager", [], None, "{} → {allToProcess, inks: [{name, process: bool (printed as process), alias?}]} — the spot inks", has_doc, |s, _| {
             let d = &s.doc()?.doc;
             let inks = designcraft_pdf::inks::ink_set(d);
