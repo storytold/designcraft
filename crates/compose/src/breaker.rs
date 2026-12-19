@@ -64,6 +64,11 @@ pub struct Spacing {
     /// The paragraph has CJK text, so the 禁則 priority biases its breaks. A Latin paragraph's
     /// breaks are left alone by the (default) push-in-first policy.
     pub kinsoku_cjk: bool,
+    /// A justified line closes up its word spaces past the minimum word spacing when it fits no
+    /// other way (see [`UNDERFLOW_FLOOR`]): the Adobe Paragraph Composer's rule, as measured. Off
+    /// under the World-Ready and Japanese composers, which were not measured (and whose Arabic
+    /// lines stretch by kashidas the breaker does not see).
+    pub close_up_past_min: bool,
 }
 
 impl Default for Spacing {
@@ -89,6 +94,7 @@ impl Default for Spacing {
             korean_char_breaks: false,
             kinsoku_priority: 1,
             kinsoku_cjk: false,
+            close_up_past_min: false,
         }
     }
 }
@@ -145,6 +151,19 @@ impl Spacing {
     /// its CJK character `g`. Such a line is set by opening its characters evenly (追い出し), so a
     /// line a little short of its measure is far better than one a few characters long; without a
     /// unit both rated [`INF`], and the paragraph broke wherever its last line happened to fit.
+    /// How the word spaces of a justified line close up past the minimum word spacing, from `shrink`,
+    /// the word-space shrink they have down to the minimum: `(unit, room)`, the unit in which that
+    /// closing up is rated (see [`tiered_ratio`]) and how far it may go. `(0, 0)` keeps shrink past
+    /// the minimum infeasible (a ragged line, a composer that doesn't close up, or no shrink range to
+    /// tell the spaces' width from).
+    fn space_underflow(&self, shrink: f64) -> (f64, f64) {
+        let range = self.word_desired - self.word_min;
+        if !self.justify || !self.close_up_past_min || range <= 1e-9 || shrink <= 1e-9 {
+            return (0.0, 0.0);
+        }
+        let spaces = shrink / range;
+        (spaces * range.max(OVERFLOW_STRETCH), spaces * (self.word_min - UNDERFLOW_FLOOR).max(0.0))
+    }
     fn cjk_overflow(&self, g: &Glyph) -> f64 {
         if self.justify && !g.locked_advance && is_cjk(g.ch) { g.adv.max(0.0) * CJK_OVERFLOW } else { 0.0 }
     }
@@ -159,15 +178,23 @@ const CJK_OVERFLOW: f64 = 0.25;
 /// past the maximum word spacing (the default range's 133% − 100%).
 const OVERFLOW_STRETCH: f64 = 0.33;
 
+/// The narrowest a word space of a justified line closes up to past the minimum word spacing, as
+/// a fraction of its width. InDesign treats the minimum as soft: a line that fits only below it is
+/// closed up further (rated like stretch past the maximum, in units of [`OVERFLOW_STRETCH`] of the
+/// space), down to about a quarter of the space (measured on InDesign 2026: a line ending in a
+/// forced break was set at 63% and at 27% word spacing, and stopped closing up near 23%).
+pub const UNDERFLOW_FLOOR: f64 = 0.25;
+
 /// Relative cost of using each tier of elastic material (word, letter, glyph).
 pub const TIER_COST: [f64; 3] = [1.0, 0.75, 1.0];
 
 /// Effective adjustment ratio for `d` points of stretch (`d > 0`) or shrink (`d < 0`), consuming
-/// the tiers in priority order. Returns `(r, feasible)`; shrinking beyond all tiers is infeasible.
-/// Stretch past every tier goes into the word spaces and is rated in units of `over` (their
-/// overflow stretch, see [`Spacing::space_overflow`]); a line without word spaces rates it
-/// against its letter and glyph stretch.
-pub fn tiered_ratio(d: f64, y: [f64; 3], z: [f64; 3], over: f64) -> (f64, bool) {
+/// the tiers in priority order. Returns `(r, feasible)`. Stretch past every tier goes into the word
+/// spaces and is rated in units of `over` (their overflow stretch, see [`Spacing::space_overflow`]);
+/// a line without word spaces rates it against its letter and glyph stretch. Shrink past every tier
+/// closes up the word spaces past their minimum, rated in units of `under.0`, as far as `under.1`
+/// (see [`Spacing::space_underflow`]); beyond that it is infeasible.
+pub fn tiered_ratio(d: f64, y: [f64; 3], z: [f64; 3], over: f64, under: (f64, f64)) -> (f64, bool) {
     const EPS: f64 = 1e-9;
     if d.abs() < EPS {
         return (0.0, true);
@@ -182,6 +209,10 @@ pub fn tiered_ratio(d: f64, y: [f64; 3], z: [f64; 3], over: f64) -> (f64, bool) 
         }
     }
     if d < 0.0 {
+        if rem > 1e-6 && under.0 > EPS && rem <= under.1 + 1e-6 {
+            r += rem / under.0;
+            rem = 0.0;
+        }
         return (-r, rem <= 1e-6);
     }
     if rem > 1e-6 {
@@ -327,7 +358,8 @@ fn line_end_is_justified(c: char, sp: &Spacing) -> bool {
 /// one, whose "line" is the break itself, nor a hyphen or other penalty: a line that ends in a
 /// hyphen and then holds only the forced break is the hyphen's line, not an empty one)?
 fn is_empty_line(items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
-    (from == 0 || (items[from].kind == Kind::Penalty && items[from].p <= -INF)) && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
+    (from == 0 || (items[from].kind == Kind::Penalty && items[from].p <= -INF))
+        && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
 }
 
 /// Does the line layout leave the line from item `from` to the forced break at item `to` unjustified:
@@ -1131,7 +1163,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // space is a word space set as a box: its line rates as it did.
             let over = so[b] - n.to;
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
-            let (mut r, feasible) = tiered_ratio(d, y, z, over);
+            let (mut r, feasible) = tiered_ratio(d, y, z, over, sp.space_underflow(z[0]));
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
@@ -1528,16 +1560,30 @@ mod tests {
     #[test]
     fn tiers_are_used_in_order() {
         // Word stretch alone.
-        let (r, ok) = tiered_ratio(5.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
+        let (r, ok) = tiered_ratio(5.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0, (0.0, 0.0));
         assert!(ok && (r - 0.5).abs() < 1e-9);
         // Word saturated, half the letter tier.
-        let (r, _) = tiered_ratio(15.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
+        let (r, _) = tiered_ratio(15.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0, (0.0, 0.0));
         assert!((r - (1.0 + 0.5 * TIER_COST[1])).abs() < 1e-9);
         // Beyond every tier: unbounded word spacing.
-        let (r, _) = tiered_ratio(40.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
+        let (r, _) = tiered_ratio(40.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0, (0.0, 0.0));
         assert!(r > 2.0);
         // Shrink beyond the tiers is infeasible.
-        assert!(!tiered_ratio(-25.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
-        assert!(tiered_ratio(-15.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
+        assert!(!tiered_ratio(-25.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0, (0.0, 0.0)).1);
+        assert!(tiered_ratio(-15.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0, (0.0, 0.0)).1);
+    }
+
+    #[test]
+    fn word_spaces_close_up_past_the_minimum_as_far_as_their_room() {
+        // 5 points of word shrink at 80% minimum: 25 points of spaces, unit 0.33 x 25, room 0.55 x 25.
+        let sp = Spacing { justify: true, close_up_past_min: true, ..Spacing::default() };
+        let under = sp.space_underflow(5.0);
+        assert!((under.0 - 8.25).abs() < 1e-9 && (under.1 - 13.75).abs() < 1e-9, "{under:?}");
+        let (r, ok) = tiered_ratio(-7.0, [0.0; 3], [5.0, 0.0, 0.0], 0.0, under);
+        assert!(ok && (r + 1.0 + 2.0 / 8.25).abs() < 1e-9, "{r}");
+        assert!(!tiered_ratio(-19.0, [0.0; 3], [5.0, 0.0, 0.0], 0.0, under).1);
+        // A ragged line never closes up past the minimum.
+        assert_eq!(Spacing { justify: false, ..sp }.space_underflow(5.0), (0.0, 0.0));
+        assert_eq!(Spacing { close_up_past_min: false, ..sp }.space_underflow(5.0), (0.0, 0.0));
     }
 }

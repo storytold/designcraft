@@ -17222,8 +17222,9 @@ fn an_empty_justified_line_does_not_unbalance_the_paragraph() {
     let double = justified_line_texts(&format!("{GREEK}\u{2028}\u{2028}{GREEK}"), measure);
     // The empty line sits between the two halves; each half breaks as it does without it.
     assert_eq!(double.len(), single.len() + 1, "{double:?}");
-    assert_eq!(double[..3], single[..3], "first half");
-    assert_eq!(double[4..], single[3..], "second half");
+    let empty = double.iter().position(|l| l == "\u{2028}").expect("an empty line");
+    assert_eq!(double[..empty], single[..empty], "first half");
+    assert_eq!(double[empty + 1..], single[empty..], "second half");
 }
 
 /// A line that ends in a hyphen and fills the measure, then a forced line break, is one line: the
@@ -17237,6 +17238,65 @@ fn a_justified_line_ending_in_a_hyphen_before_a_forced_break_leaves_no_empty_lin
     let lines = justified_line_texts(&format!("{head}-\u{2028}{GREEK}"), measure);
     assert!(lines.iter().all(|l| !l.trim_matches('\u{2028}').is_empty()), "an empty line: {lines:?}");
     assert!(lines.iter().any(|l| l.ends_with("-\u{2028}")), "the hyphen keeps its forced break: {lines:?}");
+}
+
+/// The natural width of `text` set on one ragged line, and the width of one of its word spaces.
+fn natural_width_and_space(text: &str) -> (f64, f64) {
+    let width = |t: &str| {
+        let (d, sid, _) = doc_with(t, Rect::new(0.0, 0.0, 4000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        l.end_x - l.x0
+    };
+    (width(text), width("o o") - width("oo"))
+}
+
+/// InDesign's Adobe Paragraph Composer treats the minimum word spacing of a justified line as soft
+/// (measured on InDesign 2026 exports, 7 word spaces, minimum 80%): a line that ends in a forced line break and fits only
+/// below the minimum is set as one line with its word spaces closed up past it (still one line at
+/// 63% spacing), not broken into a line stretched far past the maximum plus a short line.
+#[test]
+fn a_justified_line_before_a_forced_break_closes_up_past_the_minimum_word_spacing() {
+    let head = "alpha beta gamma delta epsilon zeta eta theta";
+    let (natural, space) = natural_width_and_space(head);
+    for overshoot in [1.05, 1.5] {
+        // `overshoot` times the shrink the 7 word spaces have at the default 80% minimum.
+        let measure = natural - overshoot * 7.0 * 0.2 * space;
+        let text = format!("{head}\u{2028}iota kappa lambda");
+        let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), world_ready: Some(false), ..Default::default() };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines: Vec<&str> = all_lines(&cs).iter().map(|l| &text[l.range.clone()]).collect();
+        assert_eq!(lines[0], format!("{head}\u{2028}"), "overshoot {overshoot}: {lines:?}");
+        let l = all_lines(&cs)[0];
+        assert!((l.end_x - l.x1).abs() < 0.05, "overshoot {overshoot}: the line ends at {} not at {}", l.end_x, l.x1);
+    }
+}
+
+/// Without a forced break the closed-up line competes with breaking a word earlier and stretching
+/// past the maximum word spacing. InDesign (maximum 209%, 7 word spaces, a 6-letter last word)
+/// keeps the word on the line at 1.2 and 1.35 times the shrink the minimum allows, and breaks
+/// before it from 1.4 times (the same as the breaker in Times New Roman; the crossover moves with
+/// the font's word and space widths, so here it is only bracketed).
+#[test]
+fn a_justified_line_closes_up_past_the_minimum_word_spacing_only_while_that_beats_stretching() {
+    let head = "alpha beta gamma delta epsilon zeta eta thetas";
+    let (natural, space) = natural_width_and_space(head);
+    let text = format!("{head} supercalifragilistic iota kappa");
+    let first = |overshoot: f64| {
+        let para = ParaAttrs {
+            align: Some(Align::LeftJustified),
+            hyphenate: Some(false),
+            word_space_max: Some(2.09),
+            world_ready: Some(false),
+            ..Default::default()
+        };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, natural - overshoot * 7.0 * 0.2 * space, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        text[all_lines(&cs)[0].range.clone()].trim_end().to_string()
+    };
+    assert_eq!(first(1.2), head, "closed up past the minimum");
+    assert_eq!(first(2.0), "alpha beta gamma delta epsilon zeta eta", "stretched instead");
 }
 
 #[test]
