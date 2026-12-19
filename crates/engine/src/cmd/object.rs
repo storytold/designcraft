@@ -1239,7 +1239,7 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies;
-/// the swatches they name that `dst` lacks come along).
+/// the styles and swatches they name that `dst` lacks come along).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
     duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
 }
@@ -1311,8 +1311,8 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    // Objects from another document keep their named swatches (#1743).
-    dst.adopt_swatches(src, &out);
+    // Objects from another document keep their named swatches (#1743) and text styles.
+    dst.adopt_styles_and_swatches(src, &out);
     Ok((out, story_map))
 }
 
@@ -3374,7 +3374,7 @@ fn takes_graphic_x(it: &Item) -> bool {
 }
 
 /// The most columns a text frame takes.
-const MAX_FRAME_COLUMNS: u64 = 40;
+pub(crate) const MAX_FRAME_COLUMNS: u64 = 40;
 /// The frames `object.textFrameOptions` changes when the call names none: the selected objects,
 /// or with the Type tool the frame that shows the caret or every frame holding part of the
 /// selected text.

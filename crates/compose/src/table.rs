@@ -704,11 +704,7 @@ fn emit(
         row_top.entry(r).or_insert(y);
     }
     let ry = |r: usize| row_top.get(&r).copied();
-    let header = table.header_rows();
-    let body = table.body_rows();
-    let nbody = body.len();
     let mut cells = Vec::new();
-    let o = &table.options;
     let right = x0 + colx[nc];
     for &(r, y, repeated) in rows {
         for c in 0..nc {
@@ -725,18 +721,7 @@ fn emit(
             } else {
                 Rect::new(x0 + colx[c], y, x0 + colx[c + cs], y1)
             };
-            let fill = if cell.has_fill() {
-                Some((cell.fill.clone(), cell.fill_tint))
-            } else if body.contains(&r) {
-                let i = r - header;
-                o.alt_rows
-                    .as_ref()
-                    .and_then(|a| a.fill_for(i, nbody))
-                    .or_else(|| o.alt_cols.as_ref().and_then(|a| a.fill_for(c, nc)))
-                    .map(|(s, t)| (s.to_string(), t))
-            } else {
-                None
-            };
+            let fill = table.drawn_fill(r, c).map(|(s, t)| (s.to_string(), t));
             let Some(lay) = relaid.get(&(r * nc + c)).or_else(|| layouts.get(r * nc + c).and_then(Option::as_ref)) else { continue };
             let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
             let space = clip.height() - lay.content_h;

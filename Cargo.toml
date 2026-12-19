@@ -163,7 +163,8 @@ rfd = "0.17"
 # Native file and message dialogs that never block the event loop (craft-libs).
 craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "5e48e120e97e767e599cebb6f8f7d7d9fff3e662" }
 raw-window-handle = "0.6"
-arboard = { version = "3.6", default-features = false }
+# The Craft apps' shared clipboard format for copied objects (craft-libs).
+craft-objects = { git = "https://github.com/storytold/craft-libs", rev = "5e48e120e97e767e599cebb6f8f7d7d9fff3e662", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

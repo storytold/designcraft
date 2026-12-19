@@ -11,6 +11,7 @@ pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
 pub mod autosize;
+pub mod clipboard;
 pub mod cmd;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
@@ -590,10 +591,8 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) staged_open: Option<cmd::ReadDocument>,
     pub(crate) find_context: Option<cmd::find::FindContext>,
-    pub clipboard: Option<Arc<Document>>,
-    /// The x the clipboard's objects are measured from on their spread: its spine, or the left edge of
-    /// single-sided pages. Paste keeps their distance from it.
-    pub clipboard_origin: f64,
+    /// The objects copied last, or pasted last from another process's copy.
+    pub clipboard: Option<clipboard::ClipSnapshot>,
     /// Crash-recovery folder (the app sets it; saving or closing a document removes its entry).
     pub recovery_dir: Option<std::path::PathBuf>,
     /// This session's number for the background recovery writer, which returns each result to
@@ -603,7 +602,9 @@ pub struct Session {
     /// Copied text with its formatting (a frameless story slice), its plain text, and what pasting
     /// it needs from its document: a copy holding only the stories its anchored text frames show
     /// (and theirs) and the graphics the text and those stories place.
-    pub text_clipboard: Option<(Arc<designcraft_doc::Story>, String, Arc<designcraft_doc::Document>)>,
+    pub text_clipboard: Option<clipboard::TextClip>,
+    /// The last text copy, when it was exactly one table: other apps get the table as objects.
+    pub(crate) copied_table: Option<clipboard::TableCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Graphic loaded in the place cursor.
@@ -683,10 +684,10 @@ impl Session {
             staged_open: None,
             find_context: None,
             clipboard: None,
-            clipboard_origin: 0.0,
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
+            copied_table: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
             outline_images: 0,
@@ -1002,6 +1003,10 @@ impl Session {
                 && self.active().is_some()
                 && ["story", "frame"].iter().any(|key| params.get(*key).is_some_and(|v| !v.is_null()))
             {
+                return Ok(());
+            }
+            // Paste Into's `id` names the frame, so the selection doesn't matter; the handler checks the frame.
+            if id == "edit.pasteInto" && self.active().is_some() && params.get("id").is_some_and(|v| !v.is_null()) {
                 return Ok(());
             }
             // A table command that takes `story` and `table` acts on the table the call names, so

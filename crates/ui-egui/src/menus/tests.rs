@@ -2192,9 +2192,10 @@ fn quick_apply_rows_show_the_keys_of_the_file_commands() {
 
 #[test]
 fn copy_and_paste_keys_work_for_objects_without_a_native_menu() {
-    // Without a native menu the paste key arrives only as a paste event, which needs text on
-    // the system clipboard (#164, #185).
-    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    // Without a native menu the paste key arrives only as a paste event (#164, #185); while the
+    // system clipboard holds the object copy, the text it brings is not pasted.
+    let (clip, services) = crate::test_clipboard::fake_clipboard(Some("older text"), None);
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), services);
     app.session.execute("file.new", &json!({})).unwrap();
     let ctx = crate::test_window::context();
     let frame = |app: &mut crate::DesignApp, events: Vec<egui::Event>| {
@@ -2216,19 +2217,15 @@ fn copy_and_paste_keys_work_for_objects_without_a_native_menu() {
     let id = app.session.execute("frame.create", &json!({"rect": [72, 72, 200, 160]})).unwrap()["id"].clone();
     app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
     let n = count(&app);
-    let copied = frame(&mut app, vec![egui::Event::Copy])
-        .into_iter()
-        .find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t),
-            _ => None,
-        })
-        .expect("copying objects puts text on the system clipboard");
-    assert!(!copied.is_empty());
+    frame(&mut app, vec![egui::Event::Copy]);
+    app.finish_copy();
+    assert!(clip.borrow().written.last().is_some_and(|f| f.pdf.is_some() && f.png.is_some()), "copying objects writes their formats");
+    let copied = "older text".to_string();
     let journal = app.session.journal.len();
     frame(&mut app, vec![egui::Event::Paste(copied.clone())]);
     assert_eq!(count(&app), n + 1, "the paste key pastes the copied rectangle; commands: {:?}", &app.session.journal[journal..]);
 
-    // Pasting into text anchors the copied object; the clipboard placeholder isn't typed.
+    // Pasting into text anchors the copied object; the clipboard's text isn't typed.
     let r = app.session.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "Hello"})).unwrap();
     let story = r["story"].as_u64().unwrap();
     app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
@@ -2237,15 +2234,16 @@ fn copy_and_paste_keys_work_for_objects_without_a_native_menu() {
     // Shift pastes without formatting.
     frame(&mut app, vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::Paste(copied)]);
     let text = app.session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
-    assert!(text.starts_with("Hello") && !text.contains('\u{FFFC}'), "{text:?}");
+    assert!(text.starts_with("Hello") && !text.contains("older"), "{text:?}");
     assert!(text.contains(designcraft_doc::OBJECT_MARK), "{text:?}");
 }
 
-/// Cutting an object after copying text must leave the object's placeholder on the system
-/// clipboard, as copying one does, so Paste at a caret anchors the object, not the older text.
+/// Cutting an object after copying text puts the object on the system clipboard, as copying one
+/// does, so Paste at a caret anchors the object, not the older text.
 #[test]
 fn cutting_an_object_after_copying_text_pastes_the_object_at_a_caret_without_a_native_menu() {
-    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (clip, services) = crate::test_clipboard::fake_clipboard(None, None);
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), services);
     app.session.execute("file.new", &json!({})).unwrap();
     // The window's context, with the craft UI runtime the whole interface needs, as the copy test above has it.
     let ctx = crate::test_window::context();
@@ -2262,12 +2260,6 @@ fn cutting_an_object_after_copying_text_pastes_the_object_at_a_caret_without_a_n
         out.textures_delta.clear();
         out.platform_output.commands
     };
-    let copied_text = |commands: Vec<egui::OutputCommand>| {
-        commands.into_iter().find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t),
-            _ => None,
-        })
-    };
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
     let source = app.session.execute("frame.create", &json!({"rect": [72, 72, 300, 160], "content": "text", "text": "old text"})).unwrap();
@@ -2278,8 +2270,11 @@ fn cutting_an_object_after_copying_text_pastes_the_object_at_a_caret_without_a_n
     frame(&mut app, vec![egui::Event::Copy]);
     let rect = app.session.execute("frame.create", &json!({"rect": [72, 420, 122, 470]})).unwrap()["id"].as_u64().unwrap();
     app.session.execute("selection.set", &json!({"ids": [rect]})).unwrap();
-    let cut = copied_text(frame(&mut app, vec![egui::Event::Cut])).expect("cutting objects puts their placeholder on the system clipboard");
-    assert_ne!(cut, "old text", "the system clipboard no longer holds the earlier text copy");
+    frame(&mut app, vec![egui::Event::Cut]);
+    app.finish_copy();
+    assert!(clip.borrow().written.last().is_some_and(|f| f.pdf.is_some() && f.text.is_none()), "the cut rectangle's formats");
+    // The paste key brings the earlier text copy's text, as a clipboard that missed the cut would hold.
+    let cut = "old text".to_string();
     assert!(app.session.active().unwrap().doc.item(designcraft_doc::ItemId(rect)).is_none(), "the rectangle was cut");
     app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
     app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
@@ -2294,16 +2289,17 @@ fn cutting_an_object_after_copying_text_pastes_the_object_at_a_caret_without_a_n
 
 #[test]
 fn paste_with_no_insertion_point_makes_a_text_frame_from_other_apps_text() {
-    // #518: text copied in another app pastes as a new, selected text frame; the text an
-    // object copy stands for still pastes the objects. One paste each way, with and without
-    // a native menu.
+    // #518: text copied in another app pastes as a new, selected text frame; while the system
+    // clipboard holds an object copy, Paste pastes the objects. One paste each way, with and
+    // without a native menu.
     let selected_text = |app: &crate::DesignApp| {
         let d = app.session.active().unwrap();
         let it = d.doc.item(*d.selection.items.first()?)?;
         Some(d.doc.story(it.text_frame()?.story)?.text.clone())
     };
     let ctx = crate::test_window::context();
-    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (_, services) = crate::test_clipboard::fake_clipboard(Some("From elsewhere"), None);
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), services);
     app.session.execute("file.new", &json!({})).unwrap();
     native_frame(&mut app, &ctx, vec![], None);
     native_frame(&mut app, &ctx, vec![], None);
@@ -2313,23 +2309,13 @@ fn paste_with_no_insertion_point_makes_a_text_frame_from_other_apps_text() {
     assert_eq!(selected_text(&app).as_deref(), Some("From elsewhere"));
     let id = app.session.execute("frame.create", &json!({"rect": [72, 72, 200, 160]})).unwrap()["id"].clone();
     app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
-    let copied = native_frame(&mut app, &ctx, vec![egui::Event::Copy], None)
-        .platform_output
-        .commands
-        .into_iter()
-        .find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t),
-            _ => None,
-        })
-        .expect("copying objects puts text on the system clipboard");
-    native_frame(&mut app, &ctx, vec![egui::Event::Paste(copied)], None);
+    native_frame(&mut app, &ctx, vec![egui::Event::Copy], None);
+    native_frame(&mut app, &ctx, vec![egui::Event::Paste("From elsewhere".into())], None);
     assert_eq!(document_items(&app), (3, 1));
     assert_eq!(selected_text(&app), None, "the copied rectangle, not a text frame");
 
     // A native menu: Paste reads the system clipboard.
-    let clip = std::rc::Rc::new(std::cell::RefCell::new(Some("Menu text".to_string())));
-    let read = clip.clone();
-    let services = crate::Services { clipboard_text: Some(Box::new(move || read.borrow().clone())), ..Default::default() };
+    let (clip, services) = crate::test_clipboard::fake_clipboard(Some("Menu text"), None);
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), services);
     app.native_menu = true;
     app.session.execute("file.new", &json!({})).unwrap();
@@ -2343,11 +2329,12 @@ fn paste_with_no_insertion_point_makes_a_text_frame_from_other_apps_text() {
     let id = app.session.execute("frame.create", &json!({"rect": [72, 72, 200, 160]})).unwrap()["id"].clone();
     app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
     native_frame(&mut app, &ctx, vec![], Some("edit.copy"));
+    app.finish_copy();
     native_frame(&mut app, &ctx, vec![], Some("edit.paste"));
     assert_eq!(document_items(&app), (3, 1));
     assert_eq!(selected_text(&app), None, "the copied rectangle, not a text frame");
     // Newer text from another app wins.
-    *clip.borrow_mut() = Some("Newer".into());
+    crate::test_clipboard::copy_elsewhere(&clip, Some("Newer"), None);
     native_frame(&mut app, &ctx, vec![], Some("edit.paste"));
     assert_eq!(document_items(&app), (4, 1));
     assert_eq!(selected_text(&app).as_deref(), Some("Newer"));
@@ -2508,7 +2495,8 @@ fn native_paste_and_copy_act_on_the_focused_field() {
 #[test]
 fn native_copy_and_paste_use_the_system_clipboard_for_canvas_text() {
     let ctx = crate::test_window::context();
-    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (clip, services) = crate::test_clipboard::fake_clipboard(None, None);
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), services);
     app.session.execute("file.new", &json!({})).unwrap();
     app.session.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": "hello"})).unwrap();
     let story = *app.session.active().unwrap().doc.stories.keys().next().unwrap();
@@ -2520,8 +2508,8 @@ fn native_copy_and_paste_use_the_system_clipboard_for_canvas_text() {
     assert!(app.session.wants_text());
 
     native_frame(&mut app, &ctx, vec![], Some("edit.copy"));
-    let copied = native_frame(&mut app, &ctx, vec![], None);
-    assert!(copied.platform_output.commands.contains(&egui::OutputCommand::CopyText("hello".into())));
+    native_frame(&mut app, &ctx, vec![], None);
+    assert_eq!(clip.borrow().written.last().and_then(|f| f.text.as_deref()), Some("hello"));
 
     let paste = native_frame(&mut app, &ctx, vec![], Some("edit.paste"));
     let commands = &paste.viewport_output[&egui::ViewportId::ROOT].commands;

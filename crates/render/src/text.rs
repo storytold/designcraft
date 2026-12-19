@@ -572,26 +572,96 @@ fn draw_cell_diagonals(ctx: &mut RenderContext, f: &Frame, xf: Affine, c: &desig
 fn draw_cell_stroke(ctx: &mut RenderContext, f: &Frame, s: &designcraft_compose::StrokeSeg, capped: (kurbo::Point, kurbo::Point)) {
     let doc = f.doc;
     let Some(col) = doc.resolve_color(&s.stroke.color, s.stroke.tint) else { return };
+    for mark in edge_marks(doc, s, capped, 0.05 * f.px) {
+        match mark {
+            EdgeMark::Gap(a, b) => {
+                let Some(gap) = doc.resolve_color(&s.stroke.gap_color, s.stroke.gap_tint) else { continue };
+                ctx.set_paint(color_of(&gap, 1.0));
+                ctx.set_stroke(kurbo::Stroke::new(s.stroke.weight).with_caps(kurbo::Cap::Butt));
+                ctx.stroke_path(&kurbo::Line::new(a, b).to_path(0.1));
+            }
+            EdgeMark::Fill(outline) => {
+                ctx.set_paint(color_of(&col, 1.0));
+                ctx.fill_path(&outline);
+            }
+            EdgeMark::Line(a, b, line) => {
+                ctx.set_paint(color_of(&col, 1.0));
+                ctx.set_stroke(line.stroke(s.stroke.weight));
+                ctx.stroke_path(&kurbo::Line::new(a, b).to_path(0.1));
+            }
+        }
+    }
+}
+
+/// How a table edge's line is drawn, its stroke type resolved.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EdgeLine {
+    /// A solid line with square caps.
+    Solid,
+    /// Butt-capped dashes of this pattern.
+    Dashed(Vec<f64>),
+    /// Round dots as wide as the edge, one every two weights.
+    Dotted,
+}
+
+impl EdgeLine {
+    /// The line of a table edge `length` points long of resolved stroke type `kind`: a pattern
+    /// that can't be expanded along the edge draws solid, and so do the types drawn as fills.
+    pub fn of(kind: &designcraft_doc::StrokeType, weight: f64, length: f64) -> Self {
+        use designcraft_doc::StrokeType;
+        match kind {
+            StrokeType::Dashed { .. } => match kind.dashes(weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
+                Some(p) => EdgeLine::Dashed(p),
+                None => EdgeLine::Solid,
+            },
+            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, weight * 2.0], length) => EdgeLine::Dotted,
+            _ => EdgeLine::Solid,
+        }
+    }
+
+    /// The kurbo stroke that draws this line `weight` wide.
+    pub fn stroke(&self, weight: f64) -> kurbo::Stroke {
+        let st = kurbo::Stroke::new(weight).with_caps(kurbo::Cap::Square);
+        match self {
+            EdgeLine::Solid => st,
+            EdgeLine::Dashed(p) => st.with_caps(kurbo::Cap::Butt).with_dashes(0.0, p.iter().copied()),
+            EdgeLine::Dotted => super::stroke::dotted(st, weight),
+        }
+    }
+}
+
+/// One thing a table edge paints, in its stroke's weight.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EdgeMark {
+    /// The gap colour: a solid butt-capped line between two points.
+    Gap(kurbo::Point, kurbo::Point),
+    /// The stroke colour filling an outline (stripes, wavy and hashed edges).
+    Fill(BezPath),
+    /// The stroke colour along a line between two points.
+    Line(kurbo::Point, kurbo::Point, EdgeLine),
+}
+
+/// What drawing table edge or diagonal `s` paints, in order: the gap colour under dashes, dots and
+/// stripes (when it resolves to a colour), then the stroke type. `capped` holds the ends the
+/// butt-ended fills (stripes, wavy, hash, the gap colour) run between, so they close the table's
+/// corners the way square caps do; `tolerance` flattens the fills' outlines. The caller paints
+/// the marks, and leaves them out when the stroke colour resolves to nothing.
+pub fn edge_marks(
+    doc: &designcraft_doc::Document,
+    s: &designcraft_compose::StrokeSeg,
+    capped: (kurbo::Point, kurbo::Point),
+    tolerance: f64,
+) -> Vec<EdgeMark> {
     let kind = doc.stroke_kind(&s.stroke.kind);
-    let line = kurbo::Line::new(s.a, s.b).to_path(0.1);
-    // Butt-ended fills close the table's corners the way square caps do.
-    let capped = kurbo::Line::new(capped.0, capped.1).to_path(0.1);
-    // Gap colour under dashes, dots and stripes: the whole edge, solid.
-    if !matches!(kind, designcraft_doc::StrokeType::Solid)
-        && let Some(gap) = doc.resolve_color(&s.stroke.gap_color, s.stroke.gap_tint)
-    {
-        ctx.set_paint(color_of(&gap, 1.0));
-        ctx.set_stroke(kurbo::Stroke::new(s.stroke.weight).with_caps(kurbo::Cap::Butt));
-        ctx.stroke_path(&capped);
+    let mut marks = Vec::new();
+    if !matches!(kind, designcraft_doc::StrokeType::Solid) && doc.resolve_color(&s.stroke.gap_color, s.stroke.gap_tint).is_some() {
+        marks.push(EdgeMark::Gap(capped.0, capped.1));
     }
-    ctx.set_paint(color_of(&col, 1.0));
-    // Stripes, wavy and hash types are fills along the edge.
-    if let Some(o) = kind.outline(&capped, s.stroke.weight, 0.05 * f.px) {
-        ctx.fill_path(&o);
-        return;
+    match kind.outline(&kurbo::Line::new(capped.0, capped.1).to_path(0.1), s.stroke.weight, tolerance) {
+        Some(o) => marks.push(EdgeMark::Fill(o)),
+        None => marks.push(EdgeMark::Line(s.a, s.b, EdgeLine::of(&kind, s.stroke.weight, s.a.distance(s.b)))),
     }
-    ctx.set_stroke(cell_stroke(&kind, s.stroke.weight, s.a.distance(s.b)));
-    ctx.stroke_path(&line);
+    marks
 }
 
 /// A run's stroke colour, if it has one.
@@ -669,20 +739,6 @@ fn paint_glyphs(
             ctx.pop_layer();
             ctx.reset_paint_transform();
         });
-    }
-}
-
-/// Kurbo stroke for a table edge `length` points long of a resolved stroke type.
-pub(crate) fn cell_stroke(kind: &designcraft_doc::StrokeType, weight: f64, length: f64) -> kurbo::Stroke {
-    use designcraft_doc::StrokeType;
-    let st = kurbo::Stroke::new(weight).with_caps(kurbo::Cap::Square);
-    match kind {
-        StrokeType::Dashed { .. } => match kind.dashes(weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
-            Some(p) => st.with_caps(kurbo::Cap::Butt).with_dashes(0.0, p),
-            None => st,
-        },
-        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, weight * 2.0], length) => super::stroke::dotted(st, weight),
-        _ => st,
     }
 }
 

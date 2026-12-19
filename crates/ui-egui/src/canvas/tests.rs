@@ -4,6 +4,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use super::rulers::{RULER_UNITS, ruler_units};
 use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
+use crate::test_clipboard::{copy_elsewhere, fake_clipboard};
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
 /// list; 級 (Q) is a text-size unit and never a ruler unit. #1074's English lists stay.
@@ -1495,12 +1496,14 @@ fn pasting_svg_from_another_app_places_editable_paths_in_the_middle_of_the_view(
 
 #[test]
 fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
-    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (_clip, services) = fake_clipboard(Some("older text"), None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
     app.run("file.new", json!({})).unwrap();
     let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
     let original = app.session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
     app.run("edit.copy", json!({})).unwrap();
-    let clip = app.object_clip_text.clone().expect("the copy's placeholder text");
+    // The system clipboard holds the copy: the text a paste event brings is not pasted.
+    let clip = "older text".to_string();
     let mut h = harness(app);
     let paste = |h: &mut Harness<'static, DesignApp>, modifiers: egui::Modifiers| {
         // As egui-winit delivers Ctrl+Alt+Shift+V (Cmd on macOS): the chord's paste and the V release, no V press; here the
@@ -1550,41 +1553,6 @@ fn edit_paste_from_the_menu_pastes_svg_on_the_system_clipboard_as_paths() {
     assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items, "no paths added");
 }
 
-/// A fake system clipboard: its text, a bitmap of a given size and the change count that every
-/// copy raises.
-#[derive(Default)]
-struct FakeClip {
-    text: Option<String>,
-    image: Option<(u32, u32)>,
-    change: i64,
-}
-
-type FakeClipboard = std::rc::Rc<std::cell::RefCell<FakeClip>>;
-
-/// Another application copies `text` and an image of `image` pixels.
-fn copy_elsewhere(clip: &FakeClipboard, text: Option<&str>, image: Option<(u32, u32)>) {
-    let mut c = clip.borrow_mut();
-    (c.text, c.image, c.change) = (text.map(str::to_string), image, c.change + 1);
-}
-
-fn fake_clipboard(text: Option<&str>, image: Option<(u32, u32)>) -> (FakeClipboard, crate::Services) {
-    let clip = FakeClipboard::default();
-    copy_elsewhere(&clip, text, image);
-    let (t, i, c) = (clip.clone(), clip.clone(), clip.clone());
-    let services = crate::Services {
-        clipboard_text: Some(Box::new(move || t.borrow().text.clone())),
-        clipboard_image: Some(Box::new(move || {
-            let (width, height) = i.borrow().image?;
-            // Sizes past the paste limit are refused before their pixels are read.
-            let len = if u64::from(width) * u64::from(height) > designcraft_engine::cmd::MAX_PASTED_PIXELS { 0 } else { width * height * 4 };
-            Some(crate::ClipboardImage::Pixels { width, height, rgba: vec![90; len as usize] })
-        })),
-        clipboard_change: Some(Box::new(move || Some(c.borrow().change))),
-        ..Default::default()
-    };
-    (clip, services)
-}
-
 /// The embedded image the selected frame shows: its pixel size and the asset's name.
 fn pasted_image(app: &DesignApp) -> Option<((u32, u32), String)> {
     let st = app.session.doc().unwrap();
@@ -1626,7 +1594,6 @@ fn edit_paste_from_the_menu_places_the_clipboard_image() {
 
 #[test]
 fn objects_copied_here_still_paste_as_objects_until_another_image_is_copied() {
-    // A native menu: Copy leaves the system clipboard (here an older image) alone.
     let (clip, services) = fake_clipboard(None, Some((40, 30)));
     let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
     app.native_menu = true;
@@ -1634,55 +1601,165 @@ fn objects_copied_here_still_paste_as_objects_until_another_image_is_copied() {
     let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].clone();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+    // The copy's formats are still being made: it counts as on the clipboard already.
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
     assert_eq!(pasted_image(&app), None, "the copied text frame");
     assert_ne!(app.session.doc().unwrap().selection.items.first().map(|i| i.0), id.as_u64());
-    // The same image copied again in another application is a new copy.
+    app.finish_copy();
+    assert_eq!(clip.borrow().written.len(), 2, "the copy at once, then its rendered formats");
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(pasted_image(&app), None, "the copied text frame again, not its PDF");
+    // An image copied in another application since then pastes.
     copy_elsewhere(&clip, None, Some((40, 30)));
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
     assert_eq!(pasted_image(&app).map(|(px, _)| px), Some((40, 30)), "an image copied since then");
-    // The same goes for an image whose address was on the clipboard at the copy.
-    let url = "https://example.com/cat.png";
-    copy_elsewhere(&clip, Some(url), Some((5, 5)));
-    app.run("selection.set", json!({"ids": [id]})).unwrap();
-    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+}
+
+/// The path or graphic the last paste selected: its shape and whether it holds a graphic.
+fn selected_shape(app: &DesignApp) -> (designcraft_doc::Shape, bool) {
+    let st = app.session.doc().unwrap();
+    let item = st.doc.item(*st.selection.items.first().expect("something is selected")).unwrap();
+    (item.shape, matches!(item.content, designcraft_doc::Content::Graphic(_)))
+}
+
+/// A one-page PDF of a `w × h` pt page.
+fn page_pdf(w: u32, h: u32) -> Vec<u8> {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": w, "height": h})).unwrap();
+    designcraft_engine::cmd::base64_decode(s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap())
+}
+
+#[test]
+fn paste_takes_svg_under_its_own_type_before_the_text_and_the_bitmap_beside_it() {
+    let (clip, services) = fake_clipboard(Some("Some words"), Some((40, 30)));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    clip.borrow_mut().svg = Some(ART.to_string());
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
-    assert_eq!(pasted_image(&app), None, "the copied text frame again");
-    copy_elsewhere(&clip, Some(url), Some((5, 5)));
+    assert_eq!(selected_shape(&app), (designcraft_doc::Shape::Path, false));
+    assert_eq!(pasted_image(&app), None);
+    // The SVG comes before a PDF on the same clipboard.
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
-    assert_eq!(pasted_image(&app).map(|(px, _)| px), Some((5, 5)), "the image copied again with the same address");
-    // Empty text beside the older image counts as no text at the copy too.
-    copy_elsewhere(&clip, Some(""), Some((7, 7)));
+    assert_eq!(selected_shape(&app), (designcraft_doc::Shape::Path, false));
+    // While text is edited the clipboard's SVG is not pasted: the text is.
+    let story = app.run("frame.create", json!({"rect": [10, 400, 300, 600], "content": "text"})).unwrap()["story"].clone();
+    app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+    let items = app.session.doc().unwrap().doc.spreads[0].items.len();
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items, "no path added while typing");
+}
+
+#[test]
+fn paste_places_a_pdf_on_the_clipboard_unless_text_is_beside_it() {
+    let (clip, services) = fake_clipboard(None, Some((40, 30)));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    let st = app.session.doc().unwrap();
+    let b = st.doc.item(*st.selection.items.first().unwrap()).unwrap().bounds();
+    assert!(selected_shape(&app).1 && (b.width() - 144.0).abs() < 1e-6 && (b.height() - 72.0).abs() < 1e-6, "{b:?}");
+    // A bare address beside it counts as no text; words are text, and a word processor's PDF of them is not pasted.
+    for (text, graphic) in [("https://example.com/a.pdf", true), ("Some words", false)] {
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let items = app.session.doc().unwrap().doc.spreads[0].items.len();
+        copy_elsewhere(&clip, Some(text), None);
+        clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
+        crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+        assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "{text}");
+        assert_eq!(selected_shape(&app).1, graphic, "{text}");
+    }
+}
+
+#[test]
+fn objects_copied_here_win_over_the_svg_and_pdf_on_the_clipboard() {
+    // The clipboard held another app's SVG and PDF before the copy.
+    let (clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    clip.borrow_mut().svg = Some(ART.to_string());
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
+    let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].clone();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     crate::menus::activate(&mut app, "edit.copy", &Value::Null);
     let items = app.session.doc().unwrap().doc.spreads[0].items.len();
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
-    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "the copied text frame is pasted");
-    assert_eq!(pasted_image(&app), None);
+    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "the copied frame, once");
+    assert_ne!(selected_shape(&app).0, designcraft_doc::Shape::Path, "not the SVG's path");
+    assert!(!selected_shape(&app).1, "not the PDF");
 }
 
 #[test]
-fn a_paste_image_event_after_an_object_copy_does_not_paste_the_older_image() {
-    // A native menu: Copy leaves the older image on the system clipboard.
-    let (clip, services) = fake_clipboard(None, Some((40, 30)));
+fn copying_objects_writes_pdf_and_png_and_the_paste_keys_paste_the_objects_back() {
+    // No native menu: the copy and paste keys arrive as egui events. A copy without text puts no
+    // text on the clipboard, so the paste key brings its picture.
+    let (clip, services) = fake_clipboard(Some("older text"), Some((40, 30)));
     let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
-    app.native_menu = true;
     app.run("file.new", json!({})).unwrap();
-    let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].clone();
+    let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].clone();
+    app.run("object.fill", json!({"ids": [id], "swatch": "[Black]"})).unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
-    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
-    app.run("selection.set", json!({"ids": []})).unwrap();
     let mut h = harness(app);
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.run_steps(1);
+    h.state_mut().finish_copy();
+    {
+        let c = clip.borrow();
+        let [at_once, formats] = c.written.as_slice() else { panic!("the copy at once, then its rendered formats: {}", c.written.len()) };
+        assert!(at_once.private.is_some() && at_once.pdf.is_none(), "DesignCraft's own flavour first, unrendered");
+        assert!(formats.pdf.as_ref().is_some_and(|pdf| pdf.starts_with(b"%PDF")), "a PDF");
+        assert!(formats.png.as_ref().is_some_and(|png| png.starts_with(b"\x89PNG")), "a PNG");
+        assert_eq!(formats.text, None, "a rectangle has no text");
+    }
+    h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
     let image = |w, h| egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([w, h], egui::Color32::RED)));
     let items = h.state().session.doc().unwrap().doc.spreads[0].items.len();
-    h.input_mut().events.push(image(40, 30));
+    h.input_mut().events.push(image(417, 417));
     h.run_steps(2);
-    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), items, "the older image is not pasted");
-    // An image copied since then pastes.
+    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "pasted once");
+    assert_eq!(pasted_image(h.state()), None, "the rectangle, not its picture");
+    // An image copied in another app since then pastes as an image.
     copy_elsewhere(&clip, None, Some((20, 10)));
     h.input_mut().events.push(image(20, 10));
     h.run_steps(2);
     assert_eq!(pasted_image(h.state()).map(|(px, _)| px), Some((20, 10)));
+}
+
+#[test]
+fn native_menu_copy_writes_the_formats_and_text_copies_paste_as_text() {
+    let (clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("frame.create", json!({"rect": [100, 100, 300, 160], "content": "text", "text": "Hello"})).unwrap();
+    app.run("selection.set", json!({"ids": [r["id"]]})).unwrap();
+    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+    app.finish_copy();
+    {
+        let c = clip.borrow();
+        let formats = c.written.last().expect("the copy was written");
+        assert!(formats.pdf.is_some() && formats.png.is_some());
+        assert_eq!(formats.text.as_deref(), Some("Hello"), "the frame's story");
+    }
+    // Text selected in a story: a text-only write, and Paste pastes text.
+    app.run("text.select", json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+    assert_eq!(
+        clip.borrow().written.last().cloned(),
+        Some(designcraft_engine::cmd::ClipboardFormats { text: Some("Hell".into()), ..Default::default() })
+    );
+    app.run("edit.deselectAll", json!({})).unwrap();
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    let st = app.session.doc().unwrap();
+    let pasted = st.doc.item(*st.selection.items.first().unwrap()).unwrap();
+    let story = pasted.text_frame().expect("a new text frame").story;
+    assert_eq!(st.doc.story(story).unwrap().text, "Hell");
 }
 
 #[test]

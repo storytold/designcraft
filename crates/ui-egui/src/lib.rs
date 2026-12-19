@@ -99,8 +99,8 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services,
-    WindowFrameFn, WriteFn,
+    CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardObjectsFn, ClipboardOwnFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn,
+    Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{
@@ -353,18 +353,20 @@ pub struct DesignApp {
     /// Recovery data is being written in the background: poll for it, and keep repainting.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) recovery_writing: bool,
-    /// The egui context (set by the first UI pass): copied text goes to the system clipboard through it.
+    /// The egui context (set by the first UI pass).
     egui_ctx: Option<egui::Context>,
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
-    /// The system clipboard's text that stands for the last object copy: what that copy put there
-    /// (no native menu: without it the paste keys produce no paste event), or what it held then
-    /// (native menu). It is never pasted as text: Paste with it pastes the copied objects.
+    /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
+    /// when they arrive ([`DesignApp::poll_copy`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    copying: Option<app::clipboard::Copying>,
+    /// Web only: the text the last object copy put on the browser clipboard, which has no owner
+    /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
+    /// clipboard covers the web.
+    #[cfg(target_arch = "wasm32")]
     object_clip_text: Option<String>,
-    /// The clipboard's change count at the last object copy (native menu). While it is unchanged,
-    /// Paste pastes the copied objects rather than an image the clipboard held before the copy.
-    object_clip_change: Option<i64>,
     /// The marked text the system IME last sent (`None` once it commits or clears). When the
     /// composition ends some other way (a click, a tool switch), the IME is told to drop it.
     pub(crate) ime_marked: Option<String>,
@@ -476,6 +478,9 @@ mod tests;
 
 #[cfg(test)]
 mod window_frame_tests;
+
+#[cfg(test)]
+pub(crate) mod test_clipboard;
 
 /// The whole window in a headless test harness, at a chosen window size.
 #[cfg(test)]
