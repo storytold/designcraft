@@ -207,6 +207,19 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
 /// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
 pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
+    import_idml_confined_report(bytes, package, font_scope).map(|(d, _)| d)
+}
+
+/// The warnings an IDML import gave about single stories, for a caller that takes only some of them.
+pub(crate) type StoryWarnings = std::collections::HashMap<designcraft_doc::StoryId, Vec<String>>;
+
+/// [`import_idml_confined`] with the warnings about single stories
+/// ([`designcraft_idml::Imported::story_warnings`]).
+pub(crate) fn import_idml_confined_report(
+    bytes: &[u8],
+    package: Option<&std::path::Path>,
+    font_scope: u32,
+) -> designcraft_idml::Result<(Document, StoryWarnings)> {
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -219,16 +232,17 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
         }
     };
     let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(font_scope, family, style, gid);
-    let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?.document;
+    let imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?;
+    let mut d = imported.document;
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
-    Ok(d)
+    Ok((d, imported.story_warnings))
 }
 
-/// [`import_idml_confined`] with each graphic read from a file linked to it
+/// [`import_idml_confined_report`] with each graphic read from a file linked to it
 /// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
-pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
+pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<(Document, StoryWarnings)> {
     import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
-        .map(|imported| imported.document)
+        .map(|imported| (imported.document, imported.story_warnings))
 }
 
 /// The character that draws glyph `gid` of an available font `family` `style`, for a bullet IDML
@@ -293,6 +307,7 @@ struct Within {
     document: Document,
     warnings: Vec<String>,
     story_ids: std::collections::HashMap<String, designcraft_doc::StoryId>,
+    story_warnings: StoryWarnings,
     /// The proxies left for the links worker of the document's state ([`super::native_links::prepare`]).
     pending: Vec<super::native_links::Pending>,
 }
@@ -384,7 +399,7 @@ fn import_within(
         #[cfg(target_arch = "wasm32")]
         let _ = (link, asset);
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } = designcraft_idml::import_idml_linked(
+    let designcraft_idml::Imported { mut document, warnings, story_ids, story_warnings, .. } = designcraft_idml::import_idml_linked(
         bytes,
         &read,
         previews,
@@ -413,7 +428,7 @@ fn import_within(
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
     resolve_packaged_links(&mut document, package);
-    Ok(Within { document, warnings, story_ids, pending: pending.into_inner() })
+    Ok(Within { document, warnings, story_ids, story_warnings, pending: pending.into_inner() })
 }
 
 /// `asset`, whose embedded bytes were just read from the file its link names, as a linked asset
@@ -778,7 +793,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
         None => (None, 0, Vec::new()),
     };
     let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
-    let Within { document: mut d, warnings: import_warnings, story_ids, pending } =
+    let Within { document: mut d, warnings: import_warnings, story_ids, pending, .. } =
         import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope)
             .map_err(|e| EngineError::Other(e.to_string()))?;
     d.font_scope = font_scope;

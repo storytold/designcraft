@@ -442,6 +442,54 @@ impl<'r> Importer<'r> {
                 s.frames = order;
             }
         }
+        // With every frame in its story, the stories set along a path are known.
+        self.path_tables_to_text();
+    }
+
+    /// Type on a path sets one line along the path and can't hold a table: a story on a path gets
+    /// its tables as text, cells separated by tabs and rows by returns, with a warning.
+    fn path_tables_to_text(&mut self) {
+        let mut on_path = std::collections::BTreeSet::new();
+        let mut mark = |i: &designcraft_doc::Item| {
+            if let Some(tf) = i.text_frame().filter(|tf| tf.options.path.is_some()) {
+                on_path.insert(tf.story);
+            }
+        };
+        for sp in self.spreads.iter().chain(self.parents.iter()) {
+            for it in &sp.items {
+                it.walk(&mut mark);
+            }
+        }
+        // Anchored frames are kept in their story's objects, a cell's or a note's included.
+        let mut texts: Vec<&Story> = self.stories.values().collect();
+        while let Some(st) = texts.pop() {
+            texts.extend(st.notes.iter().chain(&st.endnotes).map(|n| &n.text));
+            texts.extend(st.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
+            for o in &st.objects {
+                o.item.walk(&mut mark);
+            }
+        }
+        let anchor = designcraft_doc::TABLE_ANCHOR.len_utf8();
+        for sid in on_path {
+            let Some(st) = self.stories.get_mut(&sid) else { continue };
+            let done = st.tables_to_text();
+            if done.is_empty() {
+                continue;
+            }
+            // Hyperlink sources were recorded as byte ranges of the story with its tables.
+            for (at, len) in done.iter().copied() {
+                let moved = |x: usize| if x >= at + anchor { x - anchor + len } else { x };
+                for (story, start, end) in self.link_text_srcs.values_mut() {
+                    if *story == sid {
+                        (*start, *end) = (moved(*start), moved(*end));
+                    }
+                }
+            }
+            let name = self.story_ids.iter().find(|(_, v)| **v == sid).map_or("?", |(k, _)| k.as_str());
+            let warning = format!("IDML: story {name} is text on a path; {} table(s) converted to text", done.len());
+            self.warnings.push(warning.clone());
+            self.story_warnings.entry(sid).or_default().push(warning);
+        }
     }
 
     fn frame_story(&self, id: ItemId) -> Option<StoryId> {

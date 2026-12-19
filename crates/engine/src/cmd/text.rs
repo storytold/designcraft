@@ -96,7 +96,15 @@ pub fn specs() -> Vec<CommandSpec> {
             s.typing_format = None;
             ok()
         }),
-        cmd!("text.insert", "Type", [], None, "{text, raw?: bool (no typographer's quotes)} — replaces the selected text", has_text, insert),
+        cmd!(
+            "text.insert",
+            "Type",
+            [],
+            None,
+            "{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a table body cell sets the row's Start Row instead",
+            has_text,
+            insert
+        ),
         cmd!(
             "text.deleteSurrounding",
             "Delete Surrounding Text",

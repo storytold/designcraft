@@ -2417,6 +2417,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Commit Preview", "אישור תצוגה מקדימה"),
     ("Convert Point", "המרת נקודה"),
     ("Convert Rows", "המרת שורות"),
+    ("Start Row", "התחלת שורה"),
     ("Delete Character Style", "מחיקת סגנון תו"),
     ("Delete Document Preset", "מחיקת ערכת מסמך"),
     ("Delete Parent", "מחיקת עמוד אב"),

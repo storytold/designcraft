@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use designcraft_doc::{
-    Align, Break, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, StrokeOrder, Table, TextFrameOptions, VerticalJustification,
+    Align, Break, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, StartParagraph, StrokeOrder, Table, TextFrameOptions,
+    VerticalJustification,
 };
 use designcraft_geom::{Point, Rect};
 
@@ -416,7 +417,9 @@ fn whole_shown_height(heights: &[f64], header: usize, body_end: usize, o: &desig
 }
 
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
-/// when it doesn't fit the remaining frames (overset).
+/// when it doesn't fit the remaining frames (overset). `first_row_met` is the (frame, column) a
+/// Keep with Next chain was sent on to with the first body row: that row's start option is met
+/// there, below the chain.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_table(
     doc: &Document,
@@ -431,8 +434,9 @@ pub(crate) fn place_table(
     notes: &mut crate::notes::Notes,
     opts: &ComposeOptions,
     list_starts: &[Option<Arc<designcraft_doc::numbering::ListCounters>>],
+    first_row_met: Option<(usize, usize)>,
 ) -> bool {
-    if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 {
+    if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 || !skip_path_frames(cur, frames) {
         return false;
     }
     let col_rect = |cur: &Cursor| cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
@@ -548,6 +552,7 @@ pub(crate) fn place_table(
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
+    let keep_end = keep_groups(table, &group_end, body_end);
     let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
     let footer_h = sum(body_end, nr);
     let o = &table.options;
@@ -568,7 +573,7 @@ pub(crate) fn place_table(
         let mut found = None;
         while found.is_none() {
             cur.next_column(cols);
-            if cur.fi >= frames.len() {
+            if !skip_path_frames(cur, frames) {
                 break;
             }
             let c = col_rect(cur);
@@ -633,6 +638,9 @@ pub(crate) fn place_table(
     };
     let mut reserve = column_reserve(notes, cur, col);
     let mut r = header;
+    let mut forced: Option<StartParagraph> = None;
+    let mut loose = 0;
+    let mut started = None;
     loop {
         let bottom = col.y1 - reserve;
         if r >= body_end {
@@ -641,7 +649,15 @@ pub(crate) fn place_table(
                 break;
             }
         } else {
-            let ge = group_end[r].min(body_end).max(r + 1);
+            let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
+            // A row its start option has just moved needs no further move.
+            let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
+            forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
+            let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
+            // A run is only judged against an empty column once it is at the top of one that its row
+            // start doesn't still move on from.
+            let at_top = body_placed == 0 && at_col_top && forced.is_none();
+            let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, at_top, &mut loose);
             let gh = sum(r, ge);
             // Room is kept for the footer rows only where they show.
             let need_footer = if ge == body_end {
@@ -651,7 +667,7 @@ pub(crate) fn place_table(
             } else {
                 0.0
             };
-            if y + gh + need_footer <= bottom + 0.01 {
+            if forced.is_none() && y + gh + need_footer <= bottom + 0.01 {
                 place_rows(r..ge, &mut y, false, &mut frag_rows);
                 body_placed += 1;
                 r = ge;
@@ -689,8 +705,14 @@ pub(crate) fn place_table(
             prev_fi = Some(cur.fi);
             first_frag = false;
         }
-        cur.next_column(cols);
-        if cur.fi >= frames.len() {
+        match forced.take() {
+            Some(start) => {
+                cur.start(start, cols, frames, doc);
+                started = Some(r);
+            }
+            None => cur.next_column(cols),
+        }
+        if !skip_path_frames(cur, frames) {
             // Overset: the last footer rows shown are the ones to edit.
             unrepeat_at(out, last_footer, body_end..nr);
             return false;
@@ -736,6 +758,67 @@ pub(crate) fn place_table(
     cur.after_table = true;
     cur.pending = o.space_after;
     true
+}
+
+/// Type on a path sets one line along the path, so a table never goes there: the cursor moves on
+/// to the next frame that is not on a path. False when no frame is left.
+fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
+    while frames.get(cur.fi).is_some_and(|f| f.opts.path.is_some()) {
+        cur.next_frame();
+    }
+    cur.fi < frames.len()
+}
+
+/// Start Row: where a row must begin, unless it already begins there: at the top of a column
+/// (`at_top`) for Next Column, and of the frame, the page, or a page of that parity for the others.
+fn row_start(start: StartParagraph, at_top: bool, cur: &Cursor, frames: &[FrameSpec], doc: &Document) -> Option<StartParagraph> {
+    let page = |fi: usize| frames.get(fi).and_then(|f| f.page);
+    let frame_top = at_top && cur.col == 0;
+    let page_top = frame_top && (cur.fi == 0 || page(cur.fi).is_none() || page(cur.fi - 1) != page(cur.fi));
+    let odd = page(cur.fi).map(|p| doc.page_number(p) % 2 == 1);
+    let there = match start {
+        StartParagraph::Anywhere => true,
+        StartParagraph::NextColumn => at_top,
+        StartParagraph::NextFrame => frame_top,
+        StartParagraph::NextPage => page_top,
+        StartParagraph::NextOddPage => page_top && odd != Some(false),
+        StartParagraph::NextEvenPage => page_top && odd != Some(true),
+    };
+    (!there).then_some(start)
+}
+
+/// The end of the rows placed together from row `r`: the rows kept with it (`kept`) when they
+/// fit `room` (an empty column's), else those its merged cells hold together (`held`). A kept run
+/// that can't fit an empty column breaks as if not kept (up to `loose`), as in InDesign: the run
+/// fills the column rather than moving its later rows on. That is judged only at the top of a
+/// column (`at_top`); elsewhere a run that doesn't fit moves on whole and is judged against the
+/// column it lands in.
+fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64, at_top: bool, loose: &mut usize) -> usize {
+    let (kept, held) = (kept.max(r + 1), held.max(r + 1));
+    if r < *loose {
+        return held;
+    }
+    if !at_top || heights[r..kept].iter().sum::<f64>() <= room + 0.01 {
+        return kept;
+    }
+    *loose = kept;
+    held
+}
+
+/// Keep with Next Row: where each row's group ends when the rows kept with the next stay with
+/// it (`group_end`: the groups merged cells hold together). A row moves on to the next column
+/// only with the rows after it; unlike merged cells, InDesign lets go of the keep when the rows
+/// can't fit an empty column.
+fn keep_groups(table: &Table, group_end: &[usize], body_end: usize) -> Vec<usize> {
+    let mut keep_end = group_end.to_vec();
+    for r in (0..body_end).rev() {
+        let e = group_end[r];
+        // A row with a start option ends the kept run before it, so it can start where it asks.
+        if e < body_end && table.rows[e - 1].keep_with_next && table.rows[e].start == StartParagraph::Anywhere {
+            keep_end[r] = keep_end[e];
+        }
+    }
+    keep_end
 }
 
 /// A cell's text cut to the lines that fit `clip_height`, with where the overset text begins.

@@ -168,6 +168,29 @@ impl Table {
         self.owners().get(r * self.ncols() + c).copied().unwrap_or((r, c))
     }
 
+    /// For each row, whether it begins a row group: the rows that cells merged across rows hold
+    /// together move between frames as one, so only a group's first row can start a new one.
+    pub fn row_group_starts(&self) -> Vec<bool> {
+        let (nr, nc) = (self.nrows(), self.ncols());
+        let owners = self.owners();
+        let mut starts = vec![false; nr];
+        let mut r = 0;
+        while r < nr {
+            starts[r] = true;
+            let (mut e, mut i) = (r + 1, r);
+            while i < e {
+                for c in 0..nc {
+                    if owners[i * nc + c] == (i, c) {
+                        e = e.max((i + self.cells[i * nc + c].row_span.max(1) as usize).min(nr));
+                    }
+                }
+                i += 1;
+            }
+            r = e;
+        }
+        starts
+    }
+
     /// Merged regions `(r, c, row_span, col_span)` (span > 1 in some direction).
     pub fn regions(&self) -> Vec<(usize, usize, usize, usize)> {
         let owners = self.owners();

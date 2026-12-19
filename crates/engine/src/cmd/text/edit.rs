@@ -66,6 +66,21 @@ fn raise_after_note_ref(
     }
 }
 
+/// The Start Row a text made of one break character gives a table row.
+fn row_start_of(text: &str) -> Option<designcraft_doc::StartParagraph> {
+    use designcraft_doc::StartParagraph as S;
+    let mut chars = text.chars();
+    let start = match chars.next()? {
+        designcraft_doc::COLUMN_BREAK => S::NextColumn,
+        designcraft_doc::FRAME_BREAK => S::NextFrame,
+        designcraft_doc::PAGE_BREAK => S::NextPage,
+        designcraft_doc::ODD_PAGE_BREAK => S::NextOddPage,
+        designcraft_doc::EVEN_PAGE_BREAK => S::NextEvenPage,
+        _ => return None,
+    };
+    chars.next().is_none().then_some(start)
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
@@ -79,6 +94,12 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     // An empty insert over a range is a deletion, so it is refused too.
     if !text.is_empty() || s.doc()?.selection.text.is_some_and(|t| !t.is_caret()) {
         refuse_graphic_cell(s, "text.insert")?;
+    }
+    // A lone column, frame or page break in a table body cell sets the row's Start Row instead.
+    if let Some(start) = row_start_of(&text)
+        && let Some(r) = crate::cmd::table::start_caret_row(s, start)
+    {
+        return r;
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;

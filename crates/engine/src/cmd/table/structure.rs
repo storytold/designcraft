@@ -51,6 +51,14 @@ fn frame_inner(s: &Session, story: designcraft_doc::StoryId, frame: u64) -> Opti
     Some((spec.columns().first()?.width(), spec.area.height()))
 }
 
+/// Type on a path sets one line along the path, so a table can't go in its story.
+fn refuse_path(s: &Session, t: &TextSel, cmd: &str) -> Result<()> {
+    if crate::cmd::edit::story_on_path(&s.doc()?.doc, t.story) {
+        return Err(bad(cmd, "a table can't be placed in text on a path"));
+    }
+    Ok(())
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let rect = rect_arg(p)?;
     let caret = s.doc()?.selection.text;
@@ -58,7 +66,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         match caret {
             None => return Err(bad("table.insert", "place the insertion point in a text frame, or give `rect` to draw the table's frame")),
             Some(t) if t.cell.is_some() => return Err(bad("table.insert", "tables can't be nested in cells")),
-            Some(_) => {}
+            Some(t) => refuse_path(s, &t, "table.insert")?,
         }
     }
     // A size that is given but is not one a table can have used to be corrected in silence:
@@ -199,6 +207,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
     if t.cell.is_some() {
         return Err(bad(ID, "select text outside tables"));
     }
+    refuse_path(s, &t, ID)?;
     let (col_sep, row_sep) = (separator(p, "columnSeparator", "\t", ID)?, separator(p, "rowSeparator", "\n", ID)?);
     // With one separator for both, InDesign fills rows of Number of Columns cells.
     let per_row = match p.get("columns") {

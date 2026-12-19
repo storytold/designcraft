@@ -5,7 +5,7 @@ use super::navigate::{extend_selection, move_to_cell, select_cell};
 use super::options::{get, options};
 use super::paste::{has_track_copy, paste_after, paste_before};
 use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
-use super::sizing::{distribute_cols, distribute_rows, resize_border, resize_table, set_col_width, set_row_height};
+use super::sizing::{distribute_cols, distribute_rows, resize_border, resize_table, set_col_width, set_keep_options, set_row_height};
 use super::structure::{
     can_convert_cols, can_convert_rows, convert_cols, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table,
     insert, insert_col, insert_row, merge, split, unmerge,
@@ -383,6 +383,15 @@ fn table_specs() -> Vec<CommandSpec> {
             "{height, mode?: atLeast|exactly, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             set_row_height
+        ),
+        cmd!(
+            "table.setKeepOptions",
+            "Keep Options",
+            [],
+            None,
+            "{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped} — Start Row and Keep with Next Row of the target body rows; Start Row skips a row inside cells merged across rows, which moves with the row above",
+            in_table,
+            set_keep_options
         ),
         cmd!(
             "table.setColumnWidth",

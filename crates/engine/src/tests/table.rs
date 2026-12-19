@@ -1626,6 +1626,54 @@ fn pointer_edge_clicks_and_drags_select_columns_rows_and_table() {
     assert_document_switch_cancels_edge_drag(v);
 }
 
+#[test]
+fn a_typed_frame_break_in_a_row_starts_that_row_in_the_next_frame() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 272, 300], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 400, 272, 628], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let sid = s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 6, "cols": 1})).unwrap();
+    s.execute("table.setRowHeight", &json!({"rows": [0, 5], "height": 20, "mode": "exactly"})).unwrap();
+    s.execute("table.setCell", &json!({"rows": [3, 3], "text": "Four"})).unwrap();
+    let frame_of = |s: &Session, row: usize| {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames.iter().position(|f| f.tables.iter().any(|t| t.rows.iter().any(|r| r.0 == row))).unwrap()
+    };
+    assert_eq!(frame_of(&s, 3), frame_of(&s, 2), "every row fits the first frame");
+    // Tab three times: row 3's cell, its text selected.
+    for _ in 0..3 {
+        s.execute("text.insert", &json!({"text": "\t"})).unwrap();
+    }
+    s.execute("text.insert", &json!({"text": doc::FRAME_BREAK.to_string()})).unwrap();
+    assert_eq!(s.execute("table.get", &json!({})).unwrap()["cells"][3]["text"], "Four");
+    assert!(frame_of(&s, 3) > frame_of(&s, 2));
+    check(&s);
+}
+
+#[test]
+fn header_rows_take_no_start_option() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    let r = s.execute("table.setKeepOptions", &json!({"rows": [0, 2], "start": "nextColumn"})).unwrap();
+    assert!(r["skipped"].as_u64().unwrap() > 0);
+    assert_eq!(table_for(&s, sid, tid).rows[0].start, doc::StartParagraph::Anywhere);
+    assert!(s.execute("table.setKeepOptions", &json!({"row": 0, "start": "nextFrame"})).is_err());
+}
+
+#[test]
+fn keep_options_refuse_junk() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let before = table_for(&s, sid, tid).clone();
+    for p in [json!({"start": 7}), json!({"start": "sideways"}), json!({"keepWithNext": "yes"}), json!({})] {
+        assert!(s.execute("table.setKeepOptions", &p).is_err(), "{p}");
+        assert_eq!(*table_for(&s, sid, tid), before, "{p}");
+    }
+}
+
 fn assert_repeated_header_drag_updates_frame(v: crate::ViewInfo) {
     use designcraft_tools::{PointerEvent, PointerKind};
 
@@ -2227,6 +2275,7 @@ fn backspace_after_typing_over_a_cell_range_removes_only_the_typed_text() {
         let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
         assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) keeps its text");
     }
+}
 
 #[test]
 fn header_columns_track_column_edits() {
@@ -2404,4 +2453,32 @@ fn a_moved_table_leaves_no_stale_caption_link() {
         }
     }
     check(&s);
+}
+
+#[test]
+fn tables_are_not_set_on_a_path() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.cell_mut(0, 0).unwrap().text.insert(0, "Alpha");
+        t.cell_mut(0, 1).unwrap().text.insert(0, "Beta");
+        Ok(())
+    })
+    .unwrap();
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    let path = doc::StoryId(s.execute("type.onPath", &json!({"id": line, "text": "On the line"})).unwrap()["story"].as_u64().unwrap());
+    let text = |s: &Session| s.doc().unwrap().doc.story(path).unwrap().text.clone();
+    let before = text(&s);
+    assert!(s.execute("table.insert", &json!({"rows": 2, "cols": 2})).is_err());
+    assert_eq!(text(&s), before);
+    let pasted = s.execute("edit.paste", &json!({})).unwrap();
+    assert!(pasted["warnings"].as_array().is_some_and(|w| !w.is_empty()), "the window is told: {pasted}");
+    check(&s);
+    let st = s.doc().unwrap().doc.story(path).unwrap();
+    assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
+    assert!(st.text.contains("Alpha") && st.text.contains("Beta"), "{:?}", st.text);
 }

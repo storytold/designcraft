@@ -1,5 +1,6 @@
 use super::cell::{Cell, Column, HeaderSide, Row, RowKind};
 use super::grid::CellRange;
+use crate::StartParagraph;
 use super::{MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, Table};
 
 const STRADDLED: &str = "unmerge the cells that span header, body and footer rows first";
@@ -22,6 +23,8 @@ impl Table {
         let nc = self.ncols();
         let src = src.min(self.nrows().saturating_sub(1));
         let mut row = self.rows.get(src).cloned().unwrap_or_default();
+        // Inserted rows don't repeat the neighbour's Start Row option.
+        row.start = StartParagraph::Anywhere;
         // A row inserted between body rows (or after the last header / before the first footer) is a body row.
         if at > 0 && at < self.nrows() && self.rows[at - 1].kind != self.rows[at].kind {
             row.kind = RowKind::Body;

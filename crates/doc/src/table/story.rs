@@ -80,6 +80,34 @@ impl Story {
         self.text[r.clone()].find(TABLE_ANCHOR).map(|k| r.start + k)
     }
 
+    /// Replaces each table with its text, cells separated by tabs and rows by returns, as Convert
+    /// Table to Text does; the text takes the format at the table's anchor, and the objects
+    /// anchored in its cells stay anchored where their marks land. Returns each replacement in
+    /// order as (anchor byte, length of its text), in the text as it was right before that
+    /// replacement, so byte ranges kept outside the story can follow.
+    pub fn tables_to_text(&mut self) -> Vec<(usize, usize)> {
+        let (mut from, mut done) = (0, Vec::new());
+        while let Some(i) = self.text.get(from..).and_then(|rest| rest.find(TABLE_ANCHOR)) {
+            let a = from + i;
+            let table = self.para_table(self.para_at(a)).cloned();
+            let text = table.as_ref().map(|t| t.text_with("\t", "\n")).unwrap_or_default();
+            let k = self.text[..a].matches(crate::anchored::OBJECT_MARK).count();
+            self.replace(a..a + TABLE_ANCHOR.len_utf8(), &text);
+            // The text brings the cells' object marks in row order, each with an empty object in
+            // its place: the cells' own objects take those places.
+            if let Some(t) = &table {
+                let objects = t.cells.iter().flat_map(|c| c.text.objects.iter());
+                let n = text.matches(crate::anchored::OBJECT_MARK).count();
+                for (slot, o) in self.objects.iter_mut().skip(k).take(n).zip(objects) {
+                    *slot = Arc::clone(o);
+                }
+            }
+            from = a + text.len();
+            done.push((a, text.len()));
+        }
+        done
+    }
+
     /// The table anchored at or right before byte `pos` (a caret next to the anchor).
     pub fn table_at(&self, pos: usize) -> Option<u64> {
         let pi = self.para_at(pos);
