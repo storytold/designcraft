@@ -1141,11 +1141,11 @@ mod framework {
                 if item(ui, "Apply to Stroke") {
                     picked_action = Some(Action::ApplyStroke(name.clone()));
                 }
-                if doc.swatch(name).is_some_and(|sw| !sw.locked) {
-                    let selected = swatch_names(&picked.targets(key, |k| Some(k.clone())));
-                    // Special swatches stay where they are; Delete refuses them, as the footer does.
-                    let mut targets = selected.clone();
-                    targets.retain(|name| doc.swatch(name).is_some_and(|sw| !sw.locked));
+                let selected = swatch_names(&picked.targets(key, |k| Some(k.clone())));
+                // Special swatches stay where they are; Delete refuses them, as the footer does.
+                let mut targets = selected.clone();
+                targets.retain(|name| doc.swatch(name).is_some_and(|sw| !sw.locked));
+                if !targets.is_empty() {
                     let _ = Menu::submenu_row(ui, tr(lang, "Move to Color Group").to_owned(), |ui, _| {
                         if MenuItem::new(tr(lang, "(Top Level)").to_owned()).id_salt("top-level").show(ui).ran {
                             picked_action = Some(Action::Run("swatch.moveToGroup", json!({"swatches": targets, "group": null})));
@@ -1156,6 +1156,8 @@ mod framework {
                             }
                         }
                     });
+                }
+                if doc.swatch(name).is_some_and(|sw| !sw.locked) {
                     if item(ui, "New Color Group with Swatch") {
                         picked_action = Some(Action::Run("swatch.newColorGroup", json!({"swatches": [name]})));
                     }

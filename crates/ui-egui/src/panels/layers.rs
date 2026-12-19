@@ -1167,8 +1167,7 @@ mod framework {
         } else if lists.layers_over != over || lists.layers_active.is_some_and(|active| active != panel.active) {
             picked.clear();
             lists.layers_active = None;
-        } else {
-            // The pick's own `layer.activate` ran after the pass that stored it.
+        } else if lists.layers_active.is_none() {
             lists.layers_active = Some(panel.active);
         }
         picked.settle(|id| panel.doc.layer(*id).is_some());
@@ -1202,7 +1201,8 @@ mod framework {
                 *picked.bound() =
                     Selection::new(kept.items.iter().filter_map(id).collect(), kept.lead.as_ref().and_then(id), kept.anchor.as_ref().and_then(id));
                 app.ui.lists.layers_over = over;
-                app.ui.lists.layers_active = None;
+                // The pick's own `layer.activate` makes its lead the active layer.
+                app.ui.lists.layers_active = picked.lead().copied();
             } else {
                 picked.clear();
             }
