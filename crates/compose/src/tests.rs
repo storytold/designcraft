@@ -17192,3 +17192,46 @@ fn a_justified_line_before_a_forced_break_is_not_left_a_lone_word() {
         assert!(on_line > 1, "{align:?}: the line holds one word: {:?}", &text[line.range.clone()]);
     }
 }
+
+/// The justified lines of `text` (a forced-break paragraph set at `measure`), each as its text.
+fn justified_line_texts(text: &str, measure: f64) -> Vec<String> {
+    let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 800.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    all_lines(&cs).into_iter().map(|l| text[l.range.clone()].to_string()).collect()
+}
+
+/// A measure that holds about eight of the words below.
+fn eight_word_measure() -> f64 {
+    let (d, sid, _) = doc_with(
+        "alpha beta gamma delta epsilon zeta eta theta",
+        Rect::new(0.0, 0.0, 2000.0, 100.0),
+        ParaAttrs { align: Some(Align::Left), ..Default::default() },
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    (l.end_x - l.x0) * 1.03
+}
+
+const GREEK: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau";
+
+#[test]
+fn an_empty_justified_line_does_not_unbalance_the_paragraph() {
+    let measure = eight_word_measure();
+    let single = justified_line_texts(&format!("{GREEK}\u{2028}{GREEK}"), measure);
+    let double = justified_line_texts(&format!("{GREEK}\u{2028}\u{2028}{GREEK}"), measure);
+    // The empty line sits between the two halves; each half breaks as it does without it.
+    assert_eq!(double.len(), single.len() + 1, "{double:?}");
+    assert_eq!(double[..3], single[..3], "first half");
+    assert_eq!(double[4..], single[3..], "second half");
+}
+
+#[test]
+fn a_justified_line_ending_after_a_right_indent_tab_is_not_rated() {
+    let measure = eight_word_measure();
+    // The line layout does not justify a line whose last tab is a right-indent tab, so its end
+    // is ragged: the breaks are the ragged ones, not the balanced ones of a justified last line.
+    let with_tab = justified_line_texts(&format!("{GREEK}{}x\u{2028}{GREEK}", story::RIGHT_INDENT_TAB), measure);
+    assert_eq!(with_tab[0], "alpha beta gamma delta epsilon zeta eta theta ", "{with_tab:?}");
+    assert_eq!(with_tab[1], "iota kappa lambda mu nu xi omicron pi rho ", "{with_tab:?}");
+}

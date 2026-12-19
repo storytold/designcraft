@@ -322,6 +322,18 @@ fn line_end_is_justified(c: char, sp: &Spacing) -> bool {
     sp.justify_last || (sp.justify && c == designcraft_doc::story::FORCED_LINE_BREAK)
 }
 
+/// Is the line from the break at item `from` to the forced break at item `to` empty: only spaces
+/// and forced breaks, started by the paragraph start or a forced break (not the fill glue before
+/// one, whose "line" is the break itself)?
+fn is_empty_line(items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
+    (from == 0 || items[from].kind == Kind::Penalty) && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
+}
+
+/// The ratio of the line from item `from` to the break at item `to`: 0 for an empty line ending in a forced break.
+fn empty_line_ratio(r: f64, forced: bool, items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], (from, to): (usize, usize)) -> f64 {
+    if forced && is_empty_line(items, glyphs, item_glyphs, from, to) { 0.0 } else { r }
+}
+
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
 /// takes no more of them than it must, but below [`INF`] so they are legal.
 const EMERGENCY_PENALTY: f64 = 5000.0;
@@ -545,7 +557,15 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
     let mut last_plain: Option<&Glyph> = None;
     // The last glyph with width that isn't a space: the tracking after it hangs at a line end.
     let mut last_visible: Option<&Glyph> = None;
+    // Whether the last tab since the previous forced break is a right-indent tab: the line layout
+    // does not justify a line whose last tab is not a left tab, so its end is never rated.
+    let mut right_tab = false;
     for (i, g) in glyphs.iter().enumerate() {
+        if g.ch == '\t' {
+            right_tab = false;
+        } else if g.ch == designcraft_doc::story::RIGHT_INDENT_TAB {
+            right_tab = true;
+        }
         // Set before the soft-hyphen case below reads it; a soft hyphen leaves it as it was.
         if g.ch != SOFT_HYPHEN {
             last_plain = Some(g);
@@ -560,11 +580,13 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         if is_forced(g.ch) {
             // The fill glue is a break opportunity of its own: it carries the hang of the break after
             // it, or a line that only fits by hanging its last glyph would be given up here.
-            let mut fill = Item::glue(0.0, if line_end_is_justified(g.ch, sp) { 0.0 } else { INF }, 0.0);
+            let rated = line_end_is_justified(g.ch, sp) && !right_tab;
+            right_tab = false;
+            let mut fill = Item::glue(0.0, if rated { 0.0 } else { INF }, 0.0);
             fill.hang = prev_hang;
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
-            p.rated = line_end_is_justified(g.ch, sp);
+            p.rated = rated;
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
                 fill.edge_elastic = p.edge_elastic;
@@ -672,14 +694,15 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
     let last = (0..n).rev().find(|&i| !hangs[i]);
     let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], track_hang(last_visible, sp, true), sp));
     let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
-    let mut fill = Item::glue(0.0, if sp.justify_last { 0.0 } else { INF }, 0.0);
+    let end_rated = sp.justify_last && !right_tab;
+    let mut fill = Item::glue(0.0, if end_rated { 0.0 } else { INF }, 0.0);
     fill.hang = end_hang;
     fill.edge_elastic = end_elastic;
     it.push(fill);
     ig.push(n);
     let mut p = Item::penalty(0.0, -INF, false);
     p.hang = end_hang;
-    p.rated = sp.justify_last;
+    p.rated = end_rated;
     p.edge_elastic = end_elastic;
     it.push(p);
     ig.push(n);
@@ -1106,6 +1129,9 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             } else {
                 last_removed = Some(a);
             }
+            // A line of only spaces and forced breaks has no stretch to rate: it is never pushed to a
+            // later pass for it, and costs nothing.
+            r = empty_line_ratio(r, forced, items, glyphs, item_glyphs, (n.pos, b));
             if !feasible || (r > tol && (!forced || it.rated)) {
                 continue;
             }
