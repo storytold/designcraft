@@ -377,7 +377,9 @@ mod tests {
         let result = client.read(&mut byte);
         stop.store(true, Ordering::SeqCst);
         trickle.join().unwrap();
-        assert!(matches!(result, Ok(0)), "a line that never finishes is closed: {result:?}");
+        // Closing a socket with unread bytes can show up as a reset instead of EOF.
+        let closed = matches!(result, Ok(0)) || matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset);
+        assert!(closed, "a line that never finishes is closed: {result:?}");
     }
 
     #[test]
