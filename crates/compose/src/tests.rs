@@ -17166,3 +17166,43 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+#[test]
+fn stroke_order_decides_which_segment_draws_last_at_a_crossing() {
+    use designcraft_doc::StrokeOrder;
+    // A 2 × 2 table whose middle row line is heavy and whose middle column line stays thin.
+    let mut t = filled(2, 2, 0, 200.0);
+    for c in 0..2 {
+        for (r, side) in [(0, 2), (1, 0)] {
+            let cell = t.cell_mut(r, c).unwrap();
+            cell.strokes[side].weight = 4.0;
+            cell.stroke_defined[side] = true;
+        }
+    }
+    // Whether the heavy row segment draws after (on top of) the thin column segment at the crossing.
+    let row_on_top = |t: &designcraft_doc::Table| {
+        let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 1000.0), t.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let strokes = &cs.frames[0].tables[0].strokes;
+        let vertical = |s: &StrokeSeg| s.a.x == s.b.x;
+        let xs: Vec<f64> = strokes.iter().filter(|&s| vertical(s)).map(|s| s.a.x).collect();
+        let (lo, hi) = xs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        let row = strokes.iter().position(|s| !vertical(s) && s.stroke.weight > 3.0).expect("the heavy row segment");
+        let column = strokes.iter().position(|s| vertical(s) && s.a.x > lo && s.a.x < hi).expect("the middle column segment");
+        row > column
+    };
+    let with = |order: StrokeOrder| {
+        let mut t = t.clone();
+        t.options.stroke_order = order;
+        row_on_top(&t)
+    };
+    assert!(with(StrokeOrder::BestJoins), "best joins: the heavier stroke on top");
+    assert!(with(StrokeOrder::RowsInFront));
+    assert!(!with(StrokeOrder::ColumnsInFront));
+    // A table saved before the option existed draws columns in front, as it always did.
+    let mut saved = serde_json::to_value(&t.options).unwrap();
+    saved.as_object_mut().unwrap().remove("strokeOrder");
+    let mut old = t.clone();
+    old.options = serde_json::from_value(saved).unwrap();
+    assert!(!row_on_top(&old), "an old table keeps columns in front");
+}

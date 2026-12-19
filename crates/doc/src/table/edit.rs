@@ -157,6 +157,48 @@ impl Table {
         self.set_regions(&regions);
     }
 
+    /// Make the body `n` rows long. New rows go after the last body row and are formatted like
+    /// it; removed rows come off the bottom of the body. Header and footer rows stay.
+    pub fn set_body_row_count(&mut self, n: usize) {
+        let body = self.body_rows();
+        let have = body.len();
+        if n < have {
+            self.delete_rows(body.start + n, have - n);
+            return;
+        }
+        let add = n - have;
+        if add == 0 {
+            return;
+        }
+        let Some(last) = body.end.checked_sub(1).filter(|&r| r >= body.start) else {
+            // No body row to copy: `insert_rows` makes rows between headers and footers body rows.
+            self.insert_rows(body.start, add);
+            return;
+        };
+        self.insert_rows(body.end, add);
+        // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
+        let nc = self.ncols();
+        let row = self.rows[last].clone();
+        for r in body.end..body.end + add {
+            self.rows[r] = row.clone();
+            for c in 0..nc {
+                self.cells[r * nc + c] = self.cells[last * nc + c].blank_like();
+            }
+        }
+    }
+
+    /// Make the table `n` columns wide, adding or removing columns at the logical end. New
+    /// columns take the last column's width.
+    pub fn set_column_count(&mut self, n: usize) {
+        let have = self.ncols();
+        let Some(width) = self.columns.last().map(|c| c.width) else { return };
+        if n > have {
+            self.insert_cols(have, n - have, width);
+        } else if n < have {
+            self.delete_cols(n, have - n);
+        }
+    }
+
     /// Move row `from` to position `to` (indices before the move). Refused when merged cells span
     /// rows (the move would cut them) or when the move would take a row across a header/footer
     /// boundary (`from` and `to` must be the same kind of row).

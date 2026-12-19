@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use designcraft_doc::{Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, Table, TextFrameOptions, VerticalJustification};
+use designcraft_doc::{
+    Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, StrokeOrder, Table, TextFrameOptions, VerticalJustification,
+};
 use designcraft_geom::{Point, Rect};
 
 use crate::{ComposeOptions, ComposedStory, Cursor, FrameSpec, Line};
@@ -1003,6 +1005,7 @@ fn fragment_strokes(
             push_boundary_stroke(&mut strokes, &mut previous, Point::new(a.min(b), y), Point::new(a.max(b), y), edge);
         }
     }
+    let row_segments = strokes.len();
     for boundary in 0..=nc {
         let Some(x) = x(boundary) else { continue };
         let mut previous = None;
@@ -1020,9 +1023,27 @@ fn fragment_strokes(
             push_boundary_stroke(&mut strokes, &mut previous, Point::new(x, y), Point::new(x, y + height), edge);
         }
     }
-    // Shared edges have a single winner; retain the documented priority at crossings too.
-    strokes.sort_by_key(|(_, priority)| *priority);
-    strokes.into_iter().map(|(stroke, _)| stroke).collect()
+    // Shared edges have a single winner; at crossings the stroke priority decides first, then the
+    // table's stroke drawing order. Later segments draw on top; the sort is stable.
+    let order = table.options.stroke_order;
+    let mut keyed: Vec<_> = strokes
+        .into_iter()
+        .enumerate()
+        .map(|(i, (seg, priority))| (stroke_order_key(order, i < row_segments, &seg.stroke), priority, seg))
+        .collect();
+    keyed.sort_by_key(|&(key, priority, _)| (priority, key));
+    keyed.into_iter().map(|(_, _, seg)| seg).collect()
+}
+
+/// Where a segment draws among segments of equal stroke priority: higher keys draw later, on top.
+fn stroke_order_key(order: StrokeOrder, row: bool, stroke: &CellStroke) -> (i64, u8) {
+    let columns_last = u8::from(!row);
+    match order {
+        StrokeOrder::ColumnsInFront => (0, columns_last),
+        StrokeOrder::RowsInFront | StrokeOrder::Legacy => (0, u8::from(row)),
+        // Weight in 1/1000 pt, so near-equal weights from unit conversion compare equal.
+        StrokeOrder::BestJoins => ((stroke.weight * 1000.0).round() as i64, columns_last),
+    }
 }
 
 // ---------- hit testing and carets in cells ----------
