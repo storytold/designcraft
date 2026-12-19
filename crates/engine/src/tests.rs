@@ -1646,6 +1646,24 @@ fn gap_tool_drag_moves_entire_column_and_shift_moves_adjacent_pair() {
     s.pointer(&PointerEvent::new(PointerKind::Up, q1.x, q1.y).with_mods(shift), v).unwrap();
     assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
     assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0), "lower row stays put under Shift");
+
+    // Realign A and B with C and D, then drag without Shift and press Shift on release without
+    // moving the pointer: only the adjacent pair commits.
+    s.execute("gap.move", &json!({"at": [220, 150], "delta": 15, "adjacentOnly": true})).unwrap();
+    let r0 = at(235.0, 150.0);
+    let r1 = at(220.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, r0.x, r0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, r1.x, r1.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, r1.x, r1.y).with_mods(shift), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
+    assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0), "lower row stays put when Shift is pressed on release");
+
+    // Conversely, dragging with Shift and releasing Shift before Up commits the full column.
+    s.execute("gap.move", &json!({"at": [220, 150], "delta": 15, "adjacentOnly": true})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, r0.x, r0.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, r1.x, r1.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, r1.x, r1.y), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0, bb(&s, c).x1, bb(&s, d).x0), (210.0, 230.0, 210.0, 230.0));
 }
 
 /// Parameters reach commands from the control channel, MCP and scripts as any JSON value.

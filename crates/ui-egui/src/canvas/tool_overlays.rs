@@ -390,8 +390,19 @@ mod pencil_preview_tests {
         assert_eq!(rects.len(), 1, "expected one gap highlight rect: {rects:?}");
         let top_row_h = (screen_pt(&mut h, 210.0, 200.0).y - screen_pt(&mut h, 210.0, 100.0).y).abs();
         assert!(rects[0].height() > top_row_h * 1.5, "highlight should span both rows: {:?} vs single row {top_row_h}", rects[0]);
+        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+
+        // Quarter-turn view rotation flips the resize cursor axis to match the rotated highlight.
+        h.state_mut().app.view_mut().expect("view").rotation = 1;
+        h.run_steps(1);
+        let rot_gap_pt = screen_pt(&mut h, 210.0, 150.0);
+        h.hover_at(rot_gap_pt);
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeVertical);
 
         // Moving onto a frame removes the highlight.
+        h.state_mut().app.view_mut().expect("view").rotation = 0;
+        h.run_steps(1);
         let inside_pt = screen_pt(&mut h, 150.0, 150.0);
         h.hover_at(inside_pt);
         h.run_steps(2);

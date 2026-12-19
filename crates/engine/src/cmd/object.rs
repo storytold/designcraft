@@ -3761,8 +3761,14 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|pt| pt.x.is_finite() && pt.y.is_finite())
         .ok_or_else(|| bad(ID, "missing at"))?;
     let sr = spread_param(p, ID)?;
-    let adjacent_only = p.get("adjacentOnly").and_then(Value::as_bool).unwrap_or(false);
-    let gap = s.doc()?.doc.find_gap_in(sr, at, adjacent_only).ok_or_else(|| bad(ID, "no gap there"))?;
+    let adjacent_only =
+        p.get("adjacentOnly").map(|v| v.as_bool().ok_or_else(|| bad(ID, "adjacentOnly must be true or false"))).transpose()?.unwrap_or(false);
+    let (gap, (min_delta, max_delta)) = {
+        let doc = &s.doc()?.doc;
+        let gap = doc.find_gap_in(sr, at, adjacent_only).ok_or_else(|| bad(ID, "no gap there"))?;
+        let bounds = gap.delta_bounds(doc);
+        (gap, bounds)
+    };
     // `delta` along the gap's axis, or a drag (dx, dy) of which the axis part counts.
     let delta = p
         .get("delta")
@@ -3771,6 +3777,7 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
     if !delta.is_finite() {
         return Err(bad(ID, "invalid delta"));
     }
+    let delta = delta.clamp(min_delta, max_delta);
     s.edit(|d, _| {
         let mut n = 0;
         for (ids, is_before) in [(&gap.before, true), (&gap.after, false)] {
@@ -3779,10 +3786,10 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
                 let b = it.bounds();
                 let mut to = b;
                 match (gap.vertical, is_before) {
-                    (true, true) => to.x1 = (b.x1 + delta).max(b.x0 + 1.0),
-                    (true, false) => to.x0 = (b.x0 + delta).min(b.x1 - 1.0),
-                    (false, true) => to.y1 = (b.y1 + delta).max(b.y0 + 1.0),
-                    (false, false) => to.y0 = (b.y0 + delta).min(b.y1 - 1.0),
+                    (true, true) => to.x1 = (b.x1 + delta).max(b.x0 + b.width().min(1.0)),
+                    (true, false) => to.x0 = (b.x0 + delta).min(b.x1 - b.width().min(1.0)),
+                    (false, true) => to.y1 = (b.y1 + delta).max(b.y0 + b.height().min(1.0)),
+                    (false, false) => to.y0 = (b.y0 + delta).min(b.y1 - b.height().min(1.0)),
                 }
                 let m = Affine::translate((to.x0, to.y0))
                     * Affine::scale_non_uniform(to.width() / b.width().max(1e-9), to.height() / b.height().max(1e-9))
@@ -6945,6 +6952,27 @@ mod gap_tests {
         assert_eq!(r["changed"].as_u64(), Some(2));
         assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
         assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (220.0, 240.0), "second row untouched");
+
+        // Non-boolean adjacentOnly is rejected instead of silently defaulting to false.
+        assert!(s.execute("gap.move", &json!({"at": [220, 150], "delta": 5, "adjacentOnly": "true"})).is_err());
+        assert!(s.execute("gap.move", &json!({"at": [220, 150], "delta": 5, "adjacentOnly": 1})).is_err());
+    }
+
+    #[test]
+    fn moving_a_gap_clamps_all_aligned_edges_jointly() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+        // Narrower lower-right frame (20 pt wide) limits the whole column move to delta = 19.
+        let d = s.execute("frame.create", &json!({"rect": [220, 220, 240, 320]})).unwrap()["id"].as_u64().unwrap();
+        let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds();
+
+        s.execute("gap.move", &json!({"at": [210, 150], "delta": 30})).unwrap();
+        assert_eq!((bb(&s, a).x1, bb(&s, c).x1), (219.0, 219.0), "left column stays aligned");
+        assert_eq!((bb(&s, b).x0, bb(&s, d).x0), (239.0, 239.0), "right column stays aligned");
+        assert!((bb(&s, d).width() - 1.0).abs() < 1e-6);
     }
 }
 

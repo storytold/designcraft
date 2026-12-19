@@ -3392,6 +3392,20 @@ fn gap_tool_highlights_row_column_and_narrows_with_shift() {
     t.pointer(&cxr, &PointerEvent::new(PointerKind::Move, vr.x, vr.y));
     assert!(matches!(t.overlays(&cxr).as_slice(), [Overlay::GapArea { vertical: false, .. }]));
     assert_eq!(t.cursor(&cxr, vr, Mods::default()), Cursor::ResizeV);
+
+    // Switching documents after Down (before crossing the drag threshold) drops the pending press,
+    // while an active drag keeps its open interaction so Up still emits Commit.
+    t.pointer(&cxr, &PointerEvent::new(PointerKind::Down, vr.x, vr.y));
+    assert!(!t.busy());
+    assert!(!t.clear_document_gesture());
+    assert!(t.overlays(&cxr).is_empty());
+    assert!(t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 20.0)).is_empty());
+
+    t.pointer(&cxr, &PointerEvent::new(PointerKind::Down, vr.x, vr.y));
+    assert!(!t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 20.0)).is_empty());
+    assert!(t.busy());
+    assert!(!t.clear_document_gesture());
+    assert_eq!(t.pointer(&cxr, &PointerEvent::new(PointerKind::Up, vr.x, vr.y + 20.0)), vec![Action::Commit]);
 }
 
 /// While the place cursor drags out a grid, the arrow keys change it and are handled, even at a

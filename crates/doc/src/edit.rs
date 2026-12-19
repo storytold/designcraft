@@ -53,6 +53,32 @@ impl Gap {
     pub fn rect(&self) -> Rect {
         if self.vertical { Rect::new(self.a, self.cross_lo, self.z, self.cross_hi) } else { Rect::new(self.cross_lo, self.a, self.cross_hi, self.z) }
     }
+
+    /// Joint `(min_delta, max_delta)` range along the gap's axis so every resized item keeps at
+    /// least a 1 pt span (or its current span if already narrower) and aligned edges stay aligned.
+    pub fn delta_bounds(&self, doc: &Document) -> (f64, f64) {
+        let mut min_delta = f64::NEG_INFINITY;
+        for id in &self.before {
+            if let Some(it) = doc.item(*id) {
+                let b = it.bounds();
+                let limit = if self.vertical { b.x0 + 1.0 - b.x1 } else { b.y0 + 1.0 - b.y1 };
+                if limit.is_finite() {
+                    min_delta = min_delta.max(limit.min(0.0));
+                }
+            }
+        }
+        let mut max_delta = f64::INFINITY;
+        for id in &self.after {
+            if let Some(it) = doc.item(*id) {
+                let b = it.bounds();
+                let limit = if self.vertical { b.x1 - 1.0 - b.x0 } else { b.y1 - 1.0 - b.y0 };
+                if limit.is_finite() {
+                    max_delta = max_delta.min(limit.max(0.0));
+                }
+            }
+        }
+        (min_delta, max_delta)
+    }
 }
 
 impl ItemLoc {
@@ -729,10 +755,8 @@ impl Document {
             return None;
         }
         let sp = self.spread(sr)?;
-        let page = sp.page_at_x(p.x).and_then(|i| sp.pages.get(i)).map(|pg| pg.bounds())?;
-        if p.y < page.y0 || p.y > page.y1 {
-            return None;
-        }
+        let page = sp.page_at_x(p.x).and_then(|i| sp.pages.get(i)).map(|pg| pg.bounds());
+        let on_page = page.is_some_and(|pg| pg.x0 <= p.x && p.x <= pg.x1 && pg.y0 <= p.y && p.y <= pg.y1);
         let items: Vec<(ItemId, Rect)> = sp
             .items
             .iter()
@@ -747,7 +771,12 @@ impl Document {
         const CORRIDOR_EPS: f64 = 1e-3;
         // Between left and right neighbours (a vertical gap), or above and below (horizontal).
         let side = |vertical: bool| {
-            let (pos, cross, lo, hi) = if vertical { (p.x, p.y, page.x0, page.x1) } else { (p.y, p.x, page.y0, page.y1) };
+            let (pos, cross) = if vertical { (p.x, p.y) } else { (p.y, p.x) };
+            let (lo, hi) = match page.filter(|_| on_page) {
+                Some(pg) if vertical => (pg.x0, pg.x1),
+                Some(pg) => (pg.y0, pg.y1),
+                None => (f64::NEG_INFINITY, f64::INFINITY),
+            };
             let end = |b: &Rect| if vertical { b.x1 } else { b.y1 };
             let start = |b: &Rect| if vertical { b.x0 } else { b.y0 };
             let c_lo = |b: &Rect| if vertical { b.y0 } else { b.x0 };
@@ -755,7 +784,7 @@ impl Document {
             let across = |b: &Rect| c_lo(b) <= cross && cross <= c_hi(b);
             let a = items.iter().filter(|(_, b)| across(b) && end(b) <= pos).map(|(_, b)| end(b)).fold(lo, f64::max);
             let z = items.iter().filter(|(_, b)| across(b) && start(b) >= pos).map(|(_, b)| start(b)).fold(hi, f64::min);
-            if z <= a {
+            if !a.is_finite() || !z.is_finite() || z <= a {
                 return None;
             }
             // Keep `before` and `after` disjoint even for hairline gaps narrower than 2 * EDGE_TOL.
@@ -1461,9 +1490,20 @@ mod placed_item_tests {
         assert!(!through.vertical);
         assert_eq!(through.rect(), Rect::new(200.0, 80.0, 220.0, 340.0));
 
-        // Empty corner outside all rows/columns and pasteboard above the page report no gap.
+        // Empty corner outside all rows/columns and empty pasteboard above the page report no gap.
         assert!(d.find_gap(SpreadRef::Doc(0), Point::new(50.0, 10.0)).is_none());
         assert!(d.find_gap(SpreadRef::Doc(0), Point::new(210.0, -10.0)).is_none());
+
+        // Two items on the pasteboard above the page still form a vertical gap between them,
+        // while empty space between one pasteboard item and the page edge does not.
+        let pb_l = rect(&mut d, Rect::new(100.0, -200.0, 200.0, -100.0));
+        let pb_r = rect(&mut d, Rect::new(220.0, -200.0, 320.0, -100.0));
+        let pb_gap = d.find_gap(SpreadRef::Doc(0), Point::new(210.0, -150.0)).expect("pasteboard gap");
+        assert!(pb_gap.vertical);
+        assert_eq!(pb_gap.before, vec![pb_l]);
+        assert_eq!(pb_gap.after, vec![pb_r]);
+        assert_eq!(pb_gap.rect(), Rect::new(200.0, -200.0, 220.0, -100.0));
+        assert!(d.find_gap(SpreadRef::Doc(0), Point::new(50.0, -150.0)).is_none());
 
         // Without spanning header/footer, a plain 2×2 grid's intersection square has no gap.
         let mut grid = Document::new(&Default::default());
