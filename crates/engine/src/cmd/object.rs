@@ -1247,7 +1247,8 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
+    let mut names = CopiedFieldNames::default();
+    duplicate_placed_with_story_map(dst, src, entries, Some(&mut names)).map(|(items, _)| items)
 }
 
 /// [`duplicate_from_placed`] that also returns the map from each copied story of `src` to its copy.
@@ -1268,7 +1269,8 @@ pub(super) fn duplicate_from_with_story_map(
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
+    let mut names = CopiedFieldNames::default();
+    duplicate_placed_with_story_map(dst, src, &entries, Some(&mut names))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1282,14 +1284,27 @@ pub(super) fn duplicate_from_sharing_names(
     names: &mut CopiedFieldNames,
 ) -> Result<Vec<ItemId>> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, &entries, Some(names)).map(|(items, _)| items)
+}
+
+/// Deep-copy parent-page items for an override: the copy keeps its form fields' names, because the
+/// overridden parent item is hidden on the page and is not exported.
+pub(super) fn duplicate_from_keeping_field_names(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+) -> Result<Vec<ItemId>> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, None).map(|(items, _)| items)
 }
 
 fn duplicate_placed_with_story_map(
     dst: &mut Document,
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
-    field_names: &mut CopiedFieldNames,
+    mut field_names: Option<&mut CopiedFieldNames>,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
@@ -1301,7 +1316,9 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
-        rename_copied_fields(dst, &mut copy, field_names);
+        if let Some(names) = field_names.as_deref_mut() {
+            rename_copied_fields(dst, &mut copy, names);
+        }
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
