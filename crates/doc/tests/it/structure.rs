@@ -1,0 +1,48 @@
+//! Resolving the stored structure against the layout.
+
+use designcraft_doc::build::NewDocument;
+use designcraft_doc::geom::Rect;
+use designcraft_doc::{Document, ItemId, ParaFormat, SpreadRef, StoryId, XmlContent};
+
+fn doc() -> Document {
+    Document::new(&NewDocument { facing_pages: false, ..Default::default() })
+}
+
+/// A text frame at `y` with the tag `story`.
+fn tagged_frame(d: &mut Document, y: f64, text: &str) -> (ItemId, StoryId) {
+    let layer = d.layers[0].id;
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, y, 300.0, y + 50.0), layer, text, ParaFormat::default()).unwrap();
+    d.item_mut(id).unwrap().xml_tag = "story".into();
+    (id, sid)
+}
+
+#[test]
+fn a_stored_order_wins_over_position_and_new_tagged_frames_follow_it() {
+    let mut d = doc();
+    let (top, _) = tagged_frame(&mut d, 72.0, "Top");
+    let (low, _) = tagged_frame(&mut d, 400.0, "Low");
+    d.materialize_structure();
+    d.xml.root_children.reverse();
+    // Between the two on the page, but tagged after the order was stored.
+    let (mid, _) = tagged_frame(&mut d, 200.0, "Middle");
+    assert_eq!(d.structure_items(), vec![low, top, mid]);
+}
+
+#[test]
+fn a_threaded_story_is_one_node_until_its_frames_are_gone() {
+    let mut d = doc();
+    let (a, sid) = tagged_frame(&mut d, 72.0, "Runs on");
+    let (b, _) = tagged_frame(&mut d, 400.0, "");
+    d.thread(a, b).unwrap();
+    let nodes = d.structure();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].content, XmlContent::Story { story: sid });
+    d.materialize_structure();
+    d.remove_item(a).unwrap();
+    // The story lives on in its other frame, which now heads the thread.
+    assert_eq!(d.structure_items(), vec![b]);
+    d.remove_item(b).unwrap();
+    assert!(d.structure().is_empty());
+    d.materialize_structure();
+    assert!(d.xml.elements.is_empty());
+}

@@ -4,9 +4,12 @@
 //! The stored model follows the shape of storytold/designcraft#2595 (r31lin), so the two
 //! share one model.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Item, ItemId, StoryId};
+use crate::{Document, Item, ItemId, Story, StoryId};
 
 /// A tag with a fixed meaning. Presets are not stored in a new document; applying one adds it
 /// to `XmlSettings::tags` with this colour.
@@ -171,28 +174,261 @@ impl Document {
     /// Tagged items in layout order (pages, then top to bottom, left to right), nested ones
     /// included.
     pub fn tagged_items(&self) -> Vec<ItemId> {
-        // Part A: moved here from `designcraft_engine::cmd::xml::tagged`.
-        Vec::new()
+        let mut keyed: Vec<((usize, i64, i64), ItemId)> = Vec::new();
+        for (si, sp) in self.spreads.iter().enumerate() {
+            let first = self.first_page_of_spread(si);
+            for top in &sp.items {
+                top.walk(&mut |it: &Item| {
+                    if !it.xml_tag.is_empty() {
+                        let b = it.bounds();
+                        let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
+                        keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it.id));
+                    }
+                });
+            }
+        }
+        keyed.sort_by_key(|(k, _)| *k);
+        keyed.into_iter().map(|(_, i)| i).collect()
     }
 
     /// The resolved structure: stored elements in their order (dead ones skipped), then tagged
     /// items no element covers, in `tagged_items` order. Story nodes carry their
     /// paragraph-mapped and inline-tagged text as derived children.
     pub fn structure(&self) -> Vec<StructNode> {
-        // Part A.
-        Vec::new()
+        let mut r = Resolver::new(self);
+        let mut out: Vec<StructNode> = self.xml.root_children.iter().filter_map(|id| r.element(*id, 0)).collect();
+        for id in self.tagged_items() {
+            let Some(it) = r.on_doc.get(&id).copied() else { continue };
+            match it.text_frame() {
+                Some(tf) => {
+                    if !r.stories.insert(tf.story) {
+                        continue;
+                    }
+                    if let Some(st) = self.story(tf.story) {
+                        out.push(r.story_node(None, st, &it.xml_tag, Vec::new()));
+                    }
+                }
+                None => {
+                    if r.items.insert(id) {
+                        out.push(item_node(None, it.xml_tag.clone(), id, Vec::new()));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The `frame` of every Story and Item node of `structure()`, in pre-order (a story once).
     pub fn structure_items(&self) -> Vec<ItemId> {
-        // Part A.
-        Vec::new()
+        fn visit(nodes: &[StructNode], out: &mut Vec<ItemId>) {
+            for n in nodes {
+                if matches!(n.content, XmlContent::Story { .. } | XmlContent::Item { .. })
+                    && let Some(f) = n.frame
+                {
+                    out.push(f);
+                }
+                visit(&n.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        visit(&self.structure(), &mut out);
+        out
+    }
+
+    /// The text range of each derived child of story `story`'s node, in the pre-order
+    /// `structure()` gives them (mapped paragraphs, then the inline-tagged runs inside each).
+    pub fn derived_ranges(&self, story: StoryId) -> Vec<Range<usize>> {
+        fn visit(parts: &[Derived], out: &mut Vec<Range<usize>>) {
+            for p in parts {
+                out.push(p.range.clone());
+                visit(&p.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(st) = self.story(story) {
+            visit(&derived(self, st), &mut out);
+        }
+        out
     }
 
     /// Rewrites the stored tree from `structure()`: dead elements dropped, implicit nodes given
     /// new ids, Story and Item element tags set to the resolved tag. Every structure-editing
     /// command calls it first.
     pub fn materialize_structure(&mut self) {
-        // Part A.
+        fn store(n: &StructNode, parent: u64, next: &mut u64, out: &mut BTreeMap<u64, XmlElement>) -> Option<u64> {
+            if n.derived {
+                return None;
+            }
+            let id = n.element.unwrap_or_else(|| {
+                let id = *next;
+                *next = next.saturating_add(1);
+                id
+            });
+            let children = n.children.iter().filter_map(|c| store(c, id, next, out)).collect();
+            out.insert(id, XmlElement { tag: n.tag.clone(), attrs: n.attrs.clone(), parent, content: n.content, children });
+            Some(id)
+        }
+        let nodes = self.structure();
+        // Above every id the document has held so far, the dead ones included.
+        let mut next = self.xml.elements.keys().next_back().map_or(1, |max| max.saturating_add(1));
+        let mut elements = BTreeMap::new();
+        let root_children = nodes.iter().filter_map(|n| store(n, 0, &mut next, &mut elements)).collect();
+        self.xml.elements = elements;
+        self.xml.root_children = root_children;
     }
+}
+
+/// Stored elements nested deeper than this are not resolved: a file can't make resolution (or
+/// what walks its result) recurse without bound.
+const MAX_DEPTH: usize = 256;
+
+fn item_node(element: Option<u64>, tag: String, item: ItemId, attrs: Vec<(String, String)>) -> StructNode {
+    StructNode {
+        element,
+        role: struct_role(&tag),
+        tag,
+        content: XmlContent::Item { item },
+        frame: Some(item),
+        attrs,
+        children: Vec::new(),
+        derived: false,
+    }
+}
+
+/// Walks the stored tree once, remembering what is already placed.
+struct Resolver<'a> {
+    doc: &'a Document,
+    /// Every item on a document spread, nested ones included.
+    on_doc: HashMap<ItemId, &'a Item>,
+    seen: HashSet<u64>,
+    stories: HashSet<StoryId>,
+    items: HashSet<ItemId>,
+}
+
+impl<'a> Resolver<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut on_doc = HashMap::new();
+        for sp in &doc.spreads {
+            for top in &sp.items {
+                top.walk(&mut |it: &'a Item| {
+                    on_doc.insert(it.id, it);
+                });
+            }
+        }
+        Resolver { doc, on_doc, seen: HashSet::new(), stories: HashSet::new(), items: HashSet::new() }
+    }
+
+    /// The node of stored element `id`, or `None` when it is dead, unknown or already placed.
+    fn element(&mut self, id: u64, depth: usize) -> Option<StructNode> {
+        if id == 0 || depth > MAX_DEPTH || !self.seen.insert(id) {
+            return None;
+        }
+        let doc = self.doc;
+        let el = doc.xml.elements.get(&id)?;
+        match el.content {
+            XmlContent::Story { story } => {
+                let st = doc.story(story)?;
+                if self.stories.contains(&story) || !st.frames.iter().any(|f| self.on_doc.contains_key(f)) {
+                    return None;
+                }
+                self.stories.insert(story);
+                Some(self.story_node(Some(id), st, &el.tag, el.attrs.clone()))
+            }
+            XmlContent::Item { item } => {
+                let it = self.on_doc.get(&item).copied()?;
+                if !self.items.insert(item) {
+                    return None;
+                }
+                let tag = if it.xml_tag.is_empty() { el.tag.clone() } else { it.xml_tag.clone() };
+                Some(item_node(Some(id), tag, item, el.attrs.clone()))
+            }
+            XmlContent::None | XmlContent::Unknown => {
+                let children = el.children.iter().filter_map(|c| self.element(*c, depth + 1)).collect();
+                Some(StructNode {
+                    element: Some(id),
+                    tag: el.tag.clone(),
+                    role: struct_role(&el.tag),
+                    content: el.content,
+                    frame: None,
+                    attrs: el.attrs.clone(),
+                    children,
+                    derived: false,
+                })
+            }
+        }
+    }
+
+    /// A story's node: tagged as its thread head when that frame has a tag, else `fallback`.
+    fn story_node(&self, element: Option<u64>, st: &Story, fallback: &str, attrs: Vec<(String, String)>) -> StructNode {
+        let head = st.frames.first().copied();
+        let head_tag =
+            head.and_then(|h| self.on_doc.get(&h).copied().or_else(|| self.doc.item(h))).map(|it| it.xml_tag.as_str()).filter(|t| !t.is_empty());
+        let tag = head_tag.unwrap_or(fallback).to_string();
+        StructNode {
+            element,
+            role: struct_role(&tag),
+            tag,
+            content: XmlContent::Story { story: st.id },
+            frame: head,
+            attrs,
+            children: derived(self.doc, st).into_iter().map(Derived::node).collect(),
+            derived: false,
+        }
+    }
+}
+
+/// A derived child of a story: a mapped paragraph or an inline-tagged run.
+struct Derived {
+    tag: String,
+    range: Range<usize>,
+    children: Vec<Derived>,
+}
+
+impl Derived {
+    fn node(self) -> StructNode {
+        StructNode {
+            element: None,
+            role: struct_role(&self.tag),
+            tag: self.tag,
+            content: XmlContent::None,
+            frame: None,
+            attrs: Vec::new(),
+            children: self.children.into_iter().map(Derived::node).collect(),
+            derived: true,
+        }
+    }
+}
+
+/// One part per paragraph whose style is mapped to a tag (holding its inline-tagged runs), and
+/// the inline-tagged runs of unmapped paragraphs: the shape XML export writes.
+fn derived(doc: &Document, st: &Story) -> Vec<Derived> {
+    let runs: Vec<_> = st.runs().collect();
+    let mut out = Vec::new();
+    for (i, r) in st.para_ranges().into_iter().enumerate() {
+        let mapped = st.paras.get(i).and_then(|pf| doc.xml.style_map.iter().find(|(s, _)| *s == pf.style)).map(|(_, t)| t.clone());
+        let inline = inline_runs(&runs, r.clone());
+        match mapped {
+            Some(tag) => out.push(Derived { tag, range: r, children: inline }),
+            None => out.extend(inline),
+        }
+    }
+    out
+}
+
+/// The inline-tagged runs of paragraph range `r`, neighbours with the same tag joined.
+fn inline_runs(runs: &[(Range<usize>, &crate::CharFormat)], r: Range<usize>) -> Vec<Derived> {
+    let mut out: Vec<Derived> = Vec::new();
+    let first = runs.partition_point(|(rr, _)| rr.end <= r.start);
+    for (rr, f) in runs.iter().skip(first).take_while(|(rr, _)| rr.start < r.end) {
+        let (a, b) = (rr.start.max(r.start), rr.end.min(r.end));
+        let Some(tag) = f.over.xml_tag.as_deref().filter(|t| !t.is_empty()) else { continue };
+        if a >= b {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.tag == tag && last.range.end == a => last.range.end = b,
+            _ => out.push(Derived { tag: tag.to_string(), range: a..b, children: Vec::new() }),
+        }
+    }
+    out
 }
