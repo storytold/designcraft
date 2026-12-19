@@ -22,7 +22,6 @@ use object::{apply_object, clear_object_overrides, create_object, delete_object,
 use paragraph::{
     apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, redefine,
 };
-pub(crate) use kinds::rename_style_of;
 pub(crate) use object::follow_style as follow_object_style;
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
 pub(crate) use shortcut::drop_adopted_taken as drop_adopted_taken_shortcuts;
