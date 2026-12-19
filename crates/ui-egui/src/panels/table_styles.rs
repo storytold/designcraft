@@ -162,7 +162,7 @@ fn overrides(app: &mut DesignApp, ctx: &egui::Context, target: Target) -> Overri
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision)), target).hash(&mut hasher);
     let key = hasher.finish();
-    let id = egui::Id::new("table_style_overrides");
+    let id = egui::Id::unique("table_style_overrides");
     if let Some((cached, found)) = ctx.data(|d| d.get_temp::<(u64, Overrides)>(id))
         && cached == key
     {
