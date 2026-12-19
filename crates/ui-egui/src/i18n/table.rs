@@ -81,16 +81,6 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         ["Inhaltsverzeichnis aktualisieren", "Actualiser la table des matières", "Actualizar índice", "目次を更新", "刷新目录"],
     ),
     (
-        "Click to open; drag to reorder",
-        [
-            "Zum Öffnen klicken; zum Umsortieren ziehen",
-            "Cliquez pour ouvrir ; faites glisser pour réorganiser",
-            "Haga clic para abrir; arrastre para reordenar",
-            "クリックして開く、ドラッグして並べ替え",
-            "单击打开；拖动调整顺序",
-        ],
-    ),
-    (
         "Book numbering or TOC needs updating: save the TOC, Update Numbering or Refresh Table of Contents.",
         [
             "Buchnummerierung oder Inhaltsverzeichnis muss aktualisiert werden: Inhaltsverzeichnis speichern, Nummerierung oder Inhaltsverzeichnis aktualisieren.",

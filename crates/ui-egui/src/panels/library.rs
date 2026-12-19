@@ -1268,7 +1268,10 @@ mod book_workflow_tests {
     use crate::app::file_dialogs::testing::answer_with;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
     use egui::{Event, Key, Modifiers, PointerButton, UiBuilder, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT as _, Queryable},
+    };
     use std::{collections::HashSet, sync::Arc};
 
     struct Rig {
@@ -1399,6 +1402,7 @@ mod book_workflow_tests {
             session.execute("book.add", &json!({"path":chapters[0]})).unwrap();
             chapters.push(chapters[0].clone());
         }
+        session.execute("book.save", &json!({})).unwrap();
         session.execute("file.new", &json!({})).unwrap();
         for rect in [[0, 0, 10, 10], [20, 0, 30, 10]] {
             session.execute("frame.create", &json!({"rect":rect})).unwrap();
@@ -1441,7 +1445,32 @@ mod book_workflow_tests {
         Modifiers { command: true, ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), ..Modifiers::NONE }
     }
     fn selection(h: &mut Harness<'_, Rig>) -> serde_json::Value {
-        h.state_mut().app.session.execute("book.list", &json!({})).unwrap()["selection"].clone()
+        book_list(h)["selection"].clone()
+    }
+    fn book_list(h: &mut Harness<'_, Rig>) -> serde_json::Value {
+        h.state_mut().app.session.execute("book.list", &json!({})).unwrap()
+    }
+    /// The row part named `name`, a row's Style source switch or Remove button: its access node's id, written out, and its
+    /// hit target.
+    fn part(h: &Harness<'_, Rig>, name: &str) -> (String, egui::Rect) {
+        use egui::accesskit::Role;
+        let found: Vec<_> = h
+            .query_all_by(|n| matches!(n.role(), Role::Button | Role::Switch) && n.label().as_deref() == Some(name))
+            .map(|n| (format!("{:?}", n.accesskit_node().id()), n.rect()))
+            .collect();
+        assert_eq!(found.len(), 1, "one row part named {name}");
+        let (id, rect) = found.into_iter().next().unwrap();
+        assert!(rect.width() > 0.0 && rect.height() > 0.0, "a real hit target: {name}");
+        (id, rect)
+    }
+    fn part_disabled(h: &Harness<'_, Rig>, name: &str) -> bool {
+        use egui::accesskit::Role;
+        h.get_by(|n| matches!(n.role(), Role::Button | Role::Switch) && n.label().as_deref() == Some(name)).accesskit_node().is_disabled()
+    }
+    fn click_part(h: &mut Harness<'_, Rig>, name: &str) {
+        let pos = part(h, name).1.center();
+        pointer(h, pos, true);
+        pointer(h, pos, false);
     }
     fn mark(h: &Harness<'_, Rig>) -> (Arc<designcraft_doc::Document>, String, (usize, usize)) {
         let st = h.state().app.session.active().unwrap();
@@ -1470,39 +1499,50 @@ mod book_workflow_tests {
         let (f, app) = fixture(true);
         let mut h = harness(app);
         let before = mark(&h);
+        let saved = std::fs::read(&f.book).unwrap();
         let source = row(&h, "Style source", &f.chapters[2], 2);
         let other = row(&h, "Style source", &f.chapters[0], 0);
-        assert_ne!(element(&h, &source).id, element(&h, &other).id);
+        assert_ne!(part(&h, &source).0, part(&h, &other).0);
         let start = h.state().app.session.journal.len();
-        tab_to(&mut h, &source);
-        key(&mut h, Key::Space);
+        click_part(&mut h, &source);
         assert_eq!(&h.state().app.session.journal[start..], &[("book.styleSource".to_owned(), json!({"index":2}))]);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 2);
-        assert_eq!(disk_book(&f.book)["styleSource"], 2);
         unchanged(&h, &before);
         let remove = row(&h, "Remove", &f.chapters[1], 1);
-        click(&mut h, &remove);
+        click_part(&mut h, &remove);
         assert_eq!(
             &h.state().app.session.journal[start..],
             &[("book.styleSource".to_owned(), json!({"index":2})), ("book.remove".to_owned(), json!({"index":1}))]
         );
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[0].clone(), f.chapters[2].clone()]);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 1);
+        unchanged(&h, &before);
+        // The changes stay in the session's book until Save Book writes them.
+        assert_eq!(book_list(&mut h)["modified"], true);
+        assert_eq!(std::fs::read(&f.book).unwrap(), saved);
+        click(&mut h, "Save Book");
         assert_eq!(disk_book(&f.book)["documents"], json!([f.chapters[0], f.chapters[2]]));
+        assert_eq!(disk_book(&f.book)["styleSource"], 1);
+        assert_eq!(book_list(&mut h)["modified"], false);
         unchanged(&h, &before);
         idle(&mut h, 3);
-        assert_eq!(h.state().app.session.journal.len(), start + 2);
+        assert_eq!(h.state().app.session.journal.len(), start + 3);
+        assert_eq!(h.state().app.session.journal[start + 2], ("book.save".to_owned(), json!({})));
     }
 
     #[test]
     fn installed_book_open_row_uses_full_path_not_duplicate_basename() {
         let (f, app) = fixture(false);
         let mut h = harness(app);
-        let name = row(&h, "Open", &f.chapters[1], 1);
+        // Both chapters are named Chapter.designcraft; only their folders differ.
+        let name = list_row(&h, &f.chapters[1], 1);
+        click_at(&mut h, list_row_rect(&h, &name).center(), Modifiers::NONE);
+        assert_eq!(selection(&mut h), json!([1]));
+        assert_ne!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()), "a click only selects");
         let start = h.state().app.session.journal.len();
-        tab_to(&mut h, &name);
         key(&mut h, Key::Enter);
-        assert_eq!(&h.state().app.session.journal[start..], &[("file.open".to_owned(), json!({"path":f.chapters[1]}))]);
+        let opened: Vec<_> = h.state().app.session.journal[start..].iter().filter(|(id, _)| id == "book.openDocument").cloned().collect();
+        assert_eq!(opened, [("book.openDocument".to_owned(), json!({"index":1}))]);
         assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()));
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
     }
@@ -1562,21 +1602,21 @@ mod book_workflow_tests {
         let (f, app) = fixture(true);
         let mut h = harness(app);
         let held = row(&h, "Remove", &f.chapters[1], 1);
-        let old = element(&h, &held);
-        let pos = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(held.as_str())).rect().center();
+        let (old, rect) = part(&h, &held);
+        let pos = rect.center();
         pointer(&mut h, pos, true);
-        let first = row(&h, "Remove", &f.chapters[0], 0);
-        tab_to(&mut h, &first);
         let start = h.state().app.session.journal.len();
-        key(&mut h, Key::Space);
+        // Another ordinary command entry point removes the first chapter while this press is held.
+        h.state_mut().app.run("book.remove", json!({"index":0})).unwrap();
+        idle(&mut h, 2);
         assert_eq!(&h.state().app.session.journal[start..], &[("book.remove".to_owned(), json!({"index":0}))]);
         let fresh = row(&h, "Remove", &f.chapters[1], 0);
-        assert_ne!(element(&h, &fresh).id, old.id);
+        assert_ne!(part(&h, &fresh).0, old);
         pointer(&mut h, pos, false);
         idle(&mut h, 2);
         assert_eq!(h.state().app.session.journal.len(), start + 1, "release cannot remove the row now under the pointer");
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[1].clone(), f.chapters[2].clone()]);
-        click(&mut h, &fresh);
+        click_part(&mut h, &fresh);
         assert_eq!(
             &h.state().app.session.journal[start..],
             &[("book.remove".to_owned(), json!({"index":0})), ("book.remove".to_owned(), json!({"index":0}))]
@@ -1641,6 +1681,7 @@ mod book_workflow_tests {
         h.state_mut().app.settle_dialogs();
         idle(&mut h, 2);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+        let saved = std::fs::read(&f.book).unwrap();
         h.state_mut().app.answer_dialogs(answer_with(Some(f.chapters[0].clone())));
         click(&mut h, "Add Document…");
         h.state_mut().app.settle_dialogs();
@@ -1650,10 +1691,13 @@ mod book_workflow_tests {
             &[
                 ("book.new".to_owned(), json!({"path":created})),
                 ("book.open".to_owned(), json!({"path":f.book})),
-                ("book.add".to_owned(), json!({"path":f.chapters[0]}))
+                ("book.add".to_owned(), json!({"paths":[f.chapters[0]]}))
             ]
         );
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[0].clone(), f.chapters[1].clone(), f.chapters[0].clone()]);
+        // The added document waits in the session's book for Save Book.
+        assert_eq!(book_list(&mut h)["modified"], true);
+        assert_eq!(std::fs::read(&f.book).unwrap(), saved);
         unchanged(&h, &before);
         idle(&mut h, 3);
         assert_eq!(h.state().app.session.journal.len(), start + 3);
@@ -1745,27 +1789,38 @@ mod book_workflow_tests {
         let (f, app) = fixture(false);
         let mut h = harness(app);
         let before = mark(&h);
+        let start = h.state().app.session.journal.len();
+        let source = row(&h, "Style source", &f.chapters[1], 1);
+        click_part(&mut h, &source);
+        assert_eq!(&h.state().app.session.journal[start..], &[("book.styleSource".to_owned(), json!({"index":1}))]);
         let backup = f._dir.path().join("Saved.dcbook");
         std::fs::rename(&f.book, &backup).unwrap();
         std::fs::create_dir(&f.book).unwrap();
         let original = std::fs::read(&backup).unwrap();
-        let start = h.state().app.session.journal.len();
-        let source = row(&h, "Style source", &f.chapters[1], 1);
         let status = h.state().app.ui.status.clone();
-        click(&mut h, &source);
+        click(&mut h, "Save Book");
+        // A Replace question, if the failed check asks one, is answered Replace: that write fails too.
+        h.state_mut().app.settle_dialogs();
+        idle(&mut h, 2);
         assert_ne!(h.state().app.ui.status, status, "a real failed book save is surfaced");
-        assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 0);
-        let remove = row(&h, "Remove", &f.chapters[1], 1);
-        click(&mut h, &remove);
+        assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 1, "the session keeps the unsaved change");
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+        assert_eq!(book_list(&mut h)["modified"], true);
         assert_eq!(std::fs::read(&backup).unwrap(), original);
-        assert_eq!(h.state().app.session.journal.len(), start);
+        assert!(std::fs::read_dir(&f.book).unwrap().next().is_none(), "nothing is written in the file's place");
+        assert_eq!(h.state().app.session.journal.len(), start + 1);
         unchanged(&h, &before);
         std::fs::remove_dir(&f.book).unwrap();
         std::fs::rename(&backup, &f.book).unwrap();
-        click(&mut h, &source);
-        assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 1);
-        assert_eq!(&h.state().app.session.journal[start..], &[("book.styleSource".to_owned(), json!({"index":1}))]);
+        click(&mut h, "Save Book");
+        h.state_mut().app.settle_dialogs();
+        assert_eq!(disk_book(&f.book)["styleSource"], 1);
+        assert_eq!(book_list(&mut h)["modified"], false);
+        assert_eq!(
+            &h.state().app.session.journal[start..],
+            &[("book.styleSource".to_owned(), json!({"index":1})), ("book.save".to_owned(), json!({}))]
+        );
+        unchanged(&h, &before);
     }
 
     #[test]
@@ -1777,12 +1832,17 @@ mod book_workflow_tests {
         let start = h.state().app.session.journal.len();
         h.state_mut().enabled = false;
         idle(&mut h, 2);
-        for name in ["New Book…".to_owned(), row(&h, "Remove", &f.chapters[1], 1)] {
-            assert!(element(&h, &name).facts.as_ref().unwrap().disabled);
-            click(&mut h, &name);
-        }
+        assert!(element(&h, "New Book…").facts.as_ref().unwrap().disabled);
+        click(&mut h, "New Book…");
+        let remove = row(&h, "Remove", &f.chapters[1], 1);
+        assert!(part_disabled(&h, &remove));
+        click_part(&mut h, &remove);
+        let first = list_row(&h, &f.chapters[0], 0);
+        click_at(&mut h, list_row_rect(&h, &first).center(), Modifiers::NONE);
         assert_eq!(h.state().app.file_dialogs.queued(), 0);
         assert_eq!(h.state().app.session.journal.len(), start);
+        assert_eq!(selection(&mut h), json!([]));
+        assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
         h.state_mut().enabled = true;
         idle(&mut h, 2);
         tab_to(&mut h, "New Book…");
@@ -1805,9 +1865,12 @@ mod book_workflow_tests {
         let (f, mut app) = fixture(true);
         app.ui.language = "de".to_owned();
         let h = harness(app);
+        let pages = crate::i18n::tr("de", "pages {range}").to_string();
+        let pages = pages.split("{range}").next().unwrap_or_default().to_owned();
         for (i, path) in f.chapters.iter().enumerate() {
-            for action in ["Style source", "Open", "Remove"] {
-                element(&h, &row(&h, action, path, i));
+            assert!(list_row(&h, path, i).contains(&pages), "the row's range is read in the panel's language");
+            for action in ["Style source", "Remove"] {
+                part(&h, &row(&h, action, path, i));
             }
         }
     }
@@ -1821,33 +1884,41 @@ mod book_workflow_tests {
         for path in &f.chapters {
             other.execute("book.add", &json!({"path":path})).unwrap();
         }
+        other.execute("book.save", &json!({})).unwrap();
         let mut h = harness(app);
         let before = mark(&h);
         let bytes = std::fs::read(&f.book).unwrap();
+        let other_bytes = std::fs::read(&alternate).unwrap();
         let name = row(&h, "Remove", &f.chapters[1], 1);
-        let old = element(&h, &name);
-        let pos = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(name.as_str())).rect().center();
+        let (old, rect) = part(&h, &name);
+        let pos = rect.center();
         pointer(&mut h, pos, true);
         let start = h.state().app.session.journal.len();
         // Another ordinary command entry point opens a different real Book while this press is held.
         h.state_mut().app.run("book.open", json!({"path":alternate})).unwrap();
         idle(&mut h, 2);
-        assert_ne!(element(&h, &name).id, old.id);
+        assert_ne!(part(&h, &name).0, old);
         pointer(&mut h, pos, false);
         idle(&mut h, 2);
         assert_eq!(&h.state().app.session.journal[start..], &[("book.open".to_owned(), json!({"path":alternate}))]);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+        assert_eq!(book_list(&mut h)["modified"], false);
         assert_eq!(std::fs::read(&f.book).unwrap(), bytes);
+        assert_eq!(std::fs::read(&alternate).unwrap(), other_bytes);
         unchanged(&h, &before);
     }
 
     #[test]
     fn installed_book_numbering_refuses_an_open_chapter_without_partial_disk_or_document_changes() {
         let (f, app) = fixture(false);
-        let mut h = harness(app);
-        let open = row(&h, "Open", &f.chapters[0], 0);
-        click(&mut h, &open);
+        // Steps a sixtieth of a second apart, so two clicks can make a double-click.
+        let mut h = harness_with_step_dt(app, Some(1.0 / 60.0));
+        let at = list_row_rect(&h, &list_row(&h, &f.chapters[0], 0)).center();
+        click_at(&mut h, at, Modifiers::NONE);
+        click_at(&mut h, at, Modifiers::NONE);
         assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[0].as_str()));
+        // Idle steps keep the next click from joining the double-click.
+        idle(&mut h, 40);
         let before = mark(&h);
         let bytes: Vec<_> = f.chapters.iter().map(|p| std::fs::read(p).unwrap()).collect();
         let book_bytes = std::fs::read(&f.book).unwrap();
@@ -2642,6 +2713,7 @@ mod book_update_tests {
             app.run("book.add", json!({"path": path.to_string_lossy()})).unwrap();
             app.run("file.close", json!({})).unwrap();
         }
+        app.run("book.save", json!({})).unwrap();
         (app, beside, mine)
     }
 
