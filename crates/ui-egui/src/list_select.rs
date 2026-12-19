@@ -335,6 +335,8 @@ impl NameSelect {
         if !self.armed {
             return false;
         }
+        // The runtime keeps Escape from egui's input for its own routing: its record of the pass's presses says.
+        let escape = escape || !craft_ui_widgets::runtime::keys::escape_places(ctx).is_empty();
         if escape && focus::has(ctx, list) {
             self.disarm(ctx);
             return true;
