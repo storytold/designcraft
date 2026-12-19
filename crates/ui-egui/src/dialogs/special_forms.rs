@@ -3,7 +3,7 @@
 //! dialog confirms are what they were.
 
 use super::Dialog;
-use super::frame_forms::{check, field, message, resolved, text};
+use super::frame_forms::{captioned, check, field, message, resolved, select, text};
 use super::framework::Form;
 use super::text_forms::{heading, pick, pick_list, push};
 use crate::DesignApp;
@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 pub(crate) const STEP_AND_REPEAT: Form = Form::new(step_and_repeat).width(520.0);
 /// Object › Corner Options, with its live preview.
 pub(crate) const CORNER_OPTIONS: Form = Form::new(corner_options).width(440.0);
+/// Type › Type on a Path › Type on a Path Options, with Delete Type from Path as a footer button that accepts with `delete` set.
+pub(crate) const PATH_OPTIONS: Form = Form::new(path_options).width(380.0).extra(&[("Delete Type from Path", "delete")]);
 /// Layout › Table of Contents.
 pub(crate) const TOC: Form = Form::new(toc).width(700.0);
 
@@ -80,6 +82,30 @@ fn step_and_repeat(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
         status(ui, d, &lang);
     });
     super::step_and_repeat_preview(app, d);
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Type on a Path Options
+
+/// Start and End (points along the path from its first point), Flip and Align, from the selected type on a path.
+fn path_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    super::seed_path_options(app, d);
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let aligns = captioned(&lang, &[("baseline", "Baseline"), ("ascender", "Ascender"), ("descender", "Descender"), ("center", "Center")]);
+    Stack::new().id_salt("path_options").fill_width().show(ui, |ui, _| {
+        for (key, caption) in [("start", "Start (pt):"), ("end", "End (pt):")] {
+            let label = tr(caption);
+            field(ui, &label, key, |ui| {
+                text(ui, d, key, &label, true);
+            });
+        }
+        check(ui, d, "flip", &tr("Flip"), true);
+        let label = tr("Align:");
+        field(ui, &label, "align", |ui| select(ui, d, "align", &label, &aligns, true));
+        status(ui, d, &lang);
+    });
     None
 }
 

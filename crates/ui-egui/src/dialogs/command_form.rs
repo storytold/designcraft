@@ -19,7 +19,7 @@ pub(crate) const COMMAND_FORM: Form = Form::new(command_form);
 
 /// Whether the dialog `id` is the generic form of a command: a `cmd:` dialog with no form of its own.
 pub(crate) fn is_generic(id: &str) -> bool {
-    id.starts_with("cmd:") && ![super::STEP_AND_REPEAT, super::CORNER_OPTIONS, super::TOC].contains(&id)
+    id.starts_with("cmd:") && ![super::STEP_AND_REPEAT, super::CORNER_OPTIONS, super::PATH_OPTIONS, super::TOC].contains(&id)
 }
 
 fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
@@ -198,6 +198,7 @@ mod tests {
     fn only_commands_without_a_form_of_their_own_are_generic() {
         assert!(is_generic("cmd:file.new"));
         assert!(!is_generic(super::super::STEP_AND_REPEAT) && !is_generic(super::super::TOC) && !is_generic(super::super::CORNER_OPTIONS));
+        assert!(!is_generic(super::super::PATH_OPTIONS));
         assert!(!is_generic("insertTable"));
     }
 

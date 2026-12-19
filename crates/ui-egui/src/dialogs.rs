@@ -5333,6 +5333,15 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        PATH_OPTIONS => {
+            let r = path_options_params(&d).and_then(|p| app.run("type.pathOptions", p));
+            if let Err(e) = &r {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
         STEP_AND_REPEAT => {
             // The preview goes from its document; the copies are made once, as one undo step. The
             // dialog keeps that document, so a refused value does not move the preview elsewhere.
@@ -6299,6 +6308,7 @@ fn drop_unchanged_size(d: &Dialog, p: &mut Map<String, Value>) {
 
 const STEP_AND_REPEAT: &str = "cmd:edit.stepAndRepeat";
 pub(crate) const CORNER_OPTIONS: &str = "cmd:object.cornerOptions";
+pub(crate) const PATH_OPTIONS: &str = "cmd:type.pathOptions";
 const TOC: &str = "cmd:toc.generate";
 
 /// One included style of the Table of Contents dialog, as `toc.generate` takes it, with the
@@ -6637,6 +6647,59 @@ fn seed_corner_options(app: &DesignApp, d: &mut Dialog) {
     d.fields.entry("link").or_insert(json!(corners.iter().all(|c| *c == first)));
     d.fields.insert("_seed".into(), json!(corner_fields(d)));
     d.fields.insert("_seeded".into(), json!(true));
+}
+
+/// A distance along the path as the Type on a Path Options fields show it: points, without trailing zeros.
+fn path_distance_text(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The Type on a Path Options dialog's fields from the selected type on a path, once: Start and End (points along the
+/// path, End empty for the path's end), Flip and Align. `_start`/`_end` keep the text shown, to tell an edit from a value left alone.
+fn seed_path_options(app: &DesignApp, d: &mut Dialog) {
+    if d.fields.contains_key("_seeded") {
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let id = st.selection.items.first().copied().or_else(|| st.selection.text.and_then(|t| st.doc.story(t.story)?.frames.first().copied()));
+    let path = id.and_then(|id| st.doc.item(id)).and_then(|it| it.text_frame()).and_then(|tf| tf.options.path.clone());
+    let Some(pt) = path else { return };
+    let start = path_distance_text(pt.start);
+    let end = pt.end.map(path_distance_text).unwrap_or_default();
+    let align = serde_json::to_value(pt.align).unwrap_or(json!("baseline"));
+    d.fields.insert("start".into(), json!(start));
+    d.fields.insert("end".into(), json!(end));
+    d.fields.insert("_start".into(), json!(start));
+    d.fields.insert("_end".into(), json!(end));
+    d.fields.insert("flip".into(), json!(pt.flip));
+    d.fields.insert("align".into(), align);
+    d.fields.insert("_seeded".into(), json!(true));
+}
+
+/// `type.pathOptions` parameters from the dialog: Start and End only when changed (a value left alone keeps its full
+/// precision), an emptied End is the path's end. Delete Type from Path sends only `delete`.
+fn path_options_params(d: &Dialog) -> Result<Value, String> {
+    if d.b("delete") {
+        return Ok(json!({"delete": true}));
+    }
+    let mut p = serde_json::Map::new();
+    let distance = |key: &str| d.s(key).trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    if d.s("start") != d.s("_start") {
+        p.insert("start".into(), json!(distance("start").ok_or_else(|| format!("Enter a distance in points: {}", d.s("start")))?));
+    }
+    if d.s("end") != d.s("_end") {
+        let end = match d.s("end").trim() {
+            "" => Value::Null,
+            _ => json!(distance("end").ok_or_else(|| format!("Enter a distance in points: {}", d.s("end")))?),
+        };
+        p.insert("end".into(), end);
+    }
+    p.insert("flip".into(), json!(d.b("flip")));
+    if let Some(a) = d.fields.get("align") {
+        p.insert("align".into(), a.clone());
+    }
+    Ok(Value::Object(p))
 }
 
 /// Each corner's size and shape fields, in `CORNERS` order.
