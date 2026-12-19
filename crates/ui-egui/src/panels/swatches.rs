@@ -12,13 +12,13 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// A row of the swatch list: a swatch (top level, or in the colour group `group`) or a colour group's folder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum RowKey {
+pub enum RowKey {
     Swatch { group: Option<String>, name: String },
     Group(String),
 }
 
 impl RowKey {
-    pub(crate) fn swatch(&self) -> Option<&str> {
+    pub fn swatch(&self) -> Option<&str> {
         match self {
             RowKey::Swatch { name, .. } => Some(name),
             RowKey::Group(_) => None,

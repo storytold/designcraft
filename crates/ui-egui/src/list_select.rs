@@ -20,18 +20,18 @@ use crate::panels::styles::StyleRow;
 use crate::panels::swatches::RowKey;
 
 /// The caption under an armed list, also announced when it arms.
-pub(crate) const TYPE_A_NAME: &str = "Type a name to select it. Esc stops.";
+pub const TYPE_A_NAME: &str = "Type a name to select it. Esc stops.";
 /// The context-menu item that arms select-by-name.
-pub(crate) const SELECT_BY_NAME: &str = "Select by Name";
+pub const SELECT_BY_NAME: &str = "Select by Name";
 /// The status line when Enter would apply with several rows selected.
-pub(crate) const SELECT_ONE_TO_APPLY: &str = "Select one item to apply it.";
+pub const SELECT_ONE_TO_APPLY: &str = "Select one item to apply it.";
 
 /// A document as the panels tell them apart: `(uid, identity_epoch)`.
-pub(crate) type DocKey = (u64, u64);
+pub type DocKey = (u64, u64);
 
 /// The rows one list has selected, for the document last picked in.
 #[derive(Clone, Debug)]
-pub(crate) struct ListSelection<K> {
+pub struct ListSelection<K> {
     /// The document `selection` and `order` belong to: the one the panel shows.
     doc: Option<DocKey>,
     selection: Selection<K>,
@@ -190,7 +190,7 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
 
 /// The selections of the list panels; UI state, never saved.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ListSelections {
+pub struct ListSelections {
     pub paragraph_styles: ListSelection<StyleRow>,
     pub character_styles: ListSelection<StyleRow>,
     pub object_styles: ListSelection<String>,
@@ -217,7 +217,7 @@ impl ListSelections {
 }
 
 /// A style renamed from its options dialog (`kind`: paragraph, character or object): a selected row stays selected.
-pub(crate) fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, to: &str) {
+pub fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, to: &str) {
     let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let lists = &mut app.ui.lists;
     match kind {
@@ -231,7 +231,7 @@ pub(crate) fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, 
 /// context menu's "Select by Name"; while armed the list takes typed letters (type-ahead), so they reach no tool
 /// shortcut. Kept between passes in the context's memory under the list's id ([`Self::load`], [`Self::keep`]).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct NameSelect {
+pub struct NameSelect {
     armed: bool,
     list: Option<egui::Id>,
     lang: String,
@@ -357,17 +357,17 @@ fn armed_memory() -> egui::Id {
 
 /// Whether an armed list holds the keyboard focus: typed letters and Escape are the list's, so the app's shortcuts
 /// leave them (chords with Cmd or Ctrl still run).
-pub(crate) fn naming(ctx: &egui::Context) -> bool {
+pub fn naming(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<egui::Id>(armed_memory())).is_some_and(|list| focus::has(ctx, list))
 }
 
 /// The list settings every adopting panel uses: several rows, arrows select, type-ahead only while armed.
-pub(crate) fn multi<'a, K: Clone + Eq + Hash + Send + Sync + 'static>(list: List<'a, K>, names: &NameSelect) -> List<'a, K> {
+pub fn multi<'a, K: Clone + Eq + Hash + Send + Sync + 'static>(list: List<'a, K>, names: &NameSelect) -> List<'a, K> {
     list.select(SelectMode::Multi).arrows_select(true).type_ahead(names.armed())
 }
 
 /// Whether an activation applies (a plain click or Enter): false while Shift or Cmd is held, which only select.
-pub(crate) fn applies(ctx: &egui::Context) -> bool {
+pub fn applies(ctx: &egui::Context) -> bool {
     let mods = craft_ui_widgets::runtime::pointer::mods(ctx);
     !(mods.shift || mods.cmd)
 }

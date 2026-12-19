@@ -12,14 +12,14 @@ pub fn character(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// A row of the Paragraph or Character Styles list: a style group's folder (its path) or a style (its full name).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum StyleRow {
+pub enum StyleRow {
     Group(String),
     Style(String),
 }
 
 impl StyleRow {
     /// The style's full name; none for a group.
-    pub(crate) fn style(&self) -> Option<&str> {
+    pub fn style(&self) -> Option<&str> {
         match self {
             StyleRow::Style(name) => Some(name),
             StyleRow::Group(_) => None,
@@ -319,7 +319,7 @@ mod framework {
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);
                 names_sel.after(ui, held, before, store.bound(), &mut events);
-                store.settle(&exists);
+                store.settle(exists);
                 let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
                 let mods = craft_ui_widgets::runtime::pointer::mods(&ctx);
                 let mut empty_asked = false;
@@ -1024,16 +1024,6 @@ mod tests {
     fn style_row(h: &Harness<'_, DesignApp>, name: &str) -> egui::Rect {
         use egui::accesskit::Role;
         h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|label| names_row(&label, name))).rect()
-    }
-
-    /// `event` in a pass with `mods` held.
-    fn text_style_event(h: &mut Harness<'_, DesignApp>, event: egui::Event) {
-        let mut raw = std::mem::take(h.input_mut());
-        raw.events.push(event);
-        let ctx = h.ctx.clone();
-        h.state_mut().raw_input_hook(&ctx, &mut raw);
-        *h.input_mut() = raw;
-        h.step();
     }
 
     /// A press and release of `button` on the style list's row `name` with `mods` held.
