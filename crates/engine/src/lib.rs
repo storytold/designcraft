@@ -404,8 +404,9 @@ pub struct Prefs {
     /// with, as InDesign's application defaults. A document keeps its own once made.
     pub default_units: DefaultUnits,
     /// Preferences › Clipboard Handling › When Pasting from Other Applications: whether another
-    /// application's formatted content (another Craft app's objects, an HTML table) pastes with its
-    /// formatting or as the clipboard's plain text. DesignCraft's own copies are unaffected.
+    /// application's formatted text, tables and HTML pasted at an insertion point keep their
+    /// formatting or paste as the clipboard's plain text. Objects pasted on the page and
+    /// DesignCraft's own copies are unaffected.
     #[serde(rename = "clipboardPaste")]
     pub paste_from_other_apps: PasteFrom,
 }
@@ -514,10 +515,12 @@ impl SaveFormat {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PasteFrom {
-    /// Text and Formatting: formatted text, tables and objects paste as they were.
+    /// Text and Formatting: another application's formatted text, tables and HTML pasted at an
+    /// insertion point keep their formatting.
     #[default]
     Formatted,
-    /// Text Only: the clipboard's plain text.
+    /// Text Only: at an insertion point, another application's content pastes as the clipboard's
+    /// plain text. Objects pasted on the page are unaffected.
     TextOnly,
 }
 
