@@ -57,7 +57,10 @@ fn job_of(d: &Dialog) -> ExportJob {
 }
 
 fn presets(app: &DesignApp) -> Vec<ExportPreset> {
-    builtin_presets().into_iter().chain(designcraft_engine::presets::saved::<ExportJob>(&app.session).into_iter().map(|(name, job)| ExportPreset { name, job })).collect()
+    builtin_presets()
+        .into_iter()
+        .chain(designcraft_engine::presets::saved::<ExportJob>(&app.session).into_iter().map(|(name, job)| ExportPreset { name, job }))
+        .collect()
 }
 
 /// A PDF version's settings as one of the quick choices, or "custom".

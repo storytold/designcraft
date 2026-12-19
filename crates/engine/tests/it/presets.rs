@@ -6,7 +6,7 @@ use craft_host::MemorySections;
 use designcraft_doc::build::NewDocument;
 use designcraft_engine::cmd::export_batch::ExportJob;
 use designcraft_engine::presets::testing::Travelling;
-use designcraft_engine::presets::{self, PresetKind, Place, Source};
+use designcraft_engine::presets::{self, Place, PresetKind, Source};
 use designcraft_engine::{Prefs, Session};
 use serde_json::{Value, json};
 
@@ -229,9 +229,8 @@ fn presets_kept_in_a_document_travel_with_it() {
     assert_eq!(user_settings(&mut s, kind, "Shared"), kept);
 
     run(&mut s, "edit.undo", json!({}));
-    let in_document = |s: &mut Session| {
-        run(s, "preset.list", json!({"kind": kind})).as_array().unwrap().iter().filter(|l| l["source"] == "document").count()
-    };
+    let in_document =
+        |s: &mut Session| run(s, "preset.list", json!({"kind": kind})).as_array().unwrap().iter().filter(|l| l["source"] == "document").count();
     assert_eq!(in_document(&mut s), 0, "undo removes it");
 
     run(&mut s, "file.openBytes", json!({"name": "Shared.designcraft", "base64": base64}));

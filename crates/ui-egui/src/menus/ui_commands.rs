@@ -140,7 +140,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{kind: document|exportJob|… (preset.kinds), select?: name} — the preset manager on that kind: rename, delete, duplicate, import, export and edit named presets",
     ),
-    ("app.importPresets", "Import Presets…", None, "{kind, path?} — choose a preset file (.json) or a document and import its presets of that kind (preset.import)"),
+    (
+        "app.importPresets",
+        "Import Presets…",
+        None,
+        "{kind, path?} — choose a preset file (.json) or a document and import its presets of that kind (preset.import)",
+    ),
     (
         "app.exportPresets",
         "Export Preset…",

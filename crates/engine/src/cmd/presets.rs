@@ -19,92 +19,122 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(Value::Array(kinds))
         }),
         cmd!(query "preset.list", "Presets", [], None,
-            "{kind, settings?: bool} → [{name, source: builtIn|user|document, overridden?: bool, isDefault: bool, settings? (with `settings: true`)}]: the built-in presets, then the active document's, then the user's (sorted ignoring case)",
-            always, |s, p| {
-                let k = kind_param(p, "preset.list")?;
-                let with_settings = p.get("settings").and_then(Value::as_bool).unwrap_or(false);
-                to_json("preset.list", &k.list(s, with_settings))
-            }),
+        "{kind, settings?: bool} → [{name, source: builtIn|user|document, overridden?: bool, isDefault: bool, settings? (with `settings: true`)}]: the built-in presets, then the active document's, then the user's (sorted ignoring case)",
+        always, |s, p| {
+            let k = kind_param(p, "preset.list")?;
+            let with_settings = p.get("settings").and_then(Value::as_bool).unwrap_or(false);
+            to_json("preset.list", &k.list(s, with_settings))
+        }),
         cmd!(query "preset.get", "Preset", [], None,
-            "{kind, name, source?: builtIn|user|document} → {name, source, settings}; without `source`, the active document's preset of that name, then the user's, then the built-in",
-            always, |s, p| {
-                const CMD: &str = "preset.get";
-                let k = kind_param(p, CMD)?;
-                let found = k.get(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?)?;
-                Ok(json!({"name": found.name, "source": found.source, "settings": found.settings}))
-            }),
+        "{kind, name, source?: builtIn|user|document} → {name, source, settings}; without `source`, the active document's preset of that name, then the user's, then the built-in",
+        always, |s, p| {
+            const CMD: &str = "preset.get";
+            let k = kind_param(p, CMD)?;
+            let found = k.get(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?)?;
+            Ok(json!({"name": found.name, "source": found.source, "settings": found.settings}))
+        }),
         cmd!(noundo "preset.save", "Save Preset", [], None,
-            "{kind, name, settings, replace?: bool = true} → {name}: saves a user preset; `replace: false` refuses a name a user preset has. Built-in names are refused",
-            always, |s, p| {
-                const CMD: &str = "preset.save";
-                let k = kind_param(p, CMD)?;
-                let settings = p.get("settings").ok_or_else(|| bad(CMD, "missing `settings`"))?;
-                let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
-                let name = k.save(s, CMD, name_param(p, CMD, "name")?, settings, replace)?;
-                Ok(json!({"name": name}))
-            }),
+        "{kind, name, settings, replace?: bool = true} → {name}: saves a user preset; `replace: false` refuses a name a user preset has. Built-in names are refused",
+        always, |s, p| {
+            const CMD: &str = "preset.save";
+            let k = kind_param(p, CMD)?;
+            let settings = p.get("settings").ok_or_else(|| bad(CMD, "missing `settings`"))?;
+            let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
+            let name = k.save(s, CMD, name_param(p, CMD, "name")?, settings, replace)?;
+            Ok(json!({"name": name}))
+        }),
         cmd!(noundo "preset.duplicate", "Duplicate Preset", [], None,
-            "{kind, name, source?: builtIn|user|document, newName?} → {name}: copies a preset to a user preset named `newName`, or `<name> copy`, `<name> copy 2`…",
-            always, |s, p| {
-                const CMD: &str = "preset.duplicate";
-                let k = kind_param(p, CMD)?;
-                let name = k.duplicate(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?, str_param(p, "newName"))?;
-                Ok(json!({"name": name}))
-            }),
-        cmd!("preset.rename", "Rename Preset", [], None,
+        "{kind, name, source?: builtIn|user|document, newName?} → {name}: copies a preset to a user preset named `newName`, or `<name> copy`, `<name> copy 2`…",
+        always, |s, p| {
+            const CMD: &str = "preset.duplicate";
+            let k = kind_param(p, CMD)?;
+            let name = k.duplicate(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?, str_param(p, "newName"))?;
+            Ok(json!({"name": name}))
+        }),
+        cmd!(
+            "preset.rename",
+            "Rename Preset",
+            [],
+            None,
             "{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows",
-            always, |s, p| {
+            always,
+            |s, p| {
                 const CMD: &str = "preset.rename";
                 let k = kind_param(p, CMD)?;
                 let source = source_param(p, CMD, "source")?.unwrap_or(Source::User);
                 let name = k.rename(s, CMD, name_param(p, CMD, "name")?, name_param(p, CMD, "newName")?, source)?;
                 Ok(json!({"name": name}))
-            }),
-        cmd!("preset.delete", "Delete Presets", [], None,
+            }
+        ),
+        cmd!(
+            "preset.delete",
+            "Delete Presets",
+            [],
+            None,
             "{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in",
-            always, |s, p| {
+            always,
+            |s, p| {
                 const CMD: &str = "preset.delete";
                 let k = kind_param(p, CMD)?;
                 let source = source_param(p, CMD, "source")?.unwrap_or(Source::User);
                 let names = names_param(p, CMD)?;
                 let deleted = k.delete(s, CMD, &names, source)?;
                 Ok(json!({"deleted": deleted}))
-            }),
+            }
+        ),
         cmd!(noundo "preset.setDefault", "Set Default Preset", [], None,
-            "{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it",
-            always, |s, p| {
-                const CMD: &str = "preset.setDefault";
-                let k = kind_param(p, CMD)?;
-                let name = match p.get("name") {
-                    Some(Value::Null) => None,
-                    Some(Value::String(n)) => Some(n.as_str()),
-                    _ => return Err(bad(CMD, "`name` is a preset name, or null to clear the default")),
-                };
-                k.set_default(s, CMD, name)?;
-                Ok(json!({}))
-            }),
+        "{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it",
+        always, |s, p| {
+            const CMD: &str = "preset.setDefault";
+            let k = kind_param(p, CMD)?;
+            let name = match p.get("name") {
+                Some(Value::Null) => None,
+                Some(Value::String(n)) => Some(n.as_str()),
+                _ => return Err(bad(CMD, "`name` is a preset name, or null to clear the default")),
+            };
+            k.set_default(s, CMD, name)?;
+            Ok(json!({}))
+        }),
         cmd!(query "preset.export", "Export Preset", [], None,
             "{kind, name, source?: user|document = user, path?} → {name, path} after writing the preset file to `path`, or {name, base64, fileName: \"<name>.json\"}. Built-in presets can't be exported",
             always, export),
-        cmd!("preset.import", "Import Presets", [], None,
+        cmd!(
+            "preset.import",
+            "Import Presets",
+            [],
+            None,
             "{kind?, path?|base64?, name? (the file name; its stem names the preset), onConflict?: rename|replace|skip = rename, into?: user|document = user} → {kind, added, replaced, renamed: [{from, to}], skipped, unchanged, errors: [{name, message}]}: a preset file (`kind` defaults to the file's), or the presets of `kind` a DesignCraft document keeps. A name a built-in has is always renamed; a preset with the same name and settings is left (`unchanged`). Importing into the document is an undo step",
-            always, import),
-        cmd!("preset.embed", "Embed Preset", [], None,
+            always,
+            import
+        ),
+        cmd!(
+            "preset.embed",
+            "Embed Preset",
+            [],
+            None,
             "{kind, name, source?: user|builtIn} → {name}: keeps a copy of a user preset in the active document, replacing one of that name (kinds that travel only)",
-            has_doc, |s, p| {
+            has_doc,
+            |s, p| {
                 const CMD: &str = "preset.embed";
                 let k = kind_param(p, CMD)?;
                 let name = k.embed(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?)?;
                 Ok(json!({"name": name}))
-            }),
-        cmd!("preset.unembed", "Remove Embedded Preset", [], None,
+            }
+        ),
+        cmd!(
+            "preset.unembed",
+            "Remove Embedded Preset",
+            [],
+            None,
             "{kind, name} → {}: removes a preset kept in the active document",
-            has_doc, |s, p| {
+            has_doc,
+            |s, p| {
                 const CMD: &str = "preset.unembed";
                 let k = kind_param(p, CMD)?;
                 k.unembed(s, CMD, name_param(p, CMD, "name")?)?;
                 Ok(json!({}))
-            }),
+            }
+        ),
     ]
 }
 
@@ -173,7 +203,8 @@ fn import_source(p: &Value, cmd: &str) -> Result<(String, Vec<u8>)> {
         (None, Some(b)) => Ok((named.unwrap_or_default(), crate::cmd::base64_decode(b))),
         (Some(path), None) => {
             let head = crate::io::read_capped(path, MAX_FILE_BYTES).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
-            let bytes = if head.len() as u64 > MAX_FILE_BYTES && is_native(&head) { crate::io::read_file(path).map_err(|e| bad(cmd, e))? } else { head };
+            let bytes =
+                if head.len() as u64 > MAX_FILE_BYTES && is_native(&head) { crate::io::read_file(path).map_err(|e| bad(cmd, e))? } else { head };
             let file_name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
             Ok((named.unwrap_or_else(|| file_name.to_owned()), bytes))
         }

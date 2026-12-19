@@ -589,7 +589,10 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
         "script" => &[OpenFilter { name: "Script", extensions: &["dcscript", "txt", "json"] }],
         "shortcuts" => &[OpenFilter { name: "Shortcut set (JSON, InDesign text)", extensions: &["json", "txt"] }],
         // A preset file, or a document whose embedded presets Import… takes.
-        "presets" => &[OpenFilter { name: "DesignCraft presets", extensions: &["json", "designcraft"] }, OpenFilter { name: "All files", extensions: &[ALL_FILES] }],
+        "presets" => &[
+            OpenFilter { name: "DesignCraft presets", extensions: &["json", "designcraft"] },
+            OpenFilter { name: "All files", extensions: &[ALL_FILES] },
+        ],
         "icc" => &[OpenFilter { name: "ICC profile", extensions: &["icc", "icm"] }],
         "coverImage" => &[OpenFilter { name: "Cover image (PNG, JPEG)", extensions: &["png", "jpg", "jpeg"] }],
         "book" => &[OpenFilter { name: "Book", extensions: &["dcbook"] }],

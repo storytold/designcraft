@@ -643,9 +643,11 @@ fn import_summary(lang: &str, r: &Value) -> String {
         r[key].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     };
     let (added, replaced, skipped, unchanged) = (names("added"), names("replaced"), names("skipped"), names("unchanged"));
-    let renamed: Vec<String> = r["renamed"].as_array().map(|list| list.iter().filter_map(|v| v["to"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let renamed: Vec<String> =
+        r["renamed"].as_array().map(|list| list.iter().filter_map(|v| v["to"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let count = added.len() + replaced.len();
-    let mut parts = vec![if count == 1 { tr("Imported 1 preset.").to_owned() } else { tr("Imported {n} presets.").replace("{n}", &count.to_string()) }];
+    let mut parts =
+        vec![if count == 1 { tr("Imported 1 preset.").to_owned() } else { tr("Imported {n} presets.").replace("{n}", &count.to_string()) }];
     if !renamed.is_empty() {
         parts.push(tr("{n} renamed: {names}.").replace("{n}", &renamed.len().to_string()).replace("{names}", &renamed.join(", ")));
     }

@@ -490,7 +490,13 @@ fn list<T: PresetKind>(s: &Session, with_settings: bool) -> Vec<Listed> {
         }));
     }
     for u in user.iter() {
-        out.push(Listed { is_default: is_default(&u.name), name: u.name.clone(), source: Source::User, overridden: false, settings: encode(&u.value) });
+        out.push(Listed {
+            is_default: is_default(&u.name),
+            name: u.name.clone(),
+            source: Source::User,
+            overridden: false,
+            settings: encode(&u.value),
+        });
     }
     out
 }

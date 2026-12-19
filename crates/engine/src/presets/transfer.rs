@@ -9,7 +9,7 @@ use designcraft_doc::presets::{PresetEntry, same_name};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, noun, not_found, stored,
+    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, not_found, noun, stored,
     stored_name, user_exists,
 };
 use crate::cmd::bad;
