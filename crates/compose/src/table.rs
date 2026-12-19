@@ -377,6 +377,20 @@ fn parted(frames: &[FrameSpec], mode: Break, here: usize, other: Option<usize>) 
     }
 }
 
+/// Whether a table fragment in frame `fi` shows the header rows: the first fragment unless Skip
+/// First hides them; a later one when they repeat and the break mode parts it from the fragment
+/// before (in frame `prev_fi`).
+fn header_shows(o: &designcraft_doc::TableOptions, frames: &[FrameSpec], first: bool, fi: usize, prev_fi: Option<usize>) -> bool {
+    if first { !o.skip_first_header } else { o.repeat_header && parted(frames, o.header_break, fi, prev_fi) }
+}
+
+/// Make `rows` editable in the table fragment `at` (frame, fragment index) of `out`.
+fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::ops::Range<usize>) {
+    if let Some(frag) = at.and_then(|(fi, i)| out.frames.get_mut(fi)?.tables.get_mut(i)) {
+        frag.unrepeat(rows);
+    }
+}
+
 /// Whether a table fragment in the cursor's column that does not end the body shows the footer
 /// rows. Its neighbour is the column the table would continue into.
 fn footer_shows(o: &designcraft_doc::TableOptions, frames: &[FrameSpec], cols: &[Vec<Rect>], cur: &Cursor) -> bool {
@@ -676,7 +690,7 @@ pub(crate) fn place_table(
         body_placed = 0;
         // Headers: the first fragment's header moves along with it; later fragments repeat it
         // where the break mode says. The first one shown is the one to edit.
-        header_here = if first_frag { !o.skip_first_header } else { o.repeat_header && parted(frames, o.header_break, cur.fi, prev_fi) };
+        header_here = header_shows(o, frames, first_frag, cur.fi, prev_fi);
         if header_here {
             place_rows(0..header, &mut y, header_shown, &mut frag_rows);
         }
@@ -705,11 +719,8 @@ pub(crate) fn place_table(
         out,
     );
     // With Skip Last the footer rows' last shown occurrence is the one to edit.
-    if o.skip_last_footer
-        && let Some((fi, i)) = last_footer
-        && let Some(frag) = out.frames.get_mut(fi).and_then(|f| f.tables.get_mut(i))
-    {
-        frag.unrepeat(body_end..nr);
+    if o.skip_last_footer {
+        unrepeat_at(out, last_footer, body_end..nr);
     }
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
