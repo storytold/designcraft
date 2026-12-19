@@ -1,8 +1,21 @@
-use super::typography::{para_field_min, show_typography_panel};
-use super::{
-    Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, set_temp_bool, show_panel, sub, temp_bool, text_attrs, units, vec2,
-    widgets,
-};
+use super::typography::{para_field_min, set_drop_cap, show_typography_panel};
+use super::{Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, show_panel, sub, text_attrs, units, vec2, widgets};
+
+/// Whether the system's opener may be handed `file` (a link resolved against the document, so
+/// not a URL, a device or another computer's): an existing file; to open (Edit Original), one of
+/// the image and document formats File › Place takes. The error is the status line's message
+/// (untranslated).
+pub(crate) fn openable(file: &std::path::Path, reveal: bool) -> Result<(), &'static str> {
+    if !designcraft_engine::io::is_file(file) {
+        return Err("The link isn't a file on this computer");
+    }
+    if reveal {
+        return Ok(());
+    }
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    const PLACEABLE: [&str; 13] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "svg", "psd", "eps", "ai", "pdf"];
+    if PLACEABLE.contains(&ext.as_str()) { Ok(()) } else { Err("Edit Original opens only linked images and documents") }
+}
 
 // ---------------------------------------------------------------- Text
 //
@@ -200,7 +213,7 @@ pub(crate) mod framework {
     use super::{
         Align, CHANGE_CASE, DesignApp, FIELD_H, INSET_FIELDS, LANGUAGES, PARA_ALIGN_BUTTONS, PARA_SPACING_ROWS, Rect, SCALES, TEXT_STROKE_WEIGHTS,
         TRACKING, TYPE_SIZES, Ui, VERTICAL_JUSTIFICATIONS, Value, block, full_width, inset_link, inset_set, json, para_field_min, section,
-        set_temp_bool, shaped_inset, show_panel, show_typography_panel, sub, temp_bool, text_attrs, text_frame_target, units, vec2, widgets,
+        set_drop_cap, shaped_inset, show_panel, show_typography_panel, sub, text_attrs, text_frame_target, units, vec2, widgets,
     };
     use crate::framework_transform::{
         Letters, MenuRow, Number, Quantity, button, button_width, check, choice, font_style_select, icon_button, icon_number, icon_tip, icon_toggle,
@@ -219,10 +232,10 @@ pub(crate) mod framework {
         ui.scope_id().with(("properties-text", key))
     }
 
-    /// The `•••` toggle under a section: whether it was clicked this pass.
-    fn more(app: &DesignApp, ui: &mut Ui, section: &'static str) -> bool {
+    /// The `•••` toggle under a section, `shown` while the section's extras are: whether it was clicked this pass.
+    fn more(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: bool) -> bool {
         let id = cid(ui, ("more-options", section));
-        more_options(ui, &app.ui.language, id)
+        more_options(ui, &app.ui.language, id, Some(shown))
     }
 
     pub(in crate::panels::properties) fn text_style_section(app: &mut DesignApp, ui: &mut Ui) {
@@ -406,12 +419,12 @@ pub(crate) mod framework {
             let _ = app.run("type.char", json!({"attrs": {"tracking": v}}));
         }
         // ••• shows the rest in place, as InDesign's Properties panel does.
-        let shown = temp_bool(ui, "props_char_more", false);
+        let shown = app.ui.properties_more.character;
         if shown {
             character_more(app, ui, &c, fw);
         }
-        if more(app, ui, "character") {
-            set_temp_bool(ui, "props_char_more", !shown);
+        if more(app, ui, "character", shown) {
+            app.ui.properties_more.character = !shown;
         }
     }
 
@@ -505,25 +518,25 @@ pub(crate) mod framework {
             }
         }
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
-        // paragraph.
+        // paragraph or one with right-to-left text.
         let para = a["para"].clone();
         let rtl = para["direction"] == "rightToLeft";
-        if crate::show_rtl_control(app, rtl) {
+        if crate::show_rtl_control(app, rtl || a["rightToLeftText"] == true) {
             let b = block(ui, 21.0);
             for (k, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
                 let (icon, tip) = crate::panels::properties::direction_icon(dir);
                 let (at, id) = (sub(b, k as f32 * pitch, 0.0, pitch.min(23.0), 21.0), cid(ui, ("direction", k)));
                 if icon_toggle(ui, at, id, icon, crate::i18n::tr(&lang, tip), on) && !on {
-                    let _ = app.run("type.para", json!({"attrs": crate::panels::properties::direction_attrs(&para, dir)}));
+                    let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
                 }
             }
         }
-        let shown = temp_bool(ui, "props_para_more", false);
+        let shown = app.ui.properties_more.paragraph;
         if shown {
             paragraph_more(app, ui, &a["para"], fw);
         }
-        if more(app, ui, "paragraph") {
-            set_temp_bool(ui, "props_para_more", !shown);
+        if more(app, ui, "paragraph", shown) {
+            app.ui.properties_more.paragraph = !shown;
         }
     }
 
@@ -562,7 +575,8 @@ pub(crate) mod framework {
             let label = tr(tip);
             let n = Number::new(&label, p[key].as_f64(), Quantity::Plain { decimals: 0 }).range(0.0, max as f64);
             if let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n) {
-                let _ = app.run("type.para", json!({"attrs": {key: (v.max(0.0) as u64).min(max as u64)}}));
+                let v = (v.max(0.0) as u64).min(max as u64);
+                set_drop_cap(app, ui.ctx(), key, v);
             }
         }
         ui.add_space(4.0);
@@ -812,6 +826,7 @@ pub(crate) mod framework {
 mod framework_tests {
     use super::super::framework_test_kit::*;
     use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
 
     fn properties(app: &mut crate::DesignApp, ui: &mut egui::Ui) {
@@ -892,6 +907,11 @@ mod framework_tests {
         assert_eq!(journal(&h, "object.fittingOptions").last(), Some(&json!({"autoFit": true})));
         assert!(item(&h, id).graphic().is_some_and(|g| g.auto_fit != designcraft_doc::Fitting::None));
         assert!(undo_steps(&h) > steps, "the edits are undoable");
-        assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… is beside the buttons");
+        assert!(!has(&h, Role::Button, "Options"), "Frame Fitting Options… is behind •••");
+        // Transform's ••• comes first, Frame Fitting's second.
+        let mut more: Vec<_> = h.query_all_by_role_and_label(Role::Button, "More Options").map(|n| n.rect()).collect();
+        more.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        click_at(&mut h, more[1].center());
+        assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… shows after •••");
     }
 }

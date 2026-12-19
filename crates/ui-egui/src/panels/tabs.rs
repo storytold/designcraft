@@ -5,7 +5,7 @@ use designcraft_doc::{TabAlign, TabStop};
 use designcraft_geom::{Point, Unit};
 #[cfg(test)]
 use egui::vec2;
-use egui::{Color32, Pos2, Rect, Ui, pos2};
+use egui::{Pos2, Ui, pos2};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
@@ -88,18 +88,6 @@ fn column_on_screen(app: &DesignApp, frame: u64, col: [f64; 4]) -> Option<(Pos2,
     Some((a, b, a.y))
 }
 
-// This panel's action faces only. The shared style-dialog alignment/text/ruler helpers above
-// remain unchanged; their separate migration is not implied by this panel's framework faces.
-#[derive(craft_ui::contract::MemoProps)]
-pub(crate) struct TabGlyph(pub(crate) &'static str);
-
-impl craft_ui_widgets::primitives::Glyph for TabGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        // The app's existing tab-foot, alignment-dot, magnet and menu artwork; no new provider.
-        crate::icons::paint(painter, rect, self.0, color);
-    }
-}
-
 fn panel_alignments(ui: &mut Ui, lang: &str, target: &Option<String>, current: TabAlign) -> Option<TabAlign> {
     use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{Props as _, Show as _};
@@ -108,7 +96,7 @@ fn panel_alignments(ui: &mut Ui, lang: &str, target: &Option<String>, current: T
     let mut picked = None;
     for (align, label) in ALIGNS {
         let label = crate::i18n::tr(lang, label);
-        if IconButton::new(IconSpec::glyph(&TabGlyph(tab_icon(align))))
+        if IconButton::new(IconSpec::svg(crate::icons::id(tab_icon(align))))
             .id_salt(("tabs-alignment", target, tab_icon(align)))
             .label(label.to_owned())
             .tooltip(label.to_owned())
@@ -127,7 +115,7 @@ fn panel_snap(ui: &mut Ui, target: &Option<String>, label: &str, enabled: bool) 
     use craft_ui_widgets::contract::{Props as _, Show as _};
     use craft_ui_widgets::primitives::IconSpec;
 
-    IconButton::new(IconSpec::glyph(&TabGlyph("tab-snap")))
+    IconButton::new(IconSpec::svg(crate::icons::id("tab-snap")))
         .id_salt(("tabs-snap", target))
         .label(label.to_owned())
         .tooltip(label.to_owned())
@@ -143,7 +131,7 @@ fn panel_menu(ui: &mut Ui, lang: &str, target: &Option<String>, selected: Option
     use craft_ui_widgets::primitives::IconSpec;
 
     let tr = |s: &'static str| crate::i18n::tr(lang, s);
-    let opener = IconButton::new(IconSpec::glyph(&TabGlyph("menu")))
+    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
         .id_salt(("tabs-menu-opener", target))
         .label(tr("Tabs").to_owned())
         .tooltip(tr("Tabs").to_owned())
@@ -346,7 +334,7 @@ mod tests {
 mod framework_actions_tests {
     use super::*;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded};
-    use egui::{Event, Key, Modifiers, PointerButton};
+    use egui::{Event, Key, Modifiers, PointerButton, Rect};
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
