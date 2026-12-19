@@ -844,3 +844,40 @@ fn a_start_option_on_threaded_frames_of_unequal_pages_keeps_its_parity_through_t
         }
     }
 }
+
+/// File › Place with the caret in a table cell fills that cell instead of a frame, and a table in
+/// the file comes in as tabbed text, since a cell can't hold a table.
+#[test]
+fn placing_with_a_caret_in_a_cell_fills_that_cell() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#);
+    let tc = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", tc(a), tc(b));
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Lead</w:t></w:r></w:p><w:tbl>{}{}</w:tbl></w:body></w:document>"#,
+        row("a", "b"),
+        row("c", "d")
+    );
+    let b64 = super::super::file::base64_encode(&super::word_package(&document, &styles));
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"row": 0, "col": 0, "text": "Cell"})).unwrap();
+    let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
+    let end = "Cell".len();
+    s.doc_mut().unwrap().selection =
+        designcraft_doc::Selection::text(TextSel { story: sid, anchor: end, focus: end, frame: None, cell: Some(cell) });
+    let stories = s.doc().unwrap().doc.stories.len();
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(r["story"].as_u64(), Some(sid.0), "the text went into the cell's story");
+    assert_eq!(d.stories.len(), stories, "no new frame or story");
+    let text = d.text_story(sid, Some(cell)).unwrap();
+    assert!(text.text.starts_with("Cell") && text.len() > end, "the cell's text grows after the caret");
+    assert!(text.tables.is_empty() && text.text.contains('\t'), "the file's table comes in as tabbed text");
+    assert_eq!(d.story(sid).unwrap().tables.len(), 1, "the target table is still the story's only table");
+    d.check().unwrap();
+}

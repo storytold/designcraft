@@ -565,7 +565,17 @@ pub(super) fn place_text(
     path: Option<String>,
     before: Option<designcraft_doc::Fingerprint>,
 ) -> Result<Value> {
-    let options = sheet::param(p, "file.place")?;
+    let mut options = sheet::param(p, "file.place")?;
+    // A caret or selection in a table cell (or a footnote) takes the text; a cell can't hold a
+    // table, so a spreadsheet comes in as tabbed text whatever `table` says.
+    let in_cell = s.doc()?.selection.text.filter(|t| t.cell.is_some());
+    if let Some(t) = in_cell {
+        if cell::in_graphic_cell(&s.doc()?.doc, &t) {
+            return Err(bad("file.place", cell::GRAPHIC_CELL));
+        }
+        options.table = designcraft_doc::SheetTable::TabbedText;
+        options.table_style = None;
+    }
     let spreadsheet = designcraft_textimport::is_spreadsheet(name, bytes);
     if spreadsheet {
         sheet::check(&s.doc()?.doc, &options, "file.place")?;
@@ -593,7 +603,7 @@ pub(super) fn place_text(
     };
     let autoflow_on = p.get("autoflow").and_then(Value::as_bool).unwrap_or(false);
     let st = s.doc()?;
-    let caret = st.selection.text.filter(|t| t.cell.is_none());
+    let caret = st.selection.text;
     let frame = super::id_param(p, "frame").or_else(|| {
         st.selection.items.iter().copied().find(|i| st.doc.item(*i).is_some_and(|it| matches!(it.content, Content::Unassigned | Content::Text(_))))
     });
@@ -613,20 +623,34 @@ pub(super) fn place_text(
             adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
         }
         let sid = if let Some(t) = caret {
-            // Into the text at the insertion point (replacing the selection).
-            let story = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
+            // Into the text at the insertion point (replacing the selection); in a cell or a
+            // footnote, without the tables and objects such text can't hold.
+            let fitted;
+            let body = if t.cell.is_some() {
+                let (b, more) = cell::for_cell(&imp.story);
+                warnings.extend(more);
+                fitted = b;
+                &fitted
+            } else {
+                &imp.story
+            };
+            let story = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
+            let r = r.start.min(story.len())..r.end.min(story.len());
             story.delete(r.clone());
             // An insertion point in an empty paragraph takes the first imported paragraph's style
             // (insert_story would keep the empty paragraph's own, losing the styleMap result).
             let p0 = story.para_at(r.start);
             let blank = story.para_ranges().get(p0).is_some_and(|x| x.is_empty());
-            let end = story.insert_story(r.start, &imp.story);
-            if blank && let (Some(first), Some(p)) = (imp.story.paras.first(), story.paras.get_mut(p0)) {
+            let end = story.insert_story(r.start, body);
+            if blank && let (Some(first), Some(p)) = (body.paras.first(), story.paras.get_mut(p0)) {
                 *p = ParaFormat { table: p.table, ..first.clone() };
             }
             let ins_len = end.saturating_sub(r.start);
-            d.adjust_text_ranges(t.story, r, ins_len);
+            // Hyperlink and placeholder ranges index the story, not a cell's text.
+            if t.cell.is_none() {
+                d.adjust_text_ranges(t.story, r, ins_len);
+            }
             sel.text = Some(TextSel { anchor: end, focus: end, ..t });
             if link.is_some() {
                 warnings.push("not linked: a linked text file fills a whole story, not an insertion point".into());
@@ -674,7 +698,11 @@ pub(super) fn place_text(
         };
         let pages = if autoflow_on { autoflow(d, sid, 2000, "file.place", false)? } else { 0 };
         let overset = fit(d, sid).0.is_some();
-        Ok(json!({"story": sid.0, "pagesAdded": pages, "overset": overset, "warnings": warnings}))
+        let mut out = json!({"story": sid.0, "pagesAdded": pages, "overset": overset, "warnings": warnings});
+        if let Some(c) = caret.and_then(|t| t.cell).filter(|c| c.footnote_id().is_none()) {
+            out["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
+        }
+        Ok(out)
     })
 }
 

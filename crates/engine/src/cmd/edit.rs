@@ -310,7 +310,7 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
     })
 }
 
-fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
+pub(super) fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
     let mut out = st.clone();
     let marks = [
         designcraft_doc::FOOTNOTE_REF,
