@@ -462,7 +462,7 @@ fn table_specs() -> Vec<CommandSpec> {
             [],
             None,
             "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selected cells, else the caret's cell, else the table at the caret)} → {cleared: n}: empties each target cell's text, keeping its formatting, and turns graphic cells into empty text cells; rows and columns stay",
-            in_table_or_ids,
+            in_table,
             clear_cells
         ),
         cmd!(noundo "table.selectTable", "Select Table", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {

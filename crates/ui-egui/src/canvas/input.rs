@@ -389,6 +389,11 @@ fn restart_caret_blink(ctx: &egui::Context, e: &egui::Event) {
 
 /// Give an open menu priority, then handle wheel/zoom/pan, spring Zoom, guide drags and primary pointer routing.
 pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) {
+    // A selection change made by a menu command or a forwarded key is announced here, ahead of
+    // every gate below, so a focused panel field does not hold it back.
+    if let Some(before) = app.ui.table_announce_from.take() {
+        announce_table_move(app, ui.ctx(), before);
+    }
     // While a context menu is open (in either pane), the click that closes it and the keys go to the menu.
     let menu_open = context_menu_open(ui.ctx());
     let Some(v) = app.view().copied() else { return };
@@ -548,9 +553,6 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
 
 /// One pass's keyboard events for the canvas: the input method, typing, the clipboard and the active tool's keys.
 fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: designcraft_engine::ViewInfo) {
-    if let Some(before) = app.ui.table_announce_from.take() {
-        announce_table_move(app, ui.ctx(), before);
-    }
     // Keys of a frame that began composing are the IME's too (a Backspace that empties the marked
     // text must not delete the character before it).
     let composing_at_start = app.session.tool_composing();

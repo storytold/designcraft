@@ -219,6 +219,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
 /// over it. One undo step for the whole batch, through the normal command pipeline (preview
 /// restoration, panic guard, undo, auto-size and the journal), unlike a private edit.
 pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_graphic_cell(s, "text.deleteSurrounding")?;
     let count = |key: &str| -> Result<usize> {
         match p.get(key).and_then(Value::as_u64) {
             Some(v) => usize::try_from(v).map_err(|_| bad("text.deleteSurrounding", format!("{key} is out of range"))),
