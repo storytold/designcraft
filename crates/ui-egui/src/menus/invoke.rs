@@ -105,6 +105,10 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_go_to_row(app);
         return;
     }
+    if params.is_null() && matches!(id, "table.insertRow" | "table.insertColumn") {
+        crate::dialogs::open_insert_tracks(app, id == "table.insertRow");
+        return;
+    }
     // New Paragraph/Character Style…: the style options for the new style.
     if params.is_null() && matches!(id, "style.paragraph.create" | "style.character.create") {
         crate::dialogs::open_new_style(app, id == "style.paragraph.create");

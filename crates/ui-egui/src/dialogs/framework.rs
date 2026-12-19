@@ -294,6 +294,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::object_style_dialog::ID => Some(crate::object_style_dialog::FORM),
         "cellOptions" | "diagonalLines" => Some(super::cell_options_form::FORM),
         super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
+        super::table_forms::INSERT_ROWS_ID | super::table_forms::INSERT_COLUMNS_ID => Some(super::table_forms::INSERT_TRACKS),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),
         "swatchOptions" => Some(super::color_forms::SWATCH_OPTIONS),
         "colorGroupOptions" => Some(super::color_forms::COLOR_GROUP_OPTIONS),
