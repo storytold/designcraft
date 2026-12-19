@@ -1948,6 +1948,31 @@ fn anchor_tools_show_pen_state_cursors() {
     assert_eq!(cursor("convertDirection"), Cursor::PenConvert);
 }
 
+/// Alt+arrows in a vertical story: Up/Down kern and Left/Right step the leading; horizontal text is unchanged.
+#[test]
+fn type_tool_alt_arrows_follow_the_story_direction() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 400.0), layer, "abc", ParaFormat::default()).unwrap();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let s = Selection::text(designcraft_doc::TextSel::caret(sid, 1));
+    let alt = Mods { alt: true, ..Default::default() };
+    let exec = |c: &str, k: &str, v: f64| vec![Action::Exec(c.into(), serde_json::json!({ k: v }))];
+    let mut t = create("type");
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.leadingStep", "amount", -2.0));
+    assert_eq!(t.key(&cx, ToolKey::Down, alt), exec("type.leadingStep", "amount", 2.0));
+    assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.kernStep", "steps", -1.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, alt), exec("type.kernStep", "steps", 1.0));
+    d.story_mut(sid).unwrap().vertical = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.kernStep", "steps", -1.0));
+    assert_eq!(t.key(&cx, ToolKey::Down, alt), exec("type.kernStep", "steps", 1.0));
+    assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.leadingStep", "amount", 2.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, alt), exec("type.leadingStep", "amount", -2.0));
+}
+
 /// A text frame holding a 3×3 table of 80 pt columns, optionally rotated about its centre.
 fn table_frame(degrees: f64) -> (Document, ItemId) {
     let mut d = Document::new(&NewDocument::default());
