@@ -461,7 +461,8 @@ impl Prepared {
         // final manifest, written once every chapter is saved, says otherwise.
         book.numbering_needs_update = true;
         // Against the manifest this snapshot verified, so a style source another session saved since is kept.
-        let invalidated = save_unless_changed(&book, &snapshot.book_bytes)?;
+        book.on_disk = save_unless_changed(&book, &snapshot.book_bytes)?;
+        let invalidated = book.on_disk.clone();
         s.book = Some(book.clone());
         batch.commit_with(|path, staged, _| {
             let chapter = snapshot
@@ -500,7 +501,7 @@ impl Prepared {
             book.toc_state = if snapshot.live.is_none() { Some(self.state.clone()) } else { None };
             // Against the bytes this command wrote above, not a later read, so a manifest another session saved in
             // between is not overwritten.
-            save_unless_changed(&book, &invalidated).map_err(|e| {
+            book.on_disk = save_unless_changed(&book, &invalidated).map_err(|e| {
                 bad(REFRESH, format!("Book manifest changed during final commit; chapters were saved but freshness was not recorded. Reopen the Book and retry. ({e})"))
             })?;
             Ok(())
@@ -620,7 +621,7 @@ fn publish_saved_toc(s: &mut Session, snapshot: Snapshot, expected: Value) -> Re
     let mut book = snapshot.book;
     book.numbering_needs_update = false;
     book.toc_state = Some(expected);
-    save_unless_changed(&book, &manifest).map_err(saved_toc_error)?;
+    book.on_disk = save_unless_changed(&book, &manifest).map_err(saved_toc_error)?;
     s.book = Some(book);
     Ok(())
 }

@@ -23,7 +23,39 @@ pub struct Book {
     /// Bounded semantic checkpoint, recomputed from current sources before Book TOC export.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toc_state: Option<Value>,
+    pub sync_options: SyncOptions,
+    /// Keys this build doesn't know, kept so rewriting a later build's manifest doesn't drop them.
+    #[serde(flatten)]
+    pub(crate) extra: serde_json::Map<String, Value>,
+    /// The manifest bytes this session last read or wrote; every manifest write checks the file still holds them.
+    #[serde(skip)]
+    pub(crate) on_disk: Vec<u8>,
+    /// Selected document indices: sorted, without duplicates, each below `documents.len()`. Session only.
+    #[serde(skip)]
+    pub selection: Vec<usize>,
 }
+
+/// What Synchronize copies from the style source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncOptions {
+    pub paragraph_styles: bool,
+    pub character_styles: bool,
+    pub swatches: bool,
+    /// Categories a later build added, kept through this build's rewrite.
+    #[serde(flatten)]
+    pub(crate) extra: serde_json::Map<String, Value>,
+}
+
+impl Default for SyncOptions {
+    fn default() -> Self {
+        Self { paragraph_styles: true, character_styles: true, swatches: true, extra: serde_json::Map::new() }
+    }
+}
+
+/// The refusal of a manifest write when the book file no longer holds the bytes this session last read or wrote.
+pub const CHANGED_ON_DISK: &str =
+    "the book file changed on disk since this session read it; reopen the book, or run book.save with {\"overwrite\": true} to replace it";
 
 /// A book file (.dcbook, any case), saved from the Book panel: the app's File › Open and the
 /// headless `app.open` both open it as a book, so the check lives here for both to share.
@@ -48,14 +80,26 @@ fn save(b: &Book) -> Result<Vec<u8>> {
 }
 
 /// Write the manifest only while the file still holds `expected`, the bytes this command last read or wrote,
-/// so another session's newer manifest is not overwritten. Returns the bytes written.
+/// so another session's newer manifest is not overwritten. A deleted file counts as changed. Returns the bytes
+/// written.
 #[cfg(not(target_arch = "wasm32"))]
 fn save_unless_changed(b: &Book, expected: &[u8]) -> Result<Vec<u8>> {
+    write_unless_changed(b, expected, false)
+}
+
+/// [`save_unless_changed`]; with `recreate`, a file deleted since it was read is written again (Save Book).
+#[cfg(not(target_arch = "wasm32"))]
+fn write_unless_changed(b: &Book, expected: &[u8], recreate: bool) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec_pretty(b).map_err(|e| EngineError::Other(e.to_string()))?;
-    crate::io::write_file_checked(&b.path, &bytes, || match crate::io::read_file(&b.path) {
-        Ok(current) if current == expected => Ok(()),
-        Ok(_) => Err("the Book manifest changed on disk; reopen the Book".to_string()),
-        Err(e) => Err(e),
+    let expected = crate::io::digest_stream(expected).map_err(|e| EngineError::Other(e.to_string()))?;
+    // Compared with write authority only, as a document save checks its own file: a book in the write root needs no
+    // read root to be updated.
+    crate::io::write_file_checked(&b.path, &bytes, || match crate::io::file_matches_for_write(&b.path, &expected) {
+        Ok(true) => Ok(()),
+        Err(e) if recreate && e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(false) => Err(CHANGED_ON_DISK.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CHANGED_ON_DISK.to_string()),
+        Err(e) => Err(e.to_string()),
     })
     .map_err(EngineError::Other)?;
     Ok(bytes)
@@ -80,6 +124,11 @@ fn save(_: &Book) -> Result<Vec<u8>> {
 
 #[cfg(target_arch = "wasm32")]
 fn save_unless_changed(_: &Book, _: &[u8]) -> Result<Vec<u8>> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_unless_changed(_: &Book, _: &[u8], _: bool) -> Result<Vec<u8>> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
@@ -648,6 +697,15 @@ fn keep_last<T>(list: &[T], name: impl Fn(&T) -> &str) -> Vec<&T> {
 fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
     within_batch_limit(b.documents.len(), "book.syncStyles")?;
+    let o = &b.sync_options;
+    let categories: Vec<&str> = [("paragraphStyles", o.paragraph_styles), ("characterStyles", o.character_styles), ("swatches", o.swatches)]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect();
+    // A manifest edited by hand can turn every kind off; rewriting every chapter unchanged would report a sync that copied nothing.
+    if categories.is_empty() {
+        return Err(bad("book.syncStyles", "turn on at least one kind to synchronize"));
+    }
     let outside = written_outside(b, "book.syncStyles");
     allowed_outside("book.syncStyles", &outside, p)?;
     let mut batch = ChapterBatch::new(b.documents.len(), "book.syncStyles")?;
@@ -657,11 +715,12 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let fonts = super::file::document_fonts(src_path).0;
     let src = load_in(src_path, fonts.as_ref().map_or(0, |scope| scope.0))?;
     let styles = src.styles.clone();
-    let swatches = src.swatches.clone();
+    // A kind that is turned off copies nothing, so the chapter keeps its own.
+    let swatches = if o.swatches { src.swatches.clone() } else { Vec::new() };
     drop(src);
     // A name the source defines twice keeps its last definition, at its last position.
-    let paragraph = keep_last(&styles.paragraph, |x| x.name.as_str());
-    let character = keep_last(&styles.character, |x| x.name.as_str());
+    let paragraph = if o.paragraph_styles { keep_last(&styles.paragraph, |x| x.name.as_str()) } else { Vec::new() };
+    let character = if o.character_styles { keep_last(&styles.character, |x| x.name.as_str()) } else { Vec::new() };
     let (paragraph_names, character_names): (HashSet<&str>, HashSet<&str>) =
         (paragraph.iter().map(|x| x.name.as_str()).collect(), character.iter().map(|x| x.name.as_str()).collect());
     let mut n = 0;
@@ -699,7 +758,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
         n += 1;
     }
     batch.commit()?;
-    Ok(json!({"synced": n, "outsideFolder": outside}))
+    Ok(json!({"synced": n, "categories": categories, "outsideFolder": outside}))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -715,6 +774,10 @@ fn sync_styles(_: &Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "book/safety_tests.rs"]
 mod safety_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "book/manifest_tests.rs"]
+mod manifest_tests;
 
 /// `book.exportPdf` options a merge of several chapters would silently lose.
 fn refuse_unmergeable(p: &Value) -> Result<()> {
@@ -945,23 +1008,71 @@ fn start_at(d: &mut designcraft_doc::Document, n: u32) {
     }
 }
 
+/// `stored`, a document path of `old`, rewritten so a book in `folder` (links resolved) names the same file: an
+/// absolute path stays; a relative one is stored relative to `folder` when the file is inside it, else absolute.
+#[cfg(not(target_arch = "wasm32"))]
+fn moved_path(old: &Book, stored: &str, folder: Option<&std::path::Path>) -> String {
+    if craft_docpath::resolve(stored, None).is_ok_and(|p| p.is_absolute()) {
+        return stored.to_string();
+    }
+    // A path the old book can't resolve names no file to keep, so it stays as written.
+    let Ok(resolved) = chapter(old, stored) else {
+        return stored.to_string();
+    };
+    match folder.and_then(|f| real_location(std::path::Path::new(&resolved)).strip_prefix(f).ok().map(std::path::Path::to_path_buf)) {
+        // `/` resolves on every platform, so the book still opens where it is copied.
+        Some(inside) => inside.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"),
+        None => resolved,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "book.saveAs";
+    let path = str_param(p, "path").ok_or_else(|| bad(CMD, "`path` required"))?.to_string();
+    if !is_book_file(&path) {
+        return Err(bad(CMD, "a book file name ends in .dcbook"));
+    }
+    let old = s.book.as_ref().ok_or_else(no_book)?;
+    let current = real_location(std::path::Path::new(&path)) == real_location(std::path::Path::new(&old.path));
+    if !current && crate::io::exists(&path) && p.get("overwrite").and_then(Value::as_bool) != Some(true) {
+        return Err(bad(CMD, format!("{path} exists")));
+    }
+    let mut b = Book { path, ..old.clone() };
+    // The new book's folder as `outside_indices` finds it, so both use one rule for what is inside.
+    let folder = chapter(&b, "-").ok().and_then(|f| std::path::Path::new(&f).parent().map(real_location));
+    b.documents = old.documents.iter().map(|stored| moved_path(old, stored, folder.as_deref())).collect();
+    b.on_disk = save(&b)?;
+    let result = json!({"path": b.path, "bytes": b.on_disk.len()});
+    s.book = Some(b);
+    // A TOC confirmation names the old book file.
+    s.pending_book_toc = None;
+    Ok(result)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_as(_: &mut Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "book.new", "New Book", ["File", "New"], None, "{path} — an empty book file (.dcbook)", always, |s, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("book.new", "`path` required"))?.to_string();
-            let b = Book { path, ..Default::default() };
-            save(&b)?;
+            let mut b = Book { path, ..Default::default() };
+            b.on_disk = save(&b)?;
             s.book = Some(b);
             ok()
         }),
         cmd!(noundo "book.open", "Open Book", [], None, "{path} → {documents}", always, |s, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("book.open", "`path` required"))?.to_string();
             #[cfg(not(target_arch = "wasm32"))]
-            let text = crate::io::read_to_string(&path).map_err(EngineError::Other)?;
+            let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
             #[cfg(target_arch = "wasm32")]
-            let text = String::new();
-            let mut b: Book = serde_json::from_str(&text).map_err(|e| bad("book.open", format!("not a book: {e}")))?;
+            let bytes: Vec<u8> = Vec::new();
+            let mut b: Book = serde_json::from_slice(&bytes).map_err(|e| bad("book.open", format!("not a book: {e}")))?;
             b.path = path;
+            b.on_disk = bytes;
             let n = b.documents.len();
             s.book = Some(b);
             Ok(json!({"documents": n}))
@@ -995,7 +1106,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if shift_source {
                 b.style_source += 1;
             }
-            save(&b)?;
+            b.on_disk = save_unless_changed(&b, &b.on_disk)?;
             s.book = Some(b);
             ok()
         }),
@@ -1022,7 +1133,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 else { b.style_source };
             b.numbering_needs_update = true;
             // Commit the cloned manifest atomically before publishing any changed session state.
-            save_unless_changed(&b, &before)?;
+            b.on_disk = save_unless_changed(&b, &before)?;
             s.book = Some(b);
             // A TOC confirmation made for the old order can no longer be published by saving.
             #[cfg(not(target_arch = "wasm32"))]
@@ -1044,7 +1155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if b.style_source >= b.documents.len() {
                 b.style_source = 0;
             }
-            save(&b)?;
+            b.on_disk = save_unless_changed(&b, &b.on_disk)?;
             s.book = Some(b);
             ok()
         }),
@@ -1055,9 +1166,42 @@ pub fn specs() -> Vec<CommandSpec> {
                 return Err(bad("book.styleSource", format!("no document {i}")));
             }
             b.style_source = i;
-            save(&b)?;
+            b.on_disk = save_unless_changed(&b, &b.on_disk)?;
             s.book = Some(b);
             ok()
+        }),
+        cmd!(noundo "book.save", "Save Book", [], None,
+        "{overwrite?: bool} — write the session's book to its file: recreates a deleted file; a file another session changed is replaced only with overwrite → {path, bytes}", has_book, |s, p| {
+            let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
+            b.on_disk = if p.get("overwrite").and_then(Value::as_bool) == Some(true) { save(&b)? } else { write_unless_changed(&b, &b.on_disk, true)? };
+            let result = json!({"path": b.path, "bytes": b.on_disk.len()});
+            s.book = Some(b);
+            Ok(result)
+        }),
+        cmd!(noundo "book.saveAs", "Save Book As…", [], None,
+        "{path, overwrite?: bool} — write the book to a new .dcbook file and keep working on that one; the old file is not touched, and stored document paths are rewritten to name the same files (an existing file needs overwrite) → {path, bytes}", has_book, save_as),
+        cmd!(noundo "book.syncOptions", "Synchronize Options", [], None,
+        "{paragraphStyles?: bool, characterStyles?: bool, swatches?: bool} — the kinds book.syncStyles copies from the style source; stored in the book, at least one on (no params: the stored options) → {paragraphStyles, characterStyles, swatches}", has_book, |s, p| {
+            let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
+            let mut changed = false;
+            {
+                let o = &mut b.sync_options;
+                for (key, on) in [("paragraphStyles", &mut o.paragraph_styles), ("characterStyles", &mut o.character_styles), ("swatches", &mut o.swatches)] {
+                    if let Some(v) = p.get(key) {
+                        *on = v.as_bool().ok_or_else(|| bad("book.syncOptions", format!("`{key}` must be true or false")))?;
+                        changed = true;
+                    }
+                }
+                if changed && !(o.paragraph_styles || o.character_styles || o.swatches) {
+                    return Err(bad("book.syncOptions", "turn on at least one kind to synchronize"));
+                }
+            }
+            let options = serde_json::to_value(&b.sync_options).map_err(|e| EngineError::Other(e.to_string()))?;
+            if changed {
+                b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+                s.book = Some(b);
+            }
+            Ok(options)
         }),
         cmd!(query "book.list", "Book", [], None, "{} → {path, styleSource, numberingNeedsUpdate, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), pages, firstPage}]}", has_book, |s, _| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
@@ -1078,14 +1222,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let (result, before) = paginate(s, p)?;
             if b.numbering_needs_update {
                 b.numbering_needs_update = false;
-                save_unless_changed(&b, &before).map_err(|e| {
+                b.on_disk = save_unless_changed(&b, &before).map_err(|e| {
                     bad("book.paginate", format!("the chapters were saved but the numbering flag was not cleared, so run Update Numbering again: {e}"))
                 })?;
                 s.book = Some(b);
             }
             Ok(result)
         }),
-        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}", has_book, |s, p| {
+        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, categories, outsideFolder}", has_book, |s, p| {
             sync_styles(s, p)
         }),
         cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"|\"book.refreshToc\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}", has_book, |s, p| {
