@@ -291,6 +291,23 @@ impl Table {
         }
     }
 
+    /// Set the header and footer row counts (Table Options). Raising a count adds blank rows at
+    /// the top (formatted like the first row) or the bottom (like the last row); lowering one
+    /// turns the rows next to the body into body rows, with their content. One body row stays.
+    pub fn set_header_footer_counts(&mut self, header: usize, footer: usize) {
+        if self.nrows() == 0 {
+            return;
+        }
+        let (h, f) = (self.header_rows(), self.footer_rows());
+        if header > h {
+            self.insert_rows(0, header - h);
+        }
+        if footer > f {
+            self.insert_rows(self.nrows(), footer - f);
+        }
+        self.set_header_footer(header, footer);
+    }
+
     /// Header and footer row counts after Table ▸ Convert Rows turns rows `r0..=r1` into `kind`
     /// rows. Header rows grow from the top and footer rows from the bottom, so the rows must
     /// touch the table's edge or the rows already converted; back to body, they must touch the
