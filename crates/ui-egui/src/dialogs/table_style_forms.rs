@@ -116,7 +116,7 @@ fn cell_look(c: &designcraft_doc::Cell) -> CellStyle {
 }
 
 /// A table style holding `t`'s border (the top side's, one for all sides as the commands take it), alternating fills
-/// and strokes, and space before and after.
+/// and strokes, and space before and after (at least 0 pt, as the style commands take them).
 fn table_look(t: &designcraft_doc::Table) -> TableStyle {
     let o = &t.options;
     let fills =
@@ -137,8 +137,9 @@ fn table_look(t: &designcraft_doc::Table) -> TableStyle {
         column_fills: fills(&o.alt_cols).unwrap_or_default(),
         row_strokes: strokes(&o.row_strokes).unwrap_or_default(),
         column_strokes: strokes(&o.column_strokes).unwrap_or_default(),
-        space_before: Some(o.space_before),
-        space_after: Some(o.space_after),
+        // Style spacing starts at 0 pt; a table's own can be negative (the default space after is).
+        space_before: Some(o.space_before.max(0.0)),
+        space_after: Some(o.space_after.max(0.0)),
         ..Default::default()
     }
 }
