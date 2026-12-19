@@ -44,11 +44,12 @@ fn a_file_nesting_tables_200_deep_opens_without_overflow() {
             if let Ok(back) = designcraft_format::load(&bytes) {
                 let mut again = Session::new();
                 again.execute("file.new", &json!({"pages": 1})).unwrap();
-                again.edit(|d, _| {
-                    *d = back;
-                    Ok(())
-                })
-                .unwrap();
+                again
+                    .edit(|d, _| {
+                        *d = back;
+                        Ok(())
+                    })
+                    .unwrap();
                 render(&again);
             }
         })
