@@ -1,0 +1,96 @@
+//! Save Styles: a document's styles, with everything they name, in a `.designcraft` file that Load Styles reads into
+//! other documents.
+
+use designcraft_doc::build::NewDocument;
+use designcraft_doc::{Document, StyleKind};
+use serde_json::{Map, Value, json};
+
+use super::super::load_styles::{Asked, Conflict, Conflicts, load_styles, no_style};
+use super::{Result, Session, bad, str_param};
+
+const CMD: &str = "style.save";
+
+/// A kind named in a parameter.
+fn kind_of(v: &Value) -> Result<StyleKind> {
+    v.as_str().and_then(StyleKind::parse).ok_or_else(|| {
+        let k = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+        bad(CMD, format!("unknown kind `{k}`"))
+    })
+}
+
+/// `kinds`: the kinds to save, all five without it.
+fn kinds_param(p: &Value) -> Result<Vec<StyleKind>> {
+    match p.get("kinds") {
+        None | Some(Value::Null) => Ok(StyleKind::ALL.to_vec()),
+        Some(Value::Array(a)) => a.iter().map(kind_of).collect(),
+        Some(_) => Err(bad(CMD, "`kinds` must be a list of kinds")),
+    }
+}
+
+/// `names`: the styles to save of the kinds it names (every style of the other kinds), each one the document has.
+fn names_param(p: &Value, d: &Document, kinds: &[StyleKind]) -> Result<Vec<(StyleKind, Vec<String>)>> {
+    let empty = Map::new();
+    let map: &Map<String, Value> = match p.get("names") {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err(bad(CMD, "`names` must map kinds to lists of style names")),
+    };
+    let mut out = Vec::new();
+    for (k, list) in map {
+        let kind = StyleKind::parse(k).ok_or_else(|| bad(CMD, format!("unknown kind `{k}`")))?;
+        if !kinds.contains(&kind) {
+            return Err(bad(CMD, format!("`names.{k}`: {k} styles are not among `kinds`")));
+        }
+        let names = list
+            .as_array()
+            .and_then(|a| a.iter().map(|n| n.as_str().map(str::to_string)).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| bad(CMD, format!("`names.{k}` must be a list of style names")))?;
+        if let Some(n) = names.iter().find(|n| !d.styles.has(kind, n)) {
+            return Err(bad(CMD, format!("no {} style `{n}`", kind.label())));
+        }
+        out.push((kind, names));
+    }
+    Ok(out)
+}
+
+/// What Load Styles is asked to bring from the document into the file: every style of each kind in `kinds`, or the
+/// ones `names` gives with the kind's built-ins; nothing of the other kinds.
+fn asked(d: &Document, kinds: &[StyleKind], names: Vec<(StyleKind, Vec<String>)>) -> Asked {
+    let mut asked = Asked::none();
+    for kind in kinds.iter().copied() {
+        asked = asked.with(kind, None);
+    }
+    for (kind, mut chosen) in names {
+        for b in d.styles.names(kind).into_iter().filter(|n| kind.is_builtin(n)) {
+            if !chosen.iter().any(|c| c == b) {
+                chosen.push(b.to_string());
+            }
+        }
+        // The "none" style is in every document and never loads.
+        chosen.retain(|n| n != no_style(kind));
+        asked = asked.with(kind, Some(chosen));
+    }
+    asked
+}
+
+/// `style.save`: a document with one empty page whose styles are the chosen ones and everything they need (based-on
+/// chains, next styles, the character styles paragraph styles name, region cell styles, the paragraph styles of cell
+/// and object styles, swatches, numbered lists, composite fonts, mojikumi tables, export tags and their groups), as
+/// Load Styles brings them, written to `path` or returned.
+pub(super) fn save_styles(s: &mut Session, p: &Value) -> Result<Value> {
+    let d = &s.doc()?.doc;
+    let kinds = kinds_param(p)?;
+    let names = names_param(p, d, &kinds)?;
+    let asked = asked(d, &kinds, names);
+    let mut file = Document::new(&NewDocument::default());
+    load_styles(&mut file, d, &asked, &Conflicts::all(Conflict::Redefine))?;
+    let styles: usize = kinds.iter().map(|k| file.styles.names(*k).into_iter().filter(|n| *n != no_style(*k)).count()).sum();
+    let bytes = crate::cmd::file::to_bytes(&file)?;
+    match str_param(p, "path") {
+        Some(path) => {
+            crate::io::write_file(path, &bytes).map_err(|e| bad(CMD, e))?;
+            Ok(json!({"path": path, "styles": styles}))
+        }
+        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&bytes)})),
+    }
+}
