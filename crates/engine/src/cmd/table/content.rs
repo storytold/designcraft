@@ -1,6 +1,6 @@
 use super::selection::cell_at;
 use super::target::{clamp_selection, edit_table, target};
-use super::{CellRange, Result, Session, TableSel, Value, bad, json};
+use super::{CellAddr, CellRange, Result, Selection, Session, TableSel, TextSel, Value, bad, json};
 
 pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.dropCells";
@@ -76,11 +76,20 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
     let part = t.extract_tracks(!rows, lo, hi);
     let source = crate::cmd::edit::track_source(&doc, &part);
     let at = if target < lo { target } else { target + 1 };
+    let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
     s.edit(|d, selm| {
         let part = crate::cmd::edit::adopt_tracks(d, part, &source);
         let t = d.story_mut(ts.story).and_then(|st| st.table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
         let n = t.insert_track_table(!rows, at, target, &part, false).map_err(|e| bad(ID, e))?;
-        selm.cells = Some(TableSel { range: t.track_range(!rows, at, n), ..ts });
+        // The copies become the selection, with the caret in their first cell: rows inserted
+        // above would otherwise leave the caret's row number naming a different row.
+        let range = t.track_range(!rows, at, n);
+        let (row, col) = t.owner(range.r0, range.c0);
+        *selm = Selection {
+            cells: Some(TableSel { range, ..ts }),
+            text: Some(TextSel { story: ts.story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: ts.table, row, col }) }),
+            ..Default::default()
+        };
         Ok(json!({"copied": n, "to": at}))
     })
 }

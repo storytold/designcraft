@@ -74,13 +74,14 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
 }
 
 /// Table › Insert › Rows… (`rows`) or Columns… for the table at the selection: one track, below or after the target
-/// tracks, or above or before them when they start the table. The draft names the document, the table and the target
+/// tracks, or above or before them when they are one track that starts the table. The draft names the document, the table and the target
 /// tracks as the dialog opened, so OK inserts beside those tracks.
 pub(crate) fn open_insert_tracks(app: &mut DesignApp, rows: bool) {
     let Ok(t) = app.run("table.get", json!({"cells": false})) else { return };
     let range = &t["range"];
     let (first, last) = if rows { ("r0", "r1") } else { ("c0", "c1") };
-    let at_start = range[first].as_u64() == Some(0);
+    // Before the target only for a single track that starts the table (Open question 7).
+    let at_start = range[first].as_u64() == Some(0) && range[first] == range[last];
     let side = if rows {
         if at_start { "above" } else { "below" }
     } else {

@@ -75,11 +75,15 @@ fn alt_drag_inward_removes_only_trailing_tracks_and_keeps_one() {
     let after = table(&s, &at);
     assert!(after.ncols() >= 1 && after.ncols() < before.ncols(), "{} of {}", after.ncols(), before.ncols());
 
-    // The bottom edge of a table with one header and one body row: the body row stays.
-    let (mut s, at) = table_fixture(json!({"rows": 1, "cols": 2, "headerRows": 1}));
+    // The bottom edge of a table with a header row: body rows go, but one stays and the header
+    // row is never reached.
+    let (mut s, at) = table_fixture(json!({"rows": 3, "cols": 2, "headerRows": 1}));
     let before = table(&s, &at);
     drag(&mut s, &at, "row", before.nrows() - 1, -10_000.0);
-    assert_eq!(table(&s, &at), before);
+    let after = table(&s, &at);
+    assert!(after.nrows() < before.nrows(), "{} of {} rows", after.nrows(), before.nrows());
+    assert!(!after.body_rows().is_empty());
+    assert_eq!(after.header_rows(), before.header_rows());
 
     // An inner border dragged inward changes nothing.
     let (mut s, at) = table_fixture(json!({"rows": 2, "cols": 3}));
