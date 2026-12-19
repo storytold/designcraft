@@ -390,7 +390,7 @@ pub struct Prefs {
     pub document_presets: Vec<designcraft_doc::build::NewDocument>,
     /// File › Export Layouts and Versions › Save Preset: saved export jobs, by name.
     pub export_presets: Vec<cmd::export_batch::ExportPreset>,
-    /// Preferences › File Handling › Create Links When Placing Text Files: placed text files are
+    /// Preferences › File Handling › Create Links When Placing Text and Spreadsheet Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
     pub link_text_files: bool,
     /// File › Open Recent: documents opened or saved, most recent first.

@@ -200,7 +200,7 @@ fn fill(story: &mut Story, from: &Story) {
     }
 }
 
-/// The link a story placed from `path` keeps (Create Links When Placing Text Files).
+/// The link a story placed from `path` keeps (Create Links When Placing Text and Spreadsheet Files).
 /// `before`: the file's size and time before `bytes` were read (its time is kept only when the
 /// size matches what was read and it can be trusted, see [`super::links::settled`]).
 fn text_link(
@@ -609,7 +609,7 @@ pub(super) fn place_text(
         .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
         .unwrap_or_default();
     let map = map_styles(&s.doc()?.doc, &mut imp, &map, conflict);
-    // Create Links When Placing Text Files (only a file on disk can be linked).
+    // Create Links When Placing Text and Spreadsheet Files (only a file on disk can be linked).
     let link = path.filter(|_| p.get("link").and_then(Value::as_bool).unwrap_or(s.prefs.link_text_files));
     // A file too large for the Links panel to check isn't linked.
     let (link, too_large) = match link {
