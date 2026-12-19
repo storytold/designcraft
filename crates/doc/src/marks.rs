@@ -270,6 +270,7 @@ impl PointKind for ObjectKind {
     }
 }
 
+mod edit;
 mod read;
 
 #[cfg(test)]
