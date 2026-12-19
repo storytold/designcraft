@@ -285,6 +285,10 @@ pub(crate) struct Follow<'a> {
     pub cell: Option<(&'a str, Option<&'a str>)>,
     /// A deleted table style and what happens to its tables (`Some` holds the name they store).
     pub table: Option<(&'a str, Option<&'a str>)>,
+    /// With `cell` leaving the deleted style's cells to the command: every cell whose styles
+    /// include the deleted one keeps its values, as a delete that preserves formatting keeps the
+    /// look. Only its `style` follows.
+    pub keep_cell_look: bool,
 }
 
 impl Follow<'_> {
@@ -301,6 +305,14 @@ impl Follow<'_> {
         matches!(self.cell, Some((gone, None)) if gone == style)
     }
 
+    /// Whether a cell with the chain `old` keeps its values ([`Self::keep_cell_look`]).
+    fn keeps_look(&self, old: &designcraft_doc::CellChain) -> bool {
+        match self.cell {
+            Some((gone, None)) if self.keep_cell_look => old.styles.iter().any(|s| s.name == gone),
+            _ => false,
+        }
+    }
+
     /// The direct style a cell's direct style `name` becomes.
     fn cell_after(&self, name: &str) -> String {
         match self.cell {
@@ -311,12 +323,22 @@ impl Follow<'_> {
 }
 
 /// How one table follows a catalog change: its style name after, its resolved table style before
-/// and after, and the owner cells whose chain changes, with their chains and `style` after.
+/// and after, and the owner cells whose chain changes.
 struct TableMove {
     name: String,
     old_ts: designcraft_doc::TableStyle,
     new_ts: designcraft_doc::TableStyle,
-    cells: Vec<((usize, usize), designcraft_doc::CellChain, designcraft_doc::CellChain, String)>,
+    cells: Vec<CellMove>,
+}
+
+/// How one owner cell follows: its chains before and after, its `style` after, and whether its
+/// values move to the new chain (false: they stay, [`Follow::keep_cell_look`]).
+struct CellMove {
+    at: (usize, usize),
+    old: designcraft_doc::CellChain,
+    new: designcraft_doc::CellChain,
+    style: String,
+    restyle: bool,
 }
 
 /// The move of `t` from the catalogs `before` to `after`, or `None` when nothing of it resolves
@@ -338,7 +360,8 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
             let new = CellChain::build(&after.cell, &new_ts, t, r, c, &direct, false);
             if old != new {
                 let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
-                cells.push(((r, c), old, new, style));
+                let restyle = !f.keeps_look(&old);
+                cells.push(CellMove { at: (r, c), old, new, style, restyle });
             }
         }
     }
@@ -356,12 +379,16 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
         |t| table_move(before, &after, cells_changed, f, t).is_some(),
         |t| {
             let Some(m) = table_move(before, &after, cells_changed, f, t) else { return };
-            designcraft_doc::restyle_table(t, &m.old_ts, &m.new_ts, true);
+            if m.old_ts != m.new_ts {
+                designcraft_doc::restyle_table(t, &m.old_ts, &m.new_ts, true);
+            }
             t.style = m.name;
-            for ((r, c), old, new, style) in m.cells {
-                if let Some(cell) = t.cell_mut(r, c) {
-                    designcraft_doc::restyle_cell(cell, &old, &new, true);
-                    cell.style = style;
+            for cm in m.cells {
+                if let Some(cell) = t.cell_mut(cm.at.0, cm.at.1) {
+                    if cm.restyle {
+                        designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                    }
+                    cell.style = cm.style;
                 }
             }
         },
@@ -765,7 +792,8 @@ pub(super) fn table_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let keep = !apply_flag(p, "clearOverrides", ID)?;
     let clear_cell_styles = apply_flag(p, "clearCellStyles", ID)?;
     let styles = Arc::clone(&s.doc()?.doc.styles);
-    if !styles.table.iter().any(|c| c.name == name) {
+    // [No table style] marks a broken link; IDML import lists it, but it is not a style to apply.
+    if name == designcraft_doc::NO_TABLE_STYLE || !styles.table.iter().any(|c| c.name == name) {
         return Err(bad(ID, format!("no table style `{name}`")));
     }
     let new = styles.resolve_table_style(&name);
@@ -991,8 +1019,11 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         // when the built-in was edited. Any other replacement applies to them, keeping overrides.
         let keep_look = repl == designcraft_doc::NO_CELL_STYLE;
         // Every other cell whose styles resolve differently now (styles based on the deleted one,
-        // also beyond the resolver's depth from it) follows, keeping its overrides.
-        follow_styles(d, &before, Follow { cell: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
+        // also beyond the resolver's depth from it) follows, keeping its overrides. Cells that had
+        // the deleted style as a region style keep their look too, unless formatting is stripped.
+        let follow =
+            Follow { cell: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), keep_cell_look: keep_look && !strip, ..Follow::default() };
+        follow_styles(d, &before, follow);
         if keep_look {
             let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
             change_document_tables(
@@ -1534,14 +1565,21 @@ mod style_tests {
         let (mut s, sid) = with_table();
         s.execute("style.table.edit", &json!({"name": "[Basic Table]", "border": {"weight": 9, "color": "[Black]"}})).unwrap();
         s.execute("style.cell.create", &json!({"name": "Light", "fill": "[Paper]"})).unwrap();
-        s.execute("style.table.create", &json!({"name": "Thin", "border": {"weight": 1, "color": "[Black]"}})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Head", "insets": 4})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Thin", "border": {"weight": 1, "color": "[Black]"}, "body": "Light", "header": "Head"}))
+            .unwrap();
         s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        s.execute("table.options", &json!({"headerRows": 1})).unwrap();
         s.execute("style.cell.apply", &json!({"name": "Light"})).unwrap();
         s.execute("style.table.apply", &json!({"name": "Thin"})).unwrap();
+        // A header cell takes the body style as a region style below its header style.
+        let head = table(&s, sid).cell(0, 1).unwrap().clone();
+        assert_ne!(head.fill, designcraft_doc::Cell::default().fill);
         s.execute("style.cell.delete", &json!({"name": "Light"})).unwrap();
         s.execute("style.table.delete", &json!({"name": "Thin"})).unwrap();
         let t = table(&s, sid);
         assert_eq!((t.cell(0, 0).unwrap().style.as_str(), t.cell(0, 0).unwrap().fill.as_str()), ("", "[Paper]"));
+        assert_eq!(t.cell(0, 1).unwrap().fill, head.fill, "the header cell keeps the fill the deleted body style gave it");
         assert_eq!((t.style.as_str(), t.options.border.weight), ("", 1.0));
     }
 

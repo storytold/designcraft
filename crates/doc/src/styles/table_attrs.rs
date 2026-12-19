@@ -163,8 +163,12 @@ fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
         && same_tint(a.gap_tint, b.gap_tint)
 }
 
+/// Whether two fill patterns are the same. A zero `first` count paints no fills, as none does.
 fn same_fills(a: &Option<AltFills>, b: &Option<AltFills>) -> bool {
-    match (a, b) {
+    fn on(f: &Option<AltFills>) -> Option<&AltFills> {
+        f.as_ref().filter(|f| f.first > 0)
+    }
+    match (on(a), on(b)) {
         (None, None) => true,
         (Some(a), Some(b)) => {
             a.first == b.first
@@ -222,9 +226,17 @@ impl AltFillsAttrs {
     /// so applying the result gives no fills again.
     fn taken_from(&self, fills: &Option<AltFills>) -> Self {
         let off = AltFills { first: 0, ..AltFills::default() };
-        let v = fills.as_ref().unwrap_or(&off);
+        let mut out = self.held(fills.as_ref().unwrap_or(&off));
+        if fills.is_none() {
+            out.first = Some(0);
+        }
+        out
+    }
+
+    /// The attributes set here, holding the values of `v`.
+    fn held(&self, v: &AltFills) -> Self {
         Self {
-            first: if fills.is_none() { Some(0) } else { self.first.map(|_| v.first) },
+            first: self.first.map(|_| v.first),
             first_color: self.first_color.as_ref().map(|_| v.first_color.clone()),
             first_tint: self.first_tint.map(|_| v.first_tint),
             next: self.next.map(|_| v.next),
@@ -544,6 +556,41 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
     true
 }
 
+/// The fill pattern that moves `cur` from `old` to `new`: each attribute either style sets takes
+/// its value under `new` (`new` over `blank`), the others keep `cur`'s. No fills under `new` read
+/// as a zero count; a table with no fills takes the pattern `new` gives.
+fn moved_fills(old: &AltFillsAttrs, new: &AltFillsAttrs, blank: &Option<AltFills>, cur: &Option<AltFills>) -> Option<AltFills> {
+    let mut want = blank.clone();
+    new.apply_to(&mut want);
+    if cur.is_none() {
+        return want;
+    }
+    let mut moved = old.clone();
+    moved.merge(new);
+    let off = AltFills { first: 0, ..AltFills::default() };
+    let mut out = cur.clone();
+    moved.held(want.as_ref().unwrap_or(&off)).apply_to(&mut out);
+    out
+}
+
+/// [`moved_fills`] for a stroke pattern. Zero counts at the default strokes, where `new` gives no
+/// pattern, are no pattern.
+fn moved_strokes(old: &AltStrokesAttrs, new: &AltStrokesAttrs, blank: &Option<AltStrokes>, cur: &Option<AltStrokes>) -> Option<AltStrokes> {
+    let mut want = blank.clone();
+    new.apply_to(&mut want);
+    if cur.is_none() {
+        return want;
+    }
+    let mut moved = old.clone();
+    moved.merge(new);
+    let mut out = cur.clone();
+    moved.taken_from(&want).apply_to(&mut out);
+    if want.is_none() && out.as_ref() == Some(&AltStrokes::default()) {
+        return None;
+    }
+    out
+}
+
 /// The stroke attributes that move an edge from `old` to `new`: what `old` sets and `new` leaves
 /// open takes `base`'s value, then `new` applies. Attributes neither sets are left out.
 fn moved_edge(old: &CellStrokeAttrs, new: &CellStrokeAttrs, base: &CellStroke) -> CellStrokeAttrs {
@@ -633,9 +680,8 @@ impl CellStyle {
 
 impl TableStyle {
     /// [`CellStyle::move_attr`] for table options: attribute `a` of `t` moves from this style to
-    /// `new`, the value `new` sets over `blank`'s. A border side changes only in the stroke
-    /// attributes either style sets; fills and stroke patterns are replaced whole. True when the
-    /// options changed.
+    /// `new`, the value `new` sets over `blank`'s. A border side, fill pattern or stroke pattern
+    /// changes only in the attributes either style sets. True when the options changed.
     pub(super) fn move_attr(&self, new: &TableStyle, a: TableAttr, t: &mut Table, blank: &crate::table::TableOptions) -> bool {
         let o = &mut t.options;
         match a {
@@ -652,23 +698,19 @@ impl TableStyle {
                 true
             }
             TableAttr::RowFills => {
-                let mut want = blank.alt_rows.clone();
-                new.row_fill_attrs().apply_to(&mut want);
+                let want = moved_fills(&self.row_fill_attrs(), &new.row_fill_attrs(), &blank.alt_rows, &o.alt_rows);
                 set(&mut o.alt_rows, want)
             }
             TableAttr::ColumnFills => {
-                let mut want = blank.alt_cols.clone();
-                new.column_fills.apply_to(&mut want);
+                let want = moved_fills(&self.column_fills, &new.column_fills, &blank.alt_cols, &o.alt_cols);
                 set(&mut o.alt_cols, want)
             }
             TableAttr::RowStrokes => {
-                let mut want = blank.row_strokes.clone();
-                new.row_strokes.apply_to(&mut want);
+                let want = moved_strokes(&self.row_strokes, &new.row_strokes, &blank.row_strokes, &o.row_strokes);
                 set(&mut o.row_strokes, want)
             }
             TableAttr::ColumnStrokes => {
-                let mut want = blank.column_strokes.clone();
-                new.column_strokes.apply_to(&mut want);
+                let want = moved_strokes(&self.column_strokes, &new.column_strokes, &blank.column_strokes, &o.column_strokes);
                 set(&mut o.column_strokes, want)
             }
             TableAttr::SpaceBefore => set(&mut o.space_before, new.space_before.unwrap_or(blank.space_before)),

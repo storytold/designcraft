@@ -475,7 +475,9 @@ fn restyle_tables(d: &mut Document, old: &Styles) {
         },
         |t| {
             let (old_ts, new_ts) = (old.table_style_of(t), new.table_style_of(t));
-            restyle_table(t, &old_ts, &new_ts, true);
+            if old_ts != new_ts {
+                restyle_table(t, &old_ts, &new_ts, true);
+            }
             restyle_table_cells(t, &old.cell, &old_ts, &new.cell, &new_ts, true, false);
         },
     );

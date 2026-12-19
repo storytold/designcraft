@@ -45,21 +45,24 @@ fn a_broken_link_stops_style_edits_reaching_the_cell_or_table() {
     s.execute("file.new", &json!({})).unwrap();
     let at = new_table(&mut s);
     let id = at.1;
-    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
-    s.execute("style.cell.apply", &json!({"name": "Shaded", "table": id})).unwrap();
+    // The cells take Body as the body region style of Data, not as a direct style.
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": id})).unwrap();
     s.execute("style.cell.breakLink", &json!({"table": id, "row": 0, "col": 0})).unwrap();
     let before = table(&s, at);
 
-    s.execute("style.cell.edit", &json!({"name": "Shaded", "fill": "[Paper]"})).unwrap();
+    s.execute("style.cell.edit", &json!({"name": "Body", "fill": "[Paper]"})).unwrap();
     let after = table(&s, at);
     assert_eq!(after.cell(0, 0).unwrap().fill, before.cell(0, 0).unwrap().fill, "the unlinked cell keeps its fill");
-    assert_ne!(after.cell(1, 1).unwrap().fill, before.cell(1, 1).unwrap().fill, "a cell still on the style follows the edit");
+    assert_ne!(after.cell(1, 1).unwrap().fill, before.cell(1, 1).unwrap().fill, "a body cell still on the region style follows the edit");
 
-    // A second table stays on [Basic Table] and shows the edit does reach tables using it.
+    // A second table stays on Data and shows the edit does reach tables using it.
     let linked = new_table(&mut s);
+    s.execute("style.table.apply", &json!({"name": "Data", "table": linked.1})).unwrap();
     s.execute("style.table.breakLink", &json!({"table": id})).unwrap();
     let (broken_before, linked_before) = (table(&s, at).options, table(&s, linked).options);
-    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "spaceBefore": 24})).unwrap();
+    s.execute("style.table.edit", &json!({"name": "Data", "spaceBefore": 24})).unwrap();
     assert_eq!(table(&s, at).options, broken_before, "the table whose link broke keeps its options");
-    assert_ne!(table(&s, linked).options, linked_before, "a table on [Basic Table] follows the edit");
+    assert_ne!(table(&s, linked).options, linked_before, "a table on Data follows the edit");
 }

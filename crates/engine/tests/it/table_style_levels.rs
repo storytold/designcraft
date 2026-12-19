@@ -1,6 +1,6 @@
 //! Table style levels: style edits keep cell overrides and directly applied cell styles.
 
-use designcraft_doc::{Cell, StoryId};
+use designcraft_doc::{AltFillsAttrs, Cell, StoryId, TableStyle};
 use designcraft_engine::Session;
 use serde_json::json;
 
@@ -56,4 +56,29 @@ fn a_table_style_edit_keeps_a_directly_applied_cell_style() {
     let (direct, body) = (cell(&s, sid, table, 0, 0), cell(&s, sid, table, 1, 1));
     assert_eq!((direct.style.as_str(), direct.fill.as_str()), ("Note", "[Black]"), "the direct style stays");
     assert_eq!((body.style.as_str(), body.fill.as_str()), ("Wide Body", CYAN), "region cells follow the region");
+}
+
+/// A table style that sets only part of the row fill pattern leaves the rest to the table: a
+/// count the table set itself survives an edit of a region cell style and of another table option.
+#[test]
+fn fill_settings_a_table_style_leaves_open_survive_style_edits() {
+    let (mut s, sid, table) = with_table(4);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]"})).unwrap();
+    s.edit(|d, _| {
+        let row_fills = AltFillsAttrs { first_color: Some(CYAN.into()), next_color: Some("[Paper]".into()), ..Default::default() };
+        d.styles_mut().table.push(TableStyle { name: "Banded".into(), body: Some("Body".into()), row_fills, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.table.apply", &json!({"name": "Banded", "table": table})).unwrap();
+    let count = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].options.alt_rows.as_ref().map(|f| f.first);
+    let applied = count(&s).expect("the style's colours turn row fills on");
+    s.execute("table.options", &json!({"table": table, "altRows": {"first": applied + 2, "firstColor": CYAN, "nextColor": "[Paper]"}})).unwrap();
+    let own = count(&s);
+    assert_ne!(own, Some(applied));
+
+    s.execute("style.cell.edit", &json!({"name": "Body", "fill": CYAN})).unwrap();
+    assert_eq!(count(&s), own, "a region cell style edit leaves the table's own count");
+    s.execute("style.table.edit", &json!({"name": "Banded", "spaceBefore": 6})).unwrap();
+    assert_eq!(count(&s), own, "so does an edit of another option of the table style");
 }
