@@ -310,3 +310,15 @@ fn run_refuses_an_image_export_after_cmd_open() {
         assert!(!bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "the input was overwritten");
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn one_shot_cli_print_returns_the_spool_receipt_before_exit() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
+    let (code, out, err) = run(&["run", "--sample", "--cmd", r#"file.print={"printer":"Office"}"#]);
+    assert_eq!(code, 0, "{err}");
+    assert!(held.wait_until_held() && held.ran_here());
+    assert!(out.contains("request id is held-1"), "{out}");
+    assert!(!out.contains("\"pending\""), "{out}");
+}

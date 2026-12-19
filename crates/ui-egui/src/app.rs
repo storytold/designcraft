@@ -21,6 +21,8 @@ mod input;
 mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod opening;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod print;
 mod quit;
 mod screenshot;
 mod view;
@@ -217,6 +219,8 @@ impl DesignApp {
             lossy_save: None,
             idml_loss_accepted: Default::default(),
             waiting_save: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            printing: None,
             #[cfg(not(target_arch = "wasm32"))]
             opening: Vec::new(),
             cursors: cursors::Images::default(),

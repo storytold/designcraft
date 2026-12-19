@@ -642,6 +642,9 @@ pub struct Session {
     /// polled): a file of the recorded size and time isn't read again, and one touched but not
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
+    /// A native Print dialog's submission; no command can start or consume it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) print_job: Option<std::sync::Arc<cmd::PrintJob>>,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
     pub(crate) guard_history: Vec<guard::GuardFrame>,
     /// The background image loads [`Session::refresh_outlines`] last saw
@@ -658,6 +661,32 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Whether the Print dialog's submission still needs the window alive.
+    pub fn print_in_flight(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.print_job.as_ref().is_some_and(|job| job.running())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Test-only wait for the injected spooler; the real UI never waits for a submission.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn wait_for_print(&self, timeout: std::time::Duration) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.print_job.as_ref().is_none_or(|job| job.wait(timeout))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
     /// The name `file.new` gives the next document without a title (New Document shows it).
     pub fn next_untitled_title(&self) -> String {
         format!("Untitled-{}", self.untitled.saturating_add(1))
@@ -689,6 +718,8 @@ impl Session {
             text_clipboard: None,
             copied_table: None,
             link_checks: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            print_job: None,
             guard_history: Vec::new(),
             outline_images: 0,
             outlines_deferred: false,
@@ -850,7 +881,19 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
-        let spec = find_command(id);
+        self.execute_registered(id, params, find_command(id))
+    }
+
+    /// Run the Print dialog through the same admission and journal as `file.print`, substituting
+    /// only its submission handler. This path is not a command, script option, or control method.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn execute_print_dialog(&mut self, params: &Value) -> Result<Value> {
+        let id = "file.print";
+        let spec = find_command(id).map(|spec| CommandSpec { run: cmd::start_dialog_print, ..spec.clone() });
+        self.execute_registered(id, params, spec.as_ref())
+    }
+
+    fn execute_registered(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {
         if let Some(spec) = spec
             && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes
         {

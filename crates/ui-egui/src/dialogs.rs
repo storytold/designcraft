@@ -4073,8 +4073,23 @@ fn format_summary(lang: &str, format: Option<&Value>) -> String {
     parts.join(" + ")
 }
 
-/// Apply the open dialog.
+#[derive(Clone, Copy)]
+enum PrintConfirmation {
+    Synchronous,
+    Window,
+}
+
+/// Apply the open dialog for a programmatic caller, returning a terminal print receipt or error.
 pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
+    confirm_with_print_mode(app, PrintConfirmation::Synchronous)
+}
+
+/// The window must keep processing input while the printer driver asks where to save.
+pub(crate) fn confirm_from_window(app: &mut DesignApp) -> Result<Value, String> {
+    confirm_with_print_mode(app, PrintConfirmation::Window)
+}
+
+fn confirm_with_print_mode(app: &mut DesignApp, print_mode: PrintConfirmation) -> Result<Value, String> {
     let Some(mut d) = app.ui.dialog.take() else { return Err("no dialog open".into()) };
     if d.id == crate::shortcuts_dialog::DIALOG_ID {
         return crate::shortcuts_dialog::close(app, true).map(|()| Value::Null);
@@ -4101,11 +4116,11 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
     if d.id != "pdfImport" || !d.b("async") {
         app.cancel_pdf_import();
     }
-    confirm_part1(app, d)
+    confirm_part1(app, d, print_mode)
 }
 
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
-fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+fn confirm_part1(app: &mut DesignApp, d: Dialog, print_mode: PrintConfirmation) -> Result<Value, String> {
     match d.id.as_str() {
         "colorTheme" => {
             let result = app.run("swatch.addColorTheme", json!({"name": d.s("name"), "colors": d.fields.get("colors")}));
@@ -4355,12 +4370,12 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        _ => confirm_part2(app, d),
+        _ => confirm_part2(app, d, print_mode),
     }
 }
 
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
-fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+fn confirm_part2(app: &mut DesignApp, d: Dialog, print_mode: PrintConfirmation) -> Result<Value, String> {
     match d.id.as_str() {
         id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
         "deleteParagraphStyle" => {
@@ -4506,12 +4521,12 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        _ => confirm_part3(app, d),
+        _ => confirm_part3(app, d, print_mode),
     }
 }
 
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
-fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+fn confirm_part3(app: &mut DesignApp, d: Dialog, print_mode: PrintConfirmation) -> Result<Value, String> {
     match d.id.as_str() {
         // Nothing edited: OK leaves the fill or stroke as it was (its swatch and tint).
         "colorPicker" if !d.b("edited") => Ok(Value::Null),
@@ -4641,6 +4656,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(placed)
         }
         "print" => {
+            // A retry can remain open while control activates a different document. Check its
+            // private identity before preparing a PDF or staging printer-specific settings.
+            if d.document.is_some()
+                && let Err(error) = check_parent_dialog_document(app, &d, "Print")
+            {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(error));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return Err(error);
+            }
             if let Some(e) = print_marks_error(&d) {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
                 let mut d = d.clone();
@@ -4670,7 +4696,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             #[cfg(windows)]
             app.session.stage_print_driver_settings(d.print_driver.settings.clone());
-            let result = app.run("file.print", params);
+            let result = match print_mode {
+                #[cfg(not(target_arch = "wasm32"))]
+                PrintConfirmation::Window => {
+                    let result = app.session.execute_print_dialog(&params).map_err(|e| e.to_string());
+                    app.after_engine();
+                    result
+                }
+                PrintConfirmation::Synchronous => app.run("file.print", params),
+                #[cfg(target_arch = "wasm32")]
+                PrintConfirmation::Window => app.run("file.print", params),
+            };
             #[cfg(windows)]
             app.session.stage_print_driver_settings(None);
             let r = match result {
@@ -4683,6 +4719,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            if r["pending"].as_bool() == Some(true) {
+                // Sending now: `poll_print` reports the outcome, and reopens this dialog with the
+                // spooler's reason if the print was refused.
+                app.watch_print(&r, Some(d));
+                return Ok(r);
+            }
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
                 crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
