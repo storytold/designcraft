@@ -404,7 +404,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 acts.push(BookAction::Open);
             }
             if info.is_some() {
-                if book_action(app_ref, ui, "book_save", &tr("Save Book"), modified) {
+                if book_button(app_ref, ui, "book_save", &tr("Save Book")) {
                     acts.push(BookAction::Save);
                 }
                 if book_button(app_ref, ui, "book_save_as", &tr("Save Book As…")) {

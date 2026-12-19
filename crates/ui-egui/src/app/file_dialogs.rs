@@ -475,7 +475,13 @@ impl DesignApp {
             }
             let doc = key.doc;
             match (step, answer) {
-                (_, Answer::Unavailable(why)) => self.status_error(DIALOG_UNAVAILABLE, why),
+                (step, Answer::Unavailable(why)) => {
+                    self.status_error(DIALOG_UNAVAILABLE, why);
+                    // A queue of saves waiting on this answer still moves on.
+                    if let Step::Save { cancelled: Some(cancelled), .. } | Step::Replace { cancelled: Some(cancelled), .. } = step {
+                        cancelled(self);
+                    }
+                }
                 (Step::Open(then), Answer::Paths(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
                         self.continue_in(Held { doc, dialog, then, path: path.to_string_lossy().to_string() });
@@ -497,7 +503,12 @@ impl DesignApp {
                         Answer::Paths(paths) => paths.into_iter().next(),
                         _ => None,
                     };
-                    let Some(picked) = picked else { continue };
+                    let Some(picked) = picked else {
+                        if let Some(cancelled) = cancelled {
+                            cancelled(self);
+                        }
+                        continue;
+                    };
                     // The engine takes its paths as text. A path that isn't Unicode would be changed on the way, to a
                     // file the dialog never asked about: nothing is written.
                     if picked.to_str().is_none() {

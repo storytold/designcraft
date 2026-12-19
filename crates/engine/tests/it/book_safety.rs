@@ -23,12 +23,14 @@ fn idml(p: &Path, start: u32) {
     std::fs::write(p, designcraft_idml::export_idml(&document(start, false))).unwrap();
     assert!(designcraft_idml::import_idml(&std::fs::read(p).unwrap()).is_ok());
 }
+/// Opens a manifest written directly: `book.add` refuses an IDML chapter without converting it, but a manifest from an
+/// older build can still list one.
 fn book(d: &Path, chapters: &[&Path]) -> Session {
+    let path = d.join("book.dcbook");
+    let documents: Vec<_> = chapters.iter().map(|p| p.to_string_lossy()).collect();
+    std::fs::write(&path, serde_json::to_vec(&json!({"documents":documents})).unwrap()).unwrap();
     let mut s = Session::new();
-    s.execute("book.new", &json!({"path":d.join("book.dcbook").to_string_lossy()})).unwrap();
-    for p in chapters {
-        s.execute("book.add", &json!({"path":p.to_string_lossy()})).unwrap();
-    }
+    s.execute("book.open", &json!({"path":path.to_string_lossy()})).unwrap();
     s
 }
 #[test]

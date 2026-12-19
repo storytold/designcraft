@@ -267,7 +267,7 @@ How to read an entry:
 **Move Book Document**
 
 ```text
-{from, to} — zero-based indices; to is the final index after removal (0..document count). Saves only the manifest; then Update Numbering and TOC
+{from, to} — zero-based indices; to is the final index after removal (0..document count). Changes only the session's book (book.save writes it); then Update Numbering and TOC
 ```
 
 ### `book.new`
@@ -307,7 +307,7 @@ How to read an entry:
 **Update Numbering**
 
 ```text
-{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
+{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
 ```
 
 ### `book.refreshToc`

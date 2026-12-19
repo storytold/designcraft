@@ -1056,7 +1056,8 @@ fn index_value(v: &Value) -> Option<usize> {
 /// else the listed indices deduplicated and in book order.
 pub fn targets(b: &Book, p: &Value, cmd: &str) -> Result<Vec<usize>> {
     let list = match p.get("documents") {
-        None | Some(Value::Null) => return Ok((0..b.documents.len()).collect()),
+        None => return Ok((0..b.documents.len()).collect()),
+        Some(Value::Null) => return Err(bad(cmd, "`documents` must be an array of document indices")),
         Some(Value::Array(list)) => list,
         Some(other) => return Err(bad(cmd, format!("`documents` is an array of document indices, not {other}"))),
     };
@@ -1254,15 +1255,19 @@ fn member_name(stored: &str) -> &str {
     std::path::Path::new(stored).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(stored)
 }
 
-/// Refuse `command` while a document at one of `indices` is missing or can't be read, before any other chapter is
-/// read for the update; `before` ends the message ("updating numbering").
+/// Refuse `command` while a document at one of `indices` is missing or refused, before any chapter is read for the
+/// update; `before` ends the message ("updating numbering"). Only the file system is asked, so a member that exists but
+/// doesn't load is left to the update's own read, which names it.
 #[cfg(not(target_arch = "wasm32"))]
-fn refuse_unavailable(s: &mut Session, command: &str, indices: &[usize], before: &str) -> Result<()> {
+fn refuse_unavailable(s: &Session, command: &str, indices: &[usize], before: &str) -> Result<()> {
+    let b = s.book.as_ref().ok_or_else(no_book)?;
     for &i in indices {
-        if member_status(s, i)?.info().is_none() {
-            let b = s.book.as_ref().ok_or_else(no_book)?;
-            let name = b.documents.get(i).map_or("", |stored| member_name(stored));
-            return Err(bad(command, format!("{name} is missing or can't be read; replace or remove it before {before}")));
+        let stored = b.documents.get(i).ok_or_else(|| bad(command, format!("no document {i}")))?;
+        let present = chapter(b, stored).is_ok_and(|path| {
+            crate::file_access::check_read(&path).is_ok() && crate::io::metadata(&path).is_ok_and(|meta| meta.is_file())
+        });
+        if !present {
+            return Err(bad(command, format!("{} is missing or can't be read; replace or remove it before {before}", member_name(stored))));
         }
     }
     Ok(())
@@ -1592,6 +1597,9 @@ pub fn specs() -> Vec<CommandSpec> {
             if i >= b.documents.len() {
                 return Err(bad("book.styleSource", format!("no document {i}")));
             }
+            if i == b.style_source {
+                return ok();
+            }
             b.style_source = i;
             b.modified = true;
             s.book = Some(b);
@@ -1611,16 +1619,18 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.syncOptions", "Synchronize Options", [], None,
         "{paragraphStyles?: bool, characterStyles?: bool, swatches?: bool} — the kinds book.syncStyles copies from the style source; stored in the book, at least one on (no params: the stored options) → {paragraphStyles, characterStyles, swatches}", has_book, |s, p| {
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            let mut changed = false;
+            let (mut given, mut changed) = (false, false);
             {
                 let o = &mut b.sync_options;
                 for (key, on) in [("paragraphStyles", &mut o.paragraph_styles), ("characterStyles", &mut o.character_styles), ("swatches", &mut o.swatches)] {
                     if let Some(v) = p.get(key) {
-                        *on = v.as_bool().ok_or_else(|| bad("book.syncOptions", format!("`{key}` must be true or false")))?;
-                        changed = true;
+                        let v = v.as_bool().ok_or_else(|| bad("book.syncOptions", format!("`{key}` must be true or false")))?;
+                        given = true;
+                        changed |= *on != v;
+                        *on = v;
                     }
                 }
-                if changed && !(o.paragraph_styles || o.character_styles || o.swatches) {
+                if given && !(o.paragraph_styles || o.character_styles || o.swatches) {
                     return Err(bad("book.syncOptions", "turn on at least one kind to synchronize"));
                 }
             }
@@ -1654,8 +1664,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, categories, outsideFolder}", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let source = s.book.as_ref().ok_or_else(no_book)?.style_source;
-                if source < s.book.as_ref().map_or(0, |b| b.documents.len()) {
+                let b = s.book.as_ref().ok_or_else(no_book)?;
+                let (source, n) = (b.style_source, b.documents.len());
+                within_batch_limit(n, "book.syncStyles")?;
+                if source < n {
                     refuse_unavailable(s, "book.syncStyles", &[source], "synchronizing")?;
                 }
             }

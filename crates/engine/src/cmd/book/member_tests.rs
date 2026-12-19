@@ -38,8 +38,12 @@ fn a_missing_document_blocks_numbering_and_every_later_expected_page() {
 
     let modified = |n: &str| std::fs::metadata(p(n)).unwrap().modified().unwrap();
     let before = (modified("a.designcraft"), modified("c.designcraft"));
-    let e = s.execute("book.paginate", &json!({})).unwrap_err().to_string();
+    s.book_members.clear();
+    let (result, seen) = crate::io::touched(|| s.execute("book.paginate", &json!({})));
+    let e = result.unwrap_err().to_string();
     assert!(e.contains("b.designcraft"), "{e}");
+    // The refusal asks only the file system: the available document before the missing one is not read.
+    assert_eq!(seen.iter().filter(|path| path.ends_with("a.designcraft")).count(), 1, "{seen:?}");
     assert_eq!((modified("a.designcraft"), modified("c.designcraft")), before, "no chapter was written");
 }
 
@@ -101,6 +105,7 @@ fn the_selection_follows_its_documents_through_move_and_remove() {
     assert_eq!(selected(&s), ["C", "D"]);
     s.execute("book.remove", &json!({"documents": [1, 2]})).unwrap();
     assert_eq!(selected(&s), ["C", "D"]);
+    assert!(s.execute("book.remove", &json!({"documents": null})).is_err(), "an explicit null removes nothing");
     s.execute("book.remove", &json!({"index": 1})).unwrap();
     assert_eq!(selected(&s), ["C"]);
 }

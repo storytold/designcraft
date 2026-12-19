@@ -212,7 +212,7 @@ config works across the suite) keep the agent to the folders you give it:
   `render_page` with a `path`, `file.save`, `file.saveAs`, `file.saveACopy`, `file.exportPdf`,
   `file.exportPng`, `file.exportJpeg`, `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
   `file.exportIdml`, `file.printBooklet`, `snippet.export`, `swatch.save`, `library.new` and the
-  library's saves, `book.new`, `book.add` (and its `convertTo` copy), `book.replace`, `book.save`,
+  library's saves, `book.new`, `book.add` and `book.replace` with `convertTo`, `book.save`,
   `book.saveAs`, `book.paginate`, `book.syncStyles`, `book.exportPdf`,
   `file.package`, `links.copyTo` and `file.recovery.save` / `file.recovery.open` with a `dir`
   (reopening removes the entries it read). `file.package` and `links.copyTo` check their folder
@@ -222,6 +222,9 @@ config works across the suite) keep the agent to the folders you give it:
   resolved), unless given `{"allowOutside": true}`. `book.outsideFolder` lists those chapters to
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).
+- Book changes (`book.add`, `book.remove`, `book.move`, `book.replace`, `book.styleSource`, `book.syncOptions`)
+  stay in the session until `book.save` writes the book file, and `book.close` refuses unsaved changes unless given
+  `{"discard": true}`.
 - Each flag may be given more than once (#1552): a path inside any of the read roots may be read,
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to
