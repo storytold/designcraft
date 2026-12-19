@@ -163,30 +163,35 @@ fn load_script(app: &mut DesignApp, path: &str, sel_id: egui::Id) {
     }
 }
 
-/// Book faces keep their painted captions while exposing the complete action and chapter identity.
-fn book_sdk_button(ui: &mut egui::Ui, id: egui::Id, label: &str, painted: &str, small: bool, selected: Option<bool>) -> bool {
-    use craft_theme::ControlSize;
-    use craft_ui_widgets::contract::{Props as _, Show as _};
-    let mut button = craft_ui_widgets::buttons::Button::new(label.to_owned()).painted(painted.to_owned()).id(id).tooltip(label.to_owned());
-    if small {
-        button = button.size(ControlSize::Sm);
-    }
-    if let Some(selected) = selected {
-        button = button.selected(selected);
-    }
-    button.show(ui).clicked()
-}
-
 fn book_button(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str) -> bool {
-    let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
-    let id = ui.scope_id().with(("book_action", salt, target));
-    book_sdk_button(ui, id, label, label, false, None)
+    book_action(app, ui, salt, label, true)
 }
 
-/// A row's Move Up (`"up"`) or Move Down (`"down"`) button, by the chapter's path and its place in the book (a
-/// chapter listed twice has two rows), so the focus can follow the chapter it moved.
-pub(super) fn book_move_id(book: &str, path: &str, index: usize, button: &str) -> egui::Id {
-    egui::Id::unique(("book_move", book, path, index, button))
+/// A book-level button's id, by the book and its documents, so a press can't carry over to another book.
+fn book_button_id(app: &DesignApp, ui: &egui::Ui, salt: &'static str) -> egui::Id {
+    let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
+    ui.scope_id().with(("book_action", salt, target))
+}
+
+fn book_action(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str, enabled: bool) -> bool {
+    use craft_ui_widgets::contract::{Props as _, Show as _};
+    let id = book_button_id(app, ui, salt);
+    craft_ui_widgets::buttons::Button::new(label.to_owned()).painted(label.to_owned()).id(id).tooltip(label.to_owned()).enabled(enabled).show(ui).clicked()
+}
+
+/// Set by Close Book: the next frame focuses Open….
+const BOOK_FOCUS_OPEN: &str = "book_focus_open";
+/// Set by Replace Document…: the next frame focuses the document list with the replaced row as its lead.
+const BOOK_FOCUS_ROW: &str = "book_focus_row";
+/// The document list's lead and anchor, which the engine's selection does not hold, with the book they belong to.
+const BOOK_SELECTION_MARKS: &str = "book_selection_marks";
+/// A row's style-source toggle.
+const SOURCE_PART: craft_ui_widgets::list::TrailingPart = craft_ui_widgets::list::TrailingPart::new(0);
+/// A row's Remove button.
+const REMOVE_PART: craft_ui_widgets::list::TrailingPart = craft_ui_widgets::list::TrailingPart::new(1);
+
+fn book_stem(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn book_row_name(language: &str, action: &str, path: &str, index: usize) -> String {
@@ -261,24 +266,6 @@ fn refresh_state(ctx: &egui::Context, session: &mut designcraft_engine::Session,
     (enabled, reason)
 }
 
-#[derive(Clone)]
-struct BookDrag {
-    path: String,
-    index: usize,
-}
-
-/// Convert a pointer's insertion gap in the original list to the command's final index.
-fn book_drop_target(rows: &[egui::Rect], pointer: egui::Pos2, from: usize) -> Option<(usize, f32)> {
-    let first = rows.first()?;
-    let last = rows.last()?;
-    if !egui::Rect::from_min_max(first.min, last.max).expand(8.0).contains(pointer) || from >= rows.len() {
-        return None;
-    }
-    let gap = rows.iter().position(|r| pointer.y < r.center().y).unwrap_or(rows.len());
-    let y = rows.get(gap).map_or(last.bottom(), |r| r.top());
-    Some((if gap > from { gap.saturating_sub(1) } else { gap }, y))
-}
-
 /// Book panel: the open book's documents with their page ranges; numbering, synchronising and
 /// exporting the whole book.
 pub fn book(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -288,32 +275,93 @@ pub fn book(app: &mut DesignApp, ui: &mut egui::Ui) {
     super::interactive::bottom_inset(ui);
 }
 
-/// What the Book panel's buttons ask for.
+/// What the Book panel's buttons and document list ask for.
 enum BookAction {
     New,
     Open,
+    Save,
+    SaveAs,
+    Close,
     Add,
     Paginate,
     Sync,
     Export,
     RefreshToc,
     StyleSource(usize),
-    OpenDocument(String),
-    /// `button` is the Move Up or Move Down button that asked, which keeps the focus.
+    /// The list changed the selection to these documents; `by_key` announces it.
+    Select {
+        documents: Vec<usize>,
+        by_key: bool,
+    },
+    OpenDocuments(Vec<usize>),
     Move {
         from: usize,
         to: usize,
-        path: String,
-        button: Option<&'static str>,
     },
     Remove(usize),
+    RemoveDocuments(Vec<usize>),
+    Replace(usize),
 }
 
-/// The Book panel: New and Open, a row for each document, and the book-wide actions.
+/// The book's documents in book order, by name for type-ahead.
+struct BookRows(Vec<String>);
+
+impl craft_behavior::DisplayOrder<usize> for BookRows {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.0.get(at).map(|text| std::borrow::Cow::Borrowed(text.as_str()))
+    }
+}
+impl craft_behavior::ItemSource<usize> for BookRows {}
+
+/// A row's range and status: `5–12 · Open, unsaved`, and the same for a screen reader: `pages 5–12, Open, unsaved`.
+fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let status = d["status"].as_str().unwrap_or("available");
+    let available = status == "available";
+    let range = if available {
+        let first = d["firstName"].as_str().unwrap_or("?");
+        match d["lastName"].as_str() {
+            Some(last) if d["pages"].as_u64() != Some(1) => format!("{first}–{last}"),
+            _ => first.to_owned(),
+        }
+    } else {
+        "?".to_owned()
+    };
+    let mut words = Vec::new();
+    match status {
+        "missing" => words.push(tr("Missing")),
+        "unreadable" => words.push(tr("Can't read")),
+        "refused" => words.push(tr("Not allowed")),
+        _ if d["open"].as_bool() == Some(true) => words.push(tr(if d["modified"].as_bool() == Some(true) { "Open, unsaved" } else { "Open" })),
+        _ => {}
+    }
+    if available && d["numberingCurrent"].as_bool() == Some(false) {
+        words.push(tr("Needs numbering update"));
+    }
+    let caption = std::iter::once(range.clone()).chain(words.iter().cloned()).collect::<Vec<_>>().join(" · ");
+    let spoken = std::iter::once(tr("pages {range}").replace("{range}", &range)).chain(words).collect::<Vec<_>>().join(", ");
+    (caption, spoken)
+}
+
+/// The Book panel: New, Open, Save, Save As and Close, the document list, and the book-wide actions.
 fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
-    use craft_ui_widgets::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_behavior::{EditEvent, Selection};
+    use craft_ui_widgets::contract::{
+        Bind, CollectionEvent, DragScope, LeadSource, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    };
     use craft_ui_widgets::display::{Divider, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
+    use craft_ui_widgets::list::{List, ListRow, RowEvent, TrailingFace};
+    use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::style::TypeRole;
 
     let lang = app.ui.language.clone();
@@ -321,18 +369,50 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let info = app.session.execute("book.list", &json!({})).ok();
     // A changed book or chapter sequence must not retarget an in-flight row press.
     let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
-    let book_id = ui.scope_id().with(("book_chapters", target));
+    let list_id = ui.scope_id().with(("book_chapters", target));
     let mut acts: Vec<BookAction> = Vec::new();
     let ctx = ui.ctx().clone();
     let refresh = if info.is_some() { refresh_state(&ctx, &mut app.session, &lang) } else { (false, None) };
+    let take = |name: &str| {
+        let id = egui::Id::new(name);
+        ctx.data_mut(|d| {
+            let pending = d.get_temp::<usize>(id);
+            d.remove::<usize>(id);
+            pending
+        })
+    };
+    let (focus_open, focus_row) = (take(BOOK_FOCUS_OPEN).is_some(), take(BOOK_FOCUS_ROW));
+    let mut engine_selection: Vec<usize> = info
+        .as_ref()
+        .and_then(|i| i["selection"].as_array())
+        .map(|s| s.iter().filter_map(serde_json::Value::as_u64).map(|i| i as usize).collect())
+        .unwrap_or_default();
+    engine_selection.sort_unstable();
+    engine_selection.dedup();
+    let modified = info.as_ref().is_some_and(|i| i["modified"].as_bool() == Some(true));
     let app_ref: &DesignApp = app;
     Stack::new().id_salt("book").fill_width().show(ui, |ui, _| {
-        Row::new().id_salt("book_open_buttons").show(ui, |ui, _| {
+        Row::new().id_salt("book_open_buttons").wrap(true).show(ui, |ui, _| {
             if book_button(app_ref, ui, "book_new", &tr("New Book…")) {
                 acts.push(BookAction::New);
             }
+            if focus_open {
+                let id = book_button_id(app_ref, ui, "book_open");
+                ui.memory_mut(|m| m.request_focus(id));
+            }
             if book_button(app_ref, ui, "book_open", &tr("Open…")) {
                 acts.push(BookAction::Open);
+            }
+            if info.is_some() {
+                if book_action(app_ref, ui, "book_save", &tr("Save Book"), modified) {
+                    acts.push(BookAction::Save);
+                }
+                if book_button(app_ref, ui, "book_save_as", &tr("Save Book As…")) {
+                    acts.push(BookAction::SaveAs);
+                }
+                if book_button(app_ref, ui, "book_close", &tr("Close Book")) {
+                    acts.push(BookAction::Close);
+                }
             }
         });
         let Some(info) = &info else {
@@ -340,6 +420,9 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             return;
         };
         let source = info["styleSource"].as_u64().unwrap_or(0) as usize;
+        let book_path = info["path"].as_str().unwrap_or_default();
+        let title = if modified { format!("{} · {}", book_stem(book_path), tr("Unsaved changes")) } else { book_stem(book_path) };
+        Text::new(title).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
         Divider::horizontal().show(ui);
         if info["numberingNeedsUpdate"].as_bool() == Some(true) {
             Text::new(tr("Book numbering or TOC needs updating: save the TOC, Update Numbering or Refresh Table of Contents."))
@@ -347,87 +430,113 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 .sizing(Sizing::FillWidth)
                 .show(ui);
         }
-        let book_path = info["path"].as_str().unwrap_or_default();
         let documents = info["documents"].as_array().cloned().unwrap_or_default();
-        if !documents.is_empty() {
-            Text::new(tr("Click to open; drag to reorder")).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        if let Some(blocked) = info["blockedBy"].as_u64().and_then(|i| documents.get(i as usize)) {
+            let name = book_stem(blocked["path"].as_str().unwrap_or_default());
+            Text::new(tr("{name} is missing or can't be read: replace or remove it before updating numbering.").replace("{name}", &name))
+                .role(TypeRole::Caption)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
         }
-        let mut rows = Vec::new();
-        for (i, d) in documents.iter().enumerate() {
-            let path = d["path"].as_str().unwrap_or("").to_string();
-            // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
-            let file = d["file"].as_str().map_or_else(|| path.clone(), str::to_string);
-            let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let (first, pages) = (d["firstPage"].as_u64().unwrap_or(1), d["pages"].as_u64().unwrap_or(0));
-            Row::new().id_salt(("book_row", i)).fill_width().show(ui, |ui, _| {
-                let marked = book_sdk_button(
-                    ui,
-                    book_id.with((i, &path, "source")),
-                    &book_row_name(&lang, "Style source", &path, i),
-                    if i == source { "◆" } else { "◇" },
-                    true,
-                    Some(i == source),
-                );
-                if marked {
-                    acts.push(BookAction::StyleSource(i));
+        if !documents.is_empty() {
+            Text::new(tr("Click to select; double-click to open; drag to reorder"))
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
+        let paths: Vec<String> = documents.iter().map(|d| d["path"].as_str().unwrap_or_default().to_string()).collect();
+        let rows = BookRows(paths.iter().map(|p| book_stem(p)).collect());
+        // The engine owns the selection; the list's lead and anchor are kept here between frames.
+        let marks_id = egui::Id::new(BOOK_SELECTION_MARKS);
+        let marks = ctx
+            .data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id))
+            .filter(|(book, ..)| book == book_path)
+            .map_or((None, None), |(_, lead, anchor)| (lead, anchor));
+        let in_range = |k: Option<usize>| k.filter(|k| *k < documents.len());
+        let lead = focus_row.or(marks.0);
+        let mut selection = Selection::new(engine_selection.clone(), in_range(lead), in_range(marks.1));
+        if focus_row.is_some() {
+            ui.memory_mut(|m| m.request_focus(list_id));
+        }
+        let out = List::<usize>::new(tr("Book documents"))
+            .id(list_id)
+            .select(SelectMode::Multi)
+            .natural_height(true)
+            // One empty row below the last: a click there clears the selection.
+            .min_rows(u16::try_from(documents.len() + 1).unwrap_or(u16::MAX))
+            .allow_empty(true)
+            .deletable(true)
+            .sizing(Sizing::FillWidth)
+            .reorder(ReorderRule::new())
+            // `book.move` moves one document: a drag carries the grabbed row only.
+            .drag_scope(DragScope::Grabbed)
+            .accepts_move(|mv: &craft_ui_widgets::contract::ReorderMove<usize>| mv.keys.len() == 1)
+            .selection(Bind::bound(&mut selection))
+            .show_items(ui, &rows, &mut |key, icx| {
+                let i = *key;
+                let Some(d) = documents.get(i) else { return ListRow::spacer() };
+                let path = &paths[i];
+                // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
+                let file = d["file"].as_str().unwrap_or(path).to_string();
+                let (caption, spoken) = book_row_caption(&lang, d);
+                let name = rows.0[i].clone();
+                ListRow::new(name.clone())
+                    .accessible_name(format!("{name}: {path} ({}), {spoken}", i + 1))
+                    .tooltip(file)
+                    .trailing(caption)
+                    .trailing_part(SOURCE_PART, TrailingFace::toggle(IconSpec::disc(), i == source), book_row_name(&lang, "Style source", path, i))
+                    .trailing_part(REMOVE_PART, TrailingFace::Icon(IconSpec::svg(crate::icons::id("trash"))), book_row_name(&lang, "Remove", path, i))
+                    .state(icx.row.clone())
+            });
+        ctx.data_mut(|d| d.insert_temp(marks_id, (book_path.to_string(), selection.lead, selection.anchor)));
+        let mut by_key = false;
+        for event in out.events {
+            match event {
+                CollectionEvent::Selection { by, .. } => by_key |= matches!(by, LeadSource::Keys),
+                // A double click opens the row clicked; Enter opens the selection when its lead is in it.
+                CollectionEvent::Activate(key) => {
+                    let documents = if out.activation_clicks >= 2 || !selection.items.contains(&key) {
+                        vec![key]
+                    } else {
+                        let mut picked = selection.items.clone();
+                        picked.sort_unstable();
+                        picked
+                    };
+                    acts.push(BookAction::OpenDocuments(documents));
                 }
-                // Dragging the handle reorders; Move Up and Move Down do the same from the keyboard.
-                let handle_name = book_row_name(&lang, "Drag to reorder", &path, i);
-                // Painted as two columns of dots: no bundled UI font has a grip glyph.
-                let (rect, handle) = ui.allocate_exact_size(egui::vec2(ui.spacing().icon_width, ui.spacing().interact_size.y), egui::Sense::drag());
-                let handle = handle.on_hover_text(handle_name.clone());
-                if ui.is_rect_visible(rect) {
-                    let (color, gap) = (ui.visuals().widgets.noninteractive.fg_stroke.color, rect.width() / 4.0);
-                    for column in [-1.0, 1.0] {
-                        for row in [-1.0, 0.0, 1.0] {
-                            ui.painter().circle_filled(rect.center() + egui::vec2(column * gap, row * gap * 1.5), 1.2, color);
-                        }
+                CollectionEvent::Delete(keys) => acts.push(BookAction::RemoveDocuments(keys)),
+                CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => {
+                    if let [from] = after.keys.as_slice() {
+                        acts.push(BookAction::Move { from: *from, to: after.to });
                     }
                 }
-                handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &handle_name));
-                handle.dnd_set_drag_payload(BookDrag { path: book_path.to_string(), index: i });
-                if book_sdk_button(ui, book_id.with((i, &path, "open")), &book_row_name(&lang, "Open", &path, i), &name, false, None) {
-                    acts.push(BookAction::OpenDocument(file.clone()));
-                }
-                Text::new(format!("{first}–{}", first + pages.saturating_sub(1)))
-                    .role(TypeRole::Caption)
-                    .shade(Shade::Muted)
-                    .sizing(Sizing::FillWidth)
-                    .show(ui);
-                if i > 0 && book_sdk_button(ui, book_move_id(book_path, &path, i, "up"), &book_row_name(&lang, "Move Up", &path, i), "↑", true, None)
-                {
-                    acts.push(BookAction::Move { from: i, to: i - 1, path: path.clone(), button: Some("up") });
-                }
-                if i + 1 < documents.len()
-                    && book_sdk_button(ui, book_move_id(book_path, &path, i, "down"), &book_row_name(&lang, "Move Down", &path, i), "↓", true, None)
-                {
-                    acts.push(BookAction::Move { from: i, to: i + 1, path: path.clone(), button: Some("down") });
-                }
-                if book_sdk_button(ui, book_id.with((i, &path, "remove")), &book_row_name(&lang, "Remove", &path, i), &tr("Remove"), true, None) {
-                    acts.push(BookAction::Remove(i));
-                }
-                rows.push(ui.min_rect());
-            });
-        }
-        // Same payload and insertion-line pattern as the Layers panel; it moves only on release.
-        if let Some(drag) = egui::DragAndDrop::payload::<BookDrag>(ui.ctx())
-            && drag.path == book_path
-            && let Some(pointer) = ui.ctx().pointer_latest_pos()
-            && let Some((to, y)) = book_drop_target(&rows, pointer, drag.index)
-        {
-            let x = ui.max_rect().x_range();
-            ui.painter()
-                .line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], egui::Stroke::new(2.0, crate::theme::Tokens::get(ui.ctx()).accent));
-            if ui.input(|i| i.pointer.any_released()) {
-                egui::DragAndDrop::clear_payload(ui.ctx());
-                let path = documents.get(drag.index).and_then(|d| d["path"].as_str()).unwrap_or_default().to_string();
-                acts.push(BookAction::Move { from: drag.index, to, path, button: None });
+                CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == SOURCE_PART => acts.push(BookAction::StyleSource(key)),
+                CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == REMOVE_PART => acts.push(BookAction::Remove(key)),
+                _ => {}
             }
+        }
+        let mut picked = selection.items.clone();
+        picked.sort_unstable();
+        picked.dedup();
+        if picked != engine_selection {
+            acts.insert(0, BookAction::Select { documents: picked, by_key });
         }
         Divider::horizontal().show(ui);
         Row::new().id_salt("book_actions").wrap(true).show(ui, |ui, _| {
             if book_button(app_ref, ui, "book_add", &tr("Add Document…")) {
                 acts.push(BookAction::Add);
+            }
+            if book_action(app_ref, ui, "book_replace", &tr("Replace Document…"), engine_selection.len() == 1)
+                && let [index] = engine_selection.as_slice()
+            {
+                acts.push(BookAction::Replace(*index));
+            }
+            if book_action(app_ref, ui, "book_open_selected", &tr("Open"), !engine_selection.is_empty()) {
+                acts.push(BookAction::OpenDocuments(engine_selection.clone()));
+            }
+            if book_action(app_ref, ui, "book_remove_selected", &tr("Remove"), !engine_selection.is_empty()) {
+                acts.push(BookAction::RemoveDocuments(engine_selection.clone()));
             }
             if book_button(app_ref, ui, "book_paginate", &tr("Update Numbering")) {
                 acts.push(BookAction::Paginate);
@@ -454,19 +563,42 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     for act in acts {
         match act {
             BookAction::New => {
-                let asked = app.ask_save("Book.dcbook", Bound::App, |app, path| {
-                    app.run("book.new", json!({"path": path})).or_else(|e| report_err(app, "Book", e))
+                let asked = with_saved_book(app, "Save the changes to {name} first?", |app, discard| {
+                    app.ask_save("Book.dcbook", Bound::App, move |app, path| {
+                        app.run("book.new", with_discard(json!({"path": path}), discard)).or_else(|e| report_err(app, "Book", e))
+                    })
                 });
                 report(app, "Book", asked);
             }
             BookAction::Open => {
-                let asked =
-                    app.ask_open("book", Bound::App, |app, path| app.run("book.open", json!({"path": path})).or_else(|e| report_err(app, "Book", e)));
+                let asked = with_saved_book(app, "Save the changes to {name} first?", |app, discard| {
+                    app.ask_open("book", Bound::App, move |app, path| {
+                        app.run("book.open", with_discard(json!({"path": path}), discard)).or_else(|e| report_err(app, "Book", e))
+                    })
+                });
+                report(app, "Book", asked);
+            }
+            BookAction::Save => {
+                let _ = save_book(app, false, None);
+            }
+            BookAction::SaveAs => {
+                let stem = app.session.book.as_ref().map(|b| book_stem(&b.path)).unwrap_or_default();
+                // The save dialog has already asked before replacing an existing file.
+                let asked = app.ask_save(&format!("{stem}.dcbook"), Bound::App, |app, path| match app.run("book.saveAs", json!({"path": path, "overwrite": true})) {
+                    Ok(result) => {
+                        book_saved(app, &result);
+                        Ok(result)
+                    }
+                    Err(e) => report_err(app, "Book", e),
+                });
+                report(app, "Book", asked);
+            }
+            BookAction::Close => {
+                let asked = with_saved_book(app, "Save the changes to {name} before closing?", close_book);
                 report(app, "Book", asked);
             }
             BookAction::Add => {
-                let asked = app
-                    .ask_open("document", Bound::App, |app, path| app.run("book.add", json!({"path": path})).or_else(|e| report_err(app, "Book", e)));
+                let asked = app.ask_open_many("document", Bound::App, None, add_documents);
                 report(app, "Book", asked);
             }
             BookAction::Paginate => {
@@ -479,8 +611,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 crate::dialogs::open_book_pdf_export(app);
             }
             BookAction::RefreshToc => update_book(app, "book.refreshToc"),
-            BookAction::Move { from, to, path, button } => {
-                // Dropped in its own place: nothing moved, so nothing is announced and the focus stays.
+            BookAction::Move { from, to } => {
                 if from == to {
                     continue;
                 }
@@ -492,22 +623,10 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                         continue;
                     }
                 }
-                let (book, total) = app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.len())).unwrap_or_default();
-                // The button that moved the chapter keeps the focus, or the other one where the chapter reached an end.
-                if let Some(button) = button {
-                    let still = if button == "up" { to > 0 } else { to + 1 < total };
-                    let button = if still {
-                        button
-                    } else if button == "up" {
-                        "down"
-                    } else {
-                        "up"
-                    };
-                    ctx.memory_mut(|m| m.request_focus(book_move_id(&book, &path, to, button)));
-                }
-                let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(path);
+                let (path, total) =
+                    app.session.book.as_ref().map(|b| (b.documents.get(to).cloned().unwrap_or_default(), b.documents.len())).unwrap_or_default();
                 let message = crate::i18n::tr(&app.ui.language, "{name} moved to position {n} of {total}")
-                    .replace("{name}", &name)
+                    .replace("{name}", &book_stem(&path))
                     .replace("{n}", &(to + 1).to_string())
                     .replace("{total}", &total.to_string());
                 craft_ui::runtime::access::announce(&ctx, message, craft_ui::runtime::access::Politeness::Polite);
@@ -515,14 +634,253 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             BookAction::StyleSource(i) => {
                 let _ = app.run("book.styleSource", json!({"index": i}));
             }
-            BookAction::OpenDocument(path) => {
-                let _ = app.run("file.open", json!({"path": path}));
+            BookAction::Select { documents, by_key } => match app.run("book.select", json!({"documents": documents, "mode": "replace"})) {
+                Ok(result) if by_key => {
+                    let n = result["selection"].as_array().map_or(0, Vec::len);
+                    let total = app.session.book.as_ref().map_or(0, |b| b.documents.len());
+                    let message = tr("{n} of {total} documents selected").replace("{n}", &n.to_string()).replace("{total}", &total.to_string());
+                    craft_ui::runtime::access::announce(&ctx, message, craft_ui::runtime::access::Politeness::Polite);
+                }
+                Ok(_) => {}
+                Err(e) => app.status_error("Book", e),
+            },
+            BookAction::OpenDocuments(documents) => {
+                for index in documents {
+                    if let Err(e) = app.run("book.openDocument", json!({"index": index})) {
+                        app.status_error("Book", e);
+                    }
+                }
             }
             BookAction::Remove(i) => {
                 let _ = app.run("book.remove", json!({"index": i}));
             }
+            BookAction::RemoveDocuments(documents) => {
+                if let Err(e) = app.run("book.remove", json!({"documents": documents})) {
+                    app.status_error("Book", e);
+                }
+            }
+            BookAction::Replace(index) => {
+                // The answer replaces this document only while the book still lists it there.
+                let held = app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned()));
+                let asked = app.ask_open("document", Bound::App, move |app, path| {
+                    if app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned())) != held {
+                        let why = crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.").to_string();
+                        return report_err(app, "Book", why);
+                    }
+                    replace_document(app, index, path)
+                });
+                report(app, "Book", asked);
+            }
         }
     }
+}
+
+/// IDML and InDesign files are added as converted copies (`convertTo`). Told apart by name: the
+/// bytes of every chosen file are not read on the UI thread.
+fn is_interchange(path: &str) -> bool {
+    matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Idml | craft_file_formats::Format::Indd))
+}
+
+/// What runs once Save Book has written the book.
+type AfterSave = Box<dyn FnOnce(&mut DesignApp) -> Result<serde_json::Value, String>>;
+
+/// Book › Save Book, then `after`. A manifest another session changed on disk is replaced only after the user agrees.
+fn save_book(app: &mut DesignApp, overwrite: bool, after: Option<AfterSave>) -> Result<serde_json::Value, String> {
+    let params = if overwrite { json!({"overwrite": true}) } else { json!({}) };
+    match app.run("book.save", params) {
+        Ok(result) => {
+            book_saved(app, &result);
+            match after {
+                Some(after) => after(app),
+                None => Ok(result),
+            }
+        }
+        Err(e) if !overwrite && e.contains("changed on disk") => {
+            let lang = app.ui.language.clone();
+            let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+            let book = app.session.book.as_ref().map(|b| b.path.clone());
+            let asked = app.ask_confirm(
+                Bound::App,
+                &tr("Replace the Book File?"),
+                &tr("The book file changed on disk since it was opened. Replace it with this session's book?"),
+                &tr("Replace"),
+                None,
+                move |app, _| {
+                    // The answer is about the book that was asked about, not one opened meanwhile.
+                    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                        return Ok(serde_json::Value::Null);
+                    }
+                    save_book(app, true, after)
+                },
+            );
+            report(app, "Book", asked);
+            Ok(serde_json::Value::Null)
+        }
+        Err(e) => report_err(app, "Book", e),
+    }
+}
+
+/// Runs `then` once the open book's unsaved changes are dealt with. With none it runs now, with `discard` false.
+/// Otherwise it asks Save / Don't Save / Cancel (`question` names the book as `{name}`): Save saves first, Don't Save
+/// runs `then` with `discard` true, Cancel runs nothing.
+fn with_saved_book(
+    app: &mut DesignApp,
+    question: &str,
+    then: impl FnOnce(&mut DesignApp, bool) -> Result<serde_json::Value, String> + 'static,
+) -> Result<serde_json::Value, String> {
+    let modified = app.session.execute("book.list", &json!({})).is_ok_and(|info| info["modified"].as_bool() == Some(true));
+    if !modified {
+        return then(app, false);
+    }
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let book = app.session.book.as_ref().map(|b| b.path.clone());
+    let name = book.as_deref().map(book_stem).unwrap_or_default();
+    app.ask_confirm(
+        Bound::App,
+        &tr("Save Changes to the Book?"),
+        &tr(question).replace("{name}", &name),
+        &tr("Save"),
+        Some(tr("Don't Save").as_str()),
+        move |app, save| {
+            // The answer is about the book that was asked about, not one opened meanwhile.
+            if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                return Ok(serde_json::Value::Null);
+            }
+            if save { save_book(app, false, Some(Box::new(move |app: &mut DesignApp| then(app, false)))) } else { then(app, true) }
+        },
+    )
+}
+
+/// `params` with `"discard": true` when `discard`.
+fn with_discard(mut params: serde_json::Value, discard: bool) -> serde_json::Value {
+    if discard {
+        params["discard"] = json!(true);
+    }
+    params
+}
+
+/// Close Book; `discard` drops unsaved changes. The next frame focuses Open….
+fn close_book(app: &mut DesignApp, discard: bool) -> Result<serde_json::Value, String> {
+    match app.run("book.close", with_discard(json!({}), discard)) {
+        Ok(result) => {
+            if let Some(ctx) = &app.egui_ctx {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(BOOK_FOCUS_OPEN), 0usize));
+            }
+            let message = crate::i18n::tr(&app.ui.language, "Book closed.").to_string();
+            app.status(message);
+            Ok(result)
+        }
+        Err(e) => report_err(app, "Book", e),
+    }
+}
+
+/// What the status line says after Save Book or Save Book As wrote `result`'s file.
+fn book_saved(app: &mut DesignApp, result: &serde_json::Value) {
+    let path = result["path"].as_str().unwrap_or_default();
+    let message = crate::i18n::tr(&app.ui.language, "Book saved: {path}").replace("{path}", path);
+    app.status(message);
+}
+
+/// Add Document…: the native files in one `book.add`, then each interchange file as a converted
+/// copy, asked for one at a time, in the order chosen.
+fn add_documents(app: &mut DesignApp, paths: Vec<String>) -> Result<serde_json::Value, String> {
+    let base = app.session.book.as_ref().map_or(0, |b| b.documents.len());
+    let mut natives = Vec::new();
+    // Each interchange file with the number of native files chosen before it: its place among the added files.
+    let mut converts = std::collections::VecDeque::new();
+    for path in paths {
+        if is_interchange(&path) {
+            converts.push_back((path, natives.len()));
+        } else {
+            natives.push(path);
+        }
+    }
+    if !natives.is_empty()
+        && let Err(e) = app.run("book.add", json!({"paths": natives}))
+    {
+        return report_err(app, "Book", e);
+    }
+    convert_next(app, base, converts, 0, Vec::new())
+}
+
+/// Asks for the name of the next interchange file's converted copy and adds it at its place;
+/// Cancel skips the file. `added` converted copies are in the book so far.
+fn convert_next(
+    app: &mut DesignApp,
+    base: usize,
+    mut queue: std::collections::VecDeque<(String, usize)>,
+    added: usize,
+    skipped: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let Some((path, natives_before)) = queue.pop_front() else {
+        if !skipped.is_empty() {
+            let message = crate::i18n::tr(&app.ui.language, "Not added: {files}").replace("{files}", &skipped.join(", "));
+            app.status(message);
+        }
+        return Ok(serde_json::Value::Null);
+    };
+    let source = std::path::Path::new(&path);
+    let folder = source.parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
+    let file_name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+    let name = format!("{}.designcraft", book_stem(&path));
+    let (rest, mut passed) = (queue.clone(), skipped.clone());
+    app.ask_save_in(
+        &name,
+        folder,
+        Bound::App,
+        move |app, to| {
+            // The save dialog has already asked before replacing an existing file.
+            let at = base + natives_before + added;
+            match app.run("book.add", json!({"path": path, "convertTo": to, "at": at, "overwrite": true})) {
+                Ok(_) => convert_next(app, base, queue, added + 1, skipped),
+                Err(e) => report_err(app, "Book", e),
+            }
+        },
+        move |app| {
+            passed.push(file_name);
+            let _ = convert_next(app, base, rest, added, passed);
+        },
+    )
+}
+
+/// Replace Document…: `path` takes the place of the document at `index`; an interchange file
+/// first asks for its converted copy's name.
+fn replace_document(app: &mut DesignApp, index: usize, path: String) -> Result<serde_json::Value, String> {
+    if !is_interchange(&path) {
+        return finish_replace(app, json!({"index": index, "path": path}));
+    }
+    let source = std::path::Path::new(&path);
+    let folder = source.parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
+    let name = format!("{}.designcraft", book_stem(&path));
+    app.ask_save_in(
+        &name,
+        folder,
+        Bound::App,
+        move |app, to| {
+            // The save dialog has already asked before replacing an existing file.
+            finish_replace(app, json!({"index": index, "path": path, "convertTo": to, "overwrite": true}))
+        },
+        |_| {},
+    )
+}
+
+/// Runs `book.replace`, says what it did and returns the focus to the replaced row.
+fn finish_replace(app: &mut DesignApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let index = params["index"].as_u64().unwrap_or(0) as usize;
+    let result = match app.run("book.replace", params) {
+        Ok(result) => result,
+        Err(e) => return report_err(app, "Book", e),
+    };
+    if result["replaced"] != json!(false) {
+        let name = app.session.book.as_ref().and_then(|b| b.documents.get(index)).map(|p| book_stem(p.as_str())).unwrap_or_default();
+        let message = crate::i18n::tr(&app.ui.language, "Replaced document {n} with {name}").replace("{n}", &(index + 1).to_string()).replace("{name}", &name);
+        app.status(message);
+    }
+    if let Some(ctx) = &app.egui_ctx {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(BOOK_FOCUS_ROW), index));
+    }
+    Ok(result)
 }
 
 /// Script actions retain the actual current script and document/selection identity, not an ordinal alone.
@@ -988,12 +1346,17 @@ mod book_workflow_tests {
             key(h, Key::Tab);
         }
     }
-    fn harness(mut app: DesignApp) -> Harness<'static, Rig> {
+    fn harness(app: DesignApp) -> Harness<'static, Rig> {
+        harness_with_step_dt(app, None)
+    }
+    fn harness_with_step_dt(mut app: DesignApp, step_dt: Option<f32>) -> Harness<'static, Rig> {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(vec2(680.0, 540.0)).build_ui_state(
+        let builder = Harness::builder().with_context(ctx).with_size(vec2(680.0, 540.0));
+        let builder = if let Some(dt) = step_dt { builder.with_step_dt(dt) } else { builder };
+        let mut h = builder.build_ui_state(
             move |ui, state: &mut Rig| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
@@ -1050,6 +1413,35 @@ mod book_workflow_tests {
     }
     fn row(h: &Harness<'_, Rig>, action: &str, path: &str, index: usize) -> String {
         book_row_name(&h.state().app.ui.language, action, path, index)
+    }
+    /// The accessible name of document `index`'s row in the document list: its name, path, place, range and status.
+    fn list_row(h: &Harness<'_, Rig>, path: &str, index: usize) -> String {
+        let prefix = format!("{}: {path} ({}), ", book_stem(path), index + 1);
+        h.query_all_by_role(egui::accesskit::Role::ListItem).filter_map(|n| n.label().map(|l| l.to_string())).find(|l| l.starts_with(&prefix)).expect("the document's row")
+    }
+    fn list_row_rect(h: &Harness<'_, Rig>, name: &str) -> egui::Rect {
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some(name)).rect()
+    }
+    fn row_selected(h: &Harness<'_, Rig>, name: &str) -> bool {
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some(name)).accesskit_node().is_selected() == Some(true)
+    }
+    /// A primary click at `pos` with `modifiers` held.
+    fn click_at(h: &mut Harness<'_, Rig>, pos: egui::Pos2, modifiers: Modifiers) {
+        for e in [
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers },
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers },
+        ] {
+            h.input_mut().modifiers = modifiers;
+            event(h, e);
+        }
+    }
+    /// The modifiers of a Ctrl-click, a Cmd-click on macOS.
+    fn toggle_modifiers() -> Modifiers {
+        Modifiers { command: true, ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), ..Modifiers::NONE }
+    }
+    fn selection(h: &mut Harness<'_, Rig>) -> serde_json::Value {
+        h.state_mut().app.session.execute("book.list", &json!({})).unwrap()["selection"].clone()
     }
     fn mark(h: &Harness<'_, Rig>) -> (Arc<designcraft_doc::Document>, String, (usize, usize)) {
         let st = h.state().app.session.active().unwrap();
@@ -1113,6 +1505,56 @@ mod book_workflow_tests {
         assert_eq!(&h.state().app.session.journal[start..], &[("file.open".to_owned(), json!({"path":f.chapters[1]}))]);
         assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()));
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+    }
+
+    #[test]
+    fn installed_book_rows_select_toggle_clear_and_open_by_double_click() {
+        let (f, app) = fixture(false);
+        // Steps a sixtieth of a second apart, so two clicks can make a double-click; idle steps keep apart the clicks that must not.
+        let mut h = harness_with_step_dt(app, Some(1.0 / 60.0));
+        let (first, second) = (list_row(&h, &f.chapters[0], 0), list_row(&h, &f.chapters[1], 1));
+        click_at(&mut h, list_row_rect(&h, &first).center(), Modifiers::NONE);
+        assert_eq!(selection(&mut h), json!([0]));
+        assert!(row_selected(&h, &first) && !row_selected(&h, &second));
+        idle(&mut h, 40);
+        click_at(&mut h, list_row_rect(&h, &second).center(), toggle_modifiers());
+        assert_eq!(selection(&mut h), json!([0, 1]));
+        idle(&mut h, 40);
+        click_at(&mut h, list_row_rect(&h, &first).center(), toggle_modifiers());
+        assert_eq!(selection(&mut h), json!([1]), "Ctrl-click deselects only that document");
+        assert!(!row_selected(&h, &first) && row_selected(&h, &second));
+        idle(&mut h, 40);
+        let last = list_row_rect(&h, &second);
+        click_at(&mut h, egui::pos2(last.center().x, last.bottom() + last.height() / 2.0), Modifiers::NONE);
+        assert_eq!(selection(&mut h), json!([]), "a click below the last row clears the selection");
+        assert!(!row_selected(&h, &second));
+        idle(&mut h, 40);
+        let start = h.state().app.session.journal.len();
+        let at = list_row_rect(&h, &second).center();
+        click_at(&mut h, at, Modifiers::NONE);
+        click_at(&mut h, at, Modifiers::NONE);
+        let opened: Vec<_> = h.state().app.session.journal[start..].iter().filter(|(id, _)| id == "book.openDocument").cloned().collect();
+        assert_eq!(opened, [("book.openDocument".to_owned(), json!({"index":1}))]);
+        assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()));
+    }
+
+    #[test]
+    fn installed_book_missing_row_reads_unknown_range_and_replace_needs_one_selected_row() {
+        let (f, app) = fixture(false);
+        std::fs::remove_file(&f.chapters[1]).unwrap();
+        let mut h = harness(app);
+        let (present, missing) = (list_row(&h, &f.chapters[0], 0), list_row(&h, &f.chapters[1], 1));
+        let tail = |name: &str| name.rsplit_once("), ").map(|(_, tail)| tail.to_owned()).unwrap_or_default();
+        assert!(tail(&missing).contains('?') && tail(&missing).contains("Missing"), "{missing}");
+        assert!(!tail(&present).contains('?') && !tail(&present).contains("Missing"), "{present}");
+        let replace_disabled = |h: &Harness<'_, Rig>| element(h, "Replace Document…").facts.as_ref().unwrap().disabled;
+        assert!(replace_disabled(&h), "nothing selected");
+        click_at(&mut h, list_row_rect(&h, &missing).center(), Modifiers::NONE);
+        assert!(!replace_disabled(&h), "one selected");
+        click_at(&mut h, list_row_rect(&h, &present).center(), toggle_modifiers());
+        assert!(replace_disabled(&h), "two selected");
+        click_at(&mut h, list_row_rect(&h, &missing).center(), toggle_modifiers());
+        assert!(!replace_disabled(&h), "one selected again");
     }
 
     #[test]
@@ -2282,20 +2724,5 @@ mod book_update_tests {
         update_book(&mut app, "book.paginate");
         assert!(app.ui.dialog.is_none(), "nothing to ask about");
         assert_ne!(std::fs::read(&only).unwrap(), before, "and the update ran");
-    }
-}
-
-#[cfg(test)]
-mod book_drag_tests {
-    use super::book_drop_target;
-    #[test]
-    fn insertion_indicator_and_final_index_match_each_gap() {
-        let rows = (0..5).map(|i| egui::Rect::from_min_size(egui::pos2(0.0, i as f32 * 25.0), egui::vec2(200.0, 20.0))).collect::<Vec<_>>();
-        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 23.0), 4), Some((1, 25.0)));
-        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 120.0), 0), Some((4, 120.0)));
-        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 0.0), 4), Some((0, 0.0)));
-        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 49.0), 2), Some((2, 50.0)));
-        assert!(book_drop_target(&rows, egui::pos2(250.0, 49.0), 2).is_none());
-        assert!(book_drop_target(&[], egui::Pos2::ZERO, 0).is_none());
     }
 }

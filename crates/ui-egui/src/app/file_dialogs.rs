@@ -22,6 +22,9 @@ pub(crate) type Then = Box<dyn FnOnce(&mut DesignApp, String) -> Result<Value, S
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type ThenMany = Box<dyn FnOnce(&mut DesignApp, Vec<String>) -> Result<Value, String>>;
 
+/// What runs when a save dialog is cancelled, for an asker that goes on without the file.
+pub(crate) type Cancelled = Box<dyn FnOnce(&mut DesignApp)>;
+
 /// Whether an answer still needs the document that was active when the dialog was asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -73,10 +76,13 @@ enum Step {
     /// Open several: run `then` with the files chosen.
     OpenMany(ThenMany),
     /// Save: `ext` is added to a name typed without it, then `then` runs, after the replace-file
-    /// question when the added extension names a file that exists.
-    Save { ext: Option<String>, then: Then },
-    /// The replace-file question about `path`: Yes runs `then` with it.
-    Replace { path: String, then: Then },
+    /// question when the added extension names a file that exists. `cancelled` runs on Cancel.
+    Save { ext: Option<String>, then: Then, cancelled: Option<Cancelled> },
+    /// The replace-file question about `path`: Yes runs `then` with it, No runs `cancelled`.
+    Replace { path: String, then: Then, cancelled: Option<Cancelled> },
+    /// A question with an `accept` button, an optional `discard` button and Cancel: `accept` runs `then` with
+    /// `"accept"`, `discard` with `"discard"`.
+    Confirm { accept: String, discard: Option<String>, then: Then },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,12 +223,42 @@ impl DesignApp {
         bound: Bound,
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        self.ask_save_with(name, None, bound, Box::new(then), None)
+    }
+
+    /// As [`DesignApp::ask_save`], starting in `folder`, and running `cancelled` when the dialog is
+    /// cancelled or replacing an existing file is declined: for an asker that goes on without the
+    /// file (the Book panel asks for one converted copy after another).
+    #[track_caller]
+    pub(crate) fn ask_save_in(
+        &mut self,
+        name: &str,
+        folder: Option<PathBuf>,
+        bound: Bound,
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+        cancelled: impl FnOnce(&mut DesignApp) + 'static,
+    ) -> Result<Value, String> {
+        self.ask_save_with(name, folder, bound, Box::new(then), Some(Box::new(cancelled)))
+    }
+
+    #[track_caller]
+    fn ask_save_with(
+        &mut self,
+        name: &str,
+        folder: Option<PathBuf>,
+        bound: Bound,
+        then: Box<dyn FnOnce(&mut DesignApp, String) -> Result<Value, String>>,
+        cancelled: Option<Cancelled>,
+    ) -> Result<Value, String> {
         if self.services.download.is_some() {
             return then(self, name.to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let suggested = self.suggested_save_path(name);
+            let suggested = match folder {
+                Some(folder) => folder.join(name).to_string_lossy().to_string(),
+                None => self.suggested_save_path(name),
+            };
             let (folder, name) = save_dialog_start(&suggested);
             let ext = suggested_extension(&name).map(str::to_string);
             let mut dialog = craft_dialogs::FileDialog::save().file_name(name.as_str());
@@ -232,12 +268,60 @@ impl DesignApp {
             if let Some(ext) = &ext {
                 dialog = dialog.filter(ext.to_ascii_uppercase(), &[ext.as_str()]);
             }
-            self.ask_file(dialog, bound, Step::Save { ext, then: Box::new(then) });
+            self.ask_file(dialog, bound, Step::Save { ext, then, cancelled });
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (bound, then);
+            let _ = (folder, bound, then, cancelled);
+            Err(NO_PICKER.into())
+        }
+    }
+
+    /// Asks `title` with `description` in a message box with an `accept` button, a `discard` button when given, and
+    /// Cancel. On a later frame `accept` runs `then` with `true` and `discard` with `false`; Cancel and Esc run nothing.
+    #[track_caller]
+    pub(crate) fn ask_confirm(
+        &mut self,
+        bound: Bound,
+        title: &str,
+        description: &str,
+        accept: &str,
+        discard: Option<&str>,
+        then: impl FnOnce(&mut DesignApp, bool) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let cancel = crate::i18n::tr(&self.ui.language, "Cancel").to_string();
+            let buttons = match discard {
+                Some(discard) => craft_dialogs::MessageButtons::YesNoCancelCustom(accept.to_string(), discard.to_string(), cancel),
+                None => craft_dialogs::MessageButtons::OkCancelCustom(accept.to_string(), cancel),
+            };
+            let message = craft_dialogs::Message {
+                level: craft_dialogs::MessageLevel::Warning,
+                title: title.to_string(),
+                description: description.to_string(),
+                buttons,
+            };
+            let key = AskKey {
+                request: craft_dialogs::Request::Message(message.clone()),
+                doc: self.bound_doc(bound),
+                origin: std::panic::Location::caller(),
+            };
+            if self.asked.contains(&key) {
+                self.file_dialogs.raise();
+                return Ok(Value::Null);
+            }
+            self.asked.push(key.clone());
+            let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
+            let then: Then = Box::new(move |app, choice| then(app, choice == "accept"));
+            let step = Step::Confirm { accept: accept.to_string(), discard: discard.map(str::to_string), then };
+            self.file_dialogs.ask_message(message, Asked { key, dialog, step });
+            Ok(Value::Null)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (bound, title, description, accept, discard, then);
             Err(NO_PICKER.into())
         }
     }
@@ -407,7 +491,7 @@ impl DesignApp {
                     }
                 }
                 // A Save panel answers `Saved`; `Paths` is what a dialog answered by an override may still give.
-                (Step::Save { ext, then }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
+                (Step::Save { ext, then, cancelled }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
                     let picked = match answer {
                         Answer::Saved { path, .. } => Some(path),
                         Answer::Paths(paths) => paths.into_iter().next(),
@@ -422,12 +506,26 @@ impl DesignApp {
                     }
                     let path = picked_save_path(picked.clone(), ext.as_deref());
                     if path != picked && path.exists() {
-                        self.ask_replace(key, dialog, path, then);
+                        self.ask_replace(key, dialog, path, then, cancelled);
                     } else {
                         self.saved_to(Held { doc, dialog, then, path: path.to_string_lossy().to_string() });
                     }
                 }
-                (Step::Replace { path, then }, Answer::Message(MessageResult::Yes)) => self.saved_to(Held { doc, dialog, then, path }),
+                (Step::Replace { path, then, .. }, Answer::Message(MessageResult::Yes)) => self.saved_to(Held { doc, dialog, then, path }),
+                // A native box answers a custom button with its label, or as OK; a test's override answers Yes.
+                (Step::Confirm { accept, discard, then }, Answer::Message(result)) => {
+                    let choice = match result {
+                        MessageResult::Ok | MessageResult::Yes => Some("accept"),
+                        MessageResult::No if discard.is_some() => Some("discard"),
+                        MessageResult::Custom(label) if label == accept => Some("accept"),
+                        MessageResult::Custom(label) if discard.as_ref() == Some(&label) => Some("discard"),
+                        _ => None,
+                    };
+                    if let Some(choice) = choice {
+                        self.continue_in(Held { doc, dialog, then, path: choice.to_string() });
+                    }
+                }
+                (Step::Save { cancelled: Some(cancelled), .. } | Step::Replace { cancelled: Some(cancelled), .. }, _) => cancelled(self),
                 // Cancel, or No to replacing the file: nothing happens.
                 _ => {}
             }
@@ -437,7 +535,7 @@ impl DesignApp {
     /// The extension added to the name typed names another file than the one the dialog checked,
     /// so replacing an existing one asks again.
     #[cfg(not(target_arch = "wasm32"))]
-    fn ask_replace(&mut self, key: AskKey, dialog: Option<String>, path: std::path::PathBuf, then: Then) {
+    fn ask_replace(&mut self, key: AskKey, dialog: Option<String>, path: std::path::PathBuf, then: Then, cancelled: Option<Cancelled>) {
         let lang = &self.ui.language;
         let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let message = craft_dialogs::Message {
@@ -449,7 +547,7 @@ impl DesignApp {
         let key = AskKey { request: craft_dialogs::Request::Message(message.clone()), ..key };
         self.asked.push(key.clone());
         let path = path.to_string_lossy().to_string();
-        self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then } });
+        self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then, cancelled } });
     }
 
     /// Asks once before a save replaces those of the `files` it is about to write that exist, files
@@ -499,7 +597,7 @@ impl DesignApp {
             }
             self.asked.push(key.clone());
             let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
-            self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then) } });
+            self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then), cancelled: None } });
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
