@@ -332,14 +332,21 @@ impl DesignApp {
                     }
                     self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Can't Open the File", "file": folder, "message": e})));
                 }
-                // The package's warnings join the folder reports, shown after the other deliveries.
                 Ok(result)
                     if result
                         .get("warnings")
                         .and_then(Value::as_array)
                         .is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|t| !t.is_empty()))) =>
                 {
-                    warnings.push(FontWarnings { label: folder, result: result.clone() });
+                    // A warning about a frame offers Show: show it now, while the document it
+                    // names is active, and let the alert stop the folders and files after it.
+                    // Plain warnings join the folder reports, shown after the other deliveries.
+                    let links_frame = result.get("warningItems").and_then(Value::as_array).is_some_and(|items| items.iter().any(|i| !i.is_null()));
+                    if links_frame {
+                        self.show_warnings("Import Warnings", &folder, result);
+                    } else {
+                        warnings.push(FontWarnings { label: folder, result: result.clone() });
+                    }
                 }
                 Ok(_) => {}
             }
@@ -451,6 +458,9 @@ impl DesignApp {
             }
         }
         let Some(inbox) = self.services.inbox.clone() else { return };
+        // Only a status message set in this drain joins the folder reports: an earlier report
+        // must not be carried forward and repeated.
+        let previous_status = std::mem::take(&mut self.ui.status);
         let (warnings, errors) = self.import_folders(&inbox);
         let files = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let files = self.relink_from_inbox(files);
@@ -461,6 +471,9 @@ impl DesignApp {
         // The folders' warnings show after the other deliveries: their alert must not cancel an
         // unrelated file that came in the same drain, and the status keeps that file's message.
         self.show_folder_reports(&warnings, &errors);
+        if self.ui.status.is_empty() {
+            self.ui.status = previous_status;
+        }
     }
 
     /// Imports `files` in the order they came; placed ones are added to the place cursor when
@@ -2522,6 +2535,97 @@ mod folder_tests {
         assert!(app.ui.status.contains("“A”"), "{}", app.ui.status);
         app.run("file.activate", json!({"index": 0})).unwrap();
         assert!(!missing(&mut app, FAMILY), "A has them");
+    }
+
+    /// A folder warning report replaces the earlier one in the status line: reports of earlier
+    /// drains are not carried forward.
+    #[test]
+    fn folder_warnings_do_not_repeat_in_later_drains() {
+        const FIRST: &str = "UI Package Repeat First Family";
+        const SECOND: &str = "UI Package Repeat Second Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FIRST));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let folder = |batch: u64, label: &str, family: &str| {
+            [
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{label}/Document Fonts/{family}.ttf"),
+                    bytes: font(family),
+                },
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{label}/Document Fonts/broken.ttf"),
+                    bytes: b"not a font".to_vec(),
+                },
+            ]
+        };
+        inbox.lock().unwrap().extend(folder(1, "First", FIRST));
+        app.drain_inbox();
+        assert!(app.ui.status.contains("First") && app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        // Find Font stays open, so the second folder's report goes to the status line only.
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("findFont", json!({"_fonts": []})));
+        inbox.lock().unwrap().extend(folder(2, "Second", SECOND));
+        app.drain_inbox();
+        assert!(app.ui.status.contains("Second") && app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("First"), "the earlier report is not carried forward: {}", app.ui.status);
+    }
+
+    /// A package folder warning that names a frame shows its alert at once, while its document
+    /// is active, so Show targets that document and the next folder does not open behind it.
+    #[test]
+    fn a_package_frame_warning_shows_at_once() {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+        {
+            let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = doc.stories.iter().find(|(_, s)| !s.frames.is_empty()).map(|(id, _)| *id).expect("a story with a frame");
+            // Story 2: the imported story takes id 2, and its IDML Self id `u2` then matches the
+            // numeric story warning ("story 2 …"), so the warning links to the story's frame.
+            let mut story = doc.stories.remove(&sid).expect("the story");
+            let owned = std::sync::Arc::make_mut(&mut story);
+            owned.id = designcraft_doc::StoryId(2);
+            owned.paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: String::new(), pattern: "(".into() }]);
+            doc.stories.insert(designcraft_doc::StoryId(2), story);
+            for i in 0..doc.spreads.len() {
+                let spread = std::sync::Arc::make_mut(&mut doc.spreads[i]);
+                for k in 0..spread.items.len() {
+                    let item = std::sync::Arc::make_mut(spread.items.get_mut(k).unwrap());
+                    if let designcraft_doc::Content::Text(tf) = &mut item.content {
+                        tf.story = designcraft_doc::StoryId(2);
+                    }
+                }
+            }
+        }
+        let idml = designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let (mut app, _) = app_with_folder(Vec::new());
+        let inbox = app.services.inbox.clone().unwrap();
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 1, ..Default::default() },
+                name: "Pack/Pack.idml".into(),
+                bytes: idml,
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Next/Next.designcraft".into(),
+                bytes: document_bytes("UI Package Next Family"),
+            },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 1, "the next folder does not open: {}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the frame warning's alert: status={}", app.ui.status));
+        assert_eq!(d.id, "alert");
+        assert_eq!(d.s("title"), "Import Warnings");
+        let lines = d.fields.get("lines").and_then(serde_json::Value::as_array).expect("warning lines");
+        assert!(
+            lines.iter().any(|l| l["item"].is_u64() && l["text"].as_str().is_some_and(|t| t.contains("GREP style not applied"))),
+            "a frame-linked warning offers Show: {lines:?}"
+        );
     }
 }
 
