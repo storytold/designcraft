@@ -270,8 +270,10 @@ impl BorderDrag {
         if self.horizontal_drag { Cursor::ResizeH } else { Cursor::ResizeV }
     }
 
-    /// Begin (once) and preview the resize for the pointer at canvas `pos`.
-    fn drag(&mut self, pos: Point, keep: bool) -> Vec<Action> {
+    /// Begin (once) and preview the resize for the pointer at canvas `pos`; with `alt`, adding or
+    /// removing rows or columns instead. Each preview starts from the press snapshot, so Alt may go
+    /// down or up at any time during the drag.
+    fn drag(&mut self, pos: Point, keep: bool, alt: bool) -> Vec<Action> {
         let d = (self.inv * pos) - self.start;
         let mut delta = if self.hit.column { d.x } else { d.y };
         if self.hit.mirrored {
@@ -285,18 +287,21 @@ impl BorderDrag {
             self.begun = true;
             out.push(Action::Begin(if self.hit.column { "Resize Column" } else { "Resize Row" }.into()));
         }
-        out.push(Action::Preview(
-            "table.resizeBorder".into(),
-            json!({
-                "frame": self.frame,
-                "story": self.story,
-                "table": self.hit.table,
-                "axis": if self.hit.column { "column" } else { "row" },
-                "index": self.hit.index,
-                "delta": delta,
-                "keepTableSize": keep,
-            }),
-        ));
+        let mut p = json!({
+            "frame": self.frame,
+            "story": self.story,
+            "table": self.hit.table,
+            "axis": if self.hit.column { "column" } else { "row" },
+            "index": self.hit.index,
+            "delta": delta,
+        });
+        let cmd = if alt {
+            "table.dragTracks"
+        } else {
+            p["keepTableSize"] = json!(keep);
+            "table.resizeBorder"
+        };
+        out.push(Action::Preview(cmd.into(), p));
         out
     }
 }
@@ -585,7 +590,7 @@ impl TypeTool {
             if !b.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
                 return vec![];
             }
-            return b.drag(ev.pos, ev.mods.shift);
+            return b.drag(ev.pos, ev.mods.shift, ev.mods.alt);
         }
         if let Some(e) = self.edge.as_mut() {
             let Some(table) = cx.doc.story(e.story).and_then(|s| s.tables.get(&e.table)) else {
