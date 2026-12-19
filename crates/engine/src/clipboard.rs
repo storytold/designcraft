@@ -102,14 +102,8 @@ pub(crate) struct TableCopy {
     pub(crate) doc: Arc<Document>,
     pub(crate) story: designcraft_doc::StoryId,
     pub(crate) table: Arc<designcraft_doc::Table>,
-}
-
-/// A copy of a selected cell range (not every cell of its table): the copied slice (the
-/// [`TextClip`]'s, a lone table, which the copy is of while that clip is the session's) and the
-/// cut-out table it holds.
-pub(crate) struct CellsCopy {
-    pub(crate) slice: Arc<designcraft_doc::Story>,
-    pub(crate) table: Arc<designcraft_doc::Table>,
+    /// `table` is a selected cell range cut out of the story's table of the same id, not that table.
+    pub(crate) cut_out: bool,
 }
 
 #[cfg(test)]

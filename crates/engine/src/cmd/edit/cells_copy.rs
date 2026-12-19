@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{CellRange, TABLE_ANCHOR, Table, TableSel};
+use designcraft_doc::{CellRange, TABLE_ANCHOR, TableSel};
 use serde_json::json;
 
-use crate::clipboard::{CellsCopy, TableCopy};
+use crate::clipboard::TableCopy;
 use crate::{DocState, Result, Session};
 
 /// The cell range Copy and Cut take: `selection.cells`, when no text range is selected and the
@@ -22,13 +22,6 @@ pub(super) fn selected_range(st: &DocState) -> Option<TableSel> {
     let table = st.doc.story(cells.story)?.tables.get(&cells.table)?;
     let every_cell = CellRange::new(0, 0, table.nrows().checked_sub(1)?, table.ncols().checked_sub(1)?);
     (cells.range != every_cell).then_some(cells)
-}
-
-/// The cells the last copy took, while the clipboard still holds that copy: the cut-out table of
-/// a cell-range copy. `None` for any other copy.
-pub(super) fn copied_cells(s: &Session) -> Option<Arc<Table>> {
-    let (slice, _, _) = s.text_clipboard.as_ref()?;
-    s.copied_cells.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice)).map(|c| c.table.clone())
 }
 
 /// Copy the selected cell range. Returns its plain text, cells separated by TAB and rows by LF;
@@ -55,8 +48,7 @@ pub(super) fn copy_cells(s: &mut Session) -> Result<Option<String>> {
     let doc = st.doc.clone();
     let slice = Arc::new(slice);
     // Other apps get the cut-out as objects, through the copied table.
-    s.copied_table = Some(TableCopy { slice: slice.clone(), doc, story: sel.story, table: cut.clone() });
-    s.copied_cells = Some(CellsCopy { slice: slice.clone(), table: cut });
+    s.copied_table = Some(TableCopy { slice: slice.clone(), doc, story: sel.story, table: cut, cut_out: true });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some(text))
 }

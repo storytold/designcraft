@@ -23,8 +23,6 @@ pub(super) struct CellTarget {
     /// corner a keyboard selection started from.
     pub(super) r0: usize,
     pub(super) c0: usize,
-    /// The selected range; under the caret rule, the caret's cell alone.
-    pub(super) range: CellRange,
 }
 
 /// The cell range a paste targets: the selected cells or, with `caret_rule`, the cell holding an
@@ -46,7 +44,7 @@ pub(super) fn cell_target(s: &Session, caret_rule: bool) -> Option<CellTarget> {
         return None;
     }
     let (r0, c0) = tb.owner(range.r0, range.c0);
-    Some(CellTarget { story, table, r0, c0, range })
+    Some(CellTarget { story, table, r0, c0 })
 }
 
 /// Rows of fields from clipboard text: line ends made LF and story markers dropped
@@ -114,7 +112,7 @@ fn paste_over_with<T>(
         return Err(bad("the clipboard holds no text"));
     }
     check_fit(target_table(s, target)?, target.r0, target.c0, rows, cols)?;
-    let CellTarget { story, table, r0, c0, .. } = *target;
+    let CellTarget { story, table, r0, c0 } = *target;
     s.edit(|d, sel| {
         let ready = prep(d)?;
         let st = d.story_mut(story).ok_or_else(|| bad("no story"))?;
@@ -215,7 +213,7 @@ const NO_NESTED_TABLES: &str = "tables can't be nested in cells yet; select cell
 
 /// P1: the table in `slice` (copied from `source`) pasted over the selected cells, each copied
 /// cell replacing the owner cell it lands on (P4-4). A copied cell range's slice holds its cut-out
-/// table ([`super::cells_copy::copied_cells`]), a whole-table copy's slice that table. With no
+/// table (see `cells_copy`), a whole-table copy's slice that table. With no
 /// cells selected and text selected in a cell, refused (P6); elsewhere `None` (P7: the copy pastes
 /// as a table at the caret).
 fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document>) -> Result<Option<Value>> {

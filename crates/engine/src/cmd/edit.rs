@@ -107,8 +107,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let source = text_source(&st.doc, &slice);
     let slice = Arc::new(slice);
     let table = lone_table(&slice).filter(|_| t.cell.is_none());
-    s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table });
-    s.copied_cells = None;
+    s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table, cut_out: false });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some(text))
 }
@@ -529,7 +528,6 @@ pub fn specs() -> Vec<CommandSpec> {
             copy_items(s)?;
             s.text_clipboard = None;
             s.copied_table = None;
-            s.copied_cells = None;
             ok()
         }),
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay", has_selection_or_text, |s, p| {
@@ -555,7 +553,6 @@ pub fn specs() -> Vec<CommandSpec> {
             // Only a successful object Cut replaces the earlier formatted text copy.
             s.text_clipboard = None;
             s.copied_table = None;
-            s.copied_cells = None;
             Ok(result)
         }),
         cmd!(

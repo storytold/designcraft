@@ -92,8 +92,7 @@ pub struct CopiedTable {
 pub fn copied_table(s: &Session) -> Option<CopiedTable> {
     let (slice, text, _) = s.text_clipboard.as_ref()?;
     let copy = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice))?;
-    let cut_out = s.copied_cells.as_ref().is_some_and(|c| Arc::ptr_eq(&c.slice, slice));
-    Some(CopiedTable { doc: copy.doc.clone(), story: copy.story, table: copy.table.clone(), cache: s.cache.clone(), text: text.clone(), cut_out })
+    Some(CopiedTable { doc: copy.doc.clone(), story: copy.story, table: copy.table.clone(), cache: s.cache.clone(), text: text.clone(), cut_out: copy.cut_out })
 }
 
 impl CopiedTable {
