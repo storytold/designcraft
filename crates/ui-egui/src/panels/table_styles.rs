@@ -31,7 +31,7 @@ pub fn cell(app: &mut DesignApp, ui: &mut egui::Ui) {
     list(app, ui, Kind::Cell);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Cell,
     Table,

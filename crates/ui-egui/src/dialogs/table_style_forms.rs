@@ -155,6 +155,14 @@ fn stroke_attrs(s: &CellStroke) -> CellStrokeAttrs {
     }
 }
 
+/// The delete dialog of cell style (`cell`) or table style `name`.
+pub(crate) fn open_delete(app: &mut DesignApp, cell: bool, name: &str) {
+    let id = if cell { "deleteCellStyle" } else { "deleteTableStyle" };
+    let mut d = Dialog::new(id, json!({"name": name}));
+    d.document = active_document(app);
+    app.ui.dialog = Some(d);
+}
+
 /// The document a dialog edits: its `(uid, identity_epoch)`. A dialog opened on one document never reads or
 /// changes the styles of another, whichever is active when it is shown or confirmed.
 fn active_document(app: &DesignApp) -> Option<(u64, u64)> {
@@ -1039,7 +1047,7 @@ pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use serde_json::json;
 
     use super::super::framework::style_forms::tests::{app_of, choose, click, dialog, journal, open, shows, type_into};
