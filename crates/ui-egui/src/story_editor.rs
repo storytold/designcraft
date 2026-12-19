@@ -942,9 +942,10 @@ fn refocus_lost_stop(view: &mut EditorView, s: &Snapshot) {
                 && !story.find_table(addr.table).is_some_and(|table| {
                     let arrange = l.view(table, path.len()).arrange;
                     l.cells(table, arrange).iter().any(|spot| spot.row == addr.row && spot.col == addr.col)
+                        && table.cell(addr.row, addr.col).is_some_and(|c| c.graphic.is_none())
                 })
             {
-                // The cell's row or column was deleted, or a merge covers it.
+                // The cell's row or column was deleted, a merge covers it, or a graphic took its text's place.
                 (Stop::Header(addr.table), None)
             } else if let Some((addr, block)) = cell
                 && let Some(count) = cell_text_blocks(story, addr)

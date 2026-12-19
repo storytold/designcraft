@@ -668,6 +668,9 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell.is_some() && t.cell != cell && d.text_story(sid, t.cell).is_none()) {
             t.cell = cell;
         }
+        if sel.cells.as_ref().is_some_and(|c| c.story == sid && d.story(sid).is_some_and(|st| st.find_table(c.table).is_none())) {
+            sel.cells = None;
+        }
         if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
             let st_text = d.text_story(sid, cell).map(|st| st.text.as_str()).unwrap_or("");
             t.anchor = floor_char_boundary(st_text, t.anchor);
