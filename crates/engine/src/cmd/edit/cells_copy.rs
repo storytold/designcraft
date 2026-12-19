@@ -59,6 +59,9 @@ pub(super) fn copy_cells(s: &mut Session) -> Result<Option<(String, TableSel)>> 
 /// write it. A cell covered by a merged cell gives an empty field.
 fn tabbed_text(t: &Table) -> String {
     let owners = t.owners();
+    // One cell with no TAB or line break pastes as it is, quotes included; quoting it would leave
+    // the quotes in (a paste reads TSV only when the text has a TAB or a line break).
+    let lone = t.nrows() == 1 && t.ncols() == 1;
     let mut out = String::new();
     for r in 0..t.nrows() {
         if r > 0 {
@@ -79,7 +82,7 @@ fn tabbed_text(t: &Table) -> String {
                 .filter(|ch| !('\u{E000}'..='\u{E1FF}').contains(ch))
                 .map(|ch| if ch == '\u{2028}' { '\n' } else { ch })
                 .collect();
-            if field.contains(['\t', '\n', '"']) {
+            if field.contains(['\t', '\n']) || (!lone && field.contains('"')) {
                 out.push('"');
                 out.push_str(&field.replace('"', "\"\""));
                 out.push('"');

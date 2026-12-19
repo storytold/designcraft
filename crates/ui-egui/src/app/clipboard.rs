@@ -135,8 +135,10 @@ impl DesignApp {
             o.insert("html".into(), Value::String(String::from_utf8_lossy(&html).into_owned()));
         }
         // Web: the text is still what the last object copy wrote, so Paste pastes those objects.
+        // With cells selected the text fills them instead.
         #[cfg(target_arch = "wasm32")]
-        if self.session.text_clipboard.is_none()
+        if !cells
+            && self.session.text_clipboard.is_none()
             && self.session.clipboard.is_some()
             && let Some(copied) = &self.object_clip_text
             && params.get("text").and_then(Value::as_str).is_some_and(|t| t.replace("\r\n", "\n") == copied.replace("\r\n", "\n"))
