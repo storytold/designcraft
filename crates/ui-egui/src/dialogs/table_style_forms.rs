@@ -668,8 +668,43 @@ fn is_set(v: &Value) -> bool {
     v.as_object().is_some_and(|o| !o.is_empty())
 }
 
+/// Pattern `own` over `under`, setting by setting; the stroke settings of a run (`firstStroke`, `nextStroke`) merge
+/// setting by setting too. The commands take a pattern as a whole, so a style that sets part of one sends it composed
+/// with what its Based On style gives.
+fn compose_pattern(under: &Value, own: &Value) -> Value {
+    let mut out = under.as_object().cloned().unwrap_or_default();
+    for (k, v) in own.as_object().into_iter().flatten() {
+        match (out.get_mut(k), v) {
+            (Some(Value::Object(base)), Value::Object(set)) => base.extend(set.clone()),
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// Whether tables draw stroke pattern `v` (as the form holds it): one stroke on every edge it turns on, with no rows or
+/// columns skipped. Table composition draws no other alternating strokes yet.
+fn stroke_pattern_drawn(v: &Value) -> bool {
+    let mut v = v.clone();
+    // The form names a stroke's type `type`; the style model names it `kind`.
+    for run in ["firstStroke", "nextStroke"] {
+        if let Some(s) = v.get_mut(run).and_then(Value::as_object_mut)
+            && let Some(kind) = s.remove("type")
+        {
+            s.insert("kind".into(), kind);
+        }
+    }
+    let Ok(attrs) = serde_json::from_value::<AltStrokesAttrs>(v) else { return true };
+    let mut strokes = None;
+    attrs.apply_to(&mut strokes);
+    strokes.is_none_or(|s| (s.first == 0 && s.next == 0) || s.uniform_stroke().is_some())
+}
+
 /// One alternating pattern under an "(Ignore)" check box. An edit stores the whole pattern in the draft (`null` for
 /// "(Ignore)"); a pattern the style leaves to Based On shows the inherited one, and an edit of it makes it the style's.
+/// A pattern the style sets part of shows and stores it composed with the inherited one.
 fn pattern_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, p: &Pattern, own: &Value, inherited: &Value, base: &str) {
     let set = d.fields.get(p.key).cloned().unwrap_or_else(|| own.clone());
     let from_base = !is_set(&set) && is_set(inherited);
@@ -678,20 +713,21 @@ fn pattern_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, p: &Pattern, own: 
         d.fields.insert(p.key.into(), if on { Value::Null } else { start });
         return;
     }
-    let shown = if from_base { inherited } else { &set };
+    let shown = if from_base { inherited.clone() } else { compose_pattern(inherited, &set) };
     let Some(mut pattern) = shown.as_object().filter(|o| !o.is_empty()).cloned() else { return };
     let before = pattern.clone();
-    let count = |ui: &mut Ui, pattern: &mut Map<String, Value>, key: &str, label: &str, least: f64| {
+    // Every count takes 0: no first fills turns the fill pattern off, which "(Ignore)" does not when Based On gives one.
+    let count = |ui: &mut Ui, pattern: &mut Map<String, Value>, key: &str, label: &str| {
         let label = tr(app, label);
         field(ui, &label, &format!("table_style_{}_{key}", p.key), |ui| {
             let shown = pattern.get(key).and_then(Value::as_f64);
-            if let Some(Some(v)) = number_edit(ui, &format!("table_style_{}_{key}", p.key), &label, shown, &Spec::whole(least, 9999.0), true) {
+            if let Some(Some(v)) = number_edit(ui, &format!("table_style_{}_{key}", p.key), &label, shown, &Spec::whole(0.0, 9999.0), true) {
                 pattern.insert(key.into(), json!(v.max(0.0) as u64));
             }
         });
     };
     for (run, label) in [("first", p.first), ("next", p.next)] {
-        count(ui, &mut pattern, run, label, if run == "first" && !p.strokes { 1.0 } else { 0.0 });
+        count(ui, &mut pattern, run, label);
         let salt = format!("table_style_{}_{run}", p.key);
         if p.strokes {
             let key = format!("{run}Stroke");
@@ -717,8 +753,12 @@ fn pattern_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, p: &Pattern, own: 
             });
         }
     }
-    count(ui, &mut pattern, "skipFirst", p.skip_first, 0.0);
-    count(ui, &mut pattern, "skipLast", p.skip_last, 0.0);
+    count(ui, &mut pattern, "skipFirst", p.skip_first);
+    count(ui, &mut pattern, "skipLast", p.skip_last);
+    if p.strokes && !stroke_pattern_drawn(&Value::Object(pattern.clone())) {
+        let note = "Not drawn yet: tables draw these strokes only when the first and next strokes match and no rows or columns are skipped.";
+        message(ui, &tr(app, note), false);
+    }
     if pattern != before {
         d.fields.insert(p.key.into(), Value::Object(pattern));
     }
@@ -764,12 +804,17 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                 for ((key, _), label) in REGIONS.iter().zip(&region_labels) {
                     // The body is the style the other regions can take.
                     let same_key = (*key != "body").then(|| format!("{key}SameAsBody"));
-                    // A region on Same as Body gets the body's style, whatever name it stores.
-                    let same = same_key.as_ref().is_some_and(|k| {
-                        d.fields
-                            .get(k)
-                            .and_then(Value::as_bool)
-                            .unwrap_or_else(|| !d.fields.contains_key(*key) && own.get(k).and_then(Value::as_bool) == Some(true))
+                    // A region on Same as Body gets the body's style, whatever name it stores. The flag is the draft's,
+                    // else off for a cell style named in the draft, else the style's own; a region put on "(Ignore)" in
+                    // the draft, or a style that leaves the flag out, takes it from Based On (with `true`).
+                    let (same, same_from_base) = same_key.as_ref().map_or((false, false), |k| {
+                        let from_base = inherited.get(k).and_then(Value::as_bool) == Some(true);
+                        match (d.fields.get(k).and_then(Value::as_bool), d.fields.get(*key)) {
+                            (Some(b), _) => (b, false),
+                            (None, Some(Value::Null)) => (from_base, from_base),
+                            (None, Some(_)) => (false, false),
+                            (None, None) => own.get(k).and_then(Value::as_bool).map_or((from_base, from_base), |b| (b, false)),
+                        }
                     });
                     let (value, from_base) = attr(d, &own, &inherited, key, key);
                     field(ui, label, &format!("table_style_{key}"), |ui| {
@@ -796,7 +841,8 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                             }
                         }
                     });
-                    if from_base && !same {
+                    let inherits = if same { same_from_base } else { from_base };
+                    if inherits {
                         inherited_note(app, ui, &base_label);
                     }
                 }
@@ -908,11 +954,11 @@ fn shortcut_param(d: &Dialog) -> Option<Value> {
     d.fields.get("shortcut").filter(|v| v.is_string()).cloned()
 }
 
-/// `style.cell.create` or `style.table.create` for a new-mode form: the name, Based On, Shortcut and every attribute
-/// not on "(Ignore)".
+/// `style.cell.create` or `style.table.create` for a new-mode form: the trimmed name, Based On, Shortcut and every
+/// attribute not on "(Ignore)".
 fn create_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
-    let rename = d.s("rename").trim().to_owned();
-    let mut params = json!({"name": if rename.is_empty() { d.s("name") } else { rename }});
+    // The name as typed: the command refuses an empty or reserved one and the form stays open with the reason.
+    let mut params = json!({"name": d.s("rename").trim()});
     if let Some(b) = d.fields.get("basedOn").and_then(Value::as_str).filter(|b| !b.is_empty()) {
         params["basedOn"] = json!(b);
     }
@@ -950,7 +996,11 @@ fn create_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
         for key in REGIONS.iter().map(|(k, _)| *k).chain(SAME_AS_BODY_FLAGS).chain(["spaceBefore", "spaceAfter"]) {
             put(&mut params, key, own.get(key));
         }
-        for (p, own) in PATTERNS.iter().zip(pattern_values(&style)) {
+        let base = chosen_base(d, style.based_on.as_deref());
+        let inherited = base.zip(app.session.active()).map(|(b, st)| pattern_values(&st.doc.styles.resolve_table_style(&b))).unwrap_or_default();
+        for ((p, own), under) in PATTERNS.iter().zip(pattern_values(&style)).zip(inherited) {
+            // A pattern the style sets part of goes composed, as the form shows it; one it leaves out stays inherited.
+            let own = if is_set(&own) { compose_pattern(&under, &own) } else { own };
             put(&mut params, p.key, Some(&own));
         }
         if let Some(edges) = edges_param(app, d, false, "borders") {
