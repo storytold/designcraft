@@ -188,9 +188,11 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| super::lone_table(slice).is_some()) {
         return paste_copied_cells(s, slice, source);
     }
+    // A copy with no plain text (a note reference alone) has only its stand-in, U+FFFC, to give:
+    // it pastes at the caret, never into cells.
     let text = match (text, own) {
+        (Some("\u{FFFC}"), Some((slice, _, _))) if super::plain(&slice).is_empty() => return Ok(None),
         (Some(x), _) => x.to_string(),
-        // A copy with no plain text (a note reference alone) has only its stand-in to give.
         (None, Some((slice, p, _))) if !super::plain(&slice).is_empty() => p,
         _ => return Ok(None),
     };
