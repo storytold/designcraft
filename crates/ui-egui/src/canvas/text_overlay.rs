@@ -125,7 +125,7 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
 /// Says once, through the polite live region, that the caret is in a cell outside its container
 /// cell: it is the only signal, since the cell and its caret are clipped away. The cell last
 /// announced is kept, so each move into it announces again but a redraw does not.
-fn forget_hidden_cell(ctx: &egui::Context) {
+pub(super) fn forget_hidden_cell(ctx: &egui::Context) {
     let key = egui::Id::unique("hidden-cell-announced");
     ctx.data_mut(|d| d.remove::<Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)>>(key));
 }

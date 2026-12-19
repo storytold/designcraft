@@ -228,16 +228,22 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     s.execute("text.insert", &json!({"text": text, "raw": true}))
 }
 
-/// Refuse a paste into a cell that would nest a table deeper than
-/// [`designcraft_doc::MAX_TABLE_NESTING`]: the cell's own depth plus the depth of the slice's
-/// tables. Checked before anything changes, so a refused paste leaves the document as it was.
+/// Refuse a paste that would nest a table deeper than [`designcraft_doc::MAX_TABLE_NESTING`]:
+/// the destination cell's own depth (0 for story text) plus the depth of the slice's tables.
+/// Footnote text takes no tables, so it needs no check. Checked before anything changes, so a
+/// refused paste leaves the document as it was.
 fn check_paste_depth(s: &Session, t: &TextSel, slice: &designcraft_doc::Story) -> Result<()> {
-    let Some(c) = t.cell.filter(|c| c.footnote_id().is_none()) else { return Ok(()) };
+    if t.cell.is_some_and(|c| c.footnote_id().is_some()) {
+        return Ok(());
+    }
     let deep = slice.table_tree_depth();
     if deep == 0 {
         return Ok(());
     }
-    let depth = s.doc()?.doc.story(t.story).and_then(|st| st.table_depth(c.table)).unwrap_or(0);
+    let depth = match t.cell {
+        Some(c) => s.doc()?.doc.story(t.story).and_then(|st| st.table_depth(c.table)).unwrap_or(0),
+        None => 0,
+    };
     if depth + deep > designcraft_doc::MAX_TABLE_NESTING {
         return Err(super::bad("edit.paste", "tables nest at most 8 deep"));
     }

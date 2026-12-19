@@ -1,7 +1,7 @@
 use super::page_decor::dashed;
 use super::render::c32;
 use super::rulers::hair;
-use super::text_overlay::draw_text_selection;
+use super::text_overlay::{draw_text_selection, forget_hidden_cell};
 use super::{
     Affine, CanvasLayout, Color32, Content, DRect, DesignApp, Document, Item, Point, Pos2, Rect, Selection, Stroke, StrokeKind, Xf, compose, in_view,
     pos2, vec2,
@@ -437,6 +437,9 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         {
             text_rect = Some(xf.rect(a.transform_rect_bbox(it.bounds())));
         }
+    } else {
+        // Without a caret, the next move into a hidden cell announces it again.
+        forget_hidden_cell(painter.ctx());
     }
     let mut union: Option<Rect> = None;
     let mut single_center: Option<Pos2> = None;

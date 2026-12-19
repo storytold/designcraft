@@ -66,9 +66,12 @@ impl crate::Document {
     }
 
     /// Give tables whose id repeats within one story's tree a fresh id (the first in anchor
-    /// order keeps its id), and keep [`Document::alloc`] past every table id so a new table never
-    /// takes one in use. Documents read from files run this; it changes nothing in a file
-    /// without duplicates. Returns how many tables were renumbered.
+    /// order keeps its id), as well as tables whose id is [`crate::FOOTNOTE_TABLE`], which cell
+    /// addresses reserve for footnote text. Keeps [`Document::alloc`] past every table id within
+    /// its range so a new table never takes one in use. Fresh ids stay within
+    /// 1..=[`crate::MAX_NEXT_ID`]: past it they wrap to the first id free in the story's tree.
+    /// Documents read from files run this; it changes nothing in a file without such ids.
+    /// Returns how many tables were renumbered.
     pub fn repair_table_ids(&mut self) -> usize {
         let mut top = 0;
         for st in self.stories.values() {
@@ -81,6 +84,7 @@ impl crate::Document {
         }
         self.next_id = self.next_id.max(top);
         let mut next = self.next_id;
+        let mut high = 0;
         let mut changed = 0;
         for st in self.stories.values_mut() {
             if duplicate_tables(st).is_empty() {
@@ -91,16 +95,17 @@ impl crate::Document {
                 used.insert(t.id);
             });
             changed += Arc::make_mut(st).repair_table_ids(&mut || {
-                // `used` is finite, so this finds a free id even after wrapping past u64::MAX.
+                // `used` holds fewer ids than the range, so this finds a free one after wrapping.
                 loop {
-                    next = next.checked_add(1).unwrap_or(1);
+                    next = if next >= crate::MAX_NEXT_ID { 1 } else { next + 1 };
                     if used.insert(next) {
+                        high = high.max(next);
                         return next;
                     }
                 }
             });
         }
-        self.next_id = self.next_id.max(next);
+        self.next_id = self.next_id.max(high);
         changed
     }
 }
@@ -153,12 +158,12 @@ fn table_path(st: &Story, id: u64, depth: usize, path: &mut Vec<(u64, usize)>) -
 /// A step to a nested story: the anchoring paragraph's index and the cell's index.
 type ParaStep = (usize, usize);
 
-/// Every table in `st`'s tree whose id an earlier one in anchor order already has: the steps to
-/// the story anchoring it and its paragraph there.
+/// Every table in `st`'s tree whose id an earlier one in anchor order already has, or whose id is
+/// [`crate::FOOTNOTE_TABLE`]: the steps to the story anchoring it and its paragraph there.
 fn duplicate_tables(st: &Story) -> Vec<(Vec<ParaStep>, usize)> {
     fn walk(st: &Story, depth: usize, seen: &mut std::collections::HashSet<u64>, path: &mut Vec<ParaStep>, out: &mut Vec<(Vec<ParaStep>, usize)>) {
         for (pi, id) in anchored(st) {
-            if !seen.insert(id) {
+            if !seen.insert(id) || id == crate::FOOTNOTE_TABLE {
                 out.push((path.clone(), pi));
             }
             if depth >= super::TABLE_LOOKUP_DEPTH {
@@ -218,6 +223,8 @@ impl FreeTableIds {
             used.insert(t.id);
         });
         let next = crate::ids::next_local_id(used.iter().copied());
+        // Cell addresses reserve this id for footnote text.
+        used.insert(crate::FOOTNOTE_TABLE);
         FreeTableIds { used, next }
     }
 
@@ -329,7 +336,8 @@ impl Story {
     }
 
     /// Renumber, with ids from `alloc`, every table whose id an earlier table in this story's
-    /// tree (in anchor order) already has. Returns how many were renumbered.
+    /// tree (in anchor order) already has, and every table whose id is
+    /// [`crate::FOOTNOTE_TABLE`]. Returns how many were renumbered.
     pub fn repair_table_ids(&mut self, alloc: &mut impl FnMut() -> u64) -> usize {
         let dups = duplicate_tables(self);
         'dups: for (path, pi) in &dups {

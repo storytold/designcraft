@@ -340,9 +340,53 @@ fn marked_start(cx: &ToolContext, ts: TextSel, p: &Preedit) -> usize {
     designcraft_doc::story::floor_char_boundary(text, ts.focus.saturating_sub(p.text.len()))
 }
 
-/// The caret line (top, bottom) at byte `pos` of the selection's text, in canvas space; `None`
-/// when `pos` isn't composed (overset).
-fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<(Point, Point)> {
+/// A line in a frame's text space: `m` takes it to canvas space, and `clip`, where set, is the
+/// part of that space where it shows (the container cells of a nested table's cell).
+#[derive(Clone, Copy)]
+struct TextSeg {
+    a: Point,
+    b: Point,
+    m: Affine,
+    clip: Option<Rect>,
+}
+
+impl TextSeg {
+    /// The whole line in canvas space, shown or not.
+    fn canvas(self) -> (Point, Point) {
+        (self.m * self.a, self.m * self.b)
+    }
+
+    /// The part of the line inside its clip, in canvas space; `None` when no part of it shows.
+    fn shown(self) -> Option<(Point, Point)> {
+        let (a, b) = match self.clip {
+            Some(k) => clip_segment(self.a, self.b, k)?,
+            None => (self.a, self.b),
+        };
+        Some((self.m * a, self.m * b))
+    }
+}
+
+/// The part of segment `a`-`b` inside `k` (Liang-Barsky); `None` when no part of it is.
+fn clip_segment(a: Point, b: Point, k: Rect) -> Option<(Point, Point)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-d.x, a.x - k.x0), (d.x, k.x1 - a.x), (-d.y, a.y - k.y0), (d.y, k.y1 - a.y)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 < t1).then(|| (a + d * t0, a + d * t1))
+}
+
+/// The caret line (top, bottom) at byte `pos` of the selection's text, in its frame's text
+/// space, with the clip of a nested table's cell; `None` when `pos` isn't composed (overset).
+fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<TextSeg> {
     let cs = cx.cache.get(cx.doc, ts.story, None);
     let (fi, x, bl, asc, desc) = match ts.cell {
         Some(c) => match c.footnote_id() {
@@ -354,47 +398,32 @@ fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<(Point, Point
     let ft = cs.frames.get(fi)?;
     let m = text_canvas_xf(cx, ft.frame)?;
     // A cell of a nested table shows only inside its container cells.
-    if let Some(c) = ts.cell.filter(|c| c.footnote_id().is_none())
-        && let Some(k) = compose::find_cell_placed(&cs, c.table, c.row, c.col).and_then(|f| f.clip)
-        && !(x >= k.x0 && x <= k.x1 && bl >= k.y0 && bl <= k.y1)
-    {
-        return None;
-    }
+    let clip = ts.cell.filter(|c| c.footnote_id().is_none()).and_then(|c| compose::find_cell_placed(&cs, c.table, c.row, c.col)).and_then(|f| f.clip);
     // Type on a path: the caret stands across the path where it is along it.
     let map = cx.doc.item(ft.frame).filter(|_| ts.cell.is_none()).and_then(|it| compose::PathTextMap::new(it, ft));
     let on = |p: Point| map.as_ref().map_or(p, |map| map.to_path(p));
-    Some((m * on(Point::new(x, bl - asc)), m * on(Point::new(x, bl + desc))))
+    Some(TextSeg { a: on(Point::new(x, bl - asc)), b: on(Point::new(x, bl + desc)), m, clip })
 }
 
 /// The caret line (top, bottom) in canvas space at the moving end of the text selection (the end
 /// Shift-arrows move), wherever the selection is: body text, a table cell or a footnote. `None`
-/// with no text selection, or where that end isn't composed (overset).
+/// with no text selection, where that end isn't composed (overset), or where it is clipped away
+/// (a nested table's cell outside its container cells).
 pub fn text_caret(cx: &ToolContext) -> Option<(Point, Point)> {
     let ts = cx.selection.text?;
-    caret_line(cx, ts, ts.focus)
+    caret_line(cx, ts, ts.focus)?.shown()
 }
 
-/// Underlines (start, end in canvas space) under bytes `r` of the selection's text.
-fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Point)> {
+/// Underlines under bytes `r` of the selection's text, in their frames' text space.
+fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<TextSeg> {
     let mut out = Vec::new();
-    // `clip`: the part of the text's own space where it shows (a nested table's cell).
-    let mut add = |lines: &[compose::Line], m: Affine, clip: Option<Rect>| {
+    // `off`: where the lines' own space starts in the frame's text space.
+    let mut add = |lines: &[compose::Line], m: Affine, off: Vec2, clip: Option<Rect>| {
         for l in lines {
             let (s, e) = (r.start.max(l.range.start), r.end.min(l.range.end));
             if s < e {
                 for q in compose::highlight_quads(l, s, e, false) {
-                    let (mut a, mut b) = (q[3], q[2]);
-                    if let Some(k) = clip {
-                        if a.y < k.y0 || a.y > k.y1 {
-                            continue;
-                        }
-                        a.x = a.x.max(k.x0);
-                        b.x = b.x.min(k.x1);
-                        if a.x >= b.x {
-                            continue;
-                        }
-                    }
-                    out.push((m * a, m * b));
+                    out.push(TextSeg { a: q[3] + off, b: q[2] + off, m, clip });
                 }
             }
         }
@@ -405,24 +434,19 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Poi
         Some(c) => {
             let found = match c.footnote_id() {
                 Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone(), None)),
-                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| {
-                    let origin = f.origin();
-                    // The clip in the cell text's own space.
-                    let clip = f.clip.map(|k| Rect::new(k.x0 - origin.x, k.y0 - origin.y, k.x1 - origin.x, k.y1 - origin.y));
-                    (f.frame, origin, f.cell.text.clone(), clip)
-                }),
+                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| (f.frame, f.origin(), f.cell.text.clone(), f.clip)),
             };
             if let Some((fi, origin, text, clip)) = found
                 && let Some(m) = cs.frames.get(fi).and_then(|ft| text_canvas_xf(cx, ft.frame))
                 && let Some(ft) = text.frames.first()
             {
-                add(&ft.lines, m * Affine::translate(origin.to_vec2()), clip);
+                add(&ft.lines, m, origin.to_vec2(), clip);
             }
         }
         None => {
             for ft in &cs.frames {
                 if let Some(m) = text_canvas_xf(cx, ft.frame) {
-                    add(&ft.lines, m, None);
+                    add(&ft.lines, m, Vec2::ZERO, None);
                 }
             }
         }
@@ -762,18 +786,20 @@ impl Tool for TypeTool {
         // Marked text: a thin underline, a thick one under the clause being converted.
         let start = marked_start(cx, ts, p);
         let line = |(a, b): (Point, Point)| Overlay::Line { a, b, role: OverlayRole::MarkedText, dashed: false };
-        let mut o: Vec<Overlay> = underlines(cx, ts, start..start + p.text.len()).into_iter().map(line).collect();
+        let mut o: Vec<Overlay> = underlines(cx, ts, start..start + p.text.len()).into_iter().filter_map(TextSeg::shown).map(line).collect();
         match &p.active {
             Some(r) if !r.is_empty() => {
-                for (a, b) in underlines(cx, ts, start + r.start..start + r.end) {
-                    // A second line a pixel further from the text.
+                for seg in underlines(cx, ts, start + r.start..start + r.end) {
+                    // A second line a pixel further from the text, clipped as the first.
+                    let (a, b) = seg.canvas();
                     let d = b - a;
                     let n = Vec2::new(-d.y, d.x) * (cx.tol(1.0) / d.hypot().max(1e-9));
-                    o.push(line((a + n, b + n)));
+                    let inv = seg.m.inverse();
+                    o.extend(TextSeg { a: inv * (a + n), b: inv * (b + n), ..seg }.shown().map(line));
                 }
             }
             // The IME's cursor inside the marked text (the text caret stays at its end).
-            Some(r) if r.start < p.text.len() => o.extend(caret_line(cx, ts, start + r.start).map(line)),
+            Some(r) if r.start < p.text.len() => o.extend(caret_line(cx, ts, start + r.start).and_then(TextSeg::shown).map(line)),
             _ => {}
         }
         o
@@ -866,7 +892,8 @@ impl Tool for TypeTool {
             Some(p) => marked_start(cx, ts, p) + p.active.as_ref().map_or(0, |r| r.start),
             None => ts.range().start,
         };
-        caret_line(cx, ts, at).or_else(|| {
+        // A caret clipped away in a nested table's cell still places the window where it is.
+        caret_line(cx, ts, at).map(TextSeg::canvas).or_else(|| {
             // Overset text has no caret on a page: the window goes to the out port of the story's
             // last frame.
             let fid = cx.doc.story(ts.story).and_then(|s| s.frames.last().copied()).or(ts.frame)?;
