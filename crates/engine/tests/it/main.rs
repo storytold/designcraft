@@ -20,6 +20,8 @@ mod insert_pages_parent;
 mod layer_delete_unused;
 #[cfg(not(target_arch = "wasm32"))]
 mod layer_merge_descendants;
+#[cfg(not(target_arch = "wasm32"))]
+mod output_settings;
 mod param_keys;
 mod pdf_backend;
 #[cfg(not(target_arch = "wasm32"))]

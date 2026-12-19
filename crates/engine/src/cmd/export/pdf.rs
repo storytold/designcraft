@@ -38,7 +38,7 @@ pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
 }
 
 /// `v` without its null members, at any depth: a null setting is one left out.
-fn without_nulls(v: &Value) -> Value {
+pub(super) fn without_nulls(v: &Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), without_nulls(v))).collect()),
         v => v.clone(),
@@ -218,6 +218,7 @@ fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<u
 }
 
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
     let mut r = pdf_export(s, p)?;
     r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     match str_param(p, "path") {
