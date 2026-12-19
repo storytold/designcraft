@@ -6,10 +6,14 @@ use super::{
     CanvasLayout, Color32, Content, DesignApp, Document, Overlay, OverlayRole, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, Xf, pos2, vec2,
 };
 
+/// Width in screen pixels of the outline round the table cell the loaded place cursor places into,
+/// wider than other previews so the target reads without its colour.
+const PLACE_TARGET_WIDTH: f32 = 2.0;
+
 /// The colour a tool's preview line or path is drawn in.
 fn overlay_color(role: OverlayRole) -> Color32 {
     match role {
-        OverlayRole::Selection => super::marks::SELECTION,
+        OverlayRole::Selection | OverlayRole::PlaceTarget => super::marks::SELECTION,
         OverlayRole::Layer(rgb) => c32(rgb),
         OverlayRole::ObjectDefault => super::marks::OBJECT_PREVIEW,
         OverlayRole::StrokeDefault => super::marks::STROKE_PREVIEW,
@@ -71,7 +75,10 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 3.0, MEASURE_BG);
                 painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
-            Overlay::Path { path, role, dashed: d } => draw_path_overlay(painter, xf, &path, overlay_color(role), d),
+            Overlay::Path { path, role, dashed: d } => {
+                let width = if role == OverlayRole::PlaceTarget { PLACE_TARGET_WIDTH } else { 1.0 };
+                draw_path_overlay(painter, xf, &path, Stroke::new(width, overlay_color(role)), d);
+            }
             Overlay::ContentGhost(id) => {
                 if let Some(doc) = &doc {
                     draw_content_ghost(painter, xf, doc, &layout, id);
@@ -124,9 +131,8 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
 
 /// A path overlay (canvas coordinates; the Pencil's stroke while drawing, the Smooth and Erase
 /// drags) as screen polylines, its curves flattened to about a quarter of a screen pixel.
-fn draw_path_overlay(painter: &egui::Painter, xf: &Xf, path: &designcraft_geom::BezPath, color: Color32, dashed_line: bool) {
+fn draw_path_overlay(painter: &egui::Painter, xf: &Xf, path: &designcraft_geom::BezPath, stroke: Stroke, dashed_line: bool) {
     use designcraft_geom::PathEl;
-    let stroke = Stroke::new(1.0, color);
     let mut runs: Vec<Vec<Pos2>> = Vec::new();
     designcraft_geom::kurbo::flatten(path, 0.25 / xf.zoom.max(1e-9), |el| match el {
         PathEl::MoveTo(p) => runs.push(vec![xf.to_screen(p)]),
