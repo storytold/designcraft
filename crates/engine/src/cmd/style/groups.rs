@@ -15,21 +15,21 @@ use super::sort::reorder_kind;
 use super::{Result, Session, Value, bad, json, str_param};
 
 /// `group/leaf`, or `leaf` at the root.
-fn join(group: &str, leaf: &str) -> String {
+pub(super) fn join(group: &str, leaf: &str) -> String {
     if group.is_empty() { leaf.to_string() } else { format!("{group}/{leaf}") }
 }
 
-fn depth(path: &str) -> usize {
+pub(super) fn depth(path: &str) -> usize {
     if path.is_empty() { 0 } else { path.split('/').count() }
 }
 
 /// The rest ("/…") of style `name` when it sits in group `g` or one of its subgroups.
-fn in_group<'a>(name: &'a str, g: &str) -> Option<&'a str> {
+pub(super) fn in_group<'a>(name: &'a str, g: &str) -> Option<&'a str> {
     path_under(name, g).filter(|rest| !rest.is_empty())
 }
 
 /// `p[key]` as a list of group paths, each checked.
-fn group_list_param(cmd: &str, p: &Value, key: &str) -> Result<Vec<String>> {
+pub(super) fn group_list_param(cmd: &str, p: &Value, key: &str) -> Result<Vec<String>> {
     let groups = names_param(cmd, p, key)?;
     for g in &groups {
         check_group_path(g).map_err(|reason| bad(cmd, format!("`{g}` is not a group name: {reason}")))?;
