@@ -72,6 +72,7 @@ pub struct HistoryEntry {
     pub label: String,
     pub doc: Arc<Document>,
     pub selection: Selection,
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -88,6 +89,7 @@ pub struct Interaction {
     pub label: String,
     pub doc: Arc<Document>,
     pub selection: Selection,
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
@@ -147,6 +149,13 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Item bounds per spread (spread coordinates) the pasteboards are laid out from. A view entry
+    /// (switching documents or views) snapshots them anew; committed edits, undo and redo only
+    /// shrink or remap and restore them, and a failed script puts the earlier value back. So a
+    /// pasteboard enlarges on a view switch, never while objects are dragged in the margins.
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
+    pub pasteboard_revision: u64,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -161,6 +170,22 @@ impl std::fmt::Debug for StagedPrintDriverSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
     }
+}
+
+/// Union of top-level item bounds with each spread's page bounds for spreads that have items
+/// reaching past their pages (spread coordinates).
+fn snapshot_pasteboards(doc: &Document) -> std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect> {
+    let mut map = std::collections::HashMap::new();
+    for sp in doc.spreads.iter().chain(&doc.parents) {
+        if let Some(b) = designcraft_tools::layout::spread_item_bounds(sp) {
+            let base = sp.bounds();
+            let u = b.union(base);
+            if u != base {
+                map.insert(sp.id, u);
+            }
+        }
+    }
+    map
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -203,6 +228,7 @@ impl DocState {
         // Alpha Channel contour outlines aren't saved: trace them for the document as opened.
         crate::cmd::alpha_wrap::sync(&mut doc);
         let active_layer = doc.working_layer();
+        let pasteboard_bounds = Arc::new(snapshot_pasteboards(&doc));
         let doc = Arc::new(doc);
         let revision = next_revision();
         let identity_epoch = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -231,9 +257,123 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            pasteboard_bounds,
+            pasteboard_revision: 0,
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
+    }
+
+    /// Canvas layout for the currently shown spreads (document or parent) using the snapshotted
+    /// pasteboard extents.
+    pub fn canvas_layout(&self) -> designcraft_tools::CanvasLayout {
+        self.canvas_layout_for(self.editing_parents)
+    }
+
+    /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
+    pub fn canvas_layout_for(&self, parents: bool) -> designcraft_tools::CanvasLayout {
+        designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds))
+    }
+
+    /// Recompute each spread's pasteboard extent from the document's committed items (called when
+    /// switching views and coming back so partly hidden margin objects become fully shown, and
+    /// removed ones let the pasteboard return to its base size). Never snapshots an uncommitted
+    /// interaction preview.
+    pub fn refresh_pasteboards(&mut self) -> bool {
+        let committed = self.interaction.as_ref().map_or(&*self.doc, |it| &*it.doc);
+        let next = snapshot_pasteboards(committed);
+        if *self.pasteboard_bounds == next {
+            return false;
+        }
+        self.pasteboard_bounds = Arc::new(next);
+        self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        true
+    }
+
+    /// [`Self::refresh_pasteboards`], giving the canvas layout from before when it changed.
+    pub fn refresh_pasteboards_shifting(&mut self) -> Option<designcraft_tools::CanvasLayout> {
+        let before = self.canvas_layout();
+        self.refresh_pasteboards().then_some(before)
+    }
+
+    /// Shrink any previously enlarged pasteboard back toward the spread's current items after an
+    /// object is moved back or deleted, without ever enlarging while staying in the same view.
+    pub fn shrink_pasteboards(&mut self) -> bool {
+        self.shrink_pasteboards_from(&self.pasteboard_bounds.clone())
+    }
+
+    /// Restore pasteboard extents across undo/redo or interaction cancellation: preserves any
+    /// extent that was already expanded in the current state or in `saved`, then shrinks to fit
+    /// the restored document's current items.
+    pub fn restore_pasteboards(&mut self, saved: &std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>) -> bool {
+        if self.pasteboard_bounds.is_empty() && saved.is_empty() {
+            return false;
+        }
+        let mut merged = (*self.pasteboard_bounds).clone();
+        for (&id, &rect) in saved {
+            merged.entry(id).and_modify(|u| *u = u.union(rect)).or_insert(rect);
+        }
+        self.shrink_pasteboards_from(&merged)
+    }
+
+    /// Transfer expanded pasteboard extents across repagination (`SpreadId` replacements) using
+    /// surviving `PageId`s so edits like bleed-only Document Setup keep expanded pasteboards intact.
+    pub fn remap_pasteboards(&mut self, prev_doc: &Document) {
+        if self.pasteboard_bounds.is_empty() {
+            return;
+        }
+        let current_ids: std::collections::HashSet<designcraft_doc::SpreadId> = self.doc.spreads.iter().map(|s| s.id).collect();
+        if prev_doc.spreads.iter().all(|s| !self.pasteboard_bounds.contains_key(&s.id) || current_ids.contains(&s.id)) {
+            return;
+        }
+        let mut page_to_new: std::collections::HashMap<designcraft_doc::PageId, (designcraft_doc::SpreadId, f64)> = std::collections::HashMap::new();
+        for sp in &self.doc.spreads {
+            for pg in &sp.pages {
+                page_to_new.insert(pg.id, (sp.id, pg.x));
+            }
+        }
+        let mut next = (*self.pasteboard_bounds).clone();
+        for old_sp in &prev_doc.spreads {
+            let Some(&old_rect) = self.pasteboard_bounds.get(&old_sp.id) else { continue };
+            if current_ids.contains(&old_sp.id) {
+                continue;
+            }
+            next.remove(&old_sp.id);
+            for old_pg in &old_sp.pages {
+                let Some(&(new_id, new_x)) = page_to_new.get(&old_pg.id) else { continue };
+                let dx = new_x - old_pg.x;
+                let shifted = if dx.is_finite() { old_rect + designcraft_geom::Vec2::new(dx, 0.0) } else { old_rect };
+                next.entry(new_id).and_modify(|u| *u = u.union(shifted)).or_insert(shifted);
+            }
+        }
+        if *self.pasteboard_bounds != next {
+            self.pasteboard_bounds = Arc::new(next);
+            self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        }
+    }
+
+    fn shrink_pasteboards_from(&mut self, base_extents: &std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>) -> bool {
+        if base_extents.is_empty() && self.pasteboard_bounds.is_empty() {
+            return false;
+        }
+        let mut next = std::collections::HashMap::new();
+        for sp in self.doc.spreads.iter().chain(&self.doc.parents) {
+            let Some(&old) = base_extents.get(&sp.id) else { continue };
+            let Some(cur) = designcraft_tools::layout::spread_item_bounds(sp) else { continue };
+            let base = sp.bounds();
+            let old_u = old.union(base);
+            let cur_u = cur.union(base);
+            let shrunk = designcraft_geom::Rect::new(old_u.x0.max(cur_u.x0), old_u.y0.max(cur_u.y0), old_u.x1.min(cur_u.x1), old_u.y1.min(cur_u.y1));
+            if shrunk != base && shrunk.x0 <= shrunk.x1 && shrunk.y0 <= shrunk.y1 {
+                next.insert(sp.id, shrunk);
+            }
+        }
+        if *self.pasteboard_bounds == next {
+            return false;
+        }
+        self.pasteboard_bounds = Arc::new(next);
+        self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        true
     }
 
     /// Clone all document state except undo/redo history so [`Session::guarded`] avoids copying up
@@ -264,6 +404,8 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
+            pasteboard_revision: self.pasteboard_revision,
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
@@ -607,6 +749,10 @@ pub struct Session {
     pub(crate) copied_table: Option<clipboard::TableCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
+    /// Document uid and the canvas layout it had before a document switch or close refreshed its
+    /// pasteboards (the oldest one until the UI takes it): a refresh can push later spreads down,
+    /// so the UI uses it to keep each saved view on the same part of the canvas.
+    pub view_shifts: Vec<(u64, designcraft_tools::CanvasLayout)>,
     /// Graphic loaded in the place cursor.
     pub loaded: Option<LoadedGraphic>,
     /// Remaining graphics, in source-selection order, after `loaded`.
@@ -693,6 +839,7 @@ impl Session {
             outline_images: 0,
             outlines_deferred: false,
             ui_requests: vec![],
+            view_shifts: Vec::new(),
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
@@ -779,6 +926,18 @@ impl Session {
         self.staged_open = Some(read);
     }
 
+    /// Refresh document `i`'s pasteboards as it becomes the one shown, noting its layout from
+    /// before for [`Self::view_shifts`] when they changed.
+    fn refresh_pasteboards_of(&mut self, i: usize) {
+        let Some(st) = self.docs.get_mut(i) else { return };
+        let uid = st.uid;
+        if let Some(before) = st.refresh_pasteboards_shifting()
+            && !self.view_shifts.iter().any(|(u, _)| *u == uid)
+        {
+            self.view_shifts.push((uid, before));
+        }
+    }
+
     pub fn set_active(&mut self, i: usize) {
         if i < self.docs.len() && self.active != Some(i) {
             // The composition belongs to the document it shows in.
@@ -789,6 +948,7 @@ impl Session {
             self.stop_data_preview();
             self.unload_place_cursor();
             self.active = Some(i);
+            self.refresh_pasteboards_of(i);
             self.sync_tool_doc();
         }
     }
@@ -829,14 +989,22 @@ impl Session {
             recovery::discard_document(self, i, recovery_dir.as_deref());
         }
         if i < self.docs.len() {
+            let prev_uid = self.active().map(|d| d.uid);
             // A background document's closing leaves the active document's place cursor alone.
             if self.active == Some(i) {
                 self.unload_place_cursor();
             }
             self.reset_find_scope();
             let removed = self.docs.remove(i);
+            let removed_uid = removed.uid;
             self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            self.view_shifts.retain(|(uid, _)| *uid != removed_uid);
+            if let Some(a) = self.active
+                && self.docs.get(a).is_some_and(|d| Some(d.uid) != prev_uid)
+            {
+                self.refresh_pasteboards_of(a);
+            }
             self.sync_tool_doc();
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still
@@ -916,6 +1084,7 @@ impl Session {
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before_pb = self.active().map(|d| d.pasteboard_bounds.clone());
         let before_revision = self.active().map(|d| d.revision);
         let stabilized_toc = cmd::toc::stabilizes(self, id, params);
         let find_before = if matches!(id, "toc.generate" | "toc.update") { self.find_context.clone() } else { None };
@@ -928,8 +1097,9 @@ impl Session {
             Ok(r) => r,
             Err(e) => {
                 // What it did before it failed can be undone too.
+                self.finish_pasteboards(spec, before.as_ref(), nested);
                 self.keep_guide_selection_valid(before.as_ref(), id);
-                self.record_undo_step(spec, before, nested);
+                self.record_undo_step(spec, before, before_pb, nested);
                 return Err(e);
             }
         };
@@ -976,13 +1146,20 @@ impl Session {
                 if let Some(revision) = before_revision {
                     st.revision = revision;
                 }
+                if let Some(pb) = before_pb
+                    && st.pasteboard_bounds != pb
+                {
+                    st.pasteboard_bounds = pb;
+                    st.pasteboard_revision = st.pasteboard_revision.wrapping_add(1);
+                }
                 // The rejected edit reset the Find/Change domain; the restored document still has it.
                 self.find_context = find_before;
                 self.cache.clear();
                 return Err(e);
             }
+            self.finish_pasteboards(spec, before.as_ref(), nested);
             self.keep_guide_selection_valid(before.as_ref(), id);
-            self.record_undo_step(spec, before, nested);
+            self.record_undo_step(spec, before, before_pb, nested);
         }
         if spec.journal {
             self.journal.push((id.to_string(), params.clone()));
@@ -1077,6 +1254,21 @@ impl Session {
         }
     }
 
+    /// Shrink snapshotted pasteboards once an undoable command and its post-edit passes finish, so
+    /// intermediate edits cannot discard expansions a later pass (such as auto-size) still needs.
+    fn finish_pasteboards(&mut self, spec: &CommandSpec, before: Option<&(u64, Arc<Document>, Selection)>, nested: bool) {
+        if spec.undoable
+            && !nested
+            && let Some((uid, old, _)) = before
+            && let Some(st) = self.active_mut()
+            && st.uid == *uid
+            && st.interaction.is_none()
+            && !Arc::ptr_eq(old, &st.doc)
+        {
+            st.shrink_pasteboards();
+        }
+    }
+
     /// Drops selected guides the command `id` made stale, against the document as it will be
     /// recorded: after the passes that run with the command (smart reflow, live captions, autosize).
     fn keep_guide_selection_valid(&mut self, before: Option<&(u64, Arc<Document>, Selection)>, id: &str) {
@@ -1089,7 +1281,13 @@ impl Session {
     /// Record undo if the document changed (and we're not previewing an interaction), with the
     /// selection from before the command. A command run by an undoable one leaves the step to it:
     /// one command is one undo step.
-    fn record_undo_step(&mut self, spec: &CommandSpec, before: Option<(u64, Arc<Document>, Selection)>, nested: bool) {
+    fn record_undo_step(
+        &mut self,
+        spec: &CommandSpec,
+        before: Option<(u64, Arc<Document>, Selection)>,
+        before_pb: Option<Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>>,
+        nested: bool,
+    ) {
         if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
@@ -1097,7 +1295,8 @@ impl Session {
             && spec.undoable
             && !nested
         {
-            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection };
+            let pasteboard_bounds = before_pb.unwrap_or_else(|| st.pasteboard_bounds.clone());
+            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection, pasteboard_bounds };
             self.record_undo_entry(entry);
         }
     }
@@ -1200,7 +1399,9 @@ impl Session {
             }
         }
         if let Some(st) = self.active_mut() {
+            let prev_doc = st.doc.clone();
             st.doc = Arc::new(d);
+            st.remap_pasteboards(&prev_doc);
             st.bump_revision();
         }
     }
@@ -1291,6 +1492,7 @@ impl Session {
 
     /// Mutate the active document (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>) -> Result<T> {
+        let defer_shrink = self.in_undo_step;
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
@@ -1317,8 +1519,15 @@ impl Session {
         if doc.anchored_items_changed_since(&st.doc) && doc.fix_anchored_text_frames() > 0 {
             doc.sync_endnote_story();
         }
+        let prev_doc = st.doc.clone();
         st.doc = Arc::new(doc);
         st.selection = sel;
+        if st.interaction.is_none() {
+            st.remap_pasteboards(&prev_doc);
+            if !defer_shrink {
+                st.shrink_pasteboards();
+            }
+        }
         st.bump_revision();
         self.reset_find_scope();
         Ok(r)

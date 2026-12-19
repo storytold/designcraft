@@ -1,3 +1,4 @@
+use designcraft_doc::is_story_marker;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use super::{
@@ -276,20 +277,21 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     s.edit(|d, sel| {
-        let (piece_len, at, r, before) = {
+        let (piece_len, at, before) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-            let piece = st.extract(r.clone());
-            let mut at = b;
-            if !copy {
-                st.delete(r.clone());
-                if at > r.start {
-                    at -= r.len().min(at - r.start);
-                }
-            }
-            let before = crate::cmd::edit::anchored_table_ids(st);
-            let end = st.insert_story(at, &piece);
-            sel.text = Some(TextSel { story: sid, anchor: at, focus: end, frame: Some(frame), cell });
-            (piece.text.len(), at, r, before)
+            let (piece_len, moved, before) = if copy {
+                let piece = st.extract(r.clone());
+                let before = crate::cmd::edit::anchored_table_ids(st);
+                let end = st.insert_story(b, &piece);
+                (piece.text.len(), b..end, Some(before))
+            } else {
+                // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
+                // Moved tables stay in the same story, so their ids stay unique.
+                let piece_len = st.slice(r.clone()).len();
+                (piece_len, st.move_text(r.clone(), b), None)
+            };
+            sel.text = Some(TextSel { story: sid, anchor: moved.start, focus: moved.end, frame: Some(frame), cell });
+            (piece_len, moved.start, before)
         };
         if cell.is_none() {
             if copy {
@@ -298,8 +300,10 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
                 d.move_text_ranges(sid, r, at);
             }
         }
-        // The dropped tables get ids free in the whole story's tree, not only in the receiving text.
-        crate::cmd::edit::fresh_pasted_tables(d, sid, cell, &before)?;
+        // Copied tables get ids free in the whole story's tree, not only in the receiving text.
+        if let Some(before) = before {
+            crate::cmd::edit::fresh_pasted_tables(d, sid, cell, &before)?;
+        }
         Ok(json!({"moved": piece_len, "at": at}))
     })
 }
@@ -344,11 +348,6 @@ pub fn prev_code_point(s: &str, i: usize) -> usize {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
-}
-
-/// The private-use characters a story keeps its page breaks, anchors and other markers in.
-fn is_story_marker(c: char) -> bool {
-    ('\u{E000}'..='\u{E1FF}').contains(&c)
 }
 
 /// A leading prepend character (Arabic number signs and the like), which joins the cluster after it.

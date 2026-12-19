@@ -142,6 +142,7 @@ impl DesignApp {
                 self.session.reset_find_scope();
             }
         }
+        canvas::apply_view_shifts(self);
         // New documents get a fitted view.
         if let Some(st) = self.session.active() {
             let uid = st.uid;

@@ -22,7 +22,7 @@ use crate::story::Story;
 
 /// How deep anchored text frames (and footnotes and cells) are followed into each other: the
 /// nesting [`Document::check`] accepts.
-const NESTING: usize = 64;
+pub(crate) const NESTING: usize = 64;
 
 /// An anchored object's position in the text.
 pub const OBJECT_MARK: char = '\u{E00E}';
@@ -137,18 +137,12 @@ impl Default for AnchoredObject {
 impl Story {
     /// Insert an anchored object at `pos`.
     pub fn insert_object(&mut self, pos: usize, obj: AnchoredObject) {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        self.insert(pos, &OBJECT_MARK.to_string());
-        let k = self.text[..pos].matches(OBJECT_MARK).count();
-        self.objects[k] = Arc::new(obj);
+        self.insert_point::<crate::marks::ObjectKind>(pos, obj);
     }
 
     /// The anchored object whose mark is at byte `pos`.
     pub fn object_at(&self, pos: usize) -> Option<&AnchoredObject> {
-        if !self.text[pos.min(self.text.len())..].starts_with(OBJECT_MARK) {
-            return None;
-        }
-        self.objects.get(self.text[..pos].matches(OBJECT_MARK).count()).map(|o| &**o)
+        self.point_at::<crate::marks::ObjectKind>(pos)
     }
 }
 
@@ -828,6 +822,41 @@ mod tests {
             other => panic!("expected an invalid caption, got {other:?}"),
         };
         assert!(message.contains("claimed by more than one object"), "{message}");
+    }
+
+    #[test]
+    fn moving_image_or_caption_inside_story_keeps_caption_link() {
+        use crate::{Content, Graphic, Shape};
+        for move_caption in [false, true] {
+            let (mut d, sid) = doc();
+            let (_, caption) = anchor(&mut d, sid, "Caption");
+            let image = ItemId(d.alloc());
+            let mut item =
+                Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
+            item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(999),
+                size: (30.0, 20.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            let mut obj = AnchoredObject::new(item, Default::default());
+            obj.caption_id = Some(caption);
+            let st = d.story_mut(sid).unwrap();
+            st.insert_object(0, obj);
+            let mark = OBJECT_MARK.len_utf8();
+            let range = if move_caption { st.len() - mark..st.len() } else { 0..mark };
+            let to = if move_caption { 0 } else { st.len() };
+            let moved = st.move_text(range.clone(), to);
+            assert_ne!(moved, range, "the object mark moved");
+            let image_obj = st.objects.iter().find(|o| o.item.id == image).unwrap();
+            assert_eq!(image_obj.caption_id, Some(caption));
+        }
     }
 
     #[test]

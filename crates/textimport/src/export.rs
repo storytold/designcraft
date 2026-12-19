@@ -15,7 +15,7 @@ fn plain_char(c: char) -> Option<&'static str> {
     match c {
         PAGE_NUMBER | NEXT_PAGE_NUMBER | PREV_PAGE_NUMBER => Some("#"),
         FORCED_LINE_BREAK => Some("\u{2028}"),
-        '\u{E000}'..='\u{E1FF}' => None,
+        c if designcraft_doc::is_story_marker(c) => None,
         _ => Some(""),
     }
 }

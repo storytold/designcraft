@@ -14,6 +14,7 @@ mod combined_close_glyph;
 mod distribute_locks;
 mod export_page_input;
 mod find_footnotes;
+mod hyperlink_cell_text;
 mod insert_pages_bounds;
 mod insert_pages_parent;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,10 +33,12 @@ mod save_readability;
 mod save_state_atomicity;
 #[cfg(not(target_arch = "wasm32"))]
 mod scripting_guide;
+mod story_marks;
 mod stroke_tint_range;
 mod text_decorations;
 mod text_frame_options_enabled;
 mod text_insert_memory;
+mod text_move_markers;
 mod text_thread_regressions;
 mod thread_color_safety;
 
