@@ -444,91 +444,99 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("no object style `{name}`")));
         };
         *os = new.clone();
-        // An item follows each attribute the style sets while it has the style's value. When the
-        // style didn't set it before, items with the default follow (the default styles are on
-        // most frames). An attribute the style no longer sets stays as it is on the items.
-        let effects = (new.effects != old.effects).then_some(new.effects.clone()).flatten().map(|e| (old.effects.clone().unwrap_or_default(), e));
-        let fill = (new.fill != old.fill).then_some(new.fill.clone()).flatten().map(|f| (old.fill.clone().unwrap_or_default(), f));
-        let stroke = (new.stroke != old.stroke).then_some(new.stroke.clone()).flatten().map(|f| (old.stroke.clone(), f));
-        // With no stroke in the style before, an item with no stroke (a frame's default) or a
-        // 1 pt black one (a drawn shape's default) follows.
-        let stroke_follows = |it: &Item, old: &Option<designcraft_doc::Stroke>| match old {
-            Some(o) => it.stroke == *o,
-            None => {
-                it.stroke == designcraft_doc::Stroke::none()
-                    || (matches!(it.content, designcraft_doc::Content::Unassigned) && it.stroke == designcraft_doc::Stroke::default())
-            }
-        };
-        let corners = (new.corners != old.corners).then_some(new.corners).flatten().map(|c| (old.corners.unwrap_or_default(), c));
-        let frame =
-            (new.text_frame != old.text_frame).then_some(new.text_frame.clone()).flatten().map(|t| (old.text_frame.clone().unwrap_or_default(), t));
-        let follows = |it: &Item| {
-            effects.as_ref().is_some_and(|(o, _)| it.effects == *o)
-                || fill.as_ref().is_some_and(|(o, _)| it.fill == *o)
-                || stroke.as_ref().is_some_and(|(o, _)| stroke_follows(it, o))
-                || corners.as_ref().is_some_and(|(o, _)| it.corners == o.named_to_path(&it.path))
-                || frame.as_ref().is_some_and(|(o, n)| it.text_frame().is_some_and(|t| t.options.clone().follow_general(o, n)))
-        };
-        let updated = d.update_placed_items(
-            |it| it.object_style == new.name && follows(it),
-            |it| {
-                if let Some((o, n)) = &effects
-                    && it.effects == *o
-                {
-                    it.effects = n.clone();
-                }
-                if let Some((o, n)) = &fill
-                    && it.fill == *o
-                {
-                    it.fill = n.clone();
-                }
-                if let Some((o, n)) = &stroke
-                    && stroke_follows(it, o)
-                {
-                    it.stroke = n.clone();
-                }
-                if let Some((o, n)) = &corners
-                    && it.corners == o.named_to_path(&it.path)
-                {
-                    it.corners = n.named_to_path(&it.path);
-                }
-                // Each General option follows on its own, so a frame's own inset stays while a
-                // new column count reaches it.
-                if let Some((o, n)) = &frame
-                    && let Some(tf) = it.text_frame_mut()
-                {
-                    tf.options.follow_general(o, n);
-                }
-            },
-        );
-        // Each paragraph of the frames using the style takes the new paragraph style (or chain)
-        // while it is in the old one's; when the style set none before, every paragraph does.
-        let mut restyled = 0;
-        if new.paragraph_style.is_some() && (new.paragraph_style != old.paragraph_style || new.apply_next_style != old.apply_next_style) {
-            // Frames on spreads and parents, in groups, and anchored in stories, table cells and
-            // notes (as IDML import places them).
-            let mut stories: Vec<_> =
-                d.placed_items().into_iter().filter(|i| i.object_style == new.name).filter_map(|i| i.text_frame().map(|tf| tf.story)).collect();
-            stories.sort_unstable();
-            stories.dedup();
-            let styles = d.styles.clone();
-            for sid in stories {
-                let changes = d.story(sid).map(|st| new.restyle_from(&old, &styles, st)).unwrap_or_default();
-                if !changes.is_empty()
-                    && let Some(st) = d.story_mut(sid)
-                {
-                    for (i, w) in changes {
-                        if let Some(f) = st.paras.get_mut(i) {
-                            f.style = w;
-                        }
-                    }
-                    st.rev = st.rev.wrapping_add(1);
-                    restyled += 1;
-                }
-            }
-        }
+        let (updated, restyled) = follow_style(d, &old, &new);
         Ok(json!({"name": new.name, "updated": updated, "restyled": restyled}))
     })
+}
+
+/// Makes the items using the object style `new` (whose definition was `old`) follow the change, as
+/// `style.object.edit` does; Load Styles' redefine goes through it as well. Returns how many items
+/// changed and how many stories took a new paragraph style.
+pub(crate) fn follow_style(d: &mut designcraft_doc::Document, old: &ObjectStyle, new: &ObjectStyle) -> (usize, usize) {
+    // An item follows each attribute the style sets while it has the style's value. When the
+    // style didn't set it before, items with the default follow (the default styles are on
+    // most frames). An attribute the style no longer sets stays as it is on the items.
+    let effects = (new.effects != old.effects).then_some(new.effects.clone()).flatten().map(|e| (old.effects.clone().unwrap_or_default(), e));
+    let fill = (new.fill != old.fill).then_some(new.fill.clone()).flatten().map(|f| (old.fill.clone().unwrap_or_default(), f));
+    let stroke = (new.stroke != old.stroke).then_some(new.stroke.clone()).flatten().map(|f| (old.stroke.clone(), f));
+    // With no stroke in the style before, an item with no stroke (a frame's default) or a
+    // 1 pt black one (a drawn shape's default) follows.
+    let stroke_follows = |it: &Item, old: &Option<designcraft_doc::Stroke>| match old {
+        Some(o) => it.stroke == *o,
+        None => {
+            it.stroke == designcraft_doc::Stroke::none()
+                || (matches!(it.content, designcraft_doc::Content::Unassigned) && it.stroke == designcraft_doc::Stroke::default())
+        }
+    };
+    let corners = (new.corners != old.corners).then_some(new.corners).flatten().map(|c| (old.corners.unwrap_or_default(), c));
+    let frame =
+        (new.text_frame != old.text_frame).then_some(new.text_frame.clone()).flatten().map(|t| (old.text_frame.clone().unwrap_or_default(), t));
+    let follows = |it: &Item| {
+        effects.as_ref().is_some_and(|(o, _)| it.effects == *o)
+            || fill.as_ref().is_some_and(|(o, _)| it.fill == *o)
+            || stroke.as_ref().is_some_and(|(o, _)| stroke_follows(it, o))
+            || corners.as_ref().is_some_and(|(o, _)| it.corners == o.named_to_path(&it.path))
+            || frame.as_ref().is_some_and(|(o, n)| it.text_frame().is_some_and(|t| t.options.clone().follow_general(o, n)))
+    };
+    let updated = d.update_placed_items(
+        |it| it.object_style == new.name && follows(it),
+        |it| {
+            if let Some((o, n)) = &effects
+                && it.effects == *o
+            {
+                it.effects = n.clone();
+            }
+            if let Some((o, n)) = &fill
+                && it.fill == *o
+            {
+                it.fill = n.clone();
+            }
+            if let Some((o, n)) = &stroke
+                && stroke_follows(it, o)
+            {
+                it.stroke = n.clone();
+            }
+            if let Some((o, n)) = &corners
+                && it.corners == o.named_to_path(&it.path)
+            {
+                it.corners = n.named_to_path(&it.path);
+            }
+            // Each General option follows on its own, so a frame's own inset stays while a
+            // new column count reaches it.
+            if let Some((o, n)) = &frame
+                && let Some(tf) = it.text_frame_mut()
+            {
+                tf.options.follow_general(o, n);
+            }
+        },
+    );
+    // Each paragraph of the frames using the style takes the new paragraph style (or chain)
+    // while it is in the old one's; when the style set none before, every paragraph does.
+    let mut restyled = 0;
+    if new.paragraph_style.is_some() && (new.paragraph_style != old.paragraph_style || new.apply_next_style != old.apply_next_style) {
+        // Frames on spreads and parents, in groups, and anchored in stories, table cells and
+        // notes (as IDML import places them).
+        let mut stories: Vec<_> =
+            d.placed_items().into_iter().filter(|i| i.object_style == new.name).filter_map(|i| i.text_frame().map(|tf| tf.story)).collect();
+        stories.sort_unstable();
+        stories.dedup();
+        let styles = d.styles.clone();
+        for sid in stories {
+            let changes = d.story(sid).map(|st| new.restyle_from(old, &styles, st)).unwrap_or_default();
+            if !changes.is_empty()
+                && let Some(st) = d.story_mut(sid)
+            {
+                for (i, w) in changes {
+                    if let Some(f) = st.paras.get_mut(i) {
+                        f.style = w;
+                    }
+                }
+                st.rev = st.rev.wrapping_add(1);
+                restyled += 1;
+            }
+        }
+    }
+    (updated, restyled)
 }
 
 /// `style.object.delete`: the items using the style take `replaceWith` (default [None], which

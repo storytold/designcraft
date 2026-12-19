@@ -12,6 +12,7 @@ mod groups;
 pub(crate) mod kinds;
 mod object;
 mod paragraph;
+mod save;
 pub(crate) mod shortcut;
 mod sort;
 mod swatches;
@@ -21,9 +22,12 @@ use object::{apply_object, clear_object_overrides, create_object, delete_object,
 use paragraph::{
     apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, redefine,
 };
+pub(crate) use kinds::rename_style_of;
+pub(crate) use object::follow_style as follow_object_style;
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
 pub(crate) use shortcut::drop_adopted_taken as drop_adopted_taken_shortcuts;
 pub(crate) use shortcut::drop_taken as drop_taken_shortcuts;
+use save::save_styles;
 pub use swatches::parse_color;
 use swatches::{add_to_swatches, create_swatch, load_swatches, new_swatch, save_swatches, swatch_options};
 
@@ -298,6 +302,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{kind: paragraph|character, name} — the style new text takes; [No Paragraph Style] is refused → {name}",
             has_doc,
             groups::set_default
+        ),
+        cmd!(
+            noundo "style.save",
+            "Save Styles…",
+            [],
+            None,
+            "{path?, kinds?: [kind] (default all five), names?: {kind: [name]} (the kinds it names save only those styles, with the kind's built-ins; a kind not in `kinds` is refused)} — a .designcraft file with one empty page holding the chosen styles and everything they need, as Load Styles brings it: based-on chains, next styles, the character styles paragraph styles name, region cell styles, the paragraph styles of cell and object styles, swatches, numbered lists, composite fonts, mojikumi tables, export tags and their groups; `style.load` reads it → {path, styles: how many styles of those kinds it holds} or {base64}",
+            has_doc,
+            save_styles
         ),
         cmd!(
             "swatch.load",

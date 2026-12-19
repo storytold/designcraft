@@ -35,6 +35,7 @@ mod save_state_atomicity;
 mod scripting_guide;
 mod stroke_tint_range;
 mod style_groups;
+mod style_load_save;
 mod table_style_apply;
 mod table_style_clear;
 mod table_style_levels;

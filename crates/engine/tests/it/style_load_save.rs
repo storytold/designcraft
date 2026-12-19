@@ -1,0 +1,99 @@
+//! Load Styles for object styles, per-style conflict choices and the comparison of definitions; Save Styles' file
+//! loading back.
+
+use designcraft_color::{Color, Swatch};
+use designcraft_doc::{ItemId, StyleKind, Styles};
+use designcraft_engine::Session;
+use designcraft_engine::cmd::{base64_encode, to_bytes};
+use serde_json::{Value, json};
+
+fn new_doc() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s
+}
+
+fn file_of(s: &Session) -> String {
+    base64_encode(&to_bytes(&s.doc().unwrap().doc).unwrap())
+}
+
+fn styles(s: &Session) -> Styles {
+    (*s.doc().unwrap().doc.styles).clone()
+}
+
+fn fill_of(st: &Styles, name: &str) -> Option<String> {
+    st.object_style(name).unwrap_or_else(|| panic!("object style {name}")).fill.as_ref().map(|f| f.swatch.clone())
+}
+
+#[test]
+fn loading_object_styles_brings_their_dependencies_and_honours_per_style_conflicts() {
+    // The file: Card fills with Brand and sets Caption on its text; Panel fills with Brand too.
+    let mut src = new_doc();
+    src.edit(|d, _| {
+        d.swatches.push(Swatch::color("Brand", Color::cmyk(0.9, 0.0, 0.4, 0.2)));
+        Ok(())
+    })
+    .unwrap();
+    src.execute("style.paragraph.create", &json!({"name": "Caption", "chars": {"size": 8}})).unwrap();
+    src.execute("style.object.create", &json!({"name": "Card", "fill": "Brand", "paragraphStyle": "Caption"})).unwrap();
+    src.execute("style.object.create", &json!({"name": "Panel", "fill": "Brand"})).unwrap();
+    let file = file_of(&src);
+
+    // This document defines both names differently, and a frame uses its Card.
+    let mut s = new_doc();
+    s.execute("style.object.create", &json!({"name": "Card", "fill": "[Black]"})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Panel", "fill": "[Black]"})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("style.object.apply", &json!({"name": "Card", "ids": [frame]})).unwrap();
+
+    // The comparison names an attribute the two Cards set differently.
+    let listed = s.execute("style.load.list", &json!({"base64": file, "describe": true})).unwrap();
+    let card = listed["object"].as_array().unwrap().iter().find(|r| r["name"] == "Card").expect("Card is listed");
+    assert_eq!(card["conflict"], json!(true));
+    let value_in = |side: &Value, key: &Value| side.as_array().unwrap().iter().find(|e| e["key"] == *key).map(|e| e["value"].clone());
+    let incoming = card["incoming"].as_array().expect("a conflicting row describes the incoming style");
+    assert!(incoming.iter().any(|e| value_in(&card["existing"], &e["key"]) != Some(e["value"].clone())), "some key differs between {card}");
+
+    let before = styles(&s);
+    let r = s
+        .execute(
+            "style.load",
+            &json!({"base64": file, "paragraph": [], "character": [], "object": ["Card", "Panel"], "conflicts": "redefine",
+                "conflictsFor": {"object": {"Panel": "autoRename"}}}),
+        )
+        .unwrap();
+    let st = styles(&s);
+
+    // Card is replaced, and what it names came along.
+    assert_eq!(r["object"]["replaced"], json!(["Card"]));
+    assert_eq!(fill_of(&st, "Card"), Some("Brand".into()));
+    assert!(st.para("Caption").is_some(), "Card's paragraph style came with it");
+    assert!(s.doc().unwrap().doc.swatch("Brand").is_some(), "Card's fill swatch came with it");
+    // The frame using Card follows the new definition, as it follows an edit of the style.
+    assert_eq!(s.doc().unwrap().doc.item(ItemId(frame)).unwrap().fill.swatch, "Brand");
+
+    // Panel's own choice wins over `conflicts`: the document's Panel stays and the file's comes in beside it.
+    let renamed = r["object"]["renamed"]["Panel"].as_str().expect("Panel came in under a new name");
+    assert_ne!(renamed, "Panel");
+    assert_eq!(fill_of(&st, "Panel"), fill_of(&before, "Panel"));
+    assert_eq!(fill_of(&st, renamed), Some("Brand".into()));
+}
+
+#[test]
+fn saved_styles_load_back() {
+    let mut src = new_doc();
+    src.execute("style.paragraph.create", &json!({"name": "Body", "chars": {"size": 11}})).unwrap();
+    src.execute("style.paragraph.create", &json!({"name": "Heads/Head", "basedOn": "Body", "chars": {"size": 18}})).unwrap();
+    src.execute("style.paragraph.create", &json!({"name": "Unsaved"})).unwrap();
+    let saved = src.execute("style.save", &json!({"kinds": ["paragraph"], "names": {"paragraph": ["Heads/Head"]}})).unwrap();
+    let file = saved["base64"].as_str().expect("without a path the file comes back");
+
+    let mut s = new_doc();
+    s.execute("style.load", &json!({"base64": file})).unwrap();
+    let st = styles(&s);
+    let head = st.para("Heads/Head").expect("the saved style loads");
+    assert_eq!(head.based_on.as_deref(), Some("Body"), "it keeps its base");
+    assert!(st.para("Body").is_some(), "the style it is based on was saved with it");
+    assert!(st.para("Unsaved").is_none(), "a style not chosen stays out of the file");
+    assert!(st.groups_of(StyleKind::Paragraph).iter().any(|g| g == "Heads"), "the group came with it");
+}
