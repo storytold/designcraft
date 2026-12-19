@@ -358,7 +358,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Row Height",
             [],
             None,
-            "{height, mode?: atLeast|exactly, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{height?, mode?: atLeast|exactly, maxHeight?: 0..10000 (the most an At Least row grows to), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection); at least one of height, mode, maxHeight}",
             in_table,
             set_row_height
         ),
