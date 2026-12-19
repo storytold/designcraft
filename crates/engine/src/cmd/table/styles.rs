@@ -247,7 +247,7 @@ fn change_tables(story: &mut Story, pred: &impl Fn(&Table) -> bool, change: &mut
 }
 
 /// [`change_tables`] over every story of the document, bumping the `rev` of each story with a change.
-fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
+pub(super) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
         // Checked before `story_mut`, which copies a story still shared with the undo history.
         if !d.story(sid).is_some_and(|st| story_has_table(st, &pred)) {
@@ -288,7 +288,7 @@ fn all_descendants<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option
 }
 
 /// Re-apply cell styles named in `names` to every cell using them (after a style edit).
-fn reapply_cell_styles(d: &mut Document, names: &[String]) {
+pub(super) fn reapply_cell_styles(d: &mut Document, names: &[String]) {
     let styles: Vec<_> = names.iter().map(|name| designcraft_doc::resolve_cell_style(&d.styles.cell, name)).collect();
     change_document_tables(
         d,
@@ -306,7 +306,7 @@ fn reapply_cell_styles(d: &mut Document, names: &[String]) {
 }
 
 /// Include descendants when editing an inherited style, with the resolver's depth limit.
-fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
+pub(super) fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
     let styles: Vec<_> = styles.collect();
     // The first style of a name is the one, as the resolver's lookup finds it.
     let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();

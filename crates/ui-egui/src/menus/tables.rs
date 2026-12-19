@@ -646,9 +646,11 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Properties|{\"panel\": \"properties\"}",
             "ui:window.panel|Stroke|{\"panel\": \"stroke\"}",
             ">Styles",
+            "ui:window.panel|Cell Styles|{\"panel\": \"cellStyles\"}",
             "ui:window.panel|Character Styles|{\"panel\": \"characterStyles\"}",
             "ui:window.panel|Object Styles|{\"panel\": \"objectStyles\"}",
             "ui:window.panel|Paragraph Styles|{\"panel\": \"paragraphStyles\"}",
+            "ui:window.panel|Table Styles|{\"panel\": \"tableStyles\"}",
             "<",
             "ui:window.panel|Text Wrap|{\"panel\": \"textWrap\"}",
             ">Type & Tables",
@@ -703,15 +705,14 @@ pub const WORKSPACES: &[&str] =
 pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
 
 /// Advanced's iconic column: its panels in the reference list's order, grouped by neighbours (our
-/// own grouping). CC Libraries, Cell Styles, Table Styles and Script Label are not dockable panels
-/// here.
+/// own grouping). CC Libraries and Script Label are not dockable panels here.
 pub const ADVANCED_GROUPS: &[&[&str]] = &[
     &["pages", "links", "layers"],
     &["stroke", "swatches", "gradient"],
     &["objectStyles", "effects"],
     &["paragraph", "paragraphStyles"],
     &["character", "characterStyles"],
-    &["table"],
+    &["table", "tableStyles", "cellStyles"],
     &["story"],
     &["dataMerge", "scripts"],
 ];
