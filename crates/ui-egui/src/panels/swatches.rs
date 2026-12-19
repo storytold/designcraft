@@ -10,6 +10,30 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui);
 }
 
+/// A row of the swatch list: a swatch (top level, or in the colour group `group`) or a colour group's folder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RowKey {
+    Swatch { group: Option<String>, name: String },
+    Group(String),
+}
+
+impl RowKey {
+    pub(crate) fn swatch(&self) -> Option<&str> {
+        match self {
+            RowKey::Swatch { name, .. } => Some(name),
+            RowKey::Group(_) => None,
+        }
+    }
+
+    /// The row's depth in the tree: a colour group's swatches stand under its folder.
+    fn depth(&self) -> usize {
+        match self {
+            RowKey::Swatch { group: Some(_), .. } => 1,
+            RowKey::Swatch { group: None, .. } | RowKey::Group(_) => 0,
+        }
+    }
+}
+
 /// Temp-data key of the swatch last clicked (Delete Swatch removes it).
 const PICKED: &str = "swatches_picked";
 
@@ -465,9 +489,9 @@ pub fn gradient_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// `Select`s. The ramp of the Gradient panel, its thumbnail and the channel track faces are app-defined components.
 mod framework {
     use super::{
-        ColorMode, GRAD_SEL, GradientDrag, PICKED, RampDrag, RampSel, RowMarks, RowMode, SwatchDrag, cmyk_ramp, color_json, color32, live_drag,
-        paint_color_type, paint_mode, paint_not_editable, picker_fields, ramp_release, row_marks, set_stop, set_stop_color, set_tint, stops_json,
-        thumbnail,
+        ColorMode, GRAD_SEL, GradientDrag, PICKED, RampDrag, RampSel, RowKey, RowMarks, RowMode, SwatchDrag, cmyk_ramp, color_json, color32,
+        live_drag, paint_color_type, paint_mode, paint_not_editable, picker_fields, ramp_release, row_marks, set_stop, set_stop_color, set_tint,
+        stops_json, thumbnail,
     };
     use crate::i18n::tr;
     use crate::theme::Tokens;
@@ -723,30 +747,6 @@ mod framework {
     // ---------------------------------------------------------------------------------------------------------------
     // Swatches panel
     // ---------------------------------------------------------------------------------------------------------------
-
-    /// A row of the swatch list: a swatch (top level, or in the colour group `group`) or a colour group's folder.
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    enum RowKey {
-        Swatch { group: Option<String>, name: String },
-        Group(String),
-    }
-
-    impl RowKey {
-        fn swatch(&self) -> Option<&str> {
-            match self {
-                RowKey::Swatch { name, .. } => Some(name),
-                RowKey::Group(_) => None,
-            }
-        }
-
-        /// The row's depth in the tree: a colour group's swatches stand under its folder.
-        fn depth(&self) -> usize {
-            match self {
-                RowKey::Swatch { group: Some(_), .. } => 1,
-                RowKey::Swatch { group: None, .. } | RowKey::Group(_) => 0,
-            }
-        }
-    }
 
     /// What a row shows.
     enum RowKind {

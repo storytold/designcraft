@@ -1,0 +1,376 @@
+//! The selection of the list panels (styles, swatches, layers): several rows per document, kept in the order the user
+//! picked them, and select-by-name (typed letters pick a row while the list is armed).
+//!
+//! A panel adopts it in four steps: show its list through [`multi`], bind the list to
+//! `store.of(doc).bound()`, call [`ListSelection::settle`] right after the list, and build its commands from
+//! [`ListSelection::keys`] or [`ListSelection::targets`].
+
+use std::hash::Hash;
+
+use craft_behavior::Selection;
+use craft_ui_widgets::contract::{CollectionEvent, Politeness, SelectMode, Show as _, Sizing};
+use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::list::List;
+use craft_ui_widgets::runtime::focus::{self, FocusTarget};
+use craft_ui_widgets::style::TypeRole;
+use designcraft_doc::LayerId;
+use serde_json::{Value, json};
+
+use crate::panels::styles::StyleRow;
+use crate::panels::swatches::RowKey;
+
+/// The caption under an armed list, also announced when it arms.
+pub(crate) const TYPE_A_NAME: &str = "Type a name to select it. Esc stops.";
+/// The context-menu item that arms select-by-name.
+pub(crate) const SELECT_BY_NAME: &str = "Select by Name";
+/// The status line when Enter would apply with several rows selected.
+pub(crate) const SELECT_ONE_TO_APPLY: &str = "Select one item to apply it.";
+
+/// A document as the panels tell them apart: `(uid, identity_epoch)`.
+pub(crate) type DocKey = (u64, u64);
+
+/// The rows one list has selected, for the document last picked in.
+#[derive(Clone, Debug)]
+pub(crate) struct ListSelection<K> {
+    /// The document `selection` and `order` belong to: the one the panel shows.
+    doc: Option<DocKey>,
+    selection: Selection<K>,
+    /// The selected keys in the order the user picked them.
+    order: Vec<K>,
+    /// The selection of the document last picked in, while the panel shows another one where nothing is picked.
+    kept: Option<(DocKey, Selection<K>, Vec<K>)>,
+}
+
+impl<K> Default for ListSelection<K> {
+    fn default() -> Self {
+        ListSelection { doc: None, selection: Selection::default(), order: Vec::new(), kept: None }
+    }
+}
+
+impl<K: Clone + Eq + Hash> ListSelection<K> {
+    /// The selection in `doc`: empty unless `doc` is the document last picked in.
+    pub fn of(&mut self, doc: DocKey) -> &mut Self {
+        if self.doc == Some(doc) {
+            return self;
+        }
+        if let Some(shown) = self.doc
+            && !self.selection.items.is_empty()
+        {
+            self.kept = Some((shown, std::mem::take(&mut self.selection), std::mem::take(&mut self.order)));
+        }
+        match self.kept.take() {
+            Some((kept, selection, order)) if kept == doc => {
+                self.selection = selection;
+                self.order = order;
+            }
+            other => {
+                self.kept = other;
+                self.selection = Selection::default();
+                self.order.clear();
+            }
+        }
+        self.doc = Some(doc);
+        self
+    }
+
+    /// The selection a list binds (`List::selection(Bind::bound(..))`). Call [`Self::settle`] after the list.
+    pub fn bound(&mut self) -> &mut Selection<K> {
+        &mut self.selection
+    }
+
+    /// After the list: drops the keys `exists` refuses (rows deleted, renamed or gone with their document), brings the
+    /// pick order up to date, and moves a lead or anchor that left to the last key still picked.
+    pub fn settle(&mut self, exists: impl Fn(&K) -> bool) {
+        self.selection.items.retain(|key| exists(key));
+        self.sync();
+    }
+
+    /// The selected keys in pick order.
+    pub fn keys(&self) -> &[K] {
+        &self.order
+    }
+
+    /// The selected keys in the order `display` lists them.
+    pub fn keys_in(&self, display: impl IntoIterator<Item = K>) -> Vec<K> {
+        display.into_iter().filter(|key| self.contains(key)).collect()
+    }
+
+    /// The earliest key still selected.
+    pub fn first_picked(&self) -> Option<&K> {
+        self.order.first()
+    }
+
+    pub fn lead(&self) -> Option<&K> {
+        self.selection.lead.as_ref()
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        self.selection.items.contains(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.selection.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.selection.items.is_empty()
+    }
+
+    /// Selects `keys` in that pick order, as a panel command does (Select All Unused); the last is the lead.
+    pub fn set(&mut self, keys: Vec<K>) {
+        let mut unique: Vec<K> = Vec::with_capacity(keys.len());
+        for key in keys {
+            if !unique.contains(&key) {
+                unique.push(key);
+            }
+        }
+        let (anchor, lead) = (unique.first().cloned(), unique.last().cloned());
+        self.order = unique.clone();
+        self.selection = Selection::new(unique, lead, anchor);
+        self.drop_kept();
+    }
+
+    pub fn clear(&mut self) {
+        self.selection = Selection::default();
+        self.order.clear();
+    }
+
+    /// A row renamed from the panel: the selection follows it.
+    pub fn rename(&mut self, from: &K, to: K) {
+        let swap = |key: &mut K| {
+            if key == from {
+                *key = to.clone();
+            }
+        };
+        self.selection.items.iter_mut().for_each(swap);
+        self.order.iter_mut().for_each(swap);
+        self.selection.lead.iter_mut().for_each(swap);
+        self.selection.anchor.iter_mut().for_each(swap);
+    }
+
+    /// The menu's targets: every selected key of `kind` when `row` is selected, else `row`.
+    pub fn targets<T>(&self, row: &K, kind: impl Fn(&K) -> Option<T>) -> Vec<T> {
+        if self.contains(row) { self.order.iter().filter_map(kind).collect() } else { kind(row).into_iter().collect() }
+    }
+
+    /// The keys in pick order when `doc` is the document shown, else none: for reports, without switching documents.
+    pub fn keys_of(&self, doc: Option<DocKey>) -> &[K] {
+        if doc.is_some() && self.doc == doc { &self.order } else { &[] }
+    }
+
+    /// The pick order after the list changed the items: keys still selected keep their place, new ones follow in the
+    /// order the change listed them (a toggle appends, a range lists from its anchor).
+    fn sync(&mut self) {
+        let items = &self.selection.items;
+        self.order.retain(|key| items.contains(key));
+        for key in items {
+            if !self.order.contains(key) {
+                self.order.push(key.clone());
+            }
+        }
+        let last = self.order.last().cloned();
+        if self.selection.lead.as_ref().is_some_and(|lead| !items.contains(lead)) {
+            self.selection.lead = last.clone();
+        }
+        if self.selection.anchor.as_ref().is_some_and(|anchor| !items.contains(anchor)) {
+            self.selection.anchor = last;
+        }
+        if !self.order.is_empty() {
+            self.drop_kept();
+        }
+    }
+
+    /// A pick in the shown document replaces the entry kept for another one.
+    fn drop_kept(&mut self) {
+        if self.kept.as_ref().is_some_and(|(kept, ..)| Some(*kept) != self.doc) {
+            self.kept = None;
+        }
+    }
+}
+
+/// The selections of the list panels; UI state, never saved.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ListSelections {
+    pub paragraph_styles: ListSelection<StyleRow>,
+    pub character_styles: ListSelection<StyleRow>,
+    pub object_styles: ListSelection<String>,
+    pub swatches: ListSelection<RowKey>,
+    /// Layer rows only. The object selection they were picked over is in `layers_over`.
+    pub layers: ListSelection<LayerId>,
+    /// The engine's object selection when the layer rows were picked: the Layers list shows them until it changes.
+    pub layers_over: Vec<u64>,
+}
+
+impl ListSelections {
+    /// `ui.inspect`'s `listSelections`: the keys of `doc` in pick order (style and swatch names, layer ids).
+    pub fn report(&self, doc: Option<DocKey>) -> Value {
+        let styles =
+            |list: &ListSelection<StyleRow>| -> Vec<String> { list.keys_of(doc).iter().filter_map(|row| row.style().map(str::to_owned)).collect() };
+        json!({
+            "paragraphStyles": styles(&self.paragraph_styles),
+            "characterStyles": styles(&self.character_styles),
+            "objectStyles": self.object_styles.keys_of(doc),
+            "swatches": self.swatches.keys_of(doc).iter().filter_map(RowKey::swatch).collect::<Vec<_>>(),
+            "layers": self.layers.keys_of(doc).iter().map(|id| id.0).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Select-by-name for one list: armed by an Alt+Cmd press (Option+Cmd on macOS, Alt+Ctrl elsewhere) or the
+/// context menu's "Select by Name"; while armed the list takes typed letters (type-ahead), so they reach no tool
+/// shortcut. Kept between passes in the context's memory under the list's id ([`Self::load`], [`Self::keep`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NameSelect {
+    armed: bool,
+    list: Option<egui::Id>,
+    lang: String,
+    /// The press that armed the list is held: its passes change nothing until the pointer is up.
+    holding: bool,
+    /// Passes left before focus outside the list disarms it: arming moves the focus, which lands a pass later.
+    settling: u8,
+}
+
+impl NameSelect {
+    /// The state of `list`, with the interface language for its caption and announcement.
+    pub fn load(ctx: &egui::Context, list: egui::Id, lang: &str) -> Self {
+        let mut names: NameSelect = ctx.data(|d| d.get_temp(Self::memory(list))).unwrap_or_default();
+        lang.clone_into(&mut names.lang);
+        names
+    }
+
+    pub fn keep(self, ctx: &egui::Context) {
+        if let Some(list) = self.list {
+            ctx.data_mut(|d| d.insert_temp(Self::memory(list), self));
+        }
+    }
+
+    fn memory(list: egui::Id) -> egui::Id {
+        list.with("select-by-name")
+    }
+
+    /// Before showing the list: arms on an Alt+Cmd primary press inside `rect`; disarms on a press there without both,
+    /// on Escape and when focus has left the list. True while this pass's input must leave the selection alone (the
+    /// arming press until release, an Escape that disarms): pass it to [`Self::after`].
+    pub fn before(&mut self, ui: &egui::Ui, rect: egui::Rect, list: egui::Id) -> bool {
+        let ctx = ui.ctx();
+        if self.list != Some(list) {
+            *self = NameSelect { list: Some(list), lang: std::mem::take(&mut self.lang), ..NameSelect::default() };
+        }
+        let (pressed, primary, at, mods, down, escape) = ui.input(|i| {
+            (
+                i.pointer.any_pressed(),
+                i.pointer.primary_pressed(),
+                i.pointer.interact_pos(),
+                i.modifiers,
+                i.pointer.any_down(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if pressed && at.is_some_and(|at| rect.contains(at)) {
+            if primary && mods.alt && mods.command {
+                self.holding = true;
+                self.arm(ctx, list);
+                return true;
+            }
+            self.armed = false;
+        }
+        if self.holding {
+            self.holding = down;
+            return true;
+        }
+        if !self.armed {
+            return false;
+        }
+        if escape && focus::has(ctx, list) {
+            self.armed = false;
+            return true;
+        }
+        if self.settling > 0 {
+            self.settling -= 1;
+        } else if !focus::has(ctx, list) {
+            self.armed = false;
+        }
+        false
+    }
+
+    /// Arms the list: the context menu's "Select by Name". Moves focus to the list and announces the caption.
+    pub fn arm(&mut self, ctx: &egui::Context, list: egui::Id) {
+        self.list = Some(list);
+        self.armed = true;
+        self.settling = 2;
+        focus::request(ctx, FocusTarget::Id(list));
+        craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&self.lang, TYPE_A_NAME), Politeness::Polite);
+    }
+
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
+
+    /// After showing the list: when `held` (from [`Self::before`]) puts `selection` back as it was `before` and drops
+    /// the pass's events, so the arming press or the Escape changes and applies nothing; then shows the caption while
+    /// armed.
+    pub fn after<K, E>(
+        &mut self,
+        ui: &mut egui::Ui,
+        held: bool,
+        before: Selection<K>,
+        selection: &mut Selection<K>,
+        events: &mut Vec<CollectionEvent<K, E>>,
+    ) {
+        if held {
+            *selection = before;
+            events.clear();
+        }
+        if self.armed {
+            Text::new(crate::i18n::tr(&self.lang, TYPE_A_NAME).to_owned())
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
+    }
+}
+
+/// The list settings every adopting panel uses: several rows, arrows select, type-ahead only while armed.
+pub(crate) fn multi<'a, K: Clone + Eq + Hash + Send + Sync + 'static>(list: List<'a, K>, names: &NameSelect) -> List<'a, K> {
+    list.select(SelectMode::Multi).arrows_select(true).type_ahead(names.armed())
+}
+
+/// Whether an activation applies (a plain click or Enter): false while Shift or Cmd is held, which only select.
+pub(crate) fn applies(ctx: &egui::Context) -> bool {
+    let mods = craft_ui_widgets::runtime::pointer::mods(ctx);
+    !(mods.shift || mods.cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_behavior::{SelectionChange, SelectionModel as _};
+
+    const A: DocKey = (1, 0);
+    const B: DocKey = (2, 0);
+
+    /// Guards the per-document scope (a pick never carries over to another document), the prune on `settle`, and the
+    /// pick order merges rely on (the first pick stays first through a range that contains it).
+    #[test]
+    fn selection_is_per_document_prunes_and_keeps_pick_order() {
+        let mut list: ListSelection<&str> = ListSelection::default();
+        list.of(A).bound().apply(SelectionChange::Toggle("c"));
+        list.settle(|_| true);
+        list.of(A).bound().apply(SelectionChange::Set(vec!["c", "b", "a"]));
+        list.settle(|_| true);
+        assert_eq!(list.first_picked(), Some(&"c"));
+        assert_eq!(list.keys().len(), 3);
+
+        assert!(list.of(B).is_empty());
+        assert!(list.of(A).contains(&"a"), "the document's selection returns while no other document picked");
+
+        list.settle(|key| *key != "a");
+        assert!(!list.contains(&"a"));
+        assert!(list.lead().is_some_and(|lead| list.contains(lead)), "a lead that left falls back to a remaining key");
+
+        list.of(B).bound().apply(SelectionChange::Toggle("x"));
+        list.settle(|_| true);
+        assert!(list.of(A).is_empty(), "a pick in another document replaces the entry");
+    }
+}

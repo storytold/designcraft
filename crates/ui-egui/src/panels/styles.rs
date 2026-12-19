@@ -10,6 +10,23 @@ pub fn character(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::list(app, ui, false);
 }
 
+/// A row of the Paragraph or Character Styles list: a style group's folder (its path) or a style (its full name).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StyleRow {
+    Group(String),
+    Style(String),
+}
+
+impl StyleRow {
+    /// The style's full name; none for a group.
+    pub(crate) fn style(&self) -> Option<&str> {
+        match self {
+            StyleRow::Style(name) => Some(name),
+            StyleRow::Group(_) => None,
+        }
+    }
+}
+
 /// The Paragraph, Character and Object Styles panels: rows, menus, commands and Undo steps, drawn with the framework's
 /// components. Each pass collects what the user asked for and runs it after the components are shown.
 mod framework {

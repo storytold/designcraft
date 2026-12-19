@@ -448,6 +448,9 @@ pub struct UiState {
     /// another document or session).
     #[serde(skip)]
     pub pages_selection: Option<PagesSelection>,
+    /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
+    #[serde(skip)]
+    pub lists: crate::list_select::ListSelections,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
@@ -714,6 +717,7 @@ impl Default for UiState {
             pages_parents_height: None,
             pages_selected_parent: None,
             pages_selection: None,
+            lists: Default::default(),
             pages_panel: Default::default(),
             special_characters_grid: false,
             color_settings: None,
