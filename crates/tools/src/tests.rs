@@ -1906,6 +1906,36 @@ fn pen_cursor_shows_add_delete_and_close() {
     assert_eq!(t.cursor(&cx, at(350.0, 350.0), m), Cursor::Pen, "elsewhere while drawing");
 }
 
+/// #4276: an already-selected object must not be mistaken for the new path being started on the
+/// second anchor's Drag/Up (before `path.create` has run).
+#[test]
+fn pen_creates_a_new_path_while_another_object_is_selected() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (existing, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 120.0, 120.0), lid, "", ParaFormat::default()).unwrap();
+    let (s, c, l) = (Selection::items(vec![existing]), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let mut t = create("pen");
+    let p1 = at(250.0, 200.0);
+    let p2 = at(350.0, 200.0);
+    let drag = at(380.0, 230.0);
+
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p1.x, p1.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p1.x, p1.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p2.x, p2.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, drag.x, drag.y)).is_empty());
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, drag.x, drag.y));
+    assert!(matches!(&up[..], [Action::Exec(cmd, _)] if cmd == "path.create"), "expected path.create, got {up:?}");
+
+    // If selection still holds the old item (e.g. path.create did not run), the pen must not adopt it.
+    let p3 = at(300.0, 300.0);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p3.x, p3.y)).is_empty());
+    let up3 = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p3.x, p3.y));
+    assert!(matches!(&up3[..], [Action::Exec(cmd, _)] if cmd == "path.create"), "must not append to previously selected item: {up3:?}");
+}
+
 #[test]
 fn anchor_tools_show_pen_state_cursors() {
     let d = Document::new(&NewDocument::default());

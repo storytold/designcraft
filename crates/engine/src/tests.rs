@@ -565,6 +565,55 @@ fn pen_draws_and_direct_selection_edits() {
     assert_eq!(a, designcraft_geom::Point::new(90.0, 72.0));
 }
 
+/// #4276: closing a path leaves it selected, yet the pen must immediately start a second path;
+/// the same holds when any other object (including an open path) is already selected.
+#[test]
+fn pen_draws_a_second_path_after_closing_and_with_existing_selection() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("pen");
+    let click = |s: &mut Session, x: f64, y: f64| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, x, y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, x, y), v).unwrap();
+    };
+
+    // First closed path (stays selected after closing).
+    click(&mut s, 80.0, 80.0);
+    click(&mut s, 160.0, 80.0);
+    click(&mut s, 120.0, 150.0);
+    click(&mut s, 80.0, 80.0);
+    let first_id = s.doc().unwrap().doc.spreads[0].items[0].id;
+    let first_path = s.doc().unwrap().doc.item(first_id).unwrap().path.clone();
+    assert_eq!(s.doc().unwrap().selection.items, vec![first_id]);
+    assert!(first_path.subpaths[0].closed);
+
+    // Immediately draw a second closed path without deselecting (including a dragged smooth 2nd point).
+    click(&mut s, 260.0, 80.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 360.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 390.0, 110.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 390.0, 110.0), v).unwrap();
+    click(&mut s, 310.0, 170.0);
+    click(&mut s, 260.0, 80.0);
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 2, "second closed path created");
+    let second = &s.doc().unwrap().doc.spreads[0].items[1];
+    assert_ne!(second.id, first_id);
+    assert!(second.path.subpaths[0].closed);
+    assert_eq!(second.path.subpaths[0].anchors.len(), 3);
+    assert_eq!(s.doc().unwrap().doc.item(first_id).unwrap().path, first_path, "first path untouched");
+
+    // With an open path selected, clicking elsewhere starts a new path instead of mutating it.
+    let open_id = designcraft_doc::ItemId(
+        s.execute("path.create", &json!({"anchors": [{"p": [80, 260]}, {"p": [160, 260]}]})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let open_path = s.doc().unwrap().doc.item(open_id).unwrap().path.clone();
+    assert_eq!(s.doc().unwrap().selection.items, vec![open_id]);
+    click(&mut s, 260.0, 260.0);
+    click(&mut s, 360.0, 260.0);
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 4, "new path created alongside selected open path");
+    assert_eq!(s.doc().unwrap().doc.item(open_id).unwrap().path, open_path, "selected open path untouched");
+}
+
 /// Direct Selection shows a selected object's text wrap outline points and drags them; the pen
 /// adds points on that outline. The object's own path stays as it was.
 #[test]
