@@ -60,9 +60,15 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         let st = s.doc_mut()?;
         let last = st.history.undo.last().ok_or_else(|| bad("edit.undo", "nothing to undo"))?;
         let mut doc = last.doc.clone();
+        let was_saved = Arc::ptr_eq(&doc, &st.saved_doc);
         super::rulers::keep_zero_point(&st.doc, &mut doc);
         super::file::keep_font_scope(&st.doc, &mut doc);
         super::file::keep_title(&st.doc, &mut doc);
+        // Carrying the current fonts, title or guides over may have cloned the snapshot; the saved
+        // document stays the state it names, so undoing back to it leaves the document saved.
+        if was_saved && !Arc::ptr_eq(&doc, &st.saved_doc) {
+            st.saved_doc = doc.clone();
+        }
         let Some(e) = st.history.undo.pop() else {
             return Err(bad("edit.undo", "nothing to undo"));
         };
@@ -91,9 +97,15 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         let st = s.doc_mut()?;
         let last = st.history.redo.last().ok_or_else(|| bad("edit.redo", "nothing to redo"))?;
         let mut doc = last.doc.clone();
+        let was_saved = Arc::ptr_eq(&doc, &st.saved_doc);
         super::rulers::keep_zero_point(&st.doc, &mut doc);
         super::file::keep_font_scope(&st.doc, &mut doc);
         super::file::keep_title(&st.doc, &mut doc);
+        // Carrying the current fonts, title or guides over may have cloned the snapshot; the saved
+        // document stays the state it names, so redoing back to it leaves the document saved.
+        if was_saved && !Arc::ptr_eq(&doc, &st.saved_doc) {
+            st.saved_doc = doc.clone();
+        }
         let Some(e) = st.history.redo.pop() else {
             return Err(bad("edit.redo", "nothing to redo"));
         };
