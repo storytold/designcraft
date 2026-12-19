@@ -508,6 +508,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "-",
             "cmd:table.distributeRows",
             "cmd:table.distributeColumns",
+            "cmd:table.sortRows|Sort…",
             "-",
             "cmd:table.goToRow",
         ],

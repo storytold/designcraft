@@ -105,6 +105,10 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_go_to_row(app);
         return;
     }
+    if params.is_null() && id == "table.sortRows" {
+        crate::dialogs::table_sort_form::open(app);
+        return;
+    }
     if params.is_null() && matches!(id, "table.insertRow" | "table.insertColumn") {
         crate::dialogs::open_insert_tracks(app, id == "table.insertRow");
         return;
