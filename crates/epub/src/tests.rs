@@ -887,7 +887,7 @@ fn table_rows_groups_and_merged_cells() {
     let html = story_html(&d, sid);
     let p = |s: &str| format!("<p class=\"basic-paragraph\">{s}</p>\n");
     let expected = format!(
-        "<table>\n<thead>\n<tr><th colspan=\"2\">{}</th>\n</tr>\n</thead>\n<tbody>\n<tr><td rowspan=\"2\">{}</td>\n<td>{}</td>\n</tr>\n<tr><td>{}</td>\n</tr>\n</tbody>\n<tfoot>\n<tr><td>{}</td>\n<td>{}</td>\n</tr>\n</tfoot>\n</table>\n",
+        "<table>\n<thead>\n<tr><th scope=\"col\" colspan=\"2\">{}</th>\n</tr>\n</thead>\n<tbody>\n<tr><td rowspan=\"2\">{}</td>\n<td>{}</td>\n</tr>\n<tr><td>{}</td>\n</tr>\n</tbody>\n<tfoot>\n<tr><td>{}</td>\n<td>{}</td>\n</tr>\n</tfoot>\n</table>\n",
         p("Head"),
         p("Tall"),
         p("B1"),
