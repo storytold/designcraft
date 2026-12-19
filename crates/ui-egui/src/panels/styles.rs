@@ -771,7 +771,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(size).build_ui_state(
+        let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx).with_size(size).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
