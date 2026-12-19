@@ -150,11 +150,12 @@ impl ObjectStyle {
 
     /// After an edit from `old`: the paragraphs of `st` still in the paragraph style `old` gives
     /// them (every paragraph, when `old` set none) with the one this style gives each, where that
-    /// differs. A paragraph in another style is left out.
-    pub fn restyle_from(&self, old: &ObjectStyle, styles: &Styles, st: &Story) -> Vec<(usize, String)> {
+    /// differs. A paragraph in another style is left out. `old` resolves its chain in `old_styles`
+    /// (the catalog before the change), this style in `styles`.
+    pub fn restyle_from(&self, old: &ObjectStyle, old_styles: &Styles, styles: &Styles, st: &Story) -> Vec<(usize, String)> {
         let n = st.paras.len();
         let Some(want) = self.paragraph_styles(styles, n) else { return Vec::new() };
-        let was = old.paragraph_styles(styles, n);
+        let was = old.paragraph_styles(old_styles, n);
         st.paras
             .iter()
             .zip(want)

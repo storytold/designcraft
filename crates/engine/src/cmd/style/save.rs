@@ -2,7 +2,7 @@
 //! other documents.
 
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{Document, StyleKind};
+use designcraft_doc::{Document, StyleKind, style_settings};
 use serde_json::{Map, Value, json};
 
 use super::super::load_styles::{Asked, Conflict, Conflicts, load_styles, no_style};
@@ -18,11 +18,20 @@ fn kind_of(v: &Value) -> Result<StyleKind> {
     })
 }
 
-/// `kinds`: the kinds to save, all five without it.
+/// `kinds`: the kinds to save, each once; all five without it.
 fn kinds_param(p: &Value) -> Result<Vec<StyleKind>> {
     match p.get("kinds") {
         None | Some(Value::Null) => Ok(StyleKind::ALL.to_vec()),
-        Some(Value::Array(a)) => a.iter().map(kind_of).collect(),
+        Some(Value::Array(a)) => {
+            let mut kinds = Vec::new();
+            for v in a {
+                let k = kind_of(v)?;
+                if !kinds.contains(&k) {
+                    kinds.push(k);
+                }
+            }
+            Ok(kinds)
+        }
         Some(_) => Err(bad(CMD, "`kinds` must be a list of kinds")),
     }
 }
@@ -83,7 +92,22 @@ pub(super) fn save_styles(s: &mut Session, p: &Value) -> Result<Value> {
     let names = names_param(p, d, &kinds)?;
     let asked = asked(d, &kinds, names);
     let mut file = Document::new(&NewDocument::default());
-    load_styles(&mut file, d, &asked, &Conflicts::all(Conflict::Redefine))?;
+    // The styles the chosen ones name come with the document's definitions too, so a saved style resolves in the file
+    // as it does here even when it is based on a built-in the new file defines its own way.
+    load_styles(&mut file, d, &asked, &Conflicts::all(Conflict::Redefine).with_dependencies())?;
+    // Load Styles leaves a style defined the same way alone, export tag included: such a style takes the document's.
+    for kind in StyleKind::ALL {
+        let prefix = kind.tag_prefix();
+        let same = |n: &str| d.styles.has(kind, n) && style_settings(kind, &file.styles, n) == style_settings(kind, &d.styles, n);
+        let names: Vec<String> = file.styles.names(kind).into_iter().filter(|n| same(n)).map(str::to_string).collect();
+        for n in names {
+            let key = format!("{prefix}:{n}");
+            match d.styles.export_tags.get(&key) {
+                Some(tag) => file.styles_mut().export_tags.insert(key, tag.clone()),
+                None => file.styles_mut().export_tags.remove(&key),
+            };
+        }
+    }
     let styles: usize = kinds.iter().map(|k| file.styles.names(*k).into_iter().filter(|n| *n != no_style(*k)).count()).sum();
     let bytes = crate::cmd::file::to_bytes(&file)?;
     match str_param(p, "path") {

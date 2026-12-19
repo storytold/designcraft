@@ -1017,6 +1017,10 @@ pub(super) fn delete_text_style(
     st.export_tags.remove(&export_tag_key(para, name));
     // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
     redirect_style_refs(d, para, name, repl);
+    // New text needs a paragraph style (as `style.setDefault` holds), so the default doesn't follow to the plain one.
+    if para && d.styles.default_paragraph == designcraft_doc::NO_PARA_STYLE {
+        d.styles_mut().default_paragraph = designcraft_doc::BASIC_PARAGRAPH.into();
+    }
     Ok(())
 }
 

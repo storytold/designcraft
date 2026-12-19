@@ -710,11 +710,12 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
 /// Break the link of paragraph `pf` to its style: its resolved paragraph and character formatting
 /// become local overrides over [No Paragraph Style], so it looks the same with no style.
 pub(crate) fn unlink_para(styles: &designcraft_doc::Styles, pf: &mut designcraft_doc::ParaFormat) {
-    use designcraft_doc::{CharProps, ParaProps};
     let (pp, pc) = styles.resolve_para(pf);
+    // The overrides are what differs from [No Paragraph Style] as this document defines it.
+    let (plain_pp, plain_pc) = styles.resolve_para_style(designcraft_doc::styles::NO_PARA_STYLE);
     pf.style = designcraft_doc::styles::NO_PARA_STYLE.into();
-    pf.para = ParaProps::default().delta(&pp);
-    pf.chars = CharProps::default().delta(&pc);
+    pf.para = plain_pp.delta(&pp);
+    pf.chars = plain_pc.delta(&pc);
 }
 
 /// Break the link of run format `f` to its character style, in a paragraph whose resolved
