@@ -73,6 +73,61 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
     }
 }
 
+/// Is the file at `path` a workbook: by its name (`.xlsx`, `.xls`, `.ods`), or, for a name that says nothing about its
+/// format, by its content, as the importer tells?
+fn is_spreadsheet_path(app: &DesignApp, path: &str) -> bool {
+    if designcraft_textimport::is_spreadsheet(path, &[]) {
+        return true;
+    }
+    if craft_file_formats::detect(path, &[]).is_some() {
+        return false;
+    }
+    app.services.read.as_ref().and_then(|read| read(path).ok()).is_some_and(|bytes| designcraft_textimport::is_spreadsheet(path, &bytes))
+}
+
+/// Opens Spreadsheet Import Options on the workbook at `path`, with the reference application's choices: the first
+/// visible worksheet and its used range, a formatted table, 3 decimal places and the typographer's quotes preference.
+/// A workbook `place.sheets` can't read gets the alert a failed File › Place gets.
+fn spreadsheet_import_options(app: &mut DesignApp, path: &str) -> Result<Value, String> {
+    let info = match app.run("place.sheets", json!({"path": path})) {
+        Ok(v) => v,
+        Err(e) => {
+            let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Place the File", "file": file, "message": e})));
+            return Err(e);
+        }
+    };
+    let sheets = info["sheets"].as_array().cloned().unwrap_or_default();
+    let first = sheets.iter().find(|s| s["hidden"] != true).or(sheets.first());
+    let sheet = first.and_then(|s| s["name"].as_str()).unwrap_or_default();
+    let range = first.and_then(|s| s["usedRange"].as_str()).unwrap_or_default();
+    let can_hidden = info["hiddenCells"] == true;
+    let can_pictures = info["pictures"] == true;
+    app.ui.dialog = Some(crate::dialogs::Dialog::new(
+        "spreadsheetImportOptions",
+        json!({
+            "path": path,
+            "format": info["format"],
+            "sheets": sheets,
+            "names": info["names"],
+            "canFormat": info["formatting"] == true,
+            "canPictures": can_pictures,
+            "canHidden": can_hidden,
+            "sheet": sheet,
+            "range": range,
+            // A format that can't tell hidden rows places them all, and the disabled box says so.
+            "hidden": !can_hidden,
+            "table": designcraft_doc::SheetTable::Formatted.name(),
+            "tableStyle": designcraft_doc::BASIC_TABLE,
+            "align": designcraft_doc::SheetAlign::Current.name(),
+            "pictures": can_pictures,
+            "decimals": 3,
+            "quotes": app.session.prefs.typographers_quotes,
+        }),
+    ));
+    Ok(Value::Null)
+}
+
 /// Asks for a file to open for `purpose`, then runs the UI command `id` again with `p` and the
 /// chosen file under `key`.
 #[track_caller]
@@ -366,9 +421,13 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
-            // file is placed as File › Place does, so a multi-page PDF asks which page.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands; Spreadsheet
+            // Import Options: the worksheet, cells and look of a workbook. Any other file is placed as
+            // File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
+            if is_spreadsheet_path(app, path) {
+                return Some(spreadsheet_import_options(app, path));
+            }
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
                 return Some(app.place_path(path, false));
             }

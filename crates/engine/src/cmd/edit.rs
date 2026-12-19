@@ -584,7 +584,7 @@ pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_
 
 /// `st` without the markers a cell or footnote can't hold: footnotes, endnotes, editorial notes
 /// and cross-references, and with `tables` (footnote text) tables too.
-fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> designcraft_doc::Story {
+pub(super) fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> designcraft_doc::Story {
     let mut out = st.clone();
     let marks: &[char] = &[
         designcraft_doc::FOOTNOTE_REF,

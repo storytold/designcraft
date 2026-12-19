@@ -288,6 +288,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "userDictionary" => Some(super::find_forms::USER_DICTIONARY),
         "menus" => Some(super::import_forms::MENUS),
         "importOptions" => Some(super::import_forms::IMPORT_OPTIONS),
+        "spreadsheetImportOptions" => Some(super::import_forms::SPREADSHEET_IMPORT_OPTIONS),
         "contactSheet" => Some(super::import_forms::CONTACT_SHEET),
         "pdfImport" => Some(super::import_forms::PDF_IMPORT),
         crate::effects_dialog::ID => Some(crate::effects_dialog::FORM),

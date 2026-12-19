@@ -357,7 +357,13 @@ fn smart_quotes(s: &Session, text: &str) -> String {
             Some(st.doc.styles.resolve_char(&base, story.char_format_at(pos)).language)
         })
         .unwrap_or_default();
-    let [dq_open, dq_close, sq_open, sq_close] = quote_marks(&language);
+    curl_quotes(text, prev, quote_marks(&language))
+}
+
+/// `text` with straight quotes turned into `marks` ([double open, double close, single open,
+/// single close]), `prev` being the character before it: a quote after a space or an opening
+/// bracket or dash opens, any other closes, and an apostrophe inside a word stays one.
+pub(crate) fn curl_quotes(text: &str, prev: char, [dq_open, dq_close, sq_open, sq_close]: [char; 4]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = prev;
     for c in text.chars() {

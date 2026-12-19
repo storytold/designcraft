@@ -12,8 +12,10 @@ mod docx;
 pub mod export;
 mod html;
 mod markdown;
+mod numfmt;
 mod ods;
 mod rtf;
+mod sheet;
 pub mod tagged;
 mod xls;
 mod xlsx;
@@ -25,7 +27,7 @@ pub const DATA_MERGE_MAX_COLS: usize = 200;
 
 /// Worksheet rows for data merge. Empty cells inside the header width are kept.
 /// `sheet` names a worksheet; `None` is the first sheet in workbook order.
-/// Place keeps [`xlsx::import`], which drops empty cells.
+/// Place uses [`import_with`], which drops empty cells.
 pub fn xlsx_records(bytes: &[u8], sheet: Option<&str>) -> Result<Vec<Vec<String>>, ImportError> {
     xlsx::records(bytes, sheet)
 }
@@ -51,6 +53,54 @@ pub struct Imported {
     pub default_para: Option<String>,
     /// Anything the import couldn't keep (images, fields, …).
     pub warnings: Vec<String>,
+    /// Spreadsheet pictures for graphic cells of the story's table.
+    pub pictures: Vec<ImportedPicture>,
+    /// The colours the story's cell fills, strokes and text name, by the name it uses: the
+    /// importer turns each into a document swatch and renames the uses.
+    pub colors: Vec<(String, designcraft_doc::color::Color)>,
+}
+
+/// A spreadsheet picture for the graphic cell at `row`, `col` of the imported table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedPicture {
+    pub row: usize,
+    pub col: usize,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+pub use designcraft_doc::{SheetAlign, SheetImport, SheetTable};
+
+/// What a workbook offers the Spreadsheet Import Options (`place.sheets`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetsInfo {
+    /// `xlsx`, `xls` or `ods`.
+    pub format: &'static str,
+    /// The worksheets in workbook order (chart and dialog sheets left out).
+    pub sheets: Vec<SheetInfo>,
+    /// Range names that are one rectangular range, hidden names left out.
+    pub names: Vec<RangeName>,
+    /// Whether the format gives cell formatting, pictures and hidden rows and columns.
+    pub formatting: bool,
+    pub pictures: bool,
+    pub hidden_cells: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetInfo {
+    pub name: String,
+    pub hidden: bool,
+    /// `A1:G15`; `None` for an empty sheet.
+    pub used_range: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RangeName {
+    pub name: String,
+    /// The sheet the name is scoped to; `None`: workbook-wide.
+    pub sheet: Option<String>,
+    /// `Sheet1!A1:G15`.
+    pub range: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -95,24 +145,53 @@ pub fn is_text_file(name: &str) -> bool {
         )
 }
 
-/// Import `bytes` (format from the file name, else sniffed).
-pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+/// The workbook formats this crate reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workbook {
+    Xlsx,
+    Xls,
+    Ods,
+}
+
+/// The workbook format of `bytes`, by name or, as [`import`] does, by content.
+fn workbook_format(name: &str, bytes: &[u8]) -> Option<Workbook> {
     if is_ods_name(name) || (bytes.starts_with(b"PK") && craft_ods::is_ods(bytes)) {
-        return ods::import(bytes);
+        return Some(Workbook::Ods);
+    }
+    if markdown::is_markdown(name) {
+        return None;
+    }
+    match craft_file_formats::detect(name, bytes) {
+        Some(craft_file_formats::Format::Xlsx) => Some(Workbook::Xlsx),
+        Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => Some(Workbook::Xls),
+        None if craft_xls::is_xls(bytes) => Some(Workbook::Xls),
+        _ => None,
+    }
+}
+
+/// Is `bytes` a workbook (`.xlsx`, `.xls`, `.ods`), by name or, as [`import`] does, by content?
+pub fn is_spreadsheet(name: &str, bytes: &[u8]) -> bool {
+    workbook_format(name, bytes).is_some()
+}
+
+/// [`import`] with Spreadsheet Import Options; other formats ignore `sheet`.
+pub fn import_with(name: &str, bytes: &[u8], sheet: &SheetImport) -> Result<Imported, ImportError> {
+    match workbook_format(name, bytes) {
+        Some(Workbook::Ods) => return ods::import_with(bytes, sheet),
+        Some(Workbook::Xlsx) => return xlsx::import_with(bytes, sheet),
+        Some(Workbook::Xls) => return xls::import_with(bytes, sheet),
+        None => {}
     }
     if markdown::is_markdown(name) {
         return markdown::import(bytes);
     }
     match craft_file_formats::detect(name, bytes) {
-        Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
-        Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => return xls::import(bytes),
         Some(craft_file_formats::Format::Docx) => return docx::import(bytes),
         Some(craft_file_formats::Format::Rtf) => return rtf::import(bytes),
         Some(craft_file_formats::Format::TaggedText) => return tagged::import(bytes),
         Some(craft_file_formats::Format::LegacyDoc) => {
             return Err(ImportError::Unsupported("legacy Word .doc (save it as .docx)".into()));
         }
-        None if craft_xls::is_xls(bytes) => return xls::import(bytes),
         _ => {}
     }
     Ok(plain(&tagged::decode(bytes)))
@@ -124,6 +203,22 @@ pub fn import_html(text: &str) -> Imported {
     html::import(text)
 }
 
+/// The worksheets and range names of a workbook, for the Spreadsheet Import Options.
+pub fn sheets(name: &str, bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
+    match workbook_format(name, bytes) {
+        Some(Workbook::Xlsx) => xlsx::sheets(bytes),
+        Some(Workbook::Xls) => xls::sheets(bytes),
+        Some(Workbook::Ods) => ods::sheets(bytes),
+        None => Err(ImportError::Unsupported("not a spreadsheet".into())),
+    }
+}
+
+/// Import `bytes` (format from the file name, else sniffed). A workbook gives one plain table of
+/// its first worksheet's used range.
+pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+    import_with(name, bytes, &SheetImport::default())
+}
+
 /// Plain text: line breaks become paragraphs (CRLF / CR normalised). The private-use characters
 /// (U+E000–U+E1FF) that stories use as markers are dropped, since a stray one would be read as a
 /// marker without its payload.
@@ -131,7 +226,7 @@ pub fn plain(text: &str) -> Imported {
     let t = text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").replace('\r', "\n");
     let t = drop_story_markers(&t);
     let story = Story::with_text(designcraft_doc::StoryId(0), &t, Default::default());
-    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![] }
+    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![], pictures: vec![], colors: vec![] }
 }
 
 /// `text` without the private-use characters (U+E000–U+E1FF) that stories use as markers: a

@@ -3693,6 +3693,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
         "menus" => crate::i18n::tr(&app.ui.language, "Menu Customization"),
         "importOptions" => crate::i18n::tr(&app.ui.language, "Import Options"),
+        "spreadsheetImportOptions" => crate::i18n::tr(&app.ui.language, "Spreadsheet Import Options"),
         "loadStyles" => crate::i18n::tr(&app.ui.language, "Load Styles"),
         "fittingOptions" => crate::i18n::tr(&app.ui.language, "Frame Fitting Options"),
         "qrCode" => crate::i18n::tr(&app.ui.language, "Generate QR Code"),
@@ -5182,6 +5183,42 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             "file.place",
             json!({"path": d.s("path"), "removeStyles": d.b("removeStyles"), "styleConflicts": d.s("styleConflicts"), "styleMap": d.fields.get("map").cloned().unwrap_or(json!({}))}),
         ),
+        "spreadsheetImportOptions" => {
+            // A refusal or a placing error keeps the dialog, with the choices and why, in its status line.
+            let refuse = |app: &mut DesignApp, mut d: Dialog, e: String| -> Result<Value, String> {
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                Err(e)
+            };
+            let range = d.fields.get("range").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+            if !range.is_empty() && !import_forms::is_cell_range(&range) && !import_forms::is_range_name(&d, &range) {
+                return refuse(app, d, "Cell Range must be like A1:G15 or a range name".into());
+            }
+            let text = |k: &str| d.fields.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map_or(Value::Null, |s| json!(s));
+            let table = text("table");
+            // Options the file's format can't give are not asked for: an .ods places every row and no pictures.
+            let sheet = json!({
+                "sheet": text("sheet"),
+                "range": import_forms::range_param(&d, &range),
+                "hidden": d.b("hidden") || !d.b("canHidden"),
+                "table": table,
+                "tableStyle": if table == "unformatted" { text("tableStyle") } else { Value::Null },
+                "align": if table == "tabbedText" { Value::Null } else { text("align") },
+                "pictures": d.b("pictures") && d.b("canPictures"),
+                "decimals": d.fields.get("decimals").and_then(Value::as_u64).map_or(Value::Null, |n| json!(n)),
+                "quotes": d.b("quotes"),
+            });
+            let path = d.s("path");
+            match app.run("file.place", json!({"path": path, "sheet": sheet})) {
+                Ok(placed) => {
+                    let file = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().to_string());
+                    app.show_warnings("Import Warnings", &file, &placed);
+                    Ok(placed)
+                }
+                Err(e) => refuse(app, d, e),
+            }
+        }
         "fittingOptions" => {
             let m = |k: &str| d.m(k).unwrap_or(0.0);
             app.run(
