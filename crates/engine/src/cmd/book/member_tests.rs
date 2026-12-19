@@ -4,9 +4,9 @@ use crate::Session;
 use serde_json::json;
 
 fn write_document(s: &mut Session, path: &Path, pages: u32) {
-    s.execute("file.new", &json!({"pages": pages})).unwrap();
-    s.execute("file.saveAs", &json!({"path": path})).unwrap();
-    s.execute("file.close", &json!({})).unwrap();
+    s.execute("file.new", &json!({"pages": pages})).expect("a new document");
+    s.execute("file.saveAs", &json!({"path": path})).expect("the document saves");
+    s.execute("file.close", &json!({})).expect("the document closes");
 }
 
 /// A book of the named documents, each `pages` long, in `dir`.
@@ -16,8 +16,8 @@ fn book_of(dir: &Path, documents: &[(&str, u32)]) -> Session {
     for (path, (_, pages)) in paths.iter().zip(documents) {
         write_document(&mut s, path, *pages);
     }
-    s.execute("book.new", &json!({"path": dir.join("book.dcbook")})).unwrap();
-    s.execute("book.add", &json!({"paths": paths})).unwrap();
+    s.execute("book.new", &json!({"path": dir.join("book.dcbook")})).expect("a new book");
+    s.execute("book.add", &json!({"paths": paths})).expect("the documents are added");
     s
 }
 
@@ -129,7 +129,7 @@ fn an_idml_document_is_added_only_as_a_converted_copy() {
 
     let r = s.execute("book.add", &json!({"path": p("source.idml"), "convertTo": p("converted.designcraft")})).unwrap();
     let converted = r["convertedTo"].as_str().unwrap().to_string();
-    assert_eq!(s.book.as_ref().unwrap().documents, [converted.clone()]);
+    assert_eq!(s.book.as_ref().unwrap().documents, std::slice::from_ref(&converted));
     assert!(crate::cmd::file::is_document(&std::fs::read(&converted).unwrap()), "a native document was added");
     assert_eq!(std::fs::read(p("source.idml")).unwrap(), source, "the source is never written");
     assert!(s.documents().is_empty(), "the conversion closed the document it opened");

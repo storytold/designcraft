@@ -3,7 +3,7 @@ use crate::{EngineError, Session};
 use serde_json::{Value, json};
 
 fn read_json(path: &std::path::Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(path).expect("the file reads")).expect("the file is JSON")
 }
 
 #[test]

@@ -380,7 +380,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let refresh = if info.is_some() { refresh_state(&ctx, &mut app.session, &lang) } else { (false, None) };
     let take = |name: &str| {
-        let id = egui::Id::new(name);
+        let id = egui::Id::unique(name);
         ctx.data_mut(|d| {
             let pending = d.get_temp::<usize>(id);
             d.remove::<usize>(id);
@@ -454,7 +454,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         let paths: Vec<String> = documents.iter().map(|d| d["path"].as_str().unwrap_or_default().to_string()).collect();
         let rows = BookRows(paths.iter().map(|p| book_stem(p)).collect());
         // The engine owns the selection; the list's lead and anchor are kept here between frames.
-        let marks_id = egui::Id::new(BOOK_SELECTION_MARKS);
+        let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
         let marks = ctx
             .data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id))
             .filter(|(book, ..)| book == book_path)
@@ -632,7 +632,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                     }
                 }
                 // The list's lead and anchor follow their documents, as the engine's selection does.
-                let marks_id = egui::Id::new(BOOK_SELECTION_MARKS);
+                let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
                 if let Some((book, lead, anchor)) = ctx.data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id)) {
                     let follow = |k: Option<usize>| k.map(|k| moved_index(k, from, to));
                     ctx.data_mut(|d| d.insert_temp(marks_id, (book, follow(lead), follow(anchor))));
@@ -794,7 +794,7 @@ fn close_book(app: &mut DesignApp, discard: bool) -> Result<serde_json::Value, S
     match app.run("book.close", with_discard(json!({}), discard)) {
         Ok(result) => {
             if let Some(ctx) = &app.egui_ctx {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new(BOOK_FOCUS_OPEN), 0usize));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_OPEN), 0usize));
             }
             let message = crate::i18n::tr(&app.ui.language, "Book closed.").to_string();
             app.status(message);
@@ -908,7 +908,7 @@ fn finish_replace(app: &mut DesignApp, params: serde_json::Value) -> Result<serd
         app.status(message);
     }
     if let Some(ctx) = &app.egui_ctx {
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(BOOK_FOCUS_ROW), index));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_ROW), index));
     }
     Ok(result)
 }
@@ -1452,7 +1452,7 @@ mod book_workflow_tests {
     fn list_row(h: &Harness<'_, Rig>, path: &str, index: usize) -> String {
         let prefix = format!("{}: {path} ({}), ", book_stem(path), index + 1);
         h.query_all_by_role(egui::accesskit::Role::ListItem)
-            .filter_map(|n| n.label().map(|l| l.to_string()))
+            .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
             .find(|l| l.starts_with(&prefix))
             .expect("the document's row")
     }
@@ -1469,7 +1469,7 @@ mod book_workflow_tests {
             Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers },
             Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers },
         ] {
-            h.input_mut().modifiers = modifiers;
+            h.input_mut().events.push(Event::ModifiersChanged(modifiers));
             event(h, e);
         }
     }
@@ -1569,7 +1569,8 @@ mod book_workflow_tests {
         let mut h = harness(app);
         // Both chapters are named Chapter.designcraft; only their folders differ.
         let name = list_row(&h, &f.chapters[1], 1);
-        click_at(&mut h, list_row_rect(&h, &name).center(), Modifiers::NONE);
+        let pos = list_row_rect(&h, &name).center();
+        click_at(&mut h, pos, Modifiers::NONE);
         assert_eq!(selection(&mut h), json!([1]));
         assert_ne!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()), "a click only selects");
         let start = h.state().app.session.journal.len();
@@ -1586,14 +1587,17 @@ mod book_workflow_tests {
         // Steps a sixtieth of a second apart, so two clicks can make a double-click; idle steps keep apart the clicks that must not.
         let mut h = harness_with_step_dt(app, Some(1.0 / 60.0));
         let (first, second) = (list_row(&h, &f.chapters[0], 0), list_row(&h, &f.chapters[1], 1));
-        click_at(&mut h, list_row_rect(&h, &first).center(), Modifiers::NONE);
+        let pos = list_row_rect(&h, &first).center();
+        click_at(&mut h, pos, Modifiers::NONE);
         assert_eq!(selection(&mut h), json!([0]));
         assert!(row_selected(&h, &first) && !row_selected(&h, &second));
         idle(&mut h, 40);
-        click_at(&mut h, list_row_rect(&h, &second).center(), toggle_modifiers());
+        let pos = list_row_rect(&h, &second).center();
+        click_at(&mut h, pos, toggle_modifiers());
         assert_eq!(selection(&mut h), json!([0, 1]));
         idle(&mut h, 40);
-        click_at(&mut h, list_row_rect(&h, &first).center(), toggle_modifiers());
+        let pos = list_row_rect(&h, &first).center();
+        click_at(&mut h, pos, toggle_modifiers());
         assert_eq!(selection(&mut h), json!([1]), "Ctrl-click deselects only that document");
         assert!(!row_selected(&h, &first) && row_selected(&h, &second));
         idle(&mut h, 40);
@@ -1622,11 +1626,14 @@ mod book_workflow_tests {
         assert!(!tail(&present).contains('?') && !tail(&present).contains("Missing"), "{present}");
         let replace_disabled = |h: &Harness<'_, Rig>| element(h, "Replace Document…").facts.as_ref().unwrap().disabled;
         assert!(replace_disabled(&h), "nothing selected");
-        click_at(&mut h, list_row_rect(&h, &missing).center(), Modifiers::NONE);
+        let pos = list_row_rect(&h, &missing).center();
+        click_at(&mut h, pos, Modifiers::NONE);
         assert!(!replace_disabled(&h), "one selected");
-        click_at(&mut h, list_row_rect(&h, &present).center(), toggle_modifiers());
+        let pos = list_row_rect(&h, &present).center();
+        click_at(&mut h, pos, toggle_modifiers());
         assert!(replace_disabled(&h), "two selected");
-        click_at(&mut h, list_row_rect(&h, &missing).center(), toggle_modifiers());
+        let pos = list_row_rect(&h, &missing).center();
+        click_at(&mut h, pos, toggle_modifiers());
         assert!(!replace_disabled(&h), "one selected again");
     }
 
@@ -1871,7 +1878,8 @@ mod book_workflow_tests {
         assert!(part_disabled(&h, &remove));
         click_part(&mut h, &remove);
         let first = list_row(&h, &f.chapters[0], 0);
-        click_at(&mut h, list_row_rect(&h, &first).center(), Modifiers::NONE);
+        let pos = list_row_rect(&h, &first).center();
+        click_at(&mut h, pos, Modifiers::NONE);
         assert_eq!(h.state().app.file_dialogs.queued(), 0);
         assert_eq!(h.state().app.session.journal.len(), start);
         assert_eq!(selection(&mut h), json!([]));

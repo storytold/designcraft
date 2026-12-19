@@ -90,10 +90,10 @@ fn drag_row(h: &mut Harness<'_, DesignApp>, from: egui::Pos2, to: egui::Pos2) {
 fn reorder_key(h: &mut Harness<'_, DesignApp>, key: Key) {
     let modifiers = Modifiers { command: true, ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), ..Modifiers::NONE };
     for pressed in [true, false] {
-        h.input_mut().modifiers = modifiers;
+        h.input_mut().events.push(Event::ModifiersChanged(modifiers));
         kit::event(h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
     }
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     kit::steps(h, 3);
 }
 
