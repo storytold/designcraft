@@ -208,6 +208,7 @@ impl Table {
         let Some(last) = body.end.checked_sub(1).filter(|&r| r >= body.start) else {
             // No body row to copy: `insert_rows` makes rows between headers and footers body rows.
             self.insert_rows(body.start, add);
+            self.clear_graphics(body.start..body.start + add, 0..self.ncols());
             return;
         };
         self.insert_rows(body.end, add);
@@ -220,6 +221,7 @@ impl Table {
                 self.cells[r * nc + c] = self.cells[last * nc + c].blank_like();
             }
         }
+        self.clear_graphics(body.end..body.end + add, 0..nc);
     }
 
     /// Make the table `n` columns wide, adding or removing columns at the logical end. New
@@ -233,6 +235,7 @@ impl Table {
         let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return end };
         if n > have {
             self.insert_cols_beside(end, n - have, width, end - 1);
+            self.clear_graphics(0..self.nrows(), end..end + (n - have));
             end
         } else {
             let at = end.saturating_sub(have - n);
@@ -317,12 +320,28 @@ impl Table {
         }
         if header > h {
             self.insert_rows(0, header - h);
+            self.clear_graphics(0..header - h, 0..self.ncols());
         }
         if footer > f {
-            self.insert_rows(self.nrows(), footer - f);
+            let at = self.nrows();
+            self.insert_rows(at, footer - f);
+            self.clear_graphics(at..self.nrows(), 0..self.ncols());
         }
         self.set_header_footer(header, footer);
         Ok(())
+    }
+
+    /// Empty the graphic cells among rows `rows` and columns `cols`: rows and columns that Table
+    /// Options adds copy their neighbours' formatting, not their pictures.
+    fn clear_graphics(&mut self, rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) {
+        let nc = self.ncols();
+        for r in rows {
+            for c in cols.clone() {
+                if let Some(cell) = self.cells.get_mut(r * nc + c) {
+                    cell.graphic = None;
+                }
+            }
+        }
     }
 
     /// Whether a merged cell spans the boundary above row `b`.

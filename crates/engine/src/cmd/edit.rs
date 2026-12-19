@@ -222,12 +222,11 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
 /// table in the slice, which would otherwise lose its format or take in the caret's text. The one
 /// after takes the caret paragraph's format, which the text after the caret keeps.
 fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::ParaFormat) {
-    // At a table's own paragraph the story's table fix-up already gives each table its paragraph.
-    if caret.table.is_some() {
-        return;
-    }
+    // At a table's own paragraph the story's table fix-up already gives each table its paragraph;
+    // a caption still needs its own.
+    let at_table = caret.table.is_some();
     let tables = &slice.tables;
-    let own = |p: &designcraft_doc::ParaFormat| p.table.is_some() || p.caption_of.is_some_and(|id| tables.contains_key(&id));
+    let own = |p: &designcraft_doc::ParaFormat| (!at_table && p.table.is_some()) || p.caption_of.is_some_and(|id| tables.contains_key(&id));
     let (pad_first, pad_last) = (slice.paras.first().is_some_and(own), slice.paras.last().is_some_and(own));
     let plain = designcraft_doc::ParaFormat { table: None, ..caret.clone() };
     if pad_first {

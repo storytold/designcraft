@@ -48,9 +48,13 @@ impl<'a> Ex<'a> {
                     designcraft_doc::StrokeOrder::Legacy => "InDesign2Compatibility",
                 },
             );
+        let right = t.options.header_cols_side == designcraft_doc::HeaderSide::Right;
         if t.options.header_cols > 0 {
             el.set("NumHeaderColumns", t.options.header_cols);
-            el.set("HeaderColumnsPosition", if t.options.header_cols_side == designcraft_doc::HeaderSide::Right { "Right" } else { "Left" });
+        }
+        // The right side is kept without header columns too, for the ones added later.
+        if t.options.header_cols > 0 || right {
+            el.set("HeaderColumnsPosition", if right { "Right" } else { "Left" });
         }
         for (i, side) in ["Top", "Left", "Bottom", "Right"].iter().enumerate() {
             self.cell_stroke_attrs(&mut el, &format!("{side}Border"), t.options.border_for(i));

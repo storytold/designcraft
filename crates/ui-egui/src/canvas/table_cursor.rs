@@ -89,7 +89,9 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
         app.ui.table_cursor = Some(tc);
         return true;
     };
-    if let Some(p) = latest.filter(|p| p.is_finite()) {
+    // A release ends the gesture where the button came up, not where the pointer moved after it.
+    let release = if released { ui.input(|i| super::input::primary_release_pos(&i.events)) } else { None };
+    if let Some(p) = release.or(latest).filter(|p| p.is_finite()) {
         end = p;
     }
     if !released {

@@ -113,14 +113,22 @@ impl Story {
     pub fn insert_table(&mut self, pos: usize, table: Table) -> usize {
         let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
         let pi = self.para_at(pos);
-        let pstart = self.para_ranges()[pi].start;
+        let prange = self.para_ranges()[pi].clone();
+        // An empty caption paragraph keeps its own paragraph: the anchor goes on the side away from
+        // that caption's table.
+        let empty_caption = prange
+            .is_empty()
+            .then(|| self.paras.get(pi).and_then(|p| p.caption_of))
+            .flatten()
+            .and_then(|id| self.tables.get(&id))
+            .map(|t| t.options.caption_position);
         let mut s = String::new();
-        if pos > pstart {
+        if pos > prange.start || empty_caption == Some(crate::CaptionPosition::After) {
             s.push('\n');
         }
         let anchor = pos + s.len();
         s.push(TABLE_ANCHOR);
-        if !self.text[pos..].starts_with('\n') {
+        if !self.text[pos..].starts_with('\n') || empty_caption == Some(crate::CaptionPosition::Before) {
             s.push('\n');
         }
         let id = table.id;

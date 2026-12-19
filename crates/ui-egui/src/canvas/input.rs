@@ -258,7 +258,7 @@ fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) 
 }
 
 /// Where the primary button was last released in `events` (after its last primary press, if any).
-fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
+pub(super) fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
     events
         .iter()
         .rev()
