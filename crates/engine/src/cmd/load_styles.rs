@@ -7,6 +7,7 @@ use designcraft_color::{Swatch, SwatchValue};
 use designcraft_doc::{CharAttrs, CharacterStyle, Document, NO_CHAR_STYLE, NO_PARA_STYLE, NumberedList, ParaAttrs, ParagraphStyle, Styles};
 use serde_json::{Value, json};
 
+use super::style::shortcut::StyleKind;
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{Result, Session};
 
@@ -329,7 +330,7 @@ fn merge(
     // (kind, name here) of every style that came in, for the based-on check.
     let mut loaded: Vec<(bool, String)> = Vec::new();
     // The loaded styles that bring a shortcut of their own, the ones that may take a chord from another.
-    let mut claiming: Vec<(bool, String)> = Vec::new();
+    let mut claiming: Vec<(StyleKind, String)> = Vec::new();
     // What the import warned about the paragraph styles that come in, and not about the others.
     let mut warnings: Vec<String> = Vec::new();
     for theirs in &src.styles.paragraph {
@@ -357,7 +358,7 @@ fn merge(
                 if style.shortcut.is_empty() {
                     style.shortcut = m.shortcut.clone();
                 } else {
-                    claiming.push((true, style.name.clone()));
+                    claiming.push((StyleKind::Paragraph, style.name.clone()));
                 }
                 *m = style;
                 para.replaced.push(theirs.name.clone());
@@ -366,7 +367,7 @@ fn merge(
                 if action == Action::Add {
                     para.added.push(theirs.name.clone());
                 }
-                claiming.push((true, style.name.clone()));
+                claiming.push((StyleKind::Paragraph, style.name.clone()));
                 styles.paragraph.push(style);
             }
         }
@@ -384,7 +385,7 @@ fn merge(
                 if style.shortcut.is_empty() {
                     style.shortcut = m.shortcut.clone();
                 } else {
-                    claiming.push((false, style.name.clone()));
+                    claiming.push((StyleKind::Character, style.name.clone()));
                 }
                 *m = style;
                 chars.replaced.push(theirs.name.clone());
@@ -393,7 +394,7 @@ fn merge(
                 if action == Action::Add {
                     chars.added.push(theirs.name.clone());
                 }
-                claiming.push((false, style.name.clone()));
+                claiming.push((StyleKind::Character, style.name.clone()));
                 styles.character.push(style);
             }
         }

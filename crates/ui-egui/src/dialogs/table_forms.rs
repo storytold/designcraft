@@ -45,6 +45,28 @@ fn table_styles(app: &DesignApp) -> Vec<String> {
     app.session.active().map(|st| st.doc.styles.table.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
 }
 
+/// Opens Insert Table or Convert Text to Table (`id`) with the fields `params` gives, as [`default_style_dialog`] makes it.
+pub(crate) fn open_with_default_style(app: &mut DesignApp, id: &str, params: &Value) {
+    app.ui.dialog = Some(default_style_dialog(app, id, params));
+}
+
+/// Insert Table or Convert Text to Table (`id`) with the fields `params` gives. The Table Style starts on the
+/// document's default table style unless `params` names one (`null` included), so OK makes what `table.insert` or
+/// `table.convertFromText` without a style would.
+pub(crate) fn default_style_dialog(app: &DesignApp, id: &str, params: &Value) -> Dialog {
+    let mut d = Dialog::new(id, params.clone());
+    if !d.fields.contains_key("tableStyle")
+        && let Some(st) = app.session.active()
+    {
+        let styles = &st.doc.styles;
+        let default = &styles.default_table;
+        if default != designcraft_doc::BASIC_TABLE && styles.table.iter().any(|t| t.name == *default) {
+            d.fields.insert("tableStyle".into(), json!(default));
+        }
+    }
+    d
+}
+
 /// Table Dimensions (body rows and columns, then header and footer rows, within `table.insert`'s limits, then header
 /// columns and their side) and the Table Style to apply. The same form is Insert Table at a text caret and Create Table
 /// without one (the draft's `create` flag), where OK arms the table cursor instead of inserting.
@@ -178,7 +200,7 @@ pub(crate) fn open_insert_table(app: &mut DesignApp, p: &Value) -> Result<Value,
     if !insert_table_enabled(app) {
         return open_create_table(app, p);
     }
-    app.ui.dialog = Some(Dialog::new("insertTable", p.clone()));
+    open_with_default_style(app, "insertTable", p);
     Ok(Value::Null)
 }
 
@@ -192,7 +214,7 @@ pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value,
     if !create_table_enabled(app) {
         return Err(if app.session.active().is_none() { "no document open" } else { "the insertion point is in text: use Insert Table" }.into());
     }
-    let mut d = Dialog::new("insertTable", p.clone());
+    let mut d = default_style_dialog(app, "insertTable", p);
     d.fields.insert("create".into(), json!(true));
     app.ui.dialog = Some(d);
     Ok(Value::Null)

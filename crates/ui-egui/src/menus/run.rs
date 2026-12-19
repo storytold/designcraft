@@ -651,7 +651,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if !menu_enabled(app, id) {
                 return Some(Err("select the text to convert to a table".into()));
             }
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("convertTextToTable", p.clone()));
+            crate::dialogs::open_with_default_style(app, "convertTextToTable", p);
             Ok(Value::Null)
         }
         "app.convertTableToTextDialog" => {
@@ -1149,8 +1149,10 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.characterPanel"
         | "app.paragraphPanel"
         | "app.glyphsPanel"
+        | "app.cellStylesPanel"
         | "app.characterStylesPanel"
         | "app.objectStylesPanel"
+        | "app.tableStylesPanel"
         | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
@@ -1158,9 +1160,18 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
                 "app.objectStylesPanel" => "objectStyles",
+                "app.cellStylesPanel" => "cellStyles",
+                "app.tableStylesPanel" => "tableStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
+        }
+        "app.newCellStyle" | "app.newTableStyle" => {
+            if crate::dialogs::table_style_forms::open_new(app, id == "app.newCellStyle") {
+                Ok(Value::Null)
+            } else {
+                Err("no document open".into())
+            }
         }
         "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
             Some(grid) => {

@@ -34,6 +34,7 @@ mod save_state_atomicity;
 mod scripting_guide;
 mod stroke_tint_range;
 mod table_rows_columns;
+mod table_styles;
 mod text_decorations;
 mod text_frame_options_enabled;
 mod text_insert_memory;
