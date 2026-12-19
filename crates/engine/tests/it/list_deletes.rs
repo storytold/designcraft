@@ -33,7 +33,8 @@ fn layer_delete_takes_several_layers_in_one_step() {
     }
 
     let gone = [ids[0], ids[1]];
-    s.execute("layer.delete", &json!({"ids": gone})).unwrap();
+    let r = s.execute("layer.delete", &json!({"ids": [gone[0], gone[1], gone[0]]})).unwrap();
+    assert_eq!(r["deleted"].as_u64(), Some(gone.len() as u64), "a repeated id counts once");
     let left = layer_ids(&s);
     assert!(gone.iter().all(|id| !left.contains(id)));
     assert!(!left.is_empty());
