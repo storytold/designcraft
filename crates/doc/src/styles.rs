@@ -296,6 +296,10 @@ pub struct CellStrokeAttrs {
     pub gap_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap_tint: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overprint: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_overprint: Option<bool>,
 }
 
 impl CellStrokeAttrs {
@@ -306,6 +310,8 @@ impl CellStrokeAttrs {
             && self.kind.is_none()
             && self.gap_color.is_none()
             && self.gap_tint.is_none()
+            && self.overprint.is_none()
+            && self.gap_overprint.is_none()
     }
 
     pub fn apply_to(&self, stroke: &mut crate::table::CellStroke) {
@@ -326,6 +332,12 @@ impl CellStrokeAttrs {
         }
         if let Some(v) = self.gap_tint {
             stroke.gap_tint = v;
+        }
+        if let Some(v) = self.overprint {
+            stroke.overprint = v;
+        }
+        if let Some(v) = self.gap_overprint {
+            stroke.gap_overprint = v;
         }
     }
 
@@ -348,6 +360,12 @@ impl CellStrokeAttrs {
         if other.gap_tint.is_some() {
             self.gap_tint = other.gap_tint;
         }
+        if other.overprint.is_some() {
+            self.overprint = other.overprint;
+        }
+        if other.gap_overprint.is_some() {
+            self.gap_overprint = other.gap_overprint;
+        }
     }
 
     fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
@@ -358,6 +376,8 @@ impl CellStrokeAttrs {
             kind: Some(stroke.kind.clone()),
             gap_color: Some(stroke.gap_color.clone()),
             gap_tint: Some(stroke.gap_tint),
+            overprint: Some(stroke.overprint),
+            gap_overprint: Some(stroke.gap_overprint),
         }
     }
 }

@@ -269,10 +269,9 @@ struct Importer<'r> {
     parents: Vec<Spread>,
     /// Things read but not kept as they were, for the import report.
     warnings: Vec<String>,
-    /// Cells whose text is rotated (Cell Options › Text › Rotation): the angle is kept and
-    /// written back, but only 0 is composed, so a narrow header column of vertical labels comes
-    /// in horizontal and wraps mid-word (#1468).
-    rotated_cells: usize,
+    /// Cells whose rotation (Cell Options › Text › Rotation) was not a quarter turn and was set to
+    /// the nearest one: cell text turns only by quarter turns.
+    off_quarter_rotations: usize,
     parent_ids: HashMap<String, SpreadId>,
     spreads: Vec<Spread>,
     page_index: HashMap<String, usize>,
@@ -395,7 +394,7 @@ impl<'r> Importer<'r> {
             superseded_stories: Vec::new(),
             parents: Vec::new(),
             warnings: Vec::new(),
-            rotated_cells: 0,
+            off_quarter_rotations: 0,
             parent_ids: HashMap::new(),
             spreads: Vec::new(),
             page_index: HashMap::new(),
@@ -724,11 +723,9 @@ impl<'r> Importer<'r> {
                 layout: starts_layout,
             });
         }
-        if self.rotated_cells > 0 {
-            let n = self.rotated_cells;
-            self.warnings.push(format!(
-                "{n} table cell(s) have rotated text (Cell Options › Text › Rotation): the angle is kept and written back, but the text is composed horizontally"
-            ));
+        if self.off_quarter_rotations > 0 {
+            let n = self.off_quarter_rotations;
+            self.warnings.push(format!("{n} table cell(s) had a rotation that is not a quarter turn; set to the nearest quarter turn"));
         }
         self.sections.sort_by_key(|s| s.start);
         self.sections.dedup_by_key(|s| s.start);

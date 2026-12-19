@@ -9,8 +9,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use designcraft_doc::{Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, Table, TextFrameOptions, VerticalJustification};
-use designcraft_geom::{Point, Rect};
+use designcraft_doc::{
+    Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, StartParagraph, Table, TextFrameOptions, VerticalJustification,
+};
+use designcraft_geom::{Affine, Point, Rect};
 
 use crate::{ComposeOptions, ComposedStory, Cursor, FrameSpec, Line};
 
@@ -22,23 +24,177 @@ pub struct PlacedCell {
     pub rect: Rect,
     /// Fill swatch and tint (cell fill or alternating fill).
     pub fill: Option<(String, f32)>,
-    /// Where the cell's composed text (its frame 0, in content space) sits in the frame.
+    /// Overprint Fill, for the cell's own fill only (an alternating fill doesn't overprint).
+    pub fill_overprint: bool,
+    /// Where the cell's composed text (its frame 0, in content space) sits in the frame: the
+    /// point its top left maps to (see [`PlacedCell::text_xf`]).
     pub origin: Point,
+    /// How far the text is turned, clockwise in degrees: 0, 90, 180 or 270. At 90 and 270 its
+    /// lines run along the cell's height and stack across its width.
+    pub rotation: u16,
     pub text: Arc<ComposedStory>,
     /// The cell's story text (exporters map glyphs back to text).
     pub source: Arc<str>,
-    /// Inset content box. Text baselines fit here; descenders may enter the bottom inset.
-    /// Graphic content is clipped to this box.
+    /// Inset content box: the cell's insets for text (baselines fit here; descenders may enter
+    /// the bottom inset), its graphic insets for a graphic.
     pub clip: Rect,
     pub overset: bool,
+    /// Clip Contents to Cell: the contents are clipped to `rect`; otherwise they may overhang it.
+    pub clip_contents: bool,
     /// A header/footer row repeated in a continuation fragment.
     pub repeated: bool,
-    /// Graphic cell content (drawn at `clip`'s top left, clipped to it).
+    /// Graphic cell content (drawn at `clip`'s top left).
     pub graphic: Option<designcraft_doc::Graphic>,
     /// The cell's diagonal lines (Cell Options › Diagonal Lines), corner to corner of `rect`.
     pub diagonals: Vec<StrokeSeg>,
     /// Whether the diagonals are drawn over the cell's contents (otherwise under them).
     pub diagonals_in_front: bool,
+}
+
+impl PlacedCell {
+    /// The cell's composed text space (x along the line, y down across the lines) → frame inner
+    /// space. It turns the text about `origin`, so at 90 the first line is at the right and the
+    /// lines read downward, at 270 the first line is at the left and they read upward, and at 180
+    /// the text is upside down.
+    pub fn text_xf(&self) -> Affine {
+        let (x, y) = (self.origin.x, self.origin.y);
+        Affine::new(match self.rotation {
+            90 => [0.0, 1.0, -1.0, 0.0, x, y],
+            180 => [-1.0, 0.0, 0.0, -1.0, x, y],
+            270 => [0.0, -1.0, 1.0, 0.0, x, y],
+            _ => [1.0, 0.0, 0.0, 1.0, x, y],
+        })
+    }
+
+    /// The caret at byte `pos` of the cell's text as a line from its top to its bottom, in frame
+    /// inner space (across the turned line in turned text). A position that isn't composed
+    /// (overset) gets a caret at the text's start.
+    pub fn caret_line(&self, pos: usize) -> (Point, Point) {
+        let (x, bl, a, d) = text_caret(&self.text, pos);
+        let m = self.text_xf();
+        (m * Point::new(x, bl - a), m * Point::new(x, bl + d))
+    }
+}
+
+/// The caret at byte `pos` of a cell's composed text, in its own space: (x, baseline, ascent,
+/// descent). An overset position gets a caret at the text's start.
+fn text_caret(text: &ComposedStory, pos: usize) -> (f64, f64, f64, f64) {
+    crate::caret(text, pos).map_or((0.0, 10.0, 9.0, 3.0), |(_, x, bl, a, d)| (x, bl, a, d))
+}
+
+/// Where a cell's text space starts (its top left) in the content box `clip`, turned by `rotation`
+/// and moved `dy` across the lines by vertical justification: the first line goes against the
+/// side the text starts from.
+fn text_origin(clip: Rect, rotation: u16, dy: f64) -> Point {
+    match rotation {
+        90 => Point::new(clip.x1 - dy, clip.y0),
+        180 => Point::new(clip.x1, clip.y1 - dy),
+        270 => Point::new(clip.x0 + dy, clip.y1),
+        _ => Point::new(clip.x0, clip.y0 + dy),
+    }
+}
+
+/// The quarter turn a cell's text is set at, clockwise in degrees: 0, 90, 180 or 270. A graphic
+/// cell has no text to turn.
+fn text_rotation(cell: &Cell) -> u16 {
+    if cell.graphic.is_some() || !cell.rotation.is_finite() {
+        return 0;
+    }
+    (((cell.rotation.rem_euclid(360.0) / 90.0).round() as u16) % 4) * 90
+}
+
+/// Text turned 90 or 270: its lines run along the rows the cell spans.
+fn runs_across_rows(cell: &Cell) -> bool {
+    text_rotation(cell) % 180 == 90
+}
+
+/// The length the longest line of `cs` (a cell's text) needs: its text and its paragraph's
+/// indents. Turned text grows its rows by this.
+fn longest_line(doc: &Document, story: &designcraft_doc::Story, cs: &ComposedStory) -> f64 {
+    let Some(f) = cs.frames.first() else { return 0.0 };
+    f.lines
+        .iter()
+        .map(|l| {
+            let start = l.glyphs.iter().map(|g| g.x).reduce(f64::min).unwrap_or(l.x0);
+            let (pp, _) = story.paras.get(l.para).map(|p| doc.styles.resolve_para(p)).unwrap_or_default();
+            let indent = pp.left_indent + pp.right_indent + if l.first_in_para { pp.first_line_indent } else { 0.0 };
+            (l.end_x - start).max(0.0) + indent.max(0.0)
+        })
+        .filter(|w| w.is_finite())
+        .fold(0.0, f64::max)
+}
+
+/// Justify: the lines of a cell's text spread over `room` more depth. The first line stays, the
+/// last moves by all of it. Each paragraph start takes up to `limit` (Paragraph Spacing Limit) of
+/// it and the rest goes evenly between all the lines, as in a justified frame. What sits on a line
+/// moves with it: anchored objects positioned from their anchor, nested tables, and the rules,
+/// borders and shading of its paragraphs (top with their first line, bottom with their last).
+/// Objects positioned against the frame, column, margin or page stay. Footnotes and the
+/// separator move by `room`, keeping their gap below the last line. Text with fewer than two
+/// lines, or no room, stays as set (Top).
+fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
+    let n = lay.text.frames.first().map_or(0, |f| f.lines.len());
+    if n < 2 || room.partial_cmp(&0.01) != Some(std::cmp::Ordering::Greater) {
+        return lay.text.clone();
+    }
+    let mut t = (*lay.text).clone();
+    let Some(frame) = t.frames.first_mut() else { return lay.text.clone() };
+    let starts: Vec<bool> = frame.lines.iter().enumerate().map(|(k, l)| k > 0 && l.first_in_para).collect();
+    let gaps = starts.iter().filter(|s| **s).count();
+    let limit = if limit.is_finite() { limit.max(0.0) } else { 0.0 };
+    let para = if gaps > 0 && limit > 0.0 { (room / gaps as f64).min(limit) } else { 0.0 };
+    let per = (room - para * gaps as f64) / (n - 1) as f64;
+    let mut shift = vec![0.0; n];
+    for k in 1..n {
+        shift[k] = shift[k - 1] + per + if starts[k] { para } else { 0.0 };
+    }
+    let at = |k: usize| shift.get(k).copied().unwrap_or(0.0);
+    for (l, dy) in frame.lines.iter_mut().zip(&shift) {
+        l.baseline += dy;
+        if let Some(dc) = &mut l.drop_cap {
+            dc.baseline += dy;
+            dc.rect.y0 += dy;
+            dc.rect.y1 += dy;
+        }
+    }
+    for o in &mut frame.objects {
+        let follows = match &o.object.position {
+            designcraft_doc::AnchorPosition::Custom { y_relative, .. } => *y_relative == designcraft_doc::anchored::AnchorRelative::Anchor,
+            _ => true,
+        };
+        if follows {
+            o.origin.y += at(o.line);
+        }
+    }
+    for table in &mut frame.tables {
+        table.shift(at(table.line));
+    }
+    let lines = &frame.lines;
+    for d in &mut frame.decos {
+        let (top, bottom) = match &d.paras {
+            Some(paras) => {
+                let mut on = lines.iter().enumerate().filter(|(_, l)| paras.contains(&l.para)).map(|(k, _)| k);
+                let Some(first) = on.next() else { continue };
+                (at(first), at(on.next_back().unwrap_or(first)))
+            }
+            None => (room, room),
+        };
+        match &mut d.path {
+            Some(path) => {
+                *path = Affine::translate((0.0, top)) * path.clone();
+                d.rect = d.rect + designcraft_geom::Vec2::new(0.0, top);
+            }
+            None => {
+                d.rect.y0 += top;
+                d.rect.y1 += bottom;
+            }
+        }
+    }
+    for note in &mut frame.notes {
+        note.origin.y += room;
+        note.rect = note.rect + designcraft_geom::Vec2::new(0.0, room);
+    }
+    Arc::new(t)
 }
 
 /// One cell edge (or the table border) to stroke.
@@ -354,6 +510,43 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
     CellLayout { text: Arc::new(cs), content_h, align_h: align_h.max(note_bottom), line_heights }
 }
 
+/// Turned (90 or 270) text, composed along rows as tall as they may grow, becomes one block as long
+/// as its longest line when every row it spans is At Least, and needs nothing in a fixed row.
+fn measure_turned(doc: &Document, table: &Table, layouts: &mut [Option<CellLayout>]) {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    for (i, lay) in layouts.iter_mut().enumerate() {
+        let cell = &table.cells[i];
+        let Some(l) = lay.as_mut().filter(|_| runs_across_rows(cell)) else { continue };
+        let end = (i / nc + cell.row_span.max(1) as usize).min(nr);
+        let grows = table.rows[i / nc..end].iter().all(|row| row.mode == RowHeightMode::AtLeast);
+        // A hair over the line, so the line set again at exactly this length still fits.
+        let h = if grows { longest_line(doc, &cell.text, &l.text) + 0.01 } else { 0.0 };
+        // One block as long as the line: the row-height rules see it as a single line.
+        (l.content_h, l.align_h, l.line_heights) = (h, h, if h > 0.0 { vec![h] } else { vec![] });
+    }
+}
+
+/// Row-spanning cells grow the last At Least row they span, up to its maximum.
+fn grow_spanned_rows(table: &Table, owners: &[(usize, usize)], need: &dyn Fn(usize, usize) -> f64, heights: &mut [f64]) {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    for r in 0..nr {
+        for c in 0..nc {
+            let cell = &table.cells[r * nc + c];
+            if owners[r * nc + c] != (r, c) || cell.row_span <= 1 {
+                continue;
+            }
+            let end = (r + cell.row_span as usize).min(nr);
+            let have: f64 = heights[r..end].iter().sum();
+            let n = need(r, c);
+            if n > have
+                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
+            {
+                heights[i] = (heights[i] + n - have).min(row_max(&table.rows[i]));
+            }
+        }
+    }
+}
+
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
 /// when it doesn't fit the remaining frames (overset).
 #[allow(clippy::too_many_arguments)]
@@ -403,10 +596,21 @@ pub(crate) fn place_table(
     let cell_w = |r: usize, c: usize| {
         let cell = &table.cells[r * nc + c];
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
-        colx[c + cs] - colx[c] - cell.insets[1] - cell.insets[3]
+        let insets = if cell.graphic.is_some() { cell.graphic_box_insets() } else { cell.insets };
+        colx[c + cs] - colx[c] - insets[1] - insets[3]
+    };
+    // The length of a cell's lines: its content box's width, or for text turned a quarter (90 or
+    // 270) its height across the rows it spans, each row as tall as `row_h` says.
+    let cell_len = |r: usize, c: usize, row_h: &dyn Fn(usize) -> f64| -> f64 {
+        let cell = &table.cells[r * nc + c];
+        if !runs_across_rows(cell) {
+            return cell_w(r, c);
+        }
+        let end = (r + cell.row_span.max(1) as usize).min(nr);
+        (r..end).map(row_h).sum::<f64>() - cell.insets[0] - cell.insets[2]
     };
     // Compose every owner cell, for the page side of the frame it is set in.
-    let compose_all = |host: &FrameSpec| -> Vec<Option<CellLayout>> {
+    let compose_all = |host: &FrameSpec, row_h: &dyn Fn(usize) -> f64| -> Vec<Option<CellLayout>> {
         let mut layouts: Vec<Option<CellLayout>> = Vec::with_capacity(nr * nc);
         for r in 0..nr {
             for c in 0..nc {
@@ -414,13 +618,20 @@ pub(crate) fn place_table(
                     layouts.push(None);
                     continue;
                 }
-                layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, host)));
+                layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_len(r, c, row_h), &cell_opts, host)));
             }
         }
         layouts
     };
     let mut host = &frames[cur.fi];
-    let mut layouts = compose_all(host);
+    // Turned text is measured along rows as tall as they may grow. Its row need is its longest
+    // line when every row it spans is At Least; in a fixed row it needs nothing.
+    let tallest = |i: usize| match table.rows[i].mode {
+        RowHeightMode::Exactly => table.rows[i].height.max(0.0),
+        RowHeightMode::AtLeast => row_max(&table.rows[i]),
+    };
+    let mut layouts = compose_all(host, &tallest);
+    measure_turned(doc, table, &mut layouts);
     // A fragment set on another page than the host's (the table moved on, or broke across a page)
     // sets its cells that show their page again, in the frame it is set in, unless the story is
     // composed for a page. The rows keep the heights measured in the host.
@@ -429,6 +640,10 @@ pub(crate) fn place_table(
     // Row heights.
     let need = |r: usize, c: usize| -> f64 {
         let cell = &table.cells[r * nc + c];
+        if let Some(g) = &cell.graphic {
+            let ins = cell.graphic_box_insets();
+            return ins[0] + graphic_depth(g).max(0.0) + ins[2];
+        }
         layouts[r * nc + c].as_ref().map_or(0.0, |l| l.content_h) + cell.insets[0] + cell.insets[2]
     };
     let mut heights: Vec<f64> = table
@@ -438,27 +653,23 @@ pub(crate) fn place_table(
         .map(|(r, row)| match row.mode {
             RowHeightMode::Exactly => row.height.max(0.0),
             RowHeightMode::AtLeast => {
-                let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(|c| need(r, c)).fold(0.0, f64::max);
-                content.max(row.height)
+                let m = row_max(row);
+                let fits = |c: usize| {
+                    let cell = &table.cells[r * nc + c];
+                    let lay = layouts[r * nc + c].as_ref().filter(|_| cell.graphic.is_none());
+                    capped_need(need(r, c), lay, cell.insets[0] + cell.insets[2], m)
+                };
+                let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(fits).fold(0.0, f64::max);
+                content.max(row.height).min(m)
             }
         })
         .collect();
-    // Row-spanning cells grow the last row they span (unless it is fixed).
-    for r in 0..nr {
-        for c in 0..nc {
-            let cell = &table.cells[r * nc + c];
-            if !is_owner(r, c) || cell.row_span <= 1 {
-                continue;
-            }
-            let end = (r + cell.row_span as usize).min(nr);
-            let have: f64 = heights[r..end].iter().sum();
-            let n = need(r, c);
-            if n > have
-                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
-            {
-                heights[i] += n - have;
-            }
-        }
+    grow_spanned_rows(table, &owners, &need, &mut heights);
+    // Turned text is set again along the rows as tall as they now are.
+    let final_h = |i: usize| heights[i];
+    let turned: Vec<usize> = (0..nr * nc).filter(|&i| layouts[i].is_some() && runs_across_rows(&table.cells[i])).collect();
+    for i in turned {
+        layouts[i] = Some(compose_cell(doc, &table.cells[i], cell_len(i / nc, i % nc, &final_h), &cell_opts, host));
     }
     // Row groups that must stay together: end (exclusive) of the group starting at each row.
     let mut group_end: Vec<usize> = (0..nr).map(|r| r + 1).collect();
@@ -484,6 +695,7 @@ pub(crate) fn place_table(
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
+    let keep_end = keep_groups(table, &group_end, body_end);
     let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
     let footer_h = sum(body_end, nr);
     let o = &table.options;
@@ -521,7 +733,7 @@ pub(crate) fn place_table(
                 (x_off, pinned_to_start) = offset_in(c);
                 if !same_page(host, &frames[cur.fi]) {
                     host = &frames[cur.fi];
-                    layouts = compose_all(host);
+                    layouts = compose_all(host, &final_h);
                 }
             }
             None => *cur = here,
@@ -535,7 +747,7 @@ pub(crate) fn place_table(
         let mut out = HashMap::new();
         for &(r, _, _) in rows {
             for c in (0..nc).filter(|&c| paged[r * nc + c]) {
-                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, frame));
+                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, &table.cells[r * nc + c], cell_len(r, c, &final_h), &cell_opts, frame));
             }
         }
         out
@@ -559,6 +771,9 @@ pub(crate) fn place_table(
     };
     let mut reserve = column_reserve(notes, cur, col);
     let mut r = header;
+    let mut forced: Option<StartParagraph> = None;
+    let mut loose = 0;
+    let mut started = None;
     loop {
         let bottom = col.y1 - reserve;
         if r >= body_end {
@@ -567,12 +782,19 @@ pub(crate) fn place_table(
                 break;
             }
         } else {
-            let ge = group_end[r].min(body_end).max(r + 1);
+            let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
+            // A row its start option has just moved needs no further move.
+            forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
+            let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
+            // A run is only judged against an empty column once it is at the top of one that its row
+            // start doesn't still move on from.
+            let at_top = body_placed == 0 && at_col_top && forced.is_none();
+            let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, at_top, &mut loose);
             let gh = sum(r, ge);
             // A non-final fragment without repeating footers does not emit the footer rows;
             // every other fragment must keep its footer rows inside the column too.
             let need_footer = if o.repeat_footer || ge == body_end { footer_h } else { 0.0 };
-            if y + gh + need_footer <= bottom + 0.01 {
+            if forced.is_none() && y + gh + need_footer <= bottom + 0.01 {
                 place_rows(r..ge, &mut y, false, &mut frag_rows);
                 body_placed += 1;
                 r = ge;
@@ -606,7 +828,13 @@ pub(crate) fn place_table(
             first_frag = false;
         }
         let was_first = first_frag;
-        cur.next_column(cols);
+        match forced.take() {
+            Some(start) => {
+                cur.start(start, cols, frames, doc);
+                started = Some(r);
+            }
+            None => cur.next_column(cols),
+        }
         if cur.fi >= frames.len() {
             return false;
         }
@@ -650,6 +878,84 @@ pub(crate) fn place_table(
     true
 }
 
+/// Start Row: where a row must begin, unless it already begins there: at the top of a column
+/// (`at_top`) for Next Column, and of the frame, the page, or a page of that parity for the others.
+fn row_start(start: StartParagraph, at_top: bool, cur: &Cursor, frames: &[FrameSpec], doc: &Document) -> Option<StartParagraph> {
+    let page = |fi: usize| frames.get(fi).and_then(|f| f.page);
+    let frame_top = at_top && cur.col == 0;
+    let page_top = frame_top && (cur.fi == 0 || page(cur.fi).is_none() || page(cur.fi - 1) != page(cur.fi));
+    let odd = page(cur.fi).map(|p| doc.page_number(p) % 2 == 1);
+    let there = match start {
+        StartParagraph::Anywhere => true,
+        StartParagraph::NextColumn => at_top,
+        StartParagraph::NextFrame => frame_top,
+        StartParagraph::NextPage => page_top,
+        StartParagraph::NextOddPage => page_top && odd != Some(false),
+        StartParagraph::NextEvenPage => page_top && odd != Some(true),
+    };
+    (!there).then_some(start)
+}
+
+/// The end of the rows placed together from row `r`: the rows kept with it (`kept`) when they
+/// fit `room` (an empty column's), else those its merged cells hold together (`held`). A kept run
+/// that can't fit an empty column breaks as if not kept (up to `loose`), as in InDesign: the run
+/// fills the column rather than moving its later rows on. That is judged only at the top of a
+/// column (`at_top`); elsewhere a run that doesn't fit moves on whole and is judged against the
+/// column it lands in.
+fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64, at_top: bool, loose: &mut usize) -> usize {
+    let (kept, held) = (kept.max(r + 1), held.max(r + 1));
+    if r < *loose {
+        return held;
+    }
+    if !at_top || heights[r..kept].iter().sum::<f64>() <= room + 0.01 {
+        return kept;
+    }
+    *loose = kept;
+    held
+}
+
+/// Keep with Next Row: where each row's group ends when the rows kept with the next stay with
+/// it (`group_end`: the groups merged cells hold together). A row moves on to the next column
+/// only with the rows after it; unlike merged cells, InDesign lets go of the keep when the rows
+/// can't fit an empty column.
+fn keep_groups(table: &Table, group_end: &[usize], body_end: usize) -> Vec<usize> {
+    let mut keep_end = group_end.to_vec();
+    for r in (0..body_end).rev() {
+        let e = group_end[r];
+        // A row with a start option ends the kept run before it, so it can start where it asks.
+        if e < body_end && table.rows[e - 1].keep_with_next && table.rows[e].start == StartParagraph::Anywhere {
+            keep_end[r] = keep_end[e];
+        }
+    }
+    keep_end
+}
+
+/// How far a cell's graphic reaches below the top of its content box.
+fn graphic_depth(g: &designcraft_doc::Graphic) -> f64 {
+    g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1)).y1
+}
+
+/// A graphic deeper than its content box is overset, unless it fills the box (Fill crops by design).
+fn graphic_overset(g: &designcraft_doc::Graphic, box_h: f64) -> bool {
+    g.auto_fit != designcraft_doc::Fitting::FillProportionally && graphic_depth(g) > box_h + 0.01
+}
+
+/// The most an At Least row grows to: its maximum, or its height when that is larger.
+fn row_max(row: &designcraft_doc::Row) -> f64 {
+    row.max_height.max(row.height)
+}
+
+/// What a single-row cell adds to its row's height under the row maximum `max`: all of `need`
+/// when it fits, else the tallest prefix of whole lines that fits (the lines `clip_overset`
+/// keeps), else `max`. `pad` is the cell's top and bottom insets.
+fn capped_need(need: f64, lay: Option<&CellLayout>, pad: f64, max: f64) -> f64 {
+    if need <= max {
+        return need;
+    }
+    let lines = lay.map_or(&[][..], |l| &l.line_heights[..]);
+    lines.iter().map(|h| h + pad).take_while(|h| *h <= max + 0.01).reduce(f64::max).map_or(max, |h| h.min(max))
+}
+
 /// A cell's text cut to the lines that fit `clip_height`, with where the overset text begins.
 /// Uses the same baseline/bounds test as auto-growth, and retains a prefix: overset text cannot
 /// reappear after a line that did not fit.
@@ -662,10 +968,13 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.lines.truncate(keep);
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
-        // The rules, shading and borders of paragraphs that are all overset go with them.
-        let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
-        frame.decos.retain(|d| d.paras.as_ref().is_none_or(|paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
+        // The rules, shading and borders of paragraphs that are all overset go with them, and
+        // the footnote separator (a frame-level decoration) goes when every note does.
+        let had_notes = !frame.notes.is_empty();
         frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
+        let separator = !had_notes || !frame.notes.is_empty();
+        let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
+        frame.decos.retain(|d| d.paras.as_ref().map_or(separator, |paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
     if let Some(at) = overset_at {
@@ -723,28 +1032,42 @@ fn emit(
             };
             let fill = table.drawn_fill(r, c).map(|(s, t)| (s.to_string(), t));
             let Some(lay) = relaid.get(&(r * nc + c)).or_else(|| layouts.get(r * nc + c).and_then(Option::as_ref)) else { continue };
-            let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
-            let space = clip.height() - lay.content_h;
+            let insets = if cell.graphic.is_some() { cell.graphic_box_insets() } else { cell.insets };
+            let clip = Rect::new(rect.x0 + insets[1], rect.y0 + insets[0], rect.x1 - insets[3], rect.y1 - insets[2]);
+            // Text turned a quarter stacks its lines across the cell's width.
+            let rotation = text_rotation(cell);
+            let depth = if rotation % 180 == 90 { clip.width() } else { clip.height() };
+            let space = depth - lay.content_h;
             // Justify by the font-based height, not the ink: cells of one font share a baseline.
             // The ink counts when it reaches deeper, so it never hangs out of the cell.
-            let space_align = clip.height() - lay.align_h.max(lay.content_h);
+            let space_align = depth - lay.align_h.max(lay.content_h);
             let dy = match cell.vj {
                 VerticalJustification::Center if space_align > 0.0 => space_align / 2.0,
                 VerticalJustification::Bottom if space_align > 0.0 => space_align,
                 _ => 0.0,
             };
             let overset = space < -0.01 || lay.text.is_overset();
-            let text = if overset { clip_overset(lay, clip.height()) } else { lay.text.clone() };
+            let text = match cell.vj {
+                _ if overset => clip_overset(lay, depth),
+                VerticalJustification::Justify => justified(lay, space, cell.paragraph_spacing_limit),
+                _ => lay.text.clone(),
+            };
+            let overset = cell.graphic.as_ref().map_or(overset, |g| graphic_overset(g, clip.height()));
+            // An overset graphic is clipped to the cell whatever its option says.
+            let clip_contents = if cell.graphic.is_some() { cell.clip_graphic || overset } else { cell.clip_text };
             cells.push(PlacedCell {
                 row: r,
                 col: c,
                 rect,
                 fill,
-                origin: Point::new(clip.x0, clip.y0 + dy),
+                fill_overprint: cell.has_fill() && cell.fill_overprint,
+                origin: text_origin(clip, rotation, dy),
+                rotation,
                 text,
                 source: Arc::from(cell.text.text.as_str()),
                 clip,
                 overset,
+                clip_contents,
                 repeated,
                 graphic: cell.graphic.clone(),
                 diagonals: cell
@@ -1047,7 +1370,7 @@ pub fn hit_cell_with(
         }
         for c in &t.cells {
             if c.rect.contains(p) {
-                let local = Point::new(p.x - c.origin.x, p.y - c.origin.y);
+                let local = c.text_xf().inverse() * p;
                 let b = hit(&c.text, 0, local).unwrap_or(0);
                 return Some((t.table, c.row, c.col, b));
             }
@@ -1248,14 +1571,14 @@ pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Opti
     found
 }
 
-/// Caret geometry for byte `pos` of a cell's story, in frame inner space:
-/// (frame index, x, baseline, ascent, descent).
+/// Caret geometry for byte `pos` of a cell's story: (frame index, x, baseline, ascent, descent),
+/// with (x, baseline) in frame inner space. Ascent and descent run along the text's own up
+/// direction, which is turned in turned text: [`PlacedCell::caret_line`] gives the caret as drawn.
 pub fn cell_caret(cs: &ComposedStory, table: u64, row: usize, col: usize, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
     let (fi, _, c) = find_cell(cs, table, row, col)?;
-    match crate::caret(&c.text, pos) {
-        Some((_, x, bl, a, d)) => Some((fi, x + c.origin.x, bl + c.origin.y, a, d)),
-        None => Some((fi, c.origin.x, c.origin.y + 10.0, 9.0, 3.0)),
-    }
+    let (x, bl, a, d) = text_caret(&c.text, pos);
+    let p = c.text_xf() * Point::new(x, bl);
+    Some((fi, p.x, p.y, a, d))
 }
 
 #[cfg(test)]
@@ -1991,6 +2314,149 @@ mod height_tests {
         let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
         assert!(placed.overset);
         assert!(placed.text.frames[0].notes.is_empty(), "overset cell footnote must not extend below the cell");
+    }
+
+    /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its
+    /// footnote and the separator included, is drawn below the row (#3187's regression).
+    #[test]
+    fn a_maximum_height_caps_the_row_and_oversets_the_cell() {
+        let text = (1..=50).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        let mut cell = text_cell(&text, 4.0);
+        cell.text.insert_note(4, "Cell footnote.", ParaFormat::default());
+        let full = measure(&cell, 92.0);
+        let pad = cell.insets[0] + cell.insets[2];
+        let max = 120.0;
+        assert!(full.content_h + pad > max);
+        let mut table = single_table(cell);
+        table.rows[0].max_height = max;
+        let composed = compose_table(table, 1000.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        let kept = placed.text.frames[0].lines.len();
+        assert!(placed.rect.height() <= max + 1e-6, "the row is not taller than its maximum");
+        assert!(kept > 0 && pad + full.line_heights[kept] > max, "one more line would pass the maximum");
+        assert!(placed.overset);
+        let frame = &placed.text.frames[0];
+        let drawn = frame.notes.iter().map(|n| n.rect.y1).chain(frame.decos.iter().map(|d| d.rect.y1)).filter(|y| y.is_finite());
+        for y1 in drawn {
+            assert!(placed.origin.y + y1 <= placed.rect.y1 + 0.01, "nothing is drawn below the row");
+        }
+    }
+
+    #[test]
+    fn a_graphic_cell_oversets_a_short_exact_row_unless_it_fills() {
+        for (fit, overset) in [(designcraft_doc::Fitting::FitProportionally, true), (designcraft_doc::Fitting::FillProportionally, false)] {
+            let mut cell = text_cell("", 4.0);
+            cell.graphic = Some(designcraft_doc::Graphic {
+                layer_options: None,
+                asset: designcraft_doc::AssetId(1),
+                size: (80.0, 60.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: fit,
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            let mut table = single_table(cell);
+            table.rows[0].mode = RowHeightMode::Exactly;
+            table.rows[0].height = 30.0;
+            let composed = compose_table(table, 1000.0);
+            let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+            assert!(placed.clip.height() < 60.0, "the row is shorter than the graphic");
+            assert_eq!(placed.overset, overset, "{fit:?}");
+        }
+    }
+
+    /// A one-cell table's cell as placed, with `vj`, `limit` (Paragraph Spacing Limit) and `edit`
+    /// applied, in a row 300 pt tall.
+    fn justify_cell(text: &str, vj: VerticalJustification, limit: f64, edit: impl Fn(&mut Cell)) -> PlacedCell {
+        let mut cell = text_cell(text, 4.0);
+        cell.vj = vj;
+        cell.paragraph_spacing_limit = limit;
+        edit(&mut cell);
+        let mut table = single_table(cell);
+        table.rows[0].height = 300.0;
+        compose_table(table, 600.0).frames[0].tables[0].cell(0, 0).unwrap().clone()
+    }
+
+    #[test]
+    fn justify_spreads_lines_down_to_the_cell_bottom() {
+        // Two lines of one paragraph (a forced line break), then a second paragraph.
+        let text = "one\u{2028}two\nthree";
+        let baselines = |c: &PlacedCell| c.text.frames[0].lines.iter().map(|l| c.origin.y + l.baseline).collect::<Vec<_>>();
+        let top = justify_cell(text, VerticalJustification::Top, 0.0, |_| {});
+        let even = justify_cell(text, VerticalJustification::Justify, 0.0, |_| {});
+        let (t, e) = (baselines(&top), baselines(&even));
+        let last = even.text.frames[0].lines.last().unwrap();
+        let ink = even.origin.y + last.baseline + ink_depth(last, &even.text.styles);
+        assert!(e[2] > t[2] + 1.0, "the last line moves down");
+        assert!(e[2] <= even.clip.y1 + 0.01 && ink <= even.rect.y1 + 0.01, "and ends inside the cell's content box");
+        assert!(((e[1] - e[0]) - (e[2] - e[1])).abs() < 0.01, "with no limit the gaps are equal");
+        let limited = baselines(&justify_cell(text, VerticalJustification::Justify, 12.0, |_| {}));
+        assert!(limited[2] - limited[1] > limited[1] - limited[0] + 1.0, "with a limit the paragraph gap is wider than the line gap");
+    }
+
+    #[test]
+    fn justify_moves_inline_content_with_its_line_only() {
+        let fill = |cell: &mut Cell| {
+            let end = cell.text.len();
+            cell.text.insert_note(end, "Note.", ParaFormat::default());
+            cell.text.insert_table(4, single_table(text_cell("nested", 4.0)));
+            cell.text.insert_object(
+                0,
+                object(AnchorPosition::Custom {
+                    x_relative: Default::default(),
+                    y_relative: designcraft_doc::anchored::AnchorRelative::TextFrame,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    object_point: 0,
+                    ref_point: 0,
+                    keep_within_column: false,
+                    spine_relative: false,
+                }),
+            );
+        };
+        let top = justify_cell("one\ntwo\nthree", VerticalJustification::Top, 0.0, fill);
+        let just = justify_cell("one\ntwo\nthree", VerticalJustification::Justify, 0.0, fill);
+        let (tf, jf) = (&top.text.frames[0], &just.text.frames[0]);
+        let line = jf.tables[0].line;
+        let moved = jf.lines[line].baseline - tf.lines[line].baseline;
+        assert!(moved > 1.0 && ((jf.tables[0].rect.y0 - tf.tables[0].rect.y0) - moved).abs() < 1e-6, "the nested table moves with its line");
+        assert!((jf.objects[0].origin.y - tf.objects[0].origin.y).abs() < 1e-6, "a frame-relative object stays");
+        let gap = |f: &crate::FrameText| f.notes[0].rect.y0 - f.lines.last().unwrap().baseline;
+        assert!(gap(jf) > 0.0 && (gap(jf) - gap(tf)).abs() < 1e-6, "the notes stay below the last line");
+    }
+
+    /// Text turned 270 reads up the cell. Its At Least row grows to hold the line, as upright
+    /// text grows its row (owner, 19 Dec), and text deeper than the column is overset.
+    #[test]
+    fn turned_text_runs_across_the_row() {
+        let turned = |text: &str, vj: VerticalJustification| {
+            let mut cell = text_cell(text, 4.0);
+            cell.rotation = 270.0;
+            cell.vj = vj;
+            let mut table = single_table(cell);
+            table.rows[0].height = 3.0;
+            let composed = compose_table(table, 600.0);
+            (composed.frames[0].tables[0].cell(0, 0).unwrap().clone(), composed)
+        };
+        let (placed, composed) = turned("Turned", VerticalJustification::Top);
+        let line = &placed.text.frames[0].lines[0];
+        let at = |g: &crate::PlacedGlyph| placed.text_xf() * Point::new(g.x, line.baseline);
+        assert!(at(&line.glyphs[0]).y > at(line.glyphs.last().unwrap()).y + 1.0, "the first glyph sits below the last");
+        assert!(!placed.overset && placed.rect.height() > 20.0 && line.end_x <= placed.clip.height() + 0.01, "the row grows to hold the line");
+        let g = &line.glyphs[2];
+        let p = placed.text_xf() * Point::new(g.x + g.adv / 2.0, line.baseline - line.ascent / 2.0);
+        assert_eq!(hit_cell_with(&composed, 0, p, crate::hit_char).map(|h| h.3), Some(g.byte), "a hit finds the turned glyph");
+
+        let deep = (1..=20).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        assert!(turned(&deep, VerticalJustification::Top).0.overset, "text deeper than the column's width is overset");
+
+        let (centred, _) = turned("Turned", VerticalJustification::Center);
+        let lay = measure(&text_cell("Turned", 4.0), centred.clip.height());
+        let middle = centred.origin.x + lay.align_h.max(lay.content_h) / 2.0;
+        assert!((middle - centred.clip.center().x).abs() < 0.01, "Center centres the lines across the column");
     }
 }
 

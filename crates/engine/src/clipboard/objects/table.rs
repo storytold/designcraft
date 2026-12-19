@@ -174,7 +174,7 @@ pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Nod
         if let Some(g) = &c.graphic {
             nodes.extend(cell_graphic(w, g, c.clip, xf));
         } else if let Some(cft) = c.text.frames.first() {
-            nodes.extend(text_nodes(w, &c.text, cft, xf * Affine::translate(c.origin.to_vec2())));
+            nodes.extend(text_nodes(w, &c.text, cft, xf * c.text_xf()));
         }
         if c.diagonals_in_front {
             diagonals(w, c, xf, &mut nodes);

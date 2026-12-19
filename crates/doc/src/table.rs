@@ -22,7 +22,9 @@ mod grid;
 mod merge;
 mod story;
 
-pub use cell::{AltFills, AltStrokes, Cell, CellDiagonal, CellStroke, Column, DiagonalLines, Row, RowHeightMode, RowKind, TableOptions};
+pub use cell::{
+    AltFills, AltStrokes, Cell, CellDiagonal, CellStroke, Column, DEFAULT_MAX_ROW_HEIGHT, DiagonalLines, Row, RowHeightMode, RowKind, TableOptions,
+};
 pub use grid::CellRange;
 
 /// Most rows a table holds, as InDesign allows.
@@ -365,6 +367,40 @@ mod tests {
         let back: Cell = serde_json::from_str(&serde_json::to_string(&explicit).unwrap()).unwrap();
         assert_eq!(back, explicit);
         assert_eq!(back.blank_like().border_overrides, explicit.border_overrides);
+    }
+
+    #[test]
+    fn cell_row_and_stroke_json_without_the_new_keys_load_and_save_unchanged() {
+        let old_cell = serde_json::to_value(Cell::default()).unwrap();
+        for key in ["fillOverprint", "clipText", "clipGraphic", "graphicInsets", "paragraphSpacingLimit"] {
+            assert!(old_cell.get(key).is_none(), "a default cell saves no {key}");
+        }
+        let cell: Cell = serde_json::from_value(old_cell.clone()).unwrap();
+        assert!(cell.clip_graphic && !cell.clip_text && !cell.fill_overprint);
+        assert_eq!(cell.graphic_box_insets(), cell.insets, "graphic insets follow the text insets until set");
+        assert_eq!(serde_json::to_value(&cell).unwrap(), old_cell);
+
+        let old_row = r#"{"height":12.0,"mode":"atLeast","kind":"body"}"#;
+        let row: Row = serde_json::from_str(old_row).unwrap();
+        assert_eq!(row.max_height, DEFAULT_MAX_ROW_HEIGHT);
+        assert!(serde_json::to_value(&row).unwrap().get("maxHeight").is_none());
+
+        let old_stroke = r#"{"weight":2.0,"color":"Black","tint":1.0}"#;
+        let stroke: CellStroke = serde_json::from_str(old_stroke).unwrap();
+        assert!(!stroke.overprint && !stroke.gap_overprint);
+        let saved = serde_json::to_value(&stroke).unwrap();
+        assert!(saved.get("overprint").is_none() && saved.get("gapOverprint").is_none());
+
+        let set = Cell {
+            clip_graphic: false,
+            graphic_insets: Some([1.0, 2.0, 3.0, 4.0]),
+            paragraph_spacing_limit: 6.0,
+            strokes: std::array::from_fn(|_| CellStroke { overprint: true, ..Default::default() }),
+            ..Cell::default()
+        };
+        let back: Cell = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back, set);
+        assert_eq!(back.blank_like().graphic_insets, set.graphic_insets, "new cells take the cell's options");
     }
 
     #[test]

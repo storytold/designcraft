@@ -117,7 +117,7 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
     (s < e || (s == e && past && l.last_in_para)).then_some((s, e, past))
 }
 
-/// Caret / text highlight inside a table cell (the cell's lines are offset by the cell origin).
+/// Caret / text highlight inside a table cell (its lines placed by the cell's text transform, turned with turned text).
 #[allow(clippy::too_many_arguments)]
 fn draw_cell_selection(
     _app: &DesignApp,
@@ -131,13 +131,13 @@ fn draw_cell_selection(
 ) {
     // Footnote text or a cell: its composed story and where it sits in the frame.
     let found = match cell.footnote_id() {
-        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone())),
-        None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(fi, _, pc)| (fi, pc.origin, pc.text.clone())),
+        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone())),
+        None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(fi, _, pc)| (fi, pc.text_xf(), pc.text.clone())),
     };
-    let Some((fi, origin, text)) = found else { return };
+    let Some((fi, place, text)) = found else { return };
     let Some(ft) = cs.frames.get(fi) else { return };
     let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { return };
-    let m = a * doc.text_xf(it) * designcraft_geom::Affine::translate(origin.to_vec2());
+    let m = a * doc.text_xf(it) * place;
     let range = ts.range();
     if !range.is_empty()
         && let Some(cft) = text.frames.first()
@@ -150,14 +150,15 @@ fn draw_cell_selection(
             }
         }
     }
+    // A cell's caret runs across its line, which turned text turns with it.
     if ts.is_caret()
-        && let Some((_, x, bl, asc, desc)) = match cell.footnote_id() {
-            Some(id) => compose::note_caret(cs, id, ts.focus),
-            None => compose::cell_caret(cs, cell.table, cell.row, cell.col, ts.focus),
+        && let Some((top, bottom)) = match cell.footnote_id() {
+            Some(id) => compose::note_caret(cs, id, ts.focus).map(|(_, x, bl, asc, desc)| (Point::new(x, bl - asc), Point::new(x, bl + desc))),
+            None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(_, _, pc)| pc.caret_line(ts.focus)),
         }
     {
         let m = a * doc.text_xf(it);
-        let (p0, p1) = (xf.to_screen(m * Point::new(x, bl - asc)), xf.to_screen(m * Point::new(x, bl + desc)));
+        let (p0, p1) = (xf.to_screen(m * top), xf.to_screen(m * bottom));
         if caret::visible(painter.ctx(), ts) {
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
         }

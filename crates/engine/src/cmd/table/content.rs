@@ -1,3 +1,5 @@
+use designcraft_doc::Fitting;
+
 use super::selection::cell_at;
 use super::target::{clamp_selection, edit_table, target};
 use super::{CellRange, Result, Session, TableSel, Value, bad, json};
@@ -66,18 +68,36 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = &source.bytes;
     let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad(ID, designcraft_render::unreadable_reason(bytes)))?;
     let (nw, nh) = designcraft_render::natural_size(bytes, 0).ok_or_else(|| bad(ID, "invalid image dimensions"))?;
-    let fill = p.get("fit").and_then(Value::as_str) == Some("fill");
+    let fit = match p.get("fit").and_then(Value::as_str) {
+        Some("fill") => Fitting::FillProportionally,
+        Some("none") => Fitting::None,
+        _ => Fitting::FitProportionally,
+    };
     // Compute fitting before the edit: a small EPS can overflow in a huge cell.
     let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let (r, c) = t.owner(g.range.r0, g.range.c0);
     let cell = t.cell(r, c).ok_or_else(|| bad(ID, "no cell"))?;
     let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
     let w: f64 = t.columns.get(c..c.saturating_add(cs).min(t.ncols())).ok_or_else(|| bad(ID, "invalid cell span"))?.iter().map(|x| x.width).sum();
-    let h: f64 = t.rows.get(r..r.saturating_add(rs).min(t.nrows())).ok_or_else(|| bad(ID, "invalid cell span"))?.iter().map(|x| x.height).sum();
-    let ins = cell.insets;
-    let (bw, bh) = ((w - ins[1] - ins[3]).max(1.0), (h - ins[0] - ins[2]).max(1.0));
-    let k = if fill { (bw / nw).max(bh / nh) } else { (bw / nw).min(bh / nh) };
-    let xf = designcraft_geom::Affine::translate(((bw - nw * k) / 2.0, (bh - nh * k) / 2.0)) * designcraft_geom::Affine::scale(k);
+    let rows = t.rows.get(r..r.saturating_add(rs).min(t.nrows())).ok_or_else(|| bad(ID, "invalid cell span"))?;
+    let ins = cell.graphic_box_insets();
+    let bw = (w - ins[1] - ins[3]).max(1.0);
+    let (k, bh, centred) = if rows.iter().all(|x| x.mode == designcraft_doc::RowHeightMode::AtLeast) {
+        // The row grows to the image, so both fits scale it to the content-box width.
+        let k = if fit == Fitting::None { 1.0 } else { bw / nw };
+        (k, nh * k, false)
+    } else {
+        // A fixed row: fit the image to the box its stored row heights leave.
+        let bh = (rows.iter().map(|x| x.height).sum::<f64>() - ins[0] - ins[2]).max(1.0);
+        let k = match fit {
+            Fitting::FillProportionally => (bw / nw).max(bh / nh),
+            Fitting::None => 1.0,
+            _ => (bw / nw).min(bh / nh),
+        };
+        (k, bh, fit != Fitting::None)
+    };
+    let at = if centred { ((bw - nw * k) / 2.0, (bh - nh * k) / 2.0) } else { (0.0, 0.0) };
+    let xf = designcraft_geom::Affine::translate(at) * designcraft_geom::Affine::scale(k);
     crate::cmd::file::validate_placement((nw, nh), designcraft_geom::Rect::new(0.0, 0.0, bw, bh), xf, ID)?;
     let mut asset = designcraft_doc::Asset {
         name: source.name.clone(),
@@ -98,7 +118,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
             size: (nw, nh),
             xf,
             clip: None,
-            auto_fit: if fill { designcraft_doc::Fitting::FillProportionally } else { designcraft_doc::Fitting::FitProportionally },
+            auto_fit: fit,
             fit_align: 4,
             crop: [0.0; 4],
             wrap: Default::default(),

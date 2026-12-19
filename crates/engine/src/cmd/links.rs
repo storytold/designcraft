@@ -237,8 +237,13 @@ impl serde::Serialize for HashCell<'_> {
             text,
             fill,
             fill_tint,
+            fill_overprint,
             insets,
             vj,
+            paragraph_spacing_limit,
+            clip_text,
+            clip_graphic,
+            graphic_insets,
             first_baseline,
             first_baseline_min,
             rotation,
@@ -250,11 +255,15 @@ impl serde::Serialize for HashCell<'_> {
             graphic,
             diagonal,
         } = self.0;
-        (
-            (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
-            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal),
-        )
-            .serialize(s)
+        let head = (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min);
+        let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
+        // Cell options at their defaults leave the hash of older documents unchanged.
+        let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
+        if (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None) {
+            (head, tail).serialize(s)
+        } else {
+            (head, tail, options).serialize(s)
+        }
     }
 }
 

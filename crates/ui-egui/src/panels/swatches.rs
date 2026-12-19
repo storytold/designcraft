@@ -13,12 +13,15 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// Temp-data key of the swatch last clicked (Delete Swatch removes it).
 const PICKED: &str = "swatches_picked";
 
-/// The Tint field: `percent` of the colour in front of the proxy, for the text or each selected
-/// object, which keep their own swatches.
+/// The Tint field: `percent` of the colour in front of the proxy, for the text, the selected cells
+/// (their fill or the chosen edges) or each selected object, which keep their own swatches.
 fn set_tint(app: &mut DesignApp, percent: f64) -> Result<serde_json::Value, String> {
     let v = percent.clamp(0.0, 100.0) / 100.0;
     let stroke = app.ui.stroke_front;
-    if super::colors_affect_text(app) {
+    if super::colors_affect_cells(app) {
+        let p = if stroke { json!({"stroke": {"tint": v, "edges": super::cell_stroke_edges(app)}}) } else { json!({ "tint": v }) };
+        app.run("table.setCell", p)
+    } else if super::colors_affect_text(app) {
         app.run("type.char", json!({"attrs": {if stroke { "strokeTint" } else { "fillTint" }: v}}))
     } else {
         app.run(if stroke { "object.stroke" } else { "object.fill" }, json!({"tint": v}))
@@ -1109,7 +1112,9 @@ mod framework {
         let text = crate::panels::colors_affect_text(app) || app.ui.formatting_affects_text;
         let stroke_front = app.ui.stroke_front;
         // With nothing selected InDesign's field reads 100.
-        let tint = target.map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()));
+        // A tint that differs between the selected cells (NaN) leaves the field empty.
+        let tint = target
+            .map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()).filter(|t| t.is_finite()));
         let (fill, fill_gradient) = crate::widgets::swatch_colors(doc, fill_sw, 1.0);
         let (stroke, stroke_gradient) = crate::widgets::swatch_colors(doc, stroke_sw, 1.0);
         let proxy = Proxy { fill, fill_gradient, stroke, stroke_gradient, stroke_front };
@@ -1479,6 +1484,10 @@ mod framework {
                 let n = if k { &stroke_sw } else { &fill };
                 let mut fields = picker_fields(doc.resolve_color(n, 1.0), k);
                 fields["text"] = json!(text);
+                if crate::panels::colors_affect_cells(app) {
+                    fields["cells"] = json!(true);
+                    fields["edges"] = crate::panels::cell_stroke_edges(app);
+                }
                 app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
             }
         }
@@ -1509,7 +1518,8 @@ mod framework {
             let shown = Row::new().id_salt("color-tint").show(ui, |ui, _| {
                 Text::new("T").show(ui);
                 // The slider applies on release; the field applies a typed value, clamped, on a commit.
-                let slid = Slider::new(Bind::given(cur.round()), 0.0..=100.0)
+                // A tint that differs between the selected cells (NaN): the field is empty, the slider at full.
+                let slid = Slider::new(Bind::given(if cur.is_finite() { cur.round() } else { 100.0 }), 0.0..=100.0)
                     .step(1.0)
                     .label(tr(&lang, "Tint").to_owned())
                     .id_salt("color_tint_slider")
@@ -1517,7 +1527,7 @@ mod framework {
                     .events
                     .committed()
                     .copied();
-                let typed = NumberField::new(tr(&lang, "Tint").to_owned(), Bind::given(Some(cur)))
+                let typed = NumberField::new(tr(&lang, "Tint").to_owned(), Bind::given(Some(cur).filter(|t| t.is_finite())))
                     .id_salt("color_tint")
                     .unit_kind(UnitKind::Percent)
                     .range(0.0..=100.0)
@@ -1535,7 +1545,7 @@ mod framework {
             }
         }
         if let Some((color, _)) = channels(ui, "color", mode, c) {
-            let _ = app.run("object.color", json!({"color": color, "target": target, "text": text}));
+            let _ = app.run("object.color", color_params(app, color, target));
         }
         spectrum_or_wheel(app, ui, target, Some(c));
         let unnamed = sw.as_ref().is_some_and(|w| w.hidden);
@@ -1585,8 +1595,20 @@ mod framework {
         ui.data_mut(|d| d.insert_temp(kept_id, [next.values[0], next.values[1], next.values[2]]));
         let picked = HsbModel.to_srgb(&next.values);
         let [r, g, b] = [picked.r, picked.g, picked.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0);
-        let text = crate::panels::colors_affect_text(app);
-        let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+        let _ = app.run("object.color", color_params(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target));
+    }
+
+    /// `object.color` params for an unnamed colour on `target` (fill or stroke) of what colour edits apply to: the
+    /// text, the selected cells (their fill or the edges chosen in the Stroke panel) or the selected objects.
+    fn color_params(app: &DesignApp, color: serde_json::Value, target: &str) -> serde_json::Value {
+        let mut p = json!({"color": color, "target": target, "text": crate::panels::colors_affect_text(app)});
+        if crate::panels::colors_affect_cells(app) {
+            p["cells"] = json!(true);
+            if target == "stroke" {
+                p["edges"] = crate::panels::cell_stroke_edges(app);
+            }
+        }
+        p
     }
 
     /// `c` in 8-bit RGB, the precision a colour is applied with.
@@ -1598,8 +1620,7 @@ mod framework {
     fn spectrum(app: &mut DesignApp, ui: &mut Ui, target: &str) {
         let lang = app.ui.language.clone();
         if let Some([r, g, b]) = spectrum_pick(ui, &lang, "color") {
-            let text = crate::panels::colors_affect_text(app);
-            let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+            let _ = app.run("object.color", color_params(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target));
         }
     }
 
@@ -2586,6 +2607,41 @@ mod swatches_header_tests {
         h.run_steps(5);
         assert!(has(&h, "Lemon") && !field(&h));
         assert_eq!(picked(&h).as_deref(), Some("[Paper]"), "the swatch clicked stays picked");
+    }
+
+    #[test]
+    fn container_mode_sends_a_swatch_to_the_selected_cells() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        for c in 0..2 {
+            app.run("table.setCell", json!({"row": 0, "col": c, "text": "ab"})).unwrap();
+        }
+        app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let cell_fills = |app: &DesignApp| {
+            let st = app.session.doc().unwrap();
+            let t = &st.doc.story(designcraft_doc::StoryId(made["story"].as_u64().unwrap())).unwrap().tables[&made["table"].as_u64().unwrap()];
+            [(0, 0), (0, 1), (1, 0)].map(|(r, c)| t.cell(r, c).unwrap().fill.clone())
+        };
+        let text_fill = |app: &mut DesignApp| crate::panels::text_attrs(app).unwrap()["chars"]["fill"].clone();
+        let (magenta, cyan) = ("C=0 M=100 Y=0 K=0", "C=100 M=0 Y=0 K=0");
+        let text_before = text_fill(&mut app);
+        let mut h = harness(app);
+        h.run_steps(3);
+        // Formatting affects container: the swatch fills the selected cells, not their text or the others.
+        h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, magenta))).click();
+        h.run_steps(2);
+        let [a, b, other] = cell_fills(h.state());
+        assert!(a == magenta && b == magenta && other != magenta, "selected cells filled: {a} {b}, other {other}");
+        assert_eq!(text_fill(h.state_mut()), text_before, "the text keeps its colour");
+        // Formatting affects text: the next swatch colours the cells' text and leaves their fill.
+        h.get_by_label("Formatting affects text (J)").click();
+        h.run_steps(2);
+        h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, cyan))).click();
+        h.run_steps(2);
+        assert_eq!(cell_fills(h.state())[..2], [magenta, magenta], "the fill is unchanged");
+        assert_eq!(text_fill(h.state_mut()), json!(cyan));
     }
 
     #[test]

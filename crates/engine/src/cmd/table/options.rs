@@ -1,6 +1,6 @@
 use super::cell::StrokeEdit;
 use super::target::{color_param, edit_table, target};
-use super::{AltFills, Result, Session, Value, bad, f64_or, json};
+use super::{AltFills, Result, Session, Table, Value, bad, compose, f64_or, json};
 
 fn parse_alt(v: &Value) -> Option<AltFills> {
     if v.is_null() {
@@ -66,6 +66,23 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The owner cells, sorted and deduplicated, that any composed fragment of `t` marks overset
+/// (repeated header and footer copies included).
+pub(crate) fn overset_owners(cs: &compose::ComposedStory, t: &Table) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = cs
+        .frames
+        .iter()
+        .flat_map(|f| &f.tables)
+        .filter(|f| f.table == t.id)
+        .flat_map(|f| &f.cells)
+        .filter(|c| c.overset)
+        .map(|c| (c.row, c.col))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.get")?;
     let st = s.doc()?;
@@ -74,6 +91,7 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
         "story": g.story.0, "table": g.table, "anchor": st.doc.story(g.story).and_then(|x| x.table_anchor(g.table)),
         "rows": t.rows, "columns": t.columns, "headerRows": t.header_rows(), "footerRows": t.footer_rows(),
         "options": t.options, "range": g.range, "style": t.style,
+        "oversetCells": overset_owners(&s.cache.get(&st.doc, g.story, None), t),
     });
     if p.get("cells").and_then(Value::as_bool) != Some(false) {
         let owners = t.owners();
