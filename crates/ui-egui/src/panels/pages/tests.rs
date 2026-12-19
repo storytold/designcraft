@@ -128,6 +128,8 @@ fn panel_options_size_and_arrange_the_panel() {
     app.run("file.new", json!({"pages": 6, "facingPages": true})).unwrap();
     app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
     app.ui.dock_tab = "pages".into();
+    // The whole column, so the panel has an empty part below the pages.
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
     let page = |h: &Harness<'_, crate::test_window::Window>| h.get_by_label("Page 1").rect();
     let medium = page(&h).height();

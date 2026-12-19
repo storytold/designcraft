@@ -86,8 +86,12 @@ fn an_oversized_book_is_refused_before_its_chapters_are_checked() {
     let here = std::env::current_dir().unwrap();
     let away = here.parent().expect("the working directory has a parent").join("dc-book-away").join("mine.designcraft");
     let mut s = Session::new();
-    s.book =
-        Some(Book { path: "Guide.dcbook".into(), documents: vec![away.to_string_lossy().into_owned(); MAX_BATCH_CHAPTERS + 1], style_source: 0 });
+    s.book = Some(Book {
+        path: "Guide.dcbook".into(),
+        documents: vec![away.to_string_lossy().into_owned(); MAX_BATCH_CHAPTERS + 1],
+        style_source: 0,
+        ..Default::default()
+    });
     for command in ["book.paginate", "book.syncStyles", "book.outsideFolder"] {
         let error = s.execute(command, &json!({})).unwrap_err().to_string();
         assert!(error.contains("at most") && !error.contains("mine.designcraft"), "{command}: {error}");
@@ -105,7 +109,7 @@ fn a_relative_book_path_still_knows_which_chapters_are_beside_it() {
 
     // `dir/Guide.dcbook`: the folder was the relative "sub", which no absolute chapter starts
     // with, so every chapter was reported as outside the book's own folder.
-    let b = Book { path: "sub/Guide.dcbook".into(), documents: vec![beside.clone(), elsewhere.clone()], style_source: 0 };
+    let b = Book { path: "sub/Guide.dcbook".into(), documents: vec![beside.clone(), elsewhere.clone()], style_source: 0, ..Default::default() };
     assert_eq!(outside_book_folder(&b), vec![elsewhere.clone()], "only the chapter that really is elsewhere");
 
     // A bare name: the folder was empty, and every absolute path starts with an empty path, so
@@ -118,18 +122,19 @@ fn a_relative_book_path_still_knows_which_chapters_are_beside_it() {
     // test for a reason that has nothing to do with the code (noted in review).
     let outside = here.parent().expect("the working directory has a parent").join("dc-book-away");
     let away = outside.join("mine.designcraft").to_string_lossy().into_owned();
-    let b = Book { path: "Guide.dcbook".into(), documents: vec![beside.clone(), away.clone()], style_source: 0 };
+    let b = Book { path: "Guide.dcbook".into(), documents: vec![beside.clone(), away.clone()], style_source: 0, ..Default::default() };
     assert_eq!(outside_book_folder(&b), vec![away.clone()], "the chapter outside the working directory is reported");
 
     // `..` in the book's path: `std::path::absolute` keeps it while the chapters' resolution
     // folds it, so the folder was `here/sub/..` -- which `here/sub/ch1.designcraft` does not
     // start with, and every chapter was reported as outside (noted in review).
-    let b = Book { path: "sub/../sub/Guide.dcbook".into(), documents: vec![beside.clone(), elsewhere.clone()], style_source: 0 };
+    let b =
+        Book { path: "sub/../sub/Guide.dcbook".into(), documents: vec![beside.clone(), elsewhere.clone()], style_source: 0, ..Default::default() };
     assert_eq!(outside_book_folder(&b), vec![elsewhere.clone()], "the folder is folded as the chapters are");
 
     // And one that climbs out of the working directory: the chapter beside the book is now the
     // one outside, so the comparison is following the book rather than the working directory.
-    let b = Book { path: "../dc-book-away/Guide.dcbook".into(), documents: vec![beside.clone(), away], style_source: 0 };
+    let b = Book { path: "../dc-book-away/Guide.dcbook".into(), documents: vec![beside.clone(), away], style_source: 0, ..Default::default() };
     assert_eq!(outside_book_folder(&b), vec![beside], "the book's own folder is what counts");
 }
 
@@ -163,6 +168,7 @@ fn a_chapter_reached_through_a_link_is_judged_by_where_the_link_goes() {
             named(book.join("sub").join("not-yet.designcraft")),
         ],
         style_source: 0,
+        ..Default::default()
     };
     assert_eq!(outside_book_folder(&b), vec![linked, alias.clone()], "the two links out, and nothing that stays inside");
     // What is listed to ask about is the file that would be written: the link's target, not the
@@ -179,7 +185,7 @@ fn a_second_entry_with_the_source_path_is_still_written_and_listed() {
     let here = std::env::current_dir().unwrap();
     let away = here.parent().expect("the working directory has a parent").join("dc-book-away").join("mine.designcraft");
     let away = away.to_string_lossy().into_owned();
-    let b = Book { path: "Guide.dcbook".into(), documents: vec![away.clone(), away.clone()], style_source: 0 };
+    let b = Book { path: "Guide.dcbook".into(), documents: vec![away.clone(), away.clone()], style_source: 0, ..Default::default() };
     assert_eq!(written_outside(&b, "book.syncStyles").len(), 1, "only the entry that is not the source");
     assert_eq!(written_outside(&b, "book.paginate").len(), 2);
 }

@@ -5,7 +5,7 @@
 use designcraft_compose::{ComposeOptions, caret, compose_story};
 use designcraft_doc::{
     Align, Document, NO_CHAR_STYLE, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TabAlign, TabStop, Toc, TocEntry, TocPageNumber,
-    TocStyle,
+    TocScope, TocStyle,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, createBookmarks?: bool (generate PDF bookmarks; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), replace?: true (regenerate in place the table of contents made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
+            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history",
             has_doc,
             generate
         ),
@@ -30,38 +30,41 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Table of Contents",
             ["Layout"],
             None,
-            "{} — regenerate the table of contents the selection is in, else every table of contents → {story, entries (of the first), tocs: [{story, entries}]}",
+            "{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history) → {story, entries (of the first), tocs: [{story, entries}]}",
             has_toc,
-            |s, _| {
-                s.edit(|d, sel| {
-                    let which: Vec<usize> = match d.toc_at(sel) {
-                        Some(i) => vec![i],
-                        None => (0..d.tocs.len()).filter(|&i| d.story(d.tocs[i].story).is_some()).collect(),
-                    };
-                    let mut done = Vec::new();
-                    for i in which {
-                        let toc = d.tocs[i].clone();
-                        let n = fill(d, &toc, None)?;
-                        done.push(json!({"story": toc.story.0, "entries": n}));
-                    }
-                    let first = done.first().cloned().ok_or_else(|| bad("toc.update", "no table of contents"))?;
-                    refresh_bookmarks(d);
-                    Ok(json!({"story": first["story"], "entries": first["entries"], "tocs": done}))
-                })
-            }
+            update
         ),
-        cmd!(query "toc.entries", "Table of Contents Entries", [], None, "{entries | styles} → [{level, text, page}] without changing the document", has_doc, |s, p| {
+        cmd!(query "toc.entries", "Table of Contents Entries", [], None, "{entries | styles, scope?: \"currentDocument\"|\"entireBook\"} → [{level, text, page, document?}] without changing the document", has_doc, |s, p| {
             let entries = entries_param(p, "toc.entries")?;
             let d = &s.doc()?.doc;
-            let found = sort_entries(collect(d, &entries, &toc_stories(d)), &entries);
-            Ok(json!(found.into_iter().map(|e| json!({"level": e.level, "text": e.text, "page": e.page})).collect::<Vec<_>>()))
+            let scope = scope_param(p)?.unwrap_or_default();
+            let found = book_found(s, scope, &entries)?.unwrap_or_else(|| sort_entries(collect(d, &entries, &toc_stories(d)), &entries));
+            Ok(json!(found.into_iter().map(|e| {
+                let mut value = json!({"level": e.level, "text": e.text, "page": e.page});
+                if let Some(document) = e.document { value["document"] = json!(document); }
+                value
+            }).collect::<Vec<_>>()))
+        }),
+        cmd!(query "toc.sourceStyles", "Table of Contents Source Styles", [], None,
+        "{scope?: \"currentDocument\"|\"entireBook\"} → {styles, bookAvailable, bookError?} the paragraph styles a table of contents can list: those of this document, with bookAvailable and bookError saying whether it is a chapter of the open book; with scope entireBook, those of every chapter in the book instead, or an error (no result) when the document is not a chapter of the open book or a chapter can't be read", has_doc, |s, p| {
+            let context = super::book::active_member(s);
+            let mut styles = std::collections::BTreeSet::new();
+            let mut add = |d: &Document| {
+                styles.extend(d.styles.paragraph.iter().filter(|p| p.name != designcraft_doc::NO_PARA_STYLE).map(|p| p.name.clone()));
+            };
+            if scope_param(p)? == Some(TocScope::EntireBook) {
+                super::book::visit_toc(s, |_, d| { add(d); Ok(()) })?;
+            } else {
+                add(&s.doc()?.doc);
+            }
+            Ok(json!({"styles": styles, "bookAvailable": context.is_ok(), "bookError": context.err().map(|e| e.to_string())}))
         }),
         cmd!(
             "toc.style.save",
             "Save TOC Style",
             [],
             None,
-            "{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: \"Contents\", titleStyle?, pageNumbers?: true, createBookmarks?: false} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}",
+            "{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: \"Contents\", titleStyle?, pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\", createBookmarks?: false (Current Document only)} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}",
             has_doc,
             save_style
         ),
@@ -85,10 +88,132 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(query "toc.styles", "TOC Styles", [], None, "{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?}] the saved TOC styles", has_doc, |s, _| {
+        cmd!(query "toc.styles", "TOC Styles", [], None, "{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?, scope?, idmlIncludeBookDocuments?}] the saved TOC styles", has_doc, |s, _| {
             Ok(json!(s.doc()?.doc.toc_styles))
         }),
     ]
+}
+
+/// The `scope` parameter; `None` when it is left out.
+fn scope_param(p: &Value) -> Result<Option<TocScope>> {
+    match p.get("scope") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad("toc", format!("invalid scope: {e}"))),
+    }
+}
+
+/// The Entire Book tables of contents of `d` that still have their story. Deleting a table's frame leaves its
+/// definition in the file, and that must not hold the Book's one table-of-contents slot.
+fn live_book_tocs(d: &Document) -> impl Iterator<Item = &Toc> {
+    d.tocs.iter().filter(|t| t.scope == TocScope::EntireBook && d.story(t.story).is_some())
+}
+
+/// The Entire Book table of contents of `d`: the first, as a book has at most one.
+pub(crate) fn book_toc(d: &Document) -> Option<&Toc> {
+    live_book_tocs(d).next()
+}
+
+/// A book has one Entire Book table of contents, so a document has at most one.
+pub(crate) fn one_book_toc(d: &Document, cmd: &str) -> Result<()> {
+    if live_book_tocs(d).count() > 1 {
+        return Err(bad(
+            cmd,
+            "multiple Entire Book tables of contents in one book are not supported; change the scope of the others to Current Document",
+        ));
+    }
+    Ok(())
+}
+
+/// Book traversal reuses the document collector without sorting across chapter boundaries.
+fn book_found(s: &Session, scope: TocScope, entries: &[TocEntry]) -> Result<Option<Vec<Found>>> {
+    if scope == TocScope::CurrentDocument {
+        return Ok(None);
+    }
+    if s.book.as_ref().is_some_and(|b| b.numbering_needs_update) {
+        if let Some(why) = super::book::pending_toc_save(s) {
+            return Err(bad("toc", why));
+        }
+        return Err(bad("toc", "Book order changed; save and close chapters, run Update Numbering, then reopen the TOC document and update the TOC"));
+    }
+    let mut collector = BookCollector::new(entries)?;
+    super::book::visit_toc(s, |path, d| collector.visit(path, d))?;
+    Ok(Some(collector.finish()?))
+}
+
+/// One collector for live traversal and isolated, already-numbered Book snapshots.
+pub(super) struct BookCollector<'a> {
+    entries: &'a [TocEntry],
+    found: Vec<Found>,
+    styles: std::collections::HashSet<String>,
+    next: u32,
+}
+impl<'a> BookCollector<'a> {
+    pub(super) fn new(entries: &'a [TocEntry]) -> Result<Self> {
+        if entries.iter().any(|e| e.sort) {
+            return Err(bad("toc", "Entire Book uses Book order; alphabetical sorting is available only for Current Document"));
+        }
+        Ok(Self { entries, found: Vec::new(), styles: Default::default(), next: 1 })
+    }
+    pub(super) fn visit(&mut self, path: &str, d: &Document) -> Result<()> {
+        if d.page_number(0) != self.next {
+            return Err(bad(
+                "toc",
+                format!("Book numbering is not current at {path}; save and close chapters, run Update Numbering, then reopen the TOC document"),
+            ));
+        }
+        self.next = self
+            .next
+            .checked_add(u32::try_from(d.page_count()).map_err(|_| bad("toc", "too many Book pages"))?)
+            .ok_or_else(|| bad("toc", "too many Book pages"))?;
+        self.styles.extend(d.styles.paragraph.iter().map(|p| p.name.clone()));
+        let mut chapter = collect(d, self.entries, &toc_stories(d));
+        for f in &mut chapter {
+            f.document = Some(path.to_string());
+        }
+        self.found.extend(chapter);
+        Ok(())
+    }
+    pub(super) fn finish(self) -> Result<Vec<Found>> {
+        for entry in self.entries {
+            if !self.styles.contains(&entry.style) {
+                return Err(bad("toc", format!("no paragraph style `{}` in the Book", entry.style)));
+            }
+        }
+        Ok(self.found)
+    }
+}
+
+/// Defensive backstop for TOC commands that did not take the bounded Book stabilization path.
+/// Successful native Entire Book commands skip this check in `Session::execute_unguarded`.
+/// A bypass must not adopt pagination/heading changes or overset after ordinary reflow. The
+/// caller restores the prior document on rejection; this check never writes chapter files.
+/// `listed` is whether an open Book lists the document: when it doesn't, updating every table
+/// leaves the Entire Book table out, so the refusal names that instead of advising it.
+pub(crate) fn validate_book_layout(cmd: &str, before: &Document, after: &Document, listed: bool) -> Result<()> {
+    let Some(toc) = book_toc(after) else { return Ok(()) };
+    let advice = if listed {
+        "update every table of contents (nothing selected) or use Refresh Table of Contents"
+    } else {
+        "no open Book lists this document, so its Entire Book table of contents was left out of the update; open the Book that lists it, then update every table of contents (nothing selected) or use Refresh Table of Contents"
+    };
+    if before.page_count() != after.page_count() {
+        return Err(bad(cmd, format!("this would change the Book's page count outside the bounded Book stabilization path; {advice}")));
+    }
+    let old = collect(before, &toc.entries, &toc_stories(before));
+    let new = collect(after, &toc.entries, &toc_stories(after));
+    if old != new {
+        return Err(bad(cmd, format!("this would change the Book's headings outside the bounded Book stabilization path; {advice}")));
+    }
+    // An Entire Book table that was overset already is the Book refresh's to fix; only new overset is refused.
+    let overset = |d: &Document| compose_story(d, toc.story, &Default::default()).overset_at.is_some();
+    let was_overset = book_toc(before).is_some_and(|t| t.story == toc.story) && overset(before);
+    if !was_overset && overset(after) {
+        return Err(bad(
+            cmd,
+            format!("this would leave the Entire Book table of contents overset outside the bounded Book stabilization path; {advice}"),
+        ));
+    }
+    Ok(())
 }
 
 fn has_toc(s: &Session) -> std::result::Result<(), String> {
@@ -226,7 +351,10 @@ fn sort_entries(found: Vec<Found>, entries: &[TocEntry]) -> Vec<Found> {
     blocks.into_iter().flatten().collect()
 }
 
+#[derive(Debug, PartialEq, serde::Serialize)]
 pub struct Found {
+    document: Option<String>,
+    source: (StoryId, usize),
     pub level: u8,
     pub text: String,
     pub page: String,
@@ -266,6 +394,8 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
             let in_spread = d.spreads[si].page_at_x(b.center().x).unwrap_or(0);
             let abs = d.first_page_of_spread(si) + in_spread;
             out.push(Found {
+                document: None,
+                source: (*sid, pi),
                 level: e.level,
                 text,
                 entry: ei,
@@ -312,9 +442,13 @@ fn ensure_styles(d: &mut Document, levels: u8, width: f64) {
     }
 }
 
-/// Rewrite the TOC story; returns the number of entries.
-fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
-    let found = collect(d, &toc.entries, &toc_stories(d));
+/// Rewrite the TOC story; returns the number of entries. `found` is the Book's headings of an
+/// Entire Book table, in Book order; `None` collects those of `d`.
+pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<usize> {
+    if toc.scope == TocScope::EntireBook && toc.create_bookmarks {
+        return Err(bad("toc.update", NO_BOOK_BOOKMARKS));
+    }
+    let found = found.unwrap_or_else(|| collect(d, &toc.entries, &toc_stories(d)));
     let levels = toc.entries.iter().map(|e| e.level).max().unwrap_or(1);
     let width = width.unwrap_or_else(|| {
         d.story(toc.story).and_then(|st| st.frames.first()).and_then(|f| d.item(*f)).map(|i| i.text_area().width()).unwrap_or(300.0)
@@ -326,7 +460,7 @@ fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
     for name in toc.entries.iter().flat_map(|e| [e.page_number_style.as_deref(), e.separator_style.as_deref()]).flatten() {
         char_style_exists(d, name, "toc.generate")?;
     }
-    let found = sort_entries(found, &toc.entries);
+    let found = if toc.scope == TocScope::CurrentDocument { sort_entries(found, &toc.entries) } else { found };
     let mut text = String::new();
     let mut styles = Vec::new();
     // Character styles of page numbers and separators: (byte range, style).
@@ -386,17 +520,101 @@ fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
 
 /// Replace the generated PDF bookmarks with those of every table of contents that creates them,
 /// in the order of `Document::tocs`, where the first generated bookmark was.
-fn refresh_bookmarks(d: &mut Document) {
+pub(super) fn refresh_bookmarks(d: &mut Document) {
     let skip = toc_stories(d);
     let made: Vec<_> = d
         .tocs
         .iter()
-        .filter(|t| t.create_bookmarks && d.story(t.story).is_some())
+        .filter(|t| t.create_bookmarks && t.scope == TocScope::CurrentDocument && d.story(t.story).is_some())
         .flat_map(|t| bookmarks(&sort_entries(collect(d, &t.entries, &skip), &t.entries)))
         .collect();
     let insertion = d.bookmarks.iter().position(|b| b.generated_by_toc).unwrap_or(d.bookmarks.len());
     d.bookmarks.retain(|b| !b.generated_by_toc);
     d.bookmarks.splice(insertion..insertion, made);
+}
+
+const NO_BOOK_BOOKMARKS: &str = "PDF bookmarks are supported only for Current Document TOCs; Entire Book destinations span multiple documents";
+
+/// The tables `toc.update` regenerates: the one the selection is in, else every one whose story
+/// is still there.
+fn update_targets(d: &Document, sel: &designcraft_doc::Selection) -> Vec<usize> {
+    match d.toc_at(sel) {
+        Some(i) => vec![i],
+        None => (0..d.tocs.len()).filter(|&i| d.story(d.tocs[i].story).is_some()).collect(),
+    }
+}
+
+/// Whether `toc.update` sends its targets to the Book. Updating every table (nothing selected)
+/// leaves the Entire Book table out while the open Book doesn't list the document, so the
+/// Current Document tables still update; updating the Book table itself always goes there.
+#[cfg(not(target_arch = "wasm32"))]
+fn update_in_book(s: &Session, st: &crate::DocState, which: &[usize]) -> bool {
+    let has_book = which.iter().any(|&i| st.doc.tocs[i].scope == TocScope::EntireBook);
+    let all = st.doc.toc_at(&st.selection).is_none();
+    has_book && (!all || super::book::lists_active(s))
+}
+
+/// The scope `toc.generate` makes a table with: the `scope` parameter, else that of the saved
+/// TOC style `style`, else Current Document.
+fn generate_scope(s: &Session, p: &Value) -> Result<TocScope> {
+    if let Some(scope) = scope_param(p)? {
+        return Ok(scope);
+    }
+    let style = p.get("style").and_then(Value::as_str).map(str::trim);
+    Ok(style.and_then(|name| s.doc().ok()?.doc.toc_styles.iter().find(|t| t.name == name).map(|t| t.scope)).unwrap_or_default())
+}
+
+/// Whether the command runs as an Entire Book TOC, which stabilizes the Book itself and so skips
+/// the ordinary post-edit layout in `Session::execute`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stabilizes(s: &Session, id: &str, p: &Value) -> bool {
+    match id {
+        "toc.generate" => generate_scope(s, p).is_ok_and(|scope| scope == TocScope::EntireBook),
+        "toc.update" => s.active().is_some_and(|st| update_in_book(s, st, &update_targets(&st.doc, &st.selection))),
+        _ => false,
+    }
+}
+
+/// Books need a native file system, so no command stabilizes one here.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn stabilizes(_: &Session, _: &str, _: &Value) -> bool {
+    false
+}
+
+fn update(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.doc()?;
+    let which = update_targets(&st.doc, &st.selection);
+    let all = st.doc.toc_at(&st.selection).is_none();
+    let tocs: Vec<Toc> = which.iter().map(|&i| st.doc.tocs[i].clone()).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    let in_book = update_in_book(s, st, &which);
+    #[cfg(not(target_arch = "wasm32"))]
+    if in_book || (all && tocs.iter().all(|t| t.scope == TocScope::EntireBook) && !tocs.is_empty()) {
+        // Nothing local to update without the Book: its own message says what is missing.
+        return super::book::active_toc(s, None, p, all);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (all, p);
+    // Entire Book tables left out of an update of every table because the open Book doesn't list this document.
+    let (book, tocs): (Vec<Toc>, Vec<Toc>) =
+        tocs.into_iter().partition(|t| all && t.scope == TocScope::EntireBook && cfg!(not(target_arch = "wasm32")));
+    let skipped: Vec<Value> =
+        book.iter().map(|t| json!({"story": t.story.0, "reason": "Entire Book needs an open Book that lists this document"})).collect();
+    let found = tocs.iter().map(|t| book_found(s, t.scope, &t.entries)).collect::<Result<Vec<_>>>()?;
+    s.edit(|d, _| {
+        let mut done = Vec::new();
+        for (toc, found) in tocs.iter().zip(found) {
+            let n = fill(d, toc, None, found)?;
+            done.push(json!({"story": toc.story.0, "entries": n}));
+        }
+        let first = done.first().cloned().ok_or_else(|| bad("toc.update", "no table of contents"))?;
+        refresh_bookmarks(d);
+        let mut result = json!({"story": first["story"], "entries": first["entries"], "tocs": done});
+        if !skipped.is_empty() {
+            result["skipped"] = Value::Array(skipped);
+        }
+        Ok(result)
+    })
 }
 
 /// Levels are validated to 1–9. Recursion follows strictly increasing levels, including when
@@ -440,12 +658,30 @@ fn settings_param(p: &Value, base: Option<&TocStyle>, cmd: &str) -> Result<TocSt
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "createBookmarks must be a boolean"))?,
         None => base.is_some_and(|b| b.create_bookmarks),
     };
-    Ok(TocStyle { name: String::new(), title: one_line(title), title_style, entries, page_numbers, create_bookmarks })
+    let scope = scope_param(p)?.or(base.map(|b| b.scope)).unwrap_or_default();
+    if scope == TocScope::EntireBook && create_bookmarks {
+        return Err(bad(cmd, NO_BOOK_BOOKMARKS));
+    }
+    if scope == TocScope::EntireBook && entries.iter().any(|e| e.sort) {
+        return Err(bad(cmd, "Entire Book uses Book order; alphabetical sorting is available only for Current Document"));
+    }
+    let idml_include_book_documents = base.and_then(|b| b.idml_include_book_documents);
+    Ok(TocStyle {
+        name: String::new(),
+        title: one_line(title),
+        title_style,
+        entries,
+        page_numbers,
+        create_bookmarks,
+        scope,
+        idml_include_book_documents,
+    })
 }
 
 /// Every paragraph and character style the settings name exists.
 fn styles_exist(d: &Document, t: &TocStyle, cmd: &str) -> Result<()> {
-    let entries = t.entries.iter().map(|e| e.style.as_str());
+    // An Entire Book table lists styles of other documents of the book too.
+    let entries = t.entries.iter().map(|e| e.style.as_str()).filter(|_| t.scope == TocScope::CurrentDocument);
     for name in entries.chain(t.entries.iter().filter_map(|e| e.entry_style.as_deref())).chain(t.title_style.as_deref()) {
         para_style_exists(d, name, cmd)?;
     }
@@ -462,7 +698,11 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         styles_exist(d, &style, "toc.style.save")?;
         match d.toc_styles.iter().position(|t| t.name == name) {
-            Some(i) => d.toc_styles[i] = style,
+            Some(i) => {
+                // The imported Include Book Documents preference is not a setting of this command; the style keeps it.
+                let preference = d.toc_styles[i].idml_include_book_documents;
+                d.toc_styles[i] = TocStyle { idml_include_book_documents: style.idml_include_book_documents.or(preference), ..style };
+            }
             None if d.toc_styles.len() >= MAX_STYLES => return Err(bad("toc.style.save", format!("at most {MAX_STYLES} TOC styles"))),
             None => d.toc_styles.push(style),
         }
@@ -472,6 +712,20 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Validate the TOC settings and generate its frame, text, and outline in one edit.
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if generate_scope(s, p)? == TocScope::EntireBook {
+        return super::book::active_toc(s, Some(p), p, false);
+    }
+    generate_impl(s, p, false)
+}
+
+/// Set up the Entire Book table `p` describes without filling it; Book stabilization fills it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn configure_book(s: &mut Session, p: &Value) -> Result<Value> {
+    generate_impl(s, p, true)
+}
+
+fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Value> {
     let style = match p.get("style") {
         None | Some(Value::Null) => None,
         v => Some(valid_name(v, "toc.generate")?),
@@ -484,6 +738,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let settings = settings_param(p, base.as_ref(), "toc.generate")?;
+    let scope = settings.scope;
     // Omitted, it is the style's setting, else that of the table regenerated.
     let keep_bookmarks = p.get("createBookmarks").is_none() && base.is_none();
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
@@ -493,20 +748,33 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let page = p.get("page").and_then(Value::as_u64).map_or(Some(0), |n| usize::try_from(n.max(1) - 1).ok());
     let page = page.ok_or_else(|| bad("toc.generate", "no such page"))?;
+    let found = if configure_only { None } else { book_found(s, scope, &settings.entries)? };
     s.edit(|d, sel| {
-        for e in &settings.entries {
-            para_style_exists(d, &e.style, "toc.generate")?;
+        if scope == TocScope::CurrentDocument {
+            for e in &settings.entries {
+                para_style_exists(d, &e.style, "toc.generate")?;
+            }
         }
         // Tables whose story was deleted can no longer be updated.
         let live: Vec<Toc> = d.tocs.iter().filter(|t| d.story(t.story).is_some()).cloned().collect();
         d.tocs = live;
         // Replace: regenerate in place the table made from the same style, preferring the one at
-        // the selection; otherwise make a frame.
-        let target =
-            if replace { d.toc_at(sel).filter(|&i| d.tocs[i].style == style).or_else(|| d.tocs.iter().position(|t| t.style == style)) } else { None };
-        let (story, width) = match target {
-            Some(i) => (d.tocs[i].story, None),
-            None => {
+        // the selection; otherwise make a frame. An Entire Book table set up in a new document
+        // takes its empty primary text frame on that page.
+        // Only a table of the requested scope: a Current Document table is not turned into the Book's, nor the reverse.
+        let same = |t: &Toc| t.style == style && t.scope == scope;
+        let target = if replace { d.toc_at(sel).filter(|&i| same(&d.tocs[i])).or_else(|| d.tocs.iter().position(same)) } else { None };
+        let primary = d.settings.primary_story.filter(|sid| {
+            configure_only
+                && target.is_none()
+                && rect.is_none()
+                && !d.tocs.iter().any(|t| t.story == *sid)
+                && d.story(*sid).is_some_and(|st| st.text.is_empty() && st.frames.first().is_some_and(|id| d.page_of_item(*id) == Some(page)))
+        });
+        let (story, width) = match (target, primary) {
+            (Some(i), _) => (d.tocs[i].story, None),
+            (None, Some(sid)) => (sid, None),
+            (None, None) => {
                 let (si, pi) = d.page_loc(page).ok_or_else(|| bad("toc.generate", format!("no page {}", page + 1)))?;
                 let r: Rect = rect.unwrap_or_else(|| d.spreads[si].pages[pi].margin_rect());
                 let layer = d.default_layer();
@@ -517,10 +785,13 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let create_bookmarks = match target {
-            Some(i) if keep_bookmarks => d.tocs[i].create_bookmarks,
+            // Bookmarks are a Current Document setting; an Entire Book table never inherits them.
+            Some(i) if keep_bookmarks && scope == TocScope::CurrentDocument => d.tocs[i].create_bookmarks,
             _ => settings.create_bookmarks,
         };
         let toc = Toc {
+            scope,
+            idml_include_book_documents: target.and_then(|i| d.tocs[i].idml_include_book_documents).or(settings.idml_include_book_documents),
             story,
             style: style.clone(),
             title: settings.title.clone(),
@@ -529,11 +800,12 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             title_style: settings.title_style.clone(),
             create_bookmarks,
         };
-        let n = fill(d, &toc, width)?;
+        let n = if configure_only { 0 } else { fill(d, &toc, width, found)? };
         match target {
             Some(i) => d.tocs[i] = toc,
             None => d.tocs.push(toc),
         }
+        one_book_toc(d, "toc.generate")?;
         refresh_bookmarks(d);
         Ok(json!({"story": story.0, "entries": n}))
     })
@@ -671,7 +943,7 @@ mod tests {
 
     /// A one-page document whose one story has `paras` (text, paragraph style; the styles are
     /// made here), and an empty second page for the table of contents.
-    fn doc_with(paras: &[(&str, &str)]) -> (Session, usize) {
+    pub(super) fn doc_with(paras: &[(&str, &str)]) -> (Session, usize) {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let mut names: Vec<&str> = paras.iter().map(|(_, st)| *st).collect();
@@ -945,3 +1217,7 @@ mod tests {
         p
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "toc/book_tests.rs"]
+pub(crate) mod book_tests;

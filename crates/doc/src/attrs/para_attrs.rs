@@ -152,8 +152,8 @@ attr_set! {
         shading_on: bool = false,
         shading_color: String = "[Black]".into(),
         shading_tint: f32 = 0.2,
-        /// Overprint (InDesign's Paragraph Shading › Overprint): stored and kept through IDML;
-        /// PDF export doesn't overprint yet.
+        /// Overprint (InDesign's Paragraph Shading › Overprint): stored and kept through IDML, and
+        /// written by PDF export.
         shading_overprint: bool = false,
         shading_offsets: [f64; 4] = [0.0; 4],
         /// Paragraph border: stroke weights (top, left, bottom, right), colour, and offsets past the

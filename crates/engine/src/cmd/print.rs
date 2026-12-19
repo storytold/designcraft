@@ -6,11 +6,20 @@ use super::str_param;
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod grayscale;
+
 const MAX_DRIVER_OPTIONS: usize = 400;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.printers", "Printers", [], None, "{} → {printers: [names], default}", super::always, |_, _| Ok(printers())),
+        #[cfg(unix)]
+        cmd!(query "file.printerMedia", "Printer Paper Sizes", [], None, "{printer} → {sizes: [{key, label}], default}", super::always, |_, p| {
+            let printer = str_param(p, "printer").ok_or_else(|| bad("file.printerMedia", "choose a printer"))?;
+            let catalog = craft_print::cups::media_catalog(printer);
+            Ok(json!({"sizes": catalog.sizes.iter().map(|size| json!({"key": size.key, "label": size.label})).collect::<Vec<_>>(), "default": catalog.default}))
+        }),
         cmd!(
             query "file.printerOptions",
             "Printer Options",
@@ -25,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
             has_doc,
             print
         ),
@@ -33,7 +42,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 fn printers() -> Value {
-    let printers = craft_print::printers();
+    let printers = craft_print::printer_queues();
     let default = printers.iter().find(|p| p.default).map(|p| p.name.clone());
     let names: Vec<_> = printers.into_iter().map(|p| p.name).collect();
     json!({"printers": names, "default": default})
@@ -172,7 +181,7 @@ pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craf
         Some(_) => return Err(bad(id, "`scaling` must be a string (shrinkToFit, exact)")),
     };
     let grayscale = bool_opt(id, p, "grayscale", false)?;
-    let options = match p.get("driverOptions") {
+    let mut options = match p.get("driverOptions") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Object(map)) => {
             if map.len() > MAX_DRIVER_OPTIONS {
@@ -190,6 +199,9 @@ pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craf
                 if craft_print::HANDLED_OPTIONS.iter().any(|h| h.eq_ignore_ascii_case(key)) {
                     return Err(bad(id, format!("`driverOptions` cannot set `{key}` (use the dedicated print option instead)")));
                 }
+                if key.eq_ignore_ascii_case("media") {
+                    return Err(bad(id, "`driverOptions` cannot set `media` (use the `media` paper option instead)"));
+                }
                 if opts.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(key)) {
                     return Err(bad(id, format!("duplicate `driverOptions` key `{key}`")));
                 }
@@ -202,17 +214,24 @@ pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craf
         }
         Some(_) => return Err(bad(id, "`driverOptions` must be an object of PPD keyword strings")),
     };
-    Ok(craft_print::Job {
-        printer: str_param(p, "printer").map(str::to_string),
-        copies,
-        collate,
-        duplex,
-        scaling,
-        grayscale,
-        title,
-        options,
-        ..craft_print::Job::default()
-    })
+    let printer = str_param(p, "printer").map(str::to_string);
+    if let Some(media) = p.get("media").filter(|value| !value.is_null()) {
+        let media = media.as_str().ok_or_else(|| bad(id, "`media` must be a paper key"))?;
+        if backend != Some(craft_print::Backend::Cups) {
+            return Err(bad(id, "explicit paper keys require a CUPS queue"));
+        }
+        if printer.as_deref().is_none_or(|name| name.trim().is_empty()) || media.is_empty() {
+            return Err(bad(id, "choose a printer and one of its paper keys"));
+        }
+        options.push(("media".into(), media.into()));
+    }
+    Ok(craft_print::Job { printer, copies, collate, duplex, scaling, grayscale, title, options, ..craft_print::Job::default() })
+}
+
+/// The job the Print dialog's fields ask for, without looking up printers or exporting the document.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn job_options(p: &Value) -> Result<craft_print::Job> {
+    build_job("file.print", p, String::new(), craft_print::backend())
 }
 
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
@@ -227,6 +246,18 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     print_with(s, p, craft_print::submit)
+}
+
+#[cfg(windows)]
+impl Session {
+    /// Attaches settings returned by the native dialog to the next `file.print` command.
+    /// The command consumes the settings on every result and uses them only for the chosen queue.
+    /// The host clears the staging slot if it does not dispatch the command.
+    pub fn stage_print_driver_settings(&mut self, settings: Option<craft_print::DriverSettings>) {
+        if let Some(active) = self.active_mut() {
+            active.staged_print_driver_settings.0 = settings;
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -245,11 +276,25 @@ fn print_with_backend(
     backend: Option<craft_print::Backend>,
     mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
 ) -> Result<Value> {
+    #[cfg(windows)]
+    let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;
     let order = PageOrder::parse(p, opts.spreads)?;
     let base_job = build_job("file.print", p, d.title.clone(), backend)?;
+    #[cfg(unix)]
+    if let Some((_, requested)) = base_job.options.iter().find(|(key, _)| key == "media")
+        && let Some(printer) = &base_job.printer
+        && !craft_print::cups::media_catalog(printer).sizes.iter().any(|paper| paper.key == *requested)
+    {
+        return Err(bad("file.print", "the selected printer does not advertise this paper"));
+    }
+    #[cfg(windows)]
+    let base_job = {
+        let driver_settings = driver_settings.filter(|settings| base_job.printer.as_deref() == Some(settings.printer()));
+        craft_print::Job { driver_settings, ..base_job }
+    };
     // Layouts: their pages, in one job or a job each (`None`: the pages `p` names).
     let jobs: Vec<(String, Option<Vec<usize>>)> = match p.get("layouts") {
         None | Some(Value::Null) => vec![(d.title.clone(), None)],
@@ -272,14 +317,18 @@ fn print_with_backend(
     for (title, pages) in jobs {
         let base_pages = pages.as_deref().or(opts.pages.as_deref());
         let resolved_pages = order.apply(base_pages, page_count)?;
-        let mut job = base_job.clone();
-        job.title.clone_from(&title);
+        let mut job = craft_print::Job { title: title.clone(), ..base_job.clone() };
         // The PDF that Export PDF writes with these settings, on the job's pages.
         let mut params = p.clone();
         if let (Some(pages), Some(o)) = (&resolved_pages, params.as_object_mut()) {
             o.insert("pages".into(), json!(pages.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>()));
         }
-        let pdf = super::export::pdf_export(s, &params)?;
+        let mut pdf = super::export::pdf_export(s, &params)?;
+        if job.grayscale && !dry {
+            pdf.bytes = grayscale::convert(&pdf.bytes, &title).map_err(|error| bad("file.print", error.to_string()))?;
+            // The pages are neutral now: the driver's grayscale request must not make the job refuse.
+            job.grey_pages = true;
+        }
         let command = craft_print::command_preview(&job).map_err(|e| bad("file.print", e.to_string()))?;
         total_pages += pdf.pages;
         total_bytes += pdf.bytes.len();
@@ -292,15 +341,26 @@ fn print_with_backend(
         titles.push(title);
         ready.push((pdf.bytes, job));
     }
+    let mut submissions = Vec::new();
     if !dry {
         for (pdf, job) in &ready {
-            submit(pdf, job).map_err(|e| bad("file.print", e.to_string()))?;
+            match submit(pdf, job) {
+                Ok(receipt) => submissions.push(json!({"title": job.title, "receipt": receipt})),
+                Err(error) if submissions.is_empty() => return Err(bad("file.print", error.to_string())),
+                Err(error) => {
+                    return Err(bad(
+                        "file.print",
+                        format!("The spooler acknowledged {} of {} jobs before an error: {error}", submissions.len(), ready.len()),
+                    ));
+                }
+            }
         }
     }
     out["pages"] = json!(total_pages);
     out["bytes"] = json!(total_bytes);
     out["warnings"] = json!(warnings);
     out["jobs"] = json!(titles);
+    out["submissions"] = json!(submissions);
     Ok(out)
 }
 
@@ -314,6 +374,7 @@ mod tests {
         s.execute("file.new", &json!({"pages": 4})).unwrap();
         let r = s.execute("file.print", &json!({"printer": "Office", "copies": 2, "pages": "2-3", "dryRun": true})).unwrap();
         assert_eq!(r["pages"], 2);
+        assert_eq!(r["submissions"], json!([]));
         let command: Vec<&str> = r["command"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         if craft_print::backend() == Some(craft_print::Backend::Cups) {
             assert_eq!(&command[..5], ["lp", "-d", "Office", "-n", "2"]);
@@ -474,6 +535,7 @@ mod tests {
             json!({"driverOptions": {"InputSlot": "Tray=1"}}),
             json!({"driverOptions": {"Duplex": "DuplexNoTumble"}}),
             json!({"driverOptions": {"pagesize": "A4"}}),
+            json!({"driverOptions": {"media": "A4"}}),
             json!({"driverOptions": {"InputSlot": "Tray1", "inputslot": "Tray2"}}),
         ] {
             let res = print_with_backend(&mut s, &bad_params, Some(craft_print::Backend::Cups), |_, _| {
@@ -493,7 +555,8 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 4})).unwrap();
         // A fixed creation date: both exports would otherwise take the clock's second.
-        let params = json!({"printer": "Office (east)", "copies": 2, "pages": "2-3", "marks": true, "bleed": true, "created": 1_700_000_000});
+        let params = json!({"printer": "Office (east)", "copies": 2, "collate": false, "duplex": "shortEdge",
+            "pages": "2-3", "marks": true, "bleed": true, "created": 1_700_000_000});
         let expected = super::super::export::pdf_export(&s, &params).unwrap().bytes;
         let r = print_with(&mut s, &params, |pdf, job| {
             // The production export options and full bytes reach the shared spooler boundary.
@@ -501,7 +564,8 @@ mod tests {
             assert!(pdf.starts_with(b"%PDF-"));
             assert_eq!(job.printer.as_deref(), Some("Office (east)"));
             assert_eq!(job.copies, 2);
-            assert_eq!(job.duplex, None);
+            assert!(!job.collate);
+            assert_eq!(job.duplex, Some(craft_print::Duplex::ShortEdge));
             assert!(!job.grayscale);
             assert_eq!(job.scaling, craft_print::Scaling::ShrinkToFit);
             assert!(!job.title.is_empty());
@@ -509,11 +573,35 @@ mod tests {
         })
         .unwrap();
         assert_eq!(r["pages"], 2);
+        assert_eq!(r["submissions"].as_array().unwrap().len(), 1);
+        assert_eq!(r["submissions"][0]["receipt"], "request id is Office-1");
         let refusal = print_with(&mut s, &params, |_, _| Err(craft_print::Error::Spool("printer offline".into()))).unwrap_err();
         assert!(refusal.to_string().contains("printer offline"));
         print_with(&mut s, &json!({"dryRun": true}), |_, _| panic!("dry runs must not spool")).unwrap();
         assert!(print_with(&mut s, &json!({"pages": "9"}), |_, _| panic!("invalid ranges must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"created": "today"}), |_, _| panic!("an invalid date must not spool")).is_err());
+        assert!(print_with(&mut s, &json!({"duplex": "both"}), |_, _| panic!("an invalid duplex mode must not spool")).is_err());
+        assert!(print_with(&mut s, &json!({"grayscale": "yes"}), |_, _| panic!("an invalid color mode must not spool")).is_err());
+    }
+
+    #[test]
+    fn grayscale_spools_neutral_art_and_keeps_the_driver_hint() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 1})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [10, 10, 160, 100]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+        for grayscale in [false, true] {
+            print_with(&mut s, &json!({"grayscale": grayscale}), |pdf, job| {
+                assert_eq!(job.grayscale, grayscale);
+                assert_eq!(designcraft_render::pdf_page_sizes(pdf).unwrap(), [(180.0, 120.0)]);
+                let page = designcraft_render::render_pdf_page_checked(pdf, 0, 200).unwrap();
+                let art = page.data().iter().filter(|p| p.a == 255 && p.r < 220);
+                assert!(art.clone().count() > 400, "the printed swatch is visible");
+                assert_eq!(art.clone().all(|p| p.r == p.g && p.g == p.b), grayscale);
+                Ok("request id is Office-1".into())
+            })
+            .unwrap();
+        }
     }
 
     /// File › Print spools the PDF that File › Export PDF writes with the same settings: soft
@@ -546,6 +634,75 @@ mod tests {
         assert!(matched, "File › Print spools Export PDF's bytes");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn driver_properties_are_used_once_and_only_for_the_chosen_queue() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2})).unwrap();
+        // A DEVMODE header with a fixed size and no vendor data. The test stops at the spooler boundary.
+        let mut bytes = vec![0; 220];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        let dev_mode = craft_print::rgb::DevMode::from_bytes(bytes).unwrap();
+        let settings = craft_print::DriverSettings::new("Office", dev_mode);
+        let chosen = json!({"printer": "Office", "pages": "2"});
+        s.stage_print_driver_settings(Some(settings.clone()));
+        // The responsive print worker owns a document snapshot, while the UI clears its slot.
+        let mut worker = Session::new();
+        worker.add_document(s.doc().unwrap().clone());
+        s.stage_print_driver_settings(None);
+        let printed = print_with(&mut worker, &chosen, |_, job| {
+            assert_eq!(job.driver_settings.as_ref(), Some(&settings));
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_eq!(printed["pages"], 1);
+        print_with(&mut worker, &chosen, |_, job| {
+            assert!(job.driver_settings.is_none(), "a second command must not inherit the first job's settings");
+            Ok(String::new())
+        })
+        .unwrap();
+
+        s.stage_print_driver_settings(Some(settings.clone()));
+        print_with(&mut s, &json!({"printer": "Other office"}), |_, job| {
+            assert!(job.driver_settings.is_none(), "the settings belong to another queue");
+            Ok(String::new())
+        })
+        .unwrap();
+
+        s.stage_print_driver_settings(Some(settings));
+        assert!(print_with(&mut s, &json!({"duplex": "bad"}), |_, _| panic!("the invalid job must not spool")).is_err());
+        assert!(s.doc().unwrap().staged_print_driver_settings.0.is_none(), "even an early refusal consumes the staged settings");
+    }
+
+    #[test]
+    fn print_paper_key_needs_a_named_cups_queue_that_offers_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        // A paper key is only for a CUPS queue, and the queue must be named.
+        let not_cups = print_with_backend(&mut s, &json!({"printer": "Office", "media": "A4"}), None, |_, _| {
+            panic!("a paper key must not spool on a non-CUPS backend")
+        });
+        assert!(not_cups.is_err());
+        for params in [json!({"media": "A4"}), json!({"printer": "NoSuchPrinter_Test", "media": ""})] {
+            let res = print_with_backend(&mut s, &params, Some(craft_print::Backend::Cups), |_, _| {
+                panic!("a paper key without a named queue must not spool: {params}")
+            });
+            assert!(res.is_err(), "expected error for {params}");
+        }
+        #[cfg(unix)]
+        {
+            // The queue has to advertise the key: this name is not a queue, so it advertises none.
+            assert!(s.execute("file.printerMedia", &json!({})).is_err());
+            let sizes = s.execute("file.printerMedia", &json!({"printer": "NoSuchPrinter_Test"})).unwrap();
+            assert!(sizes["sizes"].is_array());
+            let res =
+                print_with_backend(&mut s, &json!({"printer": "NoSuchPrinter_Test", "media": "A4"}), Some(craft_print::Backend::Cups), |_, _| {
+                    panic!("a paper the queue does not advertise must not spool")
+                });
+            assert!(res.is_err());
+        }
+    }
+
     #[test]
     fn print_layouts_together_or_as_a_job_each() {
         let mut s = Session::new();
@@ -567,6 +724,14 @@ mod tests {
         .unwrap();
         assert_eq!(r["jobs"], json!(["Mag - Layout 1", "Mag - Wide"]));
         assert_eq!(sent, [(Some(2), "Mag - Layout 1".to_string()), (Some(2), "Mag - Wide".to_string())]);
+        let mut calls = 0;
+        let partial = print_with(&mut s, &json!({"layouts": [], "separateJobs": true}), |_, _| {
+            calls += 1;
+            if calls == 1 { Ok("job-1".into()) } else { Err(craft_print::Error::Spool("driver disconnected".into())) }
+        })
+        .unwrap_err();
+        assert!(partial.to_string().contains("acknowledged 1 of 2 jobs"));
+        assert!(partial.to_string().contains("driver disconnected"));
         assert!(print_with(&mut s, &json!({"layouts": ["Nope"]}), |_, _| panic!("unknown layouts must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"layouts": "Wide"}), |_, _| panic!("bad layouts must not spool")).is_err());
     }

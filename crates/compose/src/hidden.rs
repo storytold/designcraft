@@ -43,10 +43,12 @@ pub enum MarkKind {
     Index,
     /// Two dots (bookmark, hyperlink or cross-reference destination).
     Destination,
-    /// An hourglass (inline note).
-    Note,
     /// A small square (table anchor).
     TableAnchor,
+    /// A small arrow pointing right (left-to-right mark).
+    LeftToRightMark,
+    /// A small arrow pointing left (right-to-left mark).
+    RightToLeftMark,
     /// A dotted caret (hidden conditional text).
     Hidden,
     /// A tint behind generated text (page numbers, references, variables).
@@ -85,7 +87,18 @@ impl MarkKind {
         use MarkKind::*;
         matches!(
             self,
-            NonJoiner | DiscretionaryHyphen | DottedLine | IndentHere | Break(_) | Anchored | Index | Destination | Note | TableAnchor | Hidden
+            NonJoiner
+                | DiscretionaryHyphen
+                | DottedLine
+                | IndentHere
+                | Break(_)
+                | Anchored
+                | Index
+                | Destination
+                | TableAnchor
+                | Hidden
+                | LeftToRightMark
+                | RightToLeftMark
         )
     }
 }
@@ -138,6 +151,8 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         '\u{200B}' => Some(DottedLine),
         shape::SOFT_HYPHEN => Some(DiscretionaryHyphen),
         '\u{200C}' => Some(NonJoiner),
+        '\u{200E}' => Some(LeftToRightMark),
+        '\u{200F}' => Some(RightToLeftMark),
         '\t' => Some(Tab),
         story::RIGHT_INDENT_TAB => Some(RightIndentTab),
         story::INDENT_HERE => Some(IndentHere),
@@ -150,7 +165,6 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         designcraft_doc::OBJECT_MARK => Some(Anchored),
         designcraft_doc::INDEX_MARK => Some(Index),
         designcraft_doc::ANCHOR_MARK => Some(Destination),
-        designcraft_doc::NOTE_MARK => Some(Note),
         story::TABLE_ANCHOR => Some(TableAnchor),
         // Generated text with nothing to show (an empty or undefined variable, a cross-reference
         // without a target, a section marker without text): a tint a little wider than nothing.
@@ -274,6 +288,14 @@ mod tests {
     }
 
     #[test]
+    fn a_note_anchor_has_no_hidden_character_mark() {
+        // The note indicator (render's `note_indicators`) is the anchor's only mark.
+        let text = format!("ab{}cd", designcraft_doc::NOTE_MARK);
+        let all = marks(&text);
+        assert!(all.iter().all(|m| m.byte != 2), "{all:?}");
+    }
+
+    #[test]
     fn a_column_break_shows_its_own_mark_and_the_paragraph_end() {
         let text = format!("ab{}\ncd", story::COLUMN_BREAK);
         let all = marks(&text);
@@ -337,6 +359,8 @@ mod tests {
             '\u{200B}',
             '\u{AD}',
             '\u{200C}',
+            '\u{200E}',
+            '\u{200F}',
             '\t',
             story::RIGHT_INDENT_TAB,
             story::INDENT_HERE,
@@ -344,7 +368,6 @@ mod tests {
             designcraft_doc::OBJECT_MARK,
             designcraft_doc::INDEX_MARK,
             designcraft_doc::ANCHOR_MARK,
-            designcraft_doc::NOTE_MARK,
             story::TABLE_ANCHOR,
             story::PAGE_NUMBER,
             designcraft_doc::FOOTNOTE_REF,

@@ -23,6 +23,7 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod framegrid;
 pub mod generated;
 pub mod ids;
 pub mod index;
@@ -62,6 +63,7 @@ pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as ed
 pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
 pub use file_info::FileInfo;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
+pub use framegrid::FrameGrid;
 pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
@@ -1315,11 +1317,39 @@ pub struct TocStyle {
     pub page_numbers: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_bookmarks: bool,
+    /// The scope of the tables made from it.
+    #[serde(default, skip_serializing_if = "TocScope::is_current_document")]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, as on [`Toc`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
+}
+
+/// Sources included when regenerating a table of contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TocScope {
+    #[default]
+    CurrentDocument,
+    EntireBook,
+}
+
+impl TocScope {
+    pub fn is_current_document(&self) -> bool {
+        *self == TocScope::CurrentDocument
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Toc {
+    #[serde(default)]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, independent of execution scope.
+    /// Entire Book execution exports true; otherwise this value is retained (absent defaults
+    /// to false). This interchange preference alone does not require a newer native reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
     pub story: StoryId,
     /// The saved TOC style it was made from; `None` when it was made from the dialog's or
     /// command's own settings, or its style was deleted.
@@ -1754,8 +1784,11 @@ impl Document {
                             .iter()
                             .find(|candidate| candidate.item.id == caption)
                             .ok_or_else(|| DocError::Invalid(format!("caption {caption} not in story {sid}")))?;
-                        if !matches!(target.item.content, crate::Content::Text(_)) || !claimed_captions.insert(caption) {
-                            return Err(DocError::Invalid(format!("caption {caption} is not unique anchored text")));
+                        if !matches!(target.item.content, crate::Content::Text(_)) {
+                            return Err(DocError::Invalid(format!("caption {caption} is not anchored text")));
+                        }
+                        if !claimed_captions.insert(caption) {
+                            return Err(DocError::Invalid(format!("caption {caption} is claimed by more than one object")));
                         }
                     }
                 }

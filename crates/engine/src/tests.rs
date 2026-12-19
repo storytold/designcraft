@@ -565,6 +565,38 @@ fn pen_draws_and_direct_selection_edits() {
     assert_eq!(a, designcraft_geom::Point::new(90.0, 72.0));
 }
 
+/// Direct Selection shows a selected object's text wrap outline points and drags them; the pen
+/// adds points on that outline. The object's own path stays as it was.
+#[test]
+fn direct_selection_and_pen_edit_a_text_wrap_outline() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let id = designcraft_doc::ItemId(
+        s.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    s.execute("object.textWrap", &json!({"ids": [id.0], "mode": "boundingBox", "offset": 20})).unwrap();
+    let frame_path = s.doc().unwrap().doc.item(id).unwrap().path.clone();
+    let wrap = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.clone();
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
+    // The outline's top-left point, 20 pt out from the frame's corner.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 80.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 50.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 50.0, 80.0), v).unwrap();
+    let b = wrap(&s).expect("a user-modified outline").bounds().unwrap();
+    assert!(b.x0 < 70.0, "{b:?}");
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().path, frame_path);
+    assert_eq!(s.doc().unwrap().selection.wrap_anchors.len(), 1, "the dragged point is selected");
+    // The pen on the outline's bottom edge adds a point there.
+    let n = wrap(&s).unwrap().anchor_count();
+    s.set_tool("pen");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 220.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 150.0, 220.0), v).unwrap();
+    assert_eq!(wrap(&s).unwrap().anchor_count(), n + 1);
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().path, frame_path);
+}
+
 #[test]
 fn rotate_scale_shear_and_eyedropper() {
     let mut s = session();
