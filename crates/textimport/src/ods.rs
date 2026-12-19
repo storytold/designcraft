@@ -140,6 +140,8 @@ pub(crate) fn sheets(bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
 mod tests {
     use std::io::Write;
 
+    use designcraft_doc::MAX_TABLE_COLS;
+
     use super::*;
 
     const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0""#;

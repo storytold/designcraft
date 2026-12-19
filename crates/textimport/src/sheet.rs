@@ -89,8 +89,6 @@ pub(crate) struct SheetData {
     pub merges: Vec<Range>,
     /// The rows the sheet describes: hidden, and height in points.
     pub rows: HashMap<u32, (bool, Option<f64>)>,
-    /// Rows the sheet doesn't describe are hidden (`zeroHeight`).
-    pub rows_hidden: bool,
     pub cols: Vec<ColSpan>,
     /// The sheet's default column width, in characters.
     pub default_width: Option<f64>,
@@ -106,7 +104,7 @@ pub(crate) struct SheetData {
 
 impl SheetData {
     fn row_hidden(&self, r: u32) -> bool {
-        self.rows.get(&r).map_or(self.rows_hidden, |(hidden, _)| *hidden)
+        self.rows.get(&r).is_some_and(|(hidden, _)| *hidden)
     }
 
     fn col(&self, c: u32) -> Option<&ColSpan> {
@@ -157,8 +155,11 @@ pub(crate) fn resolve(opts: &SheetImport, sheets: &[SheetRef], names: &[NameRef]
     };
     let not_range = || ImportError::Corrupt(format!("the range name \"{}\" is not a cell range", name.name));
     let (sheet, range) = parse_ref(name.formula).ok_or_else(not_range)?;
-    if let Some(sheet) = sheet {
-        at = worksheet(&sheet).ok_or_else(not_range)?;
+    match (sheet, name.scope) {
+        (Some(sheet), _) => at = worksheet(&sheet).ok_or_else(not_range)?,
+        // A range without a sheet is on the sheet the name belongs to.
+        (None, Some(scope)) => at = scope,
+        (None, None) => {}
     }
     Ok((at, Some(range)))
 }
@@ -270,7 +271,10 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
     if data.cut {
         warnings.push(cut_warning());
     }
-    let window = window.or_else(|| used_range(data.cells.iter().filter(|(_, c)| c.kind != Kind::Empty).map(|(at, _)| *at), &data.merges));
+    // Pictures count toward the used range: a cell holding one is not empty.
+    let filled = data.cells.iter().filter(|(_, c)| c.kind != Kind::Empty).map(|(at, _)| *at);
+    let pictures = data.pictures.iter().filter(|_| opts.pictures).map(|p| p.at);
+    let window = window.or_else(|| used_range(filled.chain(pictures), &data.merges));
     let Some(window) = window else { return empty(opts, warnings) };
     let skip_hidden = !opts.hidden && data.formatting;
 
@@ -545,12 +549,13 @@ fn place_pictures(
     warnings: &mut Vec<String>,
 ) -> Vec<ImportedPicture> {
     let nc = table.ncols();
+    let owners = table.owners();
     let mut taken = HashSet::new();
     let mut out = Vec::new();
     let mut left = data.loose_pictures;
     for p in &data.pictures {
         let fits = place(p.at).filter(|&(r, c)| {
-            let owner = table.owner(r, c) == (r, c);
+            let owner = owners.get(r * nc + c) == Some(&(r, c));
             owner && grid.get(r * nc + c).is_some_and(|g| g.text.is_empty()) && taken.insert((r, c))
         });
         match fits {
