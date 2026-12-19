@@ -741,7 +741,7 @@ How to read an entry:
 **Copy** · menu: Edit · shortcut: `Cmd+C`
 
 ```text
-{} → {text} when text is selected (with formatting, footnotes, markers)
+{} → {text} when text is selected (with formatting, footnotes, markers); whole rows or columns of a table: kept for Table › Paste Before/After, → {text} as tab-separated text
 ```
 
 ### `edit.cut`
@@ -3978,12 +3978,20 @@ How to read an entry:
 {story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — equal fixed heights preserving the selected rows' composed total height; may overset cell text; unmerge row-spanning cells first
 ```
 
+### `table.dragTracks`
+
+**Add or Remove Rows or Columns**
+
+```text
+{story?, table?, frame?, axis: column|row, index, delta} — the Alt-drag of the border after column/row `index` (logical columns) by `delta` points, toward the end or bottom positive. A delta of 3 or more adds one column/row of that size after `index` (a row keeps its mode); 1.5 times the track or more adds round(delta ÷ size) copies of it. A negative delta on the end or bottom edge removes the trailing columns/rows whose middle lies past the moved edge; one column and one body row stay, header rows are never removed. New tracks are formatted like `index`. Refuses a locked `frame` → {added: n} | {removed: n}
+```
+
 ### `table.dropCells`
 
 **Drag Rows or Columns**
 
 ```text
-{frame, from: [x, y], to: [x, y]} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`; otherwise a text drag
+{frame, from: [x, y], to: [x, y], copy?: bool (false)} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`, or with `copy` their copies go before it (when it comes before them) or after it → {moved, to} | {copied, to}; otherwise a text drag
 ```
 
 ### `table.get`
@@ -4028,10 +4036,10 @@ How to read an entry:
 
 ### `table.insertColumn`
 
-**Insert Column**
+**Insert Column** · shortcut: `Cmd+Alt+9`
 
 ```text
-{where?: left|right, count? (1), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{where?: left|right, count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertColumnLeft`
@@ -4039,7 +4047,7 @@ How to read an entry:
 **Insert Column Left** · menu: Table › Insert
 
 ```text
-{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertColumnRight`
@@ -4047,15 +4055,15 @@ How to read an entry:
 **Insert Column Right** · menu: Table › Insert
 
 ```text
-{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRow`
 
-**Insert Row**
+**Insert Row** · shortcut: `Cmd+9`
 
 ```text
-{where?: above|below, count? (1), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{where?: above|below, count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRowAbove`
@@ -4063,7 +4071,7 @@ How to read an entry:
 **Insert Row Above** · menu: Table › Insert
 
 ```text
-{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRowBelow`
@@ -4071,7 +4079,7 @@ How to read an entry:
 **Insert Row Below** · menu: Table › Insert
 
 ```text
-{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.merge`
@@ -4114,6 +4122,22 @@ How to read an entry:
 {direction?: leftToRight|rightToLeft, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, spaceBefore?, spaceAfter?, headerRows?, footerRows?, repeatHeader?, repeatFooter?, altRows?: {first, firstColor, firstTint, next, nextColor, nextTint, skipFirst, skipLast} | null, altCols?: … | null, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
+### `table.pasteAfter`
+
+**Paste After** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in after the target's last row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}
+```
+
+### `table.pasteBefore`
+
+**Paste Before** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in before the target's first row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}
+```
+
 ### `table.placeGraphic`
 
 **Convert Cell to Graphic Cell** · menu: Table
@@ -4138,17 +4162,49 @@ How to read an entry:
 {story?, table?, frame?, axis: column|row, index, delta? | size?, keepTableSize?: bool} — moves the border after column/row `index` by `delta` (or makes that column/row `size` wide/high); later columns/rows move along. The last index is the table's end/bottom edge. keepTableSize: on an inner border the next column/row gives or takes the change; on the edge all columns/rows scale proportionally. A dragged row becomes At Least. Refuses a locked `frame`
 ```
 
+### `table.resizeTable`
+
+**Resize Table**
+
+```text
+{story?, table?, frame?, width? | dx?, height? | dy?, proportional?: bool} → {width, height} (the stored totals) — scales the whole table: columns to `width` points in all (or by `dx`), rows' laid-out heights to `height` (or by `dy`); give at least one, `dx`/`dy` win over `width`/`height`. proportional: both use the factor further from 1. No column or row goes below 3 pt or above 10000 pt, and a row keeps its height mode. Refuses a table laid out in more than one frame or column, and a locked `frame`
+```
+
 ### `table.select`
 
 **Select Cells**
 
 ```text
-{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}
+{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table|header|body|footer (header, body, footer: all rows of that section)}
+```
+
+### `table.selectBodyRows`
+
+**Body Rows** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.selectColumn`
 
 **Select Column** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectFooterRows`
+
+**Footer Rows** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectHeaderRows`
+
+**Header Rows** · menu: Table › Select
 
 ```text
 {story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
@@ -4199,7 +4255,7 @@ How to read an entry:
 **Sort** · menu: Table
 
 ```text
-{column?: 0-based (default: the target cell's), descending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — body rows by that column's text (numbers numerically)
+{column?: 0-based (default: the target cell's), descending?: bool, thenBy?: 0-based column (second key for rows the first leaves equal; null: none), thenDescending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — sorts the body rows inside the target rows when they are two or more, else all body rows; numbers by value, then text (case-insensitive), then empty cells last → {sorted: n}
 ```
 
 ### `table.splitHorizontally`

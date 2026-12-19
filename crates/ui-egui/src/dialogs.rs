@@ -42,10 +42,12 @@ mod successor_tests;
 mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_sort_form;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 pub(crate) use table_forms::open_alternating_fills;
+pub(crate) use table_forms::open_insert_tracks;
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -3638,6 +3640,9 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
         table_forms::ALTERNATING_FILLS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
+        table_forms::INSERT_ROWS_ID => crate::i18n::tr(&app.ui.language, "Insert Rows"),
+        table_forms::INSERT_COLUMNS_ID => crate::i18n::tr(&app.ui.language, "Insert Columns"),
+        table_sort_form::ID => crate::i18n::tr(&app.ui.language, "Sort"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -4263,6 +4268,8 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        table_forms::INSERT_ROWS_ID | table_forms::INSERT_COLUMNS_ID => table_forms::confirm_insert_tracks(app, d),
+        table_sort_form::ID => table_sort_form::confirm(app, d),
         table_forms::ALTERNATING_FILLS_ID => {
             // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
             // or edited.

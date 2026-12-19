@@ -88,7 +88,7 @@ fn resize_track(sizes: &[f64], index: usize, delta: f64, keep: bool) -> Option<V
 }
 
 /// The frame a border drag names must hold the table's story and be editable.
-fn check_border_frame(st: &crate::DocState, p: &Value, story: designcraft_doc::StoryId) -> Result<()> {
+pub(super) fn check_border_frame(st: &crate::DocState, p: &Value, story: designcraft_doc::StoryId) -> Result<()> {
     const ID: &str = "table.resizeBorder";
     if let Some(fid) = crate::cmd::id_param(p, "frame") {
         let it = st.doc.item(fid).ok_or_else(|| bad(ID, format!("no frame {}", fid.0)))?;
@@ -157,6 +157,86 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"axis": if column { "column" } else { "row" }, "index": index, "size": size}))
+    })
+}
+
+/// A finite number under `key`, `None` when the key is absent.
+fn finite_param(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a finite number"))),
+    }
+}
+
+/// The factors `lo..=hi` that keep every one of `sizes` within `MIN_TRACK..=MAX_TRACK` (as far as
+/// they already are), the clamp a proportional edge drag uses.
+fn scale_limits(sizes: &[f64]) -> Option<(f64, f64)> {
+    let smallest = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+    let largest = sizes.iter().copied().fold(0.0, f64::max);
+    (smallest.is_finite() && smallest > 0.0 && largest > 0.0).then(|| ((MIN_TRACK / smallest).min(1.0), (MAX_TRACK / largest).max(1.0)))
+}
+
+/// Scale the whole table: columns by the width factor, rows (their composed heights) by the
+/// height factor. A row keeps its height mode, so an At Least row never shrinks below its text.
+pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "table.resizeTable";
+    let (width, dx) = (finite_param(p, "width", ID)?, finite_param(p, "dx", ID)?);
+    let (height, dy) = (finite_param(p, "height", ID)?, finite_param(p, "dy", ID)?);
+    if width.is_none() && dx.is_none() && height.is_none() && dy.is_none() {
+        return Err(bad(ID, "give width, height, dx or dy"));
+    }
+    let proportional = p.get("proportional").and_then(Value::as_bool).unwrap_or(false);
+    let g = target(s, p, ID)?;
+    let st = s.doc()?;
+    check_border_frame(st, p, g.story).map_err(|e| match e {
+        crate::EngineError::BadParams { msg, .. } => bad(ID, msg),
+        e => e,
+    })?;
+    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let cs = s.cache.get(&st.doc, g.story, None);
+    let mut frags = cs.frames.iter().flat_map(|f| &f.tables).filter(|f| f.table == g.table);
+    if frags.any(|f| !(f.first && f.last)) {
+        return Err(bad(ID, "the table is laid out in more than one frame or column"));
+    }
+    let widths: Vec<f64> = t.columns.iter().map(|c| c.width).collect();
+    let heights = composed_row_heights(&cs, t);
+    let (w, h) = (widths.iter().sum::<f64>(), heights.iter().sum::<f64>());
+    let (Some((wlo, whi)), Some((hlo, hhi))) = (scale_limits(&widths), scale_limits(&heights)) else {
+        return Err(bad(ID, "invalid table geometry"));
+    };
+    if !(w.is_finite() && h.is_finite()) {
+        return Err(bad(ID, "invalid table geometry"));
+    }
+    let fx = dx.map(|d| (w + d) / w).or(width.map(|v| v / w)).unwrap_or(1.0);
+    let fy = dy.map(|d| (h + d) / h).or(height.map(|v| v / h)).unwrap_or(1.0);
+    let (fx, fy) = if proportional {
+        // The factor further from 1 wins; it stops where the first column or row meets a clamp.
+        let f = if (fy - 1.0).abs() > (fx - 1.0).abs() { fy } else { fx };
+        let f = f.clamp(wlo.max(hlo), whi.min(hhi));
+        (f, f)
+    } else {
+        (fx.clamp(wlo, whi), fy.clamp(hlo, hhi))
+    };
+    if fx == 1.0 && fy == 1.0 {
+        // Nothing changes: no edit, so no undo step and the document stays clean.
+        let width: f64 = t.columns.iter().map(|c| c.width).sum();
+        let height: f64 = t.rows.iter().map(|r| r.height).sum();
+        return Ok(json!({"width": width, "height": height}));
+    }
+    edit_table(s, &g, ID, |t| {
+        if fx != 1.0 {
+            for (c, w) in t.columns.iter_mut().zip(&widths) {
+                c.width = w * fx;
+            }
+        }
+        if fy != 1.0 {
+            for (r, h) in t.rows.iter_mut().zip(&heights) {
+                r.height = h * fy;
+            }
+        }
+        let width: f64 = t.columns.iter().map(|c| c.width).sum();
+        let height: f64 = t.rows.iter().map(|r| r.height).sum();
+        Ok(json!({"width": width, "height": height}))
     })
 }
 

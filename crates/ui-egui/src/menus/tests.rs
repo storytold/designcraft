@@ -2930,8 +2930,12 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Cell to Text Cell",
         "Convert Rows >",
         "-",
+        "Paste Before",
+        "Paste After",
+        "-",
         "Distribute Rows Evenly",
         "Distribute Columns Evenly",
+        "Sort…",
         "-",
         "Go to Row…",
     ];

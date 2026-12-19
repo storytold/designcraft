@@ -747,6 +747,8 @@ pub struct Session {
     pub text_clipboard: Option<clipboard::TextClip>,
     /// The last text copy, when it was exactly one table: other apps get the table as objects.
     pub(crate) copied_table: Option<clipboard::TableCopy>,
+    /// The last copy, when it was whole rows or columns of a table (Table › Paste Before/After).
+    pub copied_tracks: Option<clipboard::TrackCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Document uid and the canvas layout it had before a document switch or close refreshed its
@@ -834,6 +836,7 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             copied_table: None,
+            copied_tracks: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
             outline_images: 0,

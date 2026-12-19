@@ -1,8 +1,9 @@
 use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
 use super::options::{get, options};
-use super::selection::{go_to_row, move_rc, select, step_cell, toggle_selection};
-use super::sizing::{distribute_cols, distribute_rows, resize_border, set_col_width, set_row_height};
+use super::paste::{has_track_copy, paste_after, paste_before};
+use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
+use super::sizing::{distribute_cols, distribute_rows, resize_border, resize_table, set_col_width, set_row_height};
 use super::structure::{
     can_convert_rows, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
     merge, split, unmerge,
@@ -12,6 +13,7 @@ use super::styles::{
     table_style_delete, table_style_duplicate, table_style_edit,
 };
 use super::target::{edit_table, in_cell, in_table, in_table_or_ids, target};
+use super::tracks::drag_tracks;
 use super::{CommandSpec, RowKind, cmd, has_doc, has_text, json, ok};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -149,8 +151,8 @@ fn table_specs() -> Vec<CommandSpec> {
             "table.insertRow",
             "Insert Row",
             [],
-            None,
-            "{where?: above|below, count? (1), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            Some("Cmd+9"),
+            "{where?: above|below, count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_row(s, p, None)
         ),
@@ -159,7 +161,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Row Above",
             ["Table", "Insert"],
             None,
-            "{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_row(s, p, Some(true))
         ),
@@ -168,7 +170,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Row Below",
             ["Table", "Insert"],
             None,
-            "{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_row(s, p, Some(false))
         ),
@@ -176,8 +178,8 @@ fn table_specs() -> Vec<CommandSpec> {
             "table.insertColumn",
             "Insert Column",
             [],
-            None,
-            "{where?: left|right, count? (1), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            Some("Cmd+Alt+9"),
+            "{where?: left|right, count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_col(s, p, None)
         ),
@@ -186,7 +188,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Column Left",
             ["Table", "Insert"],
             None,
-            "{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_col(s, p, Some(true))
         ),
@@ -195,7 +197,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Column Right",
             ["Table", "Insert"],
             None,
-            "{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_col(s, p, Some(false))
         ),
@@ -240,9 +242,27 @@ fn table_specs() -> Vec<CommandSpec> {
             "Drag Rows or Columns",
             [],
             None,
-            "{frame, from: [x, y], to: [x, y]} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`; otherwise a text drag",
+            "{frame, from: [x, y], to: [x, y], copy?: bool (false)} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`, or with `copy` their copies go before it (when it comes before them) or after it → {moved, to} | {copied, to}; otherwise a text drag",
             has_doc,
             drop_cells
+        ),
+        cmd!(
+            "table.pasteBefore",
+            "Paste Before",
+            ["Table"],
+            None,
+            "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in before the target's first row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}",
+            has_track_copy,
+            paste_before
+        ),
+        cmd!(
+            "table.pasteAfter",
+            "Paste After",
+            ["Table"],
+            None,
+            "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in after the target's last row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}",
+            has_track_copy,
+            paste_after
         ),
         cmd!(
             "table.placeGraphic",
@@ -295,7 +315,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Sort",
             ["Table"],
             None,
-            "{column?: 0-based (default: the target cell's), descending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — body rows by that column's text (numbers numerically)",
+            "{column?: 0-based (default: the target cell's), descending?: bool, thenBy?: 0-based column (second key for rows the first leaves equal; null: none), thenDescending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — sorts the body rows inside the target rows when they are two or more, else all body rows; numbers by value, then text (case-insensitive), then empty cells last → {sorted: n}",
             in_table,
             sort_rows
         ),
@@ -381,6 +401,24 @@ fn table_specs() -> Vec<CommandSpec> {
             resize_border
         ),
         cmd!(
+            "table.dragTracks",
+            "Add or Remove Rows or Columns",
+            [],
+            None,
+            "{story?, table?, frame?, axis: column|row, index, delta} — the Alt-drag of the border after column/row `index` (logical columns) by `delta` points, toward the end or bottom positive. A delta of 3 or more adds one column/row of that size after `index` (a row keeps its mode); 1.5 times the track or more adds round(delta ÷ size) copies of it. A negative delta on the end or bottom edge removes the trailing columns/rows whose middle lies past the moved edge; one column and one body row stay, header rows are never removed. New tracks are formatted like `index`. Refuses a locked `frame` → {added: n} | {removed: n}",
+            in_table_or_ids,
+            drag_tracks
+        ),
+        cmd!(
+            "table.resizeTable",
+            "Resize Table",
+            [],
+            None,
+            "{story?, table?, frame?, width? | dx?, height? | dy?, proportional?: bool} → {width, height} (the stored totals) — scales the whole table: columns to `width` points in all (or by `dx`), rows' laid-out heights to `height` (or by `dy`); give at least one, `dx`/`dy` win over `width`/`height`. proportional: both use the factor further from 1. No column or row goes below 3 pt or above 10000 pt, and a row keeps its height mode. Refuses a table laid out in more than one frame or column, and a locked `frame`",
+            in_table_or_ids,
+            resize_table
+        ),
+        cmd!(
             "table.distributeColumns",
             "Distribute Columns Evenly",
             ["Table"],
@@ -434,7 +472,7 @@ fn table_specs() -> Vec<CommandSpec> {
             |s| can_convert_rows(s, RowKind::Footer),
             |s, p| convert_rows(s, p, RowKind::Footer)
         ),
-        cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}", in_table_or_ids, select),
+        cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table|header|body|footer (header, body, footer: all rows of that section)}", in_table_or_ids, select),
         cmd!(noundo "table.selectTable", "Select Table", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {
             select(s, &crate::cmd::with_param(p, "what", json!("table")))
         }),
@@ -443,6 +481,15 @@ fn table_specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "table.selectColumn", "Select Column", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {
             select(s, &crate::cmd::with_param(p, "what", json!("column")))
+        }),
+        cmd!(noundo "table.selectHeaderRows", "Header Rows", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", |s| has_section_rows(s, "header"), |s, p| {
+            select(s, &crate::cmd::with_param(p, "what", json!("header")))
+        }),
+        cmd!(noundo "table.selectBodyRows", "Body Rows", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", |s| has_section_rows(s, "body"), |s, p| {
+            select(s, &crate::cmd::with_param(p, "what", json!("body")))
+        }),
+        cmd!(noundo "table.selectFooterRows", "Footer Rows", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", |s| has_section_rows(s, "footer"), |s, p| {
+            select(s, &crate::cmd::with_param(p, "what", json!("footer")))
         }),
         cmd!(
             noundo "table.goToRow",

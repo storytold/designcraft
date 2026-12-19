@@ -147,8 +147,20 @@ impl DesignApp {
 
     /// Whether the system clipboard holds no copy made in this process, so the session's
     /// clipboards hold copies it has replaced since. `false` where that can't be told (the web).
+    /// When it holds another app's copy, the copied rows or columns are dropped: Paste Before and
+    /// Paste After would otherwise paste a copy the user has replaced.
     fn clipboard_is_elsewhere(&mut self) -> bool {
-        self.services.clipboard_own.as_mut().is_some_and(|own| own().is_none())
+        let elsewhere = self.services.clipboard_own.as_mut().is_some_and(|own| own().is_none());
+        if elsewhere {
+            self.session.copied_tracks = None;
+        }
+        elsewhere
+    }
+
+    /// Before Table › Paste Before or Paste After from a menu, the palette or a shortcut: drop the
+    /// copied rows or columns when another app has copied since, so the command refuses.
+    pub(crate) fn drop_replaced_track_copy(&mut self) {
+        self.clipboard_is_elsewhere();
     }
 
     /// Paste found nothing on the clipboard it can paste: say so on the status line.
@@ -164,6 +176,7 @@ impl DesignApp {
         let Some(OwnCopy::Objects(snapshot)) = self.services.clipboard_own.as_mut().and_then(|own| own()) else { return false };
         self.session.clipboard = Some(ClipSnapshot::clone(&snapshot));
         self.session.text_clipboard = None;
+        self.session.copied_tracks = None;
         true
     }
 
@@ -215,6 +228,7 @@ impl DesignApp {
         })?;
         self.session.clipboard = Some(snapshot);
         self.session.text_clipboard = None;
+        self.session.copied_tracks = None;
         Some(dropped)
     }
 
@@ -245,6 +259,7 @@ impl DesignApp {
             Some(AtCaret::Text(text)) => self.session.text_clipboard = Some(text),
             None => return false,
         }
+        self.session.copied_tracks = None;
         true
     }
 
@@ -269,6 +284,7 @@ impl DesignApp {
         }
         if let Some(text) = copied.get("text").and_then(Value::as_str) {
             let own = self.session.text_clipboard.as_ref().map(|(slice, _, _)| OwnCopy::Text(slice.clone()));
+            let own = own.or_else(|| self.session.copied_tracks.as_ref().map(|c| OwnCopy::Tracks(c.table.clone())));
             self.write_clipboard(ClipboardFormats { text: Some(text.to_string()), ..Default::default() }, own.clone());
             // The web's clipboard takes text only.
             #[cfg(not(target_arch = "wasm32"))]

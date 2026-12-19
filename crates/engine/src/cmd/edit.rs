@@ -58,6 +58,80 @@ fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
     has_selection(s)
 }
 
+/// Copy's enablement: [`has_selection_or_text`], or whole rows or columns of a table.
+fn has_copy_source(s: &Session) -> std::result::Result<(), String> {
+    if s.active().and_then(copied_tracks_sel).is_some() {
+        return Ok(());
+    }
+    has_selection_or_text(s)
+}
+
+/// The selected cells when they are whole rows or whole columns of a table but not every cell
+/// (that is a table copy, [`clipboard_text`]), with which of the two they are and the first and
+/// last track.
+fn copied_tracks_sel(st: &crate::DocState) -> Option<(designcraft_doc::TableSel, crate::clipboard::TrackKind, usize, usize)> {
+    use crate::clipboard::TrackKind;
+    if st.selection.text.is_some_and(|t| !t.is_caret()) {
+        return None;
+    }
+    let cells = st.selection.cells?;
+    let table = st.doc.story(cells.story)?.tables.get(&cells.table)?;
+    let (nr, nc) = (table.nrows(), table.ncols());
+    let r = cells.range;
+    if r.r1 >= nr || r.c1 >= nc {
+        return None;
+    }
+    let rows = r.c0 == 0 && r.c1 + 1 == nc;
+    let cols = r.r0 == 0 && r.r1 + 1 == nr;
+    match (rows, cols) {
+        (true, false) => Some((cells, TrackKind::Rows, r.r0, r.r1)),
+        (false, true) => Some((cells, TrackKind::Columns, r.c0, r.c1)),
+        _ => None,
+    }
+}
+
+/// Copy the selected whole rows or columns for Table › Paste Before/After. Returns their text,
+/// tab between cells and newline between rows (for the system clipboard).
+fn copy_tracks(s: &mut Session) -> Result<Option<String>> {
+    let st = s.doc()?;
+    let Some((cells, kind, lo, hi)) = copied_tracks_sel(st) else { return Ok(None) };
+    let Some(table) = st.doc.story(cells.story).and_then(|x| x.tables.get(&cells.table)) else { return Ok(None) };
+    let part = table.extract_tracks(kind == crate::clipboard::TrackKind::Columns, lo, hi);
+    let text = part.text_with("\t", "\n");
+    let source = track_source(&st.doc, &part);
+    s.copied_tracks = Some(crate::clipboard::TrackCopy { kind, table: Arc::new(part), source: Arc::new(source) });
+    s.text_clipboard = None;
+    s.copied_table = None;
+    s.clipboard = None;
+    Ok(Some(text))
+}
+
+/// A frameless story holding only `table` (no anchor): what the text paste's adoption walks.
+fn track_slice(table: designcraft_doc::Table) -> designcraft_doc::Story {
+    let mut slice = designcraft_doc::Story::new(designcraft_doc::StoryId(0));
+    slice.tables.insert(table.id, Arc::new(table));
+    slice
+}
+
+/// What pasting the cells of `table` (tracks copied from `doc`) needs from `doc`: see
+/// [`text_source`].
+pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_doc::Table) -> designcraft_doc::Document {
+    text_source(doc, &track_slice(table.clone()))
+}
+
+/// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
+/// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
+pub(crate) fn adopt_tracks(
+    d: &mut designcraft_doc::Document,
+    table: designcraft_doc::Table,
+    src: &designcraft_doc::Document,
+) -> designcraft_doc::Table {
+    let id = table.id;
+    let mut slice = track_slice(table);
+    adopt_text(d, &mut slice, src);
+    slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0))
+}
+
 /// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
 /// Select › Table), the table's anchor, with the paragraph's separator when the paragraph holds
 /// only the anchor. A selected table is copied and cut as a text selection of its anchor is.
@@ -102,6 +176,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let table = lone_table(&slice).filter(|_| t.cell.is_none());
     s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
+    s.copied_tracks = None;
     Ok(Some(text))
 }
 
@@ -501,15 +576,27 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{} → {text} when text is selected (with formatting, footnotes, markers)", has_selection_or_text, |s, _| {
-            if let Some(text) = copy_text(s)? {
-                return Ok(json!({"text": text}));
+        cmd!(
+            noundo "edit.copy",
+            "Copy",
+            ["Edit"],
+            Some("Cmd+C"),
+            "{} → {text} when text is selected (with formatting, footnotes, markers); whole rows or columns of a table: kept for Table › Paste Before/After, → {text} as tab-separated text",
+            has_copy_source,
+            |s, _| {
+                if let Some(text) = copy_text(s)? {
+                    return Ok(json!({"text": text}));
+                }
+                if let Some(text) = copy_tracks(s)? {
+                    return Ok(json!({"text": text}));
+                }
+                copy_items(s)?;
+                s.text_clipboard = None;
+                s.copied_table = None;
+                s.copied_tracks = None;
+                ok()
             }
-            copy_items(s)?;
-            s.text_clipboard = None;
-            s.copied_table = None;
-            ok()
-        }),
+        ),
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{}", has_selection_or_text, |s, p| {
             // A selected table is cut as its anchor's text, which leaves the caret where it was.
             if let Some(t) = s.active().and_then(clipboard_text) {
@@ -530,6 +617,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // Only a successful object Cut replaces the earlier formatted text copy.
             s.text_clipboard = None;
             s.copied_table = None;
+            s.copied_tracks = None;
             Ok(result)
         }),
         cmd!(

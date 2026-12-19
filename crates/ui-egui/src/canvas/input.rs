@@ -511,8 +511,46 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         }
     });
     for e in events {
-        if let Err(err) = app.session.pointer(&e, vi) {
+        // A committed table gesture says what it changed.
+        use designcraft_engine::cmd::table::{TableGesture, duplicated_tracks, selected_table_size, table_gesture_change};
+        let up = e.kind == PointerKind::Up;
+        let gesture = if up { table_gesture_change(&app.session) } else { None };
+        let size_before = if up && gesture.is_none() { selected_table_size(&app.session) } else { None };
+        let result = app.session.pointer(&e, vi);
+        let gesture = gesture.or_else(|| duplicated_tracks(size_before, selected_table_size(&app.session)));
+        if let Err(err) = result {
             app.status(err.to_string());
+        } else if let Some(g) = gesture
+            && app.session.active().is_some_and(|st| st.interaction.is_none())
+        {
+            let (msg, n) = match g {
+                TableGesture::Tracks { column, change } => {
+                    let n = change.unsigned_abs();
+                    let msg = match (change > 0, column, n == 1) {
+                        (true, false, true) => "Added 1 row",
+                        (true, false, false) => "Added {n} rows",
+                        (true, true, true) => "Added 1 column",
+                        (true, true, false) => "Added {n} columns",
+                        (false, false, true) => "Removed 1 row",
+                        (false, false, false) => "Removed {n} rows",
+                        (false, true, true) => "Removed 1 column",
+                        (false, true, false) => "Removed {n} columns",
+                    };
+                    (msg, n)
+                }
+                TableGesture::ResizedTable => ("Resized table", 0),
+                TableGesture::Duplicated { column, n } => (
+                    match (column, n == 1) {
+                        (true, true) => "Duplicated 1 column",
+                        (true, false) => "Duplicated {n} columns",
+                        (false, true) => "Duplicated 1 row",
+                        (false, false) => "Duplicated {n} rows",
+                    },
+                    n,
+                ),
+            };
+            let text = crate::i18n::tr(&app.ui.language, msg).replace("{n}", &n.to_string());
+            craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
         }
     }
     app.after_engine();
