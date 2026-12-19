@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::DesignApp;
+use designcraft_engine::cmd::prefs::DOCUMENT_DEFAULT_KEYS;
 use crate::app::file_dialogs::{Bound, with_path};
 
 mod cell_options_form;
@@ -4937,16 +4938,22 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             // No document open: the document settings are what new documents start with, the Units &
             // Increments in `defaultUnits` and the rest in `documentDefaults`, in the same `prefs.set`.
             if d.b("defaults") {
+                // Only settings the person changed: a measure shown in other units than points comes back from its
+                // text a hair off, and would otherwise be kept as a default of its own.
+                let opened = Dialog::new("preferences", Value::Object(crate::menus::run::preferences_draft(app, preferences::Source::Current)));
+                let opened = preferences_document(&opened);
                 let mut defaults: Map<String, Value> = std::mem::take(&mut document)
                     .into_iter()
-                    .filter(|(k, _)| !DEFAULT_UNIT_KEYS.contains(&k.as_str()) && preferences_draft_names(&d, k))
+                    .filter(|(k, v)| {
+                        DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) && preferences_draft_names(&d, k) && opened.get(k) != Some(v)
+                    })
                     .collect();
                 let mut units = default_units.unwrap_or_else(|| json!({}));
                 for (k, v) in page.document {
-                    if DEFAULT_UNIT_KEYS.contains(&k.as_str()) {
-                        units[k] = v;
-                    } else {
+                    if DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) {
                         defaults.insert(k, v);
+                    } else {
+                        units[k] = v;
                     }
                 }
                 prefs["defaultUnits"] = units;
@@ -5840,9 +5847,6 @@ fn refuse_preferences(app: &mut DesignApp, mut d: Dialog, e: String) -> Result<V
     app.ui.dialog = Some(d);
     Err(e)
 }
-
-/// The document settings new documents take from `defaultUnits`; the rest go in `documentDefaults`.
-const DEFAULT_UNIT_KEYS: &[&str] = &["horizontalUnits", "verticalUnits", "rulerOrigin", "keyboardIncrement", "kerningIncrement"];
 
 /// Preferences with no document open: the Units & Increments new documents start with, as
 /// `prefs.set`'s `defaultUnits` (None with a document open). An increment that doesn't read is an
