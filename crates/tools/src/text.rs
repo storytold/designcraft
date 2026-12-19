@@ -704,6 +704,7 @@ impl Tool for TypeTool {
         };
         // A table cell's text, not a footnote's (which is addressed as a cell too).
         let in_cell = cx.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()));
+        let extend_by_boundary = mods.shift && (mods.cmd || mods.ctrl) && !mods.alt;
         match key {
             ToolKey::Left if mods.alt && !mods.shift => kern(-1.0),
             ToolKey::Right if mods.alt && !mods.shift => kern(1.0),
@@ -712,8 +713,10 @@ impl Tool for TypeTool {
             ToolKey::Left => mv("left"),
             ToolKey::Right => mv("right"),
             ToolKey::Up => mv("up"),
+            ToolKey::Down if extend_by_boundary => mv("nextParagraph"),
             ToolKey::Down => mv("down"),
             ToolKey::Home => mv("lineStart"),
+            ToolKey::End if extend_by_boundary => mv("storyEnd"),
             ToolKey::End => mv("lineEnd"),
             ToolKey::Backspace => vec![Action::Exec("text.delete".into(), json!({"forward": false, "word": mods.alt}))],
             ToolKey::Delete => vec![Action::Exec("text.delete".into(), json!({"forward": true, "word": mods.alt}))],
