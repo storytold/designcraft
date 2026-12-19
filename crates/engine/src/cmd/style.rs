@@ -10,7 +10,7 @@ use crate::{Result, Session};
 mod color;
 mod object;
 mod paragraph;
-mod shortcut;
+pub(crate) mod shortcut;
 mod swatches;
 
 use color::{apply_color, apply_gradient, sample_color};
@@ -168,7 +168,7 @@ pub fn specs() -> Vec<CommandSpec> {
             edit_char
         ),
         cmd!("style.character.delete", "Delete Character Style", [], None, "{name, replaceWith?}", has_doc, delete_char),
-        cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character: {style name: chord}}}", has_doc, |s, _| {
+        cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character, cell, table: {style name: chord}}}", has_doc, |s, _| {
             let st = s.doc()?;
             let shortcuts = |styles: Vec<(&String, &String)>| -> serde_json::Map<String, Value> {
                 styles.into_iter().filter(|(_, sc)| !sc.is_empty()).map(|(n, sc)| (n.clone(), json!(sc))).collect()
@@ -177,6 +177,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "shortcuts": {
                     "paragraph": shortcuts(st.doc.styles.paragraph.iter().map(|p| (&p.name, &p.shortcut)).collect()),
                     "character": shortcuts(st.doc.styles.character.iter().map(|c| (&c.name, &c.shortcut)).collect()),
+                    "cell": shortcuts(st.doc.styles.cell.iter().map(|c| (&c.name, &c.shortcut)).collect()),
+                    "table": shortcuts(st.doc.styles.table.iter().map(|t| (&t.name, &t.shortcut)).collect()),
                 },
                 "paragraph": st.doc.styles.paragraph.iter().map(|p| &p.name).collect::<Vec<_>>(),
                 "character": st.doc.styles.character.iter().map(|p| &p.name).collect::<Vec<_>>(),
