@@ -2638,12 +2638,15 @@ fn plan_reparent(d: &Document, ids: &[ItemId], dest_group: Option<ItemId>) -> Re
             return Err(bad(C, "objects can only move into ordinary groups"));
         }
     }
-    for &id in ids {
-        path_editable(d, id, C)?;
-    }
     let xf_delta = dest_inv * d.parent_xf(&loc);
     if !xf_delta.as_coeffs().iter().all(|c| c.is_finite()) {
         return Err(bad(C, "group transform is not finite"));
+    }
+    for &id in ids {
+        path_editable(d, id, C)?;
+        if d.item(id).is_some_and(|it| !(xf_delta * it.xf).as_coeffs().iter().all(|c| c.is_finite())) {
+            return Err(bad(C, "group transform is not finite"));
+        }
     }
     Ok(Some(ReparentPlan { spread: loc.spread, dest_layer, xf_delta }))
 }
@@ -7749,6 +7752,16 @@ mod reorder_tests {
             assert_eq!(s.doc().unwrap().doc.item(ItemId(solo)).unwrap().xf, before_solo_xf);
             assert!(s.doc().unwrap().doc.item(ItemId(bad_dst)).unwrap().children().iter().all(|c| c.id.0 != solo));
         }
+        // Finite destination inverse * finite source transform overflowing to Infinity is also rejected.
+        s.edit(|d, _| {
+            d.item_mut(ItemId(bad_dst)).unwrap().xf = designcraft_geom::Affine::scale(1e-5);
+            d.item_mut(ItemId(solo)).unwrap().xf = designcraft_geom::Affine::scale(1e305);
+            ok()
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.reorder", &json!({"ids": [solo], "group": bad_dst})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *before);
     }
 
     #[test]
