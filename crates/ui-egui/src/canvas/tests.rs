@@ -167,6 +167,82 @@ fn place_cursor_grid_drag_adjusts_rows_columns_and_spacing_in_canvas() {
     }
 }
 
+/// Holding Shift while dragging a placed image unconstrains the preview immediately (even without
+/// further pointer motion), and holding Space repositions the frame without panning the viewport
+/// or switching to the Hand cursor; releasing places the previewed frame.
+#[test]
+fn place_cursor_shift_unconstrains_and_space_repositions_in_canvas() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![180; 40 * 20 * 4] }.to_png();
+    app.run("place.load", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png"})).unwrap();
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    let (from, to, moved, slot) = {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let s = layout.slots[0].xf;
+        (xf.to_screen(s * Point::new(100.0, 100.0)), xf.to_screen(s * Point::new(180.0, 300.0)), xf.to_screen(s * Point::new(240.0, 340.0)), s)
+    };
+    let view_before = *h.state().view().unwrap();
+    let preview_spread = |h: &mut egui_kittest::Harness<'_, DesignApp>| {
+        let vi = h.state().view_info();
+        h.state_mut()
+            .session
+            .overlays(vi)
+            .into_iter()
+            .find_map(|o| match o {
+                designcraft_tools::Overlay::Marquee(r) => Some(slot.inverse().transform_rect_bbox(r)),
+                _ => None,
+            })
+            .expect("frame preview")
+    };
+
+    // Start dragging out the image frame: initially constrained to 2:1 (80 × 40).
+    h.hover_at(from);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    let constrained = preview_spread(&mut h);
+    assert!(constrained.height() < constrained.width(), "constrained 2:1 preview: {constrained:?}");
+
+    // Press Shift with the pointer held still: preview immediately unconstrains to 80 × 200.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.run_steps(2);
+    let unconstrained = preview_spread(&mut h);
+    assert!(unconstrained.height() > unconstrained.width(), "Shift unconstrains without pointer motion: {unconstrained:?}");
+
+    // Hold Space while dragging to `moved`: frame repositions by (+60, +40), viewport does not pan,
+    // and the cursor stays Crosshair instead of switching to Hand.
+    h.event(egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
+    h.event(egui::Event::PointerMoved(moved));
+    h.run_steps(2);
+    let repositioned = preview_spread(&mut h);
+    assert_eq!(*h.state().view().unwrap(), view_before, "Space mid-drag must not pan the viewport");
+    assert_eq!(h.output().platform_output.cursor_icon, shown(Cursor::Crosshair), "Space mid-drag keeps Crosshair");
+    assert!((repositioned.width() - unconstrained.width()).abs() < 0.5, "{repositioned:?} vs {unconstrained:?}");
+    assert!((repositioned.height() - unconstrained.height()).abs() < 0.5, "{repositioned:?} vs {unconstrained:?}");
+    assert!(repositioned.x0 > unconstrained.x0 + 40.0 && repositioned.y0 > unconstrained.y0 + 25.0, "{repositioned:?} vs {unconstrained:?}");
+
+    // Release Space, then release primary button with Shift held: placed frame matches preview.
+    h.event(egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::SHIFT });
+    h.event(egui::Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::SHIFT });
+    h.run_steps(3);
+    let placed = h.state().session.doc().unwrap().doc.spreads[0].items.last().expect("placed").bounds();
+    for (a, b) in [(placed.x0, repositioned.x0), (placed.y0, repositioned.y0), (placed.x1, repositioned.x1), (placed.y1, repositioned.y1)] {
+        assert!((a - b).abs() < 0.5, "placed {placed:?}, previewed {repositioned:?}");
+    }
+}
+
 #[test]
 fn a_press_after_a_drag_is_not_a_double_click() {
     let (delay, dist) = (0.3, 6.0);

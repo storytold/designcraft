@@ -3,7 +3,7 @@
 Choose **File > Place** (Cmd+D on macOS) and select several images, or drop a selection of images from your file manager onto the document. Multiple images load into a placement cursor in the order supplied by the file picker (or the drop). The cursor shows the next image's thumbnail and, beside it, how many are loaded ("(6)").
 
 - Click to place the next image at its natural size.
-- Drag to draw its frame: it keeps the image's proportions, and shows the scale beside the pointer.
+- Drag to draw its frame: it keeps the image's proportions and shows the scale beside the pointer. Hold Shift while dragging to unconstrain the frame's proportions (showing its width and height, and fitting the image proportionally inside it); hold Space while dragging to reposition the frame without changing its size.
 - Click an existing graphic frame to replace its contents.
 - While drawing, Right/Left add/remove columns and Up/Down add/remove rows; hold Cmd (macOS) or Ctrl (Windows/Linux) with Right/Left or Up/Down to adjust the column or row gap (add Shift for 10× steps). Release to place a grid in row order with 6-point default gutters. Extra images remain in the cursor; unused grid cells create no empty frames. A drag too small for the grid's cells shows and places one frame instead, as an ordinary drag does.
 - Press Escape to drop the current image and load the next one; Escape on the last image ends placing. Selecting another tool cancels the remaining placement.
