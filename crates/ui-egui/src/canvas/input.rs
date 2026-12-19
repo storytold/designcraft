@@ -630,11 +630,21 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
     }
 }
 
-/// The text and cell selection, for comparing before and after a key or a command.
-pub(crate) type TableSelection = (Option<designcraft_doc::TextSel>, Option<designcraft_doc::TableSel>);
+/// The text and cell selection, for comparing before and after a key or a command, with the
+/// document they belong to: a selection in another document is no table move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TableSelection {
+    doc: Option<(u64, u64)>,
+    text: Option<designcraft_doc::TextSel>,
+    cells: Option<designcraft_doc::TableSel>,
+}
 
 pub(crate) fn table_selection(app: &DesignApp) -> TableSelection {
-    app.session.doc().map_or((None, None), |d| (d.selection.text, d.selection.cells))
+    app.session.doc().map_or(TableSelection { doc: None, text: None, cells: None }, |d| TableSelection {
+        doc: Some((d.uid, d.identity_epoch)),
+        text: d.selection.text,
+        cells: d.selection.cells,
+    })
 }
 
 /// Keeps the selection from before a change made away from the canvas's key handling, so the
@@ -649,7 +659,7 @@ pub(crate) fn announce_table_change_later(app: &mut DesignApp, before: TableSele
 /// the new cell range, a selected table, the new cell, or the caret leaving the table.
 fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelection) {
     let after = table_selection(app);
-    if after == before {
+    if after == before || after.doc != before.doc {
         return;
     }
     let Ok(d) = app.session.doc() else { return };
@@ -661,18 +671,20 @@ fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelect
             .and_then(|t| d.doc.story(t.story).and_then(|s| s.text.get(t.range())))
             .is_some_and(|r| r.contains(designcraft_doc::TABLE_ANCHOR))
     };
-    let text = if let Some(sel) = after.1.filter(|_| after.1 != before.1) {
+    let text = if let Some(sel) = after.cells.filter(|_| after.cells != before.cells) {
         let n = d.doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
         if n == 1 {
             crate::i18n::tr(lang, "1 cell selected").to_owned()
         } else {
             crate::i18n::tr(lang, "{n} cells selected").replace("{n}", &n.to_string())
         }
-    } else if covers_table(after.0) && !covers_table(before.0) {
+    } else if covers_table(after.text) && !covers_table(before.text) {
         crate::i18n::tr(lang, "Table selected").to_owned()
-    } else if let Some(c) = table_cell(after.0).filter(|c| table_cell(before.0) != Some(*c) || (before.1.is_some() && after.1.is_none())) {
+    } else if let Some(c) =
+        table_cell(after.text).filter(|c| table_cell(before.text) != Some(*c) || (before.cells.is_some() && after.cells.is_none()))
+    {
         crate::i18n::tr(lang, "Row {r}, column {c}").replace("{r}", &(c.row + 1).to_string()).replace("{c}", &(c.col + 1).to_string())
-    } else if table_cell(before.0).is_some() && after.0.is_some_and(|t| t.cell.is_none()) {
+    } else if table_cell(before.text).is_some() && after.text.is_some_and(|t| t.cell.is_none()) {
         crate::i18n::tr(lang, "Before table").to_owned()
     } else {
         return;
