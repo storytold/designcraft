@@ -112,6 +112,7 @@ impl Session {
             return None;
         }
         self.docs.remove(i);
+        self.release_cache();
         self.active = match self.active {
             Some(a) if a == i => previous.and_then(|p| self.docs.iter().position(|d| d.uid == p)).or_else(|| self.docs.len().checked_sub(1)),
             Some(a) if a > i => Some(a - 1),
