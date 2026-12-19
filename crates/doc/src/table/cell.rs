@@ -259,6 +259,10 @@ pub struct Cell {
     /// Cell Options › Diagonal Lines.
     #[serde(default, skip_serializing_if = "CellDiagonal::is_default")]
     pub diagonal: CellDiagonal,
+    /// Break Link to Style: the cell takes no formatting from its table style's region styles,
+    /// so edits of those styles leave it alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked: bool,
 }
 
 impl Default for Cell {
@@ -281,6 +285,7 @@ impl Default for Cell {
             style: String::new(),
             graphic: None,
             diagonal: CellDiagonal::default(),
+            unlinked: false,
         }
     }
 }

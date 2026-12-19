@@ -10,7 +10,9 @@ use crate::item::{Effects, Fill, Item, Stroke, TextFrameOptions};
 use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
 
 mod table_attrs;
+mod table_levels;
 pub use table_attrs::{CellAttr, TableAttr};
+pub use table_levels::{CellChain, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
 
 pub const NO_PARA_STYLE: &str = "[No Paragraph Style]";
 pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";
