@@ -6124,3 +6124,42 @@ mod swatch_drop_tests {
         assert!(!ran.iter().any(|c| c.starts_with("object.")), "no object command ran: {ran:?}");
     }
 }
+
+/// Export PDF and the other dialogs open in OS windows of their own. The main window hears nothing once the pointer
+/// moves into one, so its last pointer position stays; the canvas must take the pointer as gone, or it keeps painting
+/// the tool cursor where the pointer left the window.
+#[test]
+fn the_pointer_moving_into_a_dialogs_own_window_leaves_the_canvas() {
+    let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let dialog = egui::ViewportId::from_hash_of("a dialog's own window");
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    // The dialog's window hears the pointer move in it on each of its passes.
+    egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+        let mut raw =
+            egui::RawInput { viewport_id: viewport.ids.this, events: vec![egui::Event::PointerMoved(pos2(40.0, 40.0))], ..Default::default() };
+        raw.viewports.entry(viewport.ids.this).or_default();
+        let mut cb = viewport.viewport_ui_cb;
+        let mut out = ctx.run_ui(raw, |ui| cb(ui));
+        out.textures_delta.clear();
+    });
+    let mut pass = |events: Vec<egui::Event>, check: &mut dyn FnMut(&egui::Context)| {
+        let mut raw = egui::RawInput { events, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        raw.viewports.entry(dialog).or_default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            // The canvas reads the pointer before the dialog's window is drawn, as in the app.
+            check(ui.ctx());
+            ui.ctx().show_viewport_immediate(dialog, egui::ViewportBuilder::default(), |_, _| {});
+        });
+        out.textures_delta.clear();
+    };
+    pass(vec![egui::Event::PointerMoved(pos2(300.0, 200.0))], &mut |ctx| {
+        assert!(!pointer_elsewhere(&app, ctx), "over the main window's canvas");
+    });
+    pass(Vec::new(), &mut |_| {});
+    pass(Vec::new(), &mut |ctx| {
+        assert!(ctx.pointer_hover_pos().is_some(), "the main window still holds the last position it heard");
+        assert!(pointer_elsewhere(&app, ctx), "the pointer is in the dialog's window");
+    });
+}

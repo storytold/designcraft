@@ -12,12 +12,12 @@ use super::{
 };
 
 /// Whether the pointer this canvas's window last saw is in another of the app's windows: a
-/// floating panel's OS window, or the other window of New Window.
+/// dialog's or a floating panel's OS window, or the other window of New Window. Every window the
+/// integration reports counts, and the floating windows the dock drew in the last pass before it
+/// reports them.
 pub(super) fn pointer_elsewhere(app: &DesignApp, ctx: &egui::Context) -> bool {
     let mut others = crate::panel_docking::native_viewports(app, ctx);
-    if app.second_window && !ctx.embed_viewports() {
-        others.extend([egui::ViewportId::ROOT, crate::second_window_viewport()]);
-    }
+    others.extend(ctx.input(|i| i.raw.viewports.keys().copied().collect::<Vec<_>>()));
     crate::cursors::pointer_elsewhere(ctx, &others)
 }
 
