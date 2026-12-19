@@ -92,6 +92,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         }
+        draw_overset_cells(app, painter, xf, doc, layout, &seen);
         // Tagged frames in their tag's colour.
         if app.ui.tagged_frames {
             for top in &sp.items {
@@ -108,6 +109,30 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
                     }
                 });
             }
+        }
+    }
+}
+
+/// A red dot inside the bottom-right corner of every table cell whose contents don't fit, in the
+/// visible text frames among `items` (groups walked), repeated header and footer copies included.
+fn draw_overset_cells(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout, items: &[&std::sync::Arc<Item>]) {
+    let visible = |it: &Item| !it.hidden && doc.layer(it.layer).is_none_or(|l| l.visible);
+    let mut frames = Vec::new();
+    for it in items.iter().filter(|it| visible(it)) {
+        text_frames_in(it, 0, &mut frames);
+    }
+    for (it, sid) in frames.into_iter().filter(|(it, _)| visible(it)) {
+        let cs = app.session.cache.get(doc, sid, None);
+        let Some(ft) = cs.frame(it.id) else { continue };
+        let mut cells = ft.tables.iter().flat_map(|t| &t.cells).filter(|c| c.overset).peekable();
+        if cells.peek().is_none() {
+            continue;
+        }
+        let Some((a, _)) = item_canvas_xf(doc, layout, it.id) else { continue };
+        let m = a * doc.text_xf(it);
+        for c in cells {
+            let corner = xf.to_screen(m * Point::new(c.rect.x1, c.rect.y1));
+            painter.circle_filled(corner - vec2(5.0, 5.0), 2.5, super::marks::OVERSET);
         }
     }
 }
@@ -1009,4 +1034,77 @@ fn rings_bounds(rings: &[Vec<Point>]) -> Option<DRect> {
     let mut pts = rings.iter().flatten();
     let &p0 = pts.next()?;
     Some(pts.fold(DRect::from_points(p0, p0), |r, &p| r.union_pt(p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_overset_mark_appears_only_at_an_overset_cell() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [100, 100, 400, 400], "content": "text"})).unwrap();
+        let fid = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let sid = app.session.doc().unwrap().doc.item(fid).unwrap().text_frame().unwrap().story;
+        let cell = json!({"story": sid.0, "table": table, "row": 0, "col": 0});
+        let with = |extra: serde_json::Value| {
+            let mut p = cell.clone();
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            p
+        };
+        app.run("table.setCell", with(json!({"text": "Overset"}))).unwrap();
+        app.run("table.setRowHeight", with(json!({"height": 3, "mode": "exactly"}))).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        assert_eq!(app.run("table.get", cell.clone()).unwrap()["oversetCells"], json!([[0, 0]]), "the 3 pt Exactly row must overset the cell");
+
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let instance = pollster::block_on(setup.new_instance());
+        let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
+        let renderer = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::PREDICTABLE)) {
+            Ok(state) => egui_kittest::wgpu::WgpuTestRenderer::from_render_state(state),
+            Err(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(reason))
+                if reason == "No adapter found" && (cfg!(target_os = "freebsd") || std::env::var_os("CI").is_none()) =>
+            {
+                eprintln!("skipped: no offscreen GPU adapter");
+                return;
+            }
+            Err(error) => panic!("failed to initialize offscreen renderer: {error}"),
+        };
+        let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).renderer(renderer).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        // The dot's place: 5 px in from the overset cell's bottom-right corner.
+        let spot = {
+            let app = h.state();
+            let doc = &app.session.doc().unwrap().doc;
+            let layout = CanvasLayout::new(doc, false);
+            let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+            let (a, _) = item_canvas_xf(doc, &layout, fid).unwrap();
+            let cs = app.session.cache.get(doc, sid, None);
+            let r = cs.frame(fid).unwrap().tables[0].cells[0].rect;
+            xf.to_screen(a * doc.text_xf(doc.item(fid).unwrap()) * Point::new(r.x1, r.y1)) - vec2(5.0, 5.0)
+        };
+        let red = |h: &mut Harness<'_, DesignApp>| {
+            let img = h.render().expect("render UI screenshot");
+            let px = img.get_pixel(spot.x.round() as u32, spot.y.round() as u32).0;
+            px[0] > 180 && px[1] < 100 && px[2] < 100
+        };
+        assert!(red(&mut h), "no overset mark at {spot:?}");
+
+        h.state_mut().run("table.setRowHeight", with(json!({"mode": "atLeast"}))).unwrap();
+        assert_eq!(h.state_mut().run("table.get", cell.clone()).unwrap()["oversetCells"], json!([]), "the At Least row must fit the cell");
+        h.run_steps(2);
+        assert!(!red(&mut h), "the mark stays after the cell fits");
+    }
 }
