@@ -645,6 +645,30 @@ fn table_cells_read_text_like_body_paragraphs() {
     assert_eq!(cell.text, "kept 7\n");
 }
 
+/// Private-use characters in Word text (U+E000–U+E1FF) are not story markers: drop them in
+/// body paragraphs and table cells, but keep the page and column breaks the converter maps (#4247).
+#[test]
+fn private_use_text_is_not_read_as_story_markers() {
+    let markers = "\u{E002}\u{E004}\u{E009}\u{E000}\u{E1FF}";
+    let para = format!(r#"<w:p><w:r><w:t>a{markers}b</w:t></w:r></w:p>"#);
+    let broken =
+        format!(r#"<w:p><w:r><w:t>c{markers}</w:t><w:br w:type="page"/><w:t>d</w:t><w:br w:type="column"/><w:t>e{markers}f</w:t></w:r></w:p>"#);
+    let document = format!(
+        r#"<w:document {W}><w:body>{para}{broken}<w:tbl><w:tr><w:tc>{para}</w:tc><w:tc>{broken}</w:tc></w:tr></w:tbl></w:body></w:document>"#
+    );
+    let i = import(&docx(&document, "", "")).unwrap();
+    i.story.check().unwrap();
+    let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(
+        i.story.text,
+        format!("ab\nc{pb}\nd{cb}\nef\n{}\n", designcraft_doc::TABLE_ANCHOR),
+        "body keeps its breaks and drops only stray markers"
+    );
+    let table = i.story.tables.values().next().unwrap();
+    assert_eq!(table.cell(0, 0).unwrap().text.text, "ab");
+    assert_eq!(table.cell(0, 1).unwrap().text.text, "c\nd\nef", "cell breaks become line breaks");
+}
+
 #[test]
 fn normal_is_its_own_style_over_the_document_defaults() {
     // Regression (#722): text formatted only by Normal and the document defaults lost it.

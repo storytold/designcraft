@@ -127,10 +127,15 @@ pub fn plain(text: &str) -> Imported {
     Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![] }
 }
 
+/// Whether `c` is a private-use character (U+E000–U+E1FF) that stories use as a marker.
+pub(crate) fn is_story_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E1FF}').contains(&c)
+}
+
 /// `text` without the private-use characters (U+E000–U+E1FF) that stories use as markers: a
 /// stray one in a source file would be read as a marker without its payload.
 pub(crate) fn drop_story_markers(text: &str) -> String {
-    text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
+    text.chars().filter(|c| !is_story_marker(*c)).collect()
 }
 
 #[cfg(test)]
