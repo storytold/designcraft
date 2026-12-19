@@ -811,16 +811,29 @@ fn delete_question(lang: &str, kind: StyleKind, names: &[String]) -> String {
     crate::i18n::tr(lang, "Delete {n} {kind} styles?").replace("{n}", &names.len().to_string()).replace("{kind}", crate::i18n::tr(lang, kind.label()))
 }
 
-/// Whether anything in the document uses one of `names`.
+/// Whether anything in the document uses one of `names`: text and tables are looked for in every story and in the
+/// text of its table cells, footnotes and endnotes, where the engine's delete reassigns them too.
 fn in_use(doc: &designcraft_doc::Document, kind: StyleKind, names: &[String]) -> bool {
     let named = |s: &str| names.iter().any(|n| n == s);
-    match kind {
-        StyleKind::Paragraph => doc.stories.values().any(|s| s.paras.iter().any(|f| named(&f.style))),
-        StyleKind::Character => doc.stories.values().any(|s| s.chars.iter().any(|r| named(&r.format.style))),
-        StyleKind::Object => doc.placed_items().iter().any(|it| named(&it.object_style)),
-        StyleKind::Cell => doc.stories.values().any(|s| s.tables.values().any(|t| t.cells.iter().any(|c| named(&c.style)))),
-        StyleKind::Table => doc.stories.values().any(|s| s.tables.values().any(|t| named(&t.style))),
+    if kind == StyleKind::Object {
+        return doc.placed_items().iter().any(|it| named(&it.object_style));
     }
+    let mut pending: Vec<&designcraft_doc::Story> = doc.stories.values().map(AsRef::as_ref).collect();
+    while let Some(s) = pending.pop() {
+        let used = match kind {
+            StyleKind::Paragraph => s.paras.iter().any(|f| named(&f.style)),
+            StyleKind::Character => s.chars.iter().any(|r| named(&r.format.style)),
+            StyleKind::Cell => s.tables.values().any(|t| t.cells.iter().any(|c| named(&c.style))),
+            StyleKind::Table => s.tables.values().any(|t| named(&t.style)),
+            StyleKind::Object => false,
+        };
+        if used {
+            return true;
+        }
+        pending.extend(s.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
+        pending.extend(s.notes.iter().chain(&s.endnotes).map(|n| &n.text));
+    }
+    false
 }
 
 /// The prompt over the replacement: what the uses take, or "Replace with:" when nothing uses the styles.
@@ -1291,11 +1304,23 @@ fn comparison_lines(lang: &str, side: &[(String, Value)], other: &[(String, Valu
     side.iter()
         .map(|(key, value)| {
             let label = crate::dialogs::setting_label(lang, key.rsplit('.').next().unwrap_or(key));
-            let text = crate::dialogs::setting_text(value);
+            let text = compared_text(value);
             let differs = other.iter().find(|(k, _)| k == key).is_none_or(|(_, v)| v != value);
             (label, text, differs)
         })
         .collect()
+}
+
+/// A setting's value in the comparison: as the settings summary writes it, but an object with no `value` or `kind` (a
+/// tab stop) shows its fields' values, so two such settings can be told apart.
+fn compared_text(v: &Value) -> String {
+    match v {
+        Value::Array(a) => a.iter().map(compared_text).collect::<Vec<_>>().join(", "),
+        Value::Object(o) if !o.contains_key("value") && !o.contains_key("kind") => {
+            o.values().map(compared_text).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+        }
+        _ => crate::dialogs::setting_text(v),
+    }
 }
 
 /// One column of the comparison pane: its heading and its lines, each read as "{side} {label} {value}" with "differs"
@@ -1320,6 +1345,11 @@ fn comparison_column(ui: &mut Ui, lang: &str, side: &str, lines: &[(String, Stri
 /// of the focused conflicting style's two definitions.
 fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     use craft_ui_widgets::choice::Checkbox;
+    // The listing and its comparison were read against the document the dialog opened on.
+    if !on_document(app, d) {
+        line(ui, &tr(app, "The document this dialog opened on is no longer active."));
+        return None;
+    }
     let (select_all, deselect_all) = (tr(app, "Select All"), tr(app, "Deselect All"));
     let lang = app.ui.language.clone();
     let listed: Vec<(&str, &str, Vec<LoadRow>)> = LOAD_KINDS.iter().map(|(key, title)| (*key, *title, load_rows(d, key))).collect();
@@ -1403,7 +1433,8 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                     }
                 });
             });
-            chosen = shown.output.events.committed().cloned().filter(|next| *next != policy);
+            // Every commit counts, the selected option's too: a click on it clears the rows' own choices.
+            chosen = shown.output.events.committed().cloned();
         }
         // The comparison of the focused row's two definitions.
         let row = focused.as_ref().and_then(|(key, at)| listed.iter().find(|(k, _, _)| *k == key.as_str()).and_then(|(_, _, rows)| rows.get(*at)));
@@ -1455,12 +1486,20 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
 /// OK of Load Styles: one `style.load` of the chosen styles of every kind, with each conflicting row's own choice where
 /// it differs from the dialog's; the result is reported, an error in an alert.
 pub(crate) fn confirm_load(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    if !on_document(app, &d) {
+        let reason = tr(app, "The document this dialog opened on is no longer active.");
+        keep_open(app, d, &reason);
+        return Err(reason);
+    }
     let policy = d.s("conflicts");
     let mut params = json!({"path": d.s("path"), "conflicts": policy});
     let mut per_style = Map::new();
+    let (mut asked, mut kept) = (false, false);
     for (key, _) in LOAD_KINDS {
         let rows = load_rows(&d, key);
         params[key] = json!(rows.iter().filter(|row| row.on).map(|row| row.name.as_str()).collect::<Vec<_>>());
+        asked |= rows.iter().any(|row| row.on);
+        kept |= rows.iter().any(|row| row.on && row.conflict && row.choice.as_deref().unwrap_or(policy.as_str()) == "useExisting");
         let own: Map<String, Value> = rows
             .iter()
             .filter(|row| row.on && row.conflict)
@@ -1473,9 +1512,15 @@ pub(crate) fn confirm_load(app: &mut DesignApp, d: Dialog) -> Result<Value, Stri
     if !per_style.is_empty() {
         params["conflictsFor"] = Value::Object(per_style);
     }
+    if !asked {
+        let text = tr(app, "No styles loaded");
+        app.status(text.clone());
+        app.ui.style_announcement = Some(text);
+        return Ok(Value::Null);
+    }
     match app.run("style.load", params) {
         Ok(done) => {
-            app.report_styles_loaded(&done);
+            app.report_styles_loaded(&done, kept);
             Ok(done)
         }
         Err(e) => {

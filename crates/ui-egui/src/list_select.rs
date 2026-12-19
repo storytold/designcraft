@@ -239,9 +239,33 @@ pub fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, to: &st
 }
 
 /// After a command that moved or renamed styles and groups of `kind` (`style.group`, `style.group.create`,
-/// `style.group.rename`): every selected row follows its new name. `result["renamed"]` maps old style names to new ones;
-/// `groups` maps old group paths to new ones.
+/// `style.group.rename`): every selected row follows its new name, and each moved group, with the groups inside it,
+/// keeps whether the panel shows it open. `result["renamed"]` maps old style names to new ones; `groups` maps old group
+/// paths to new ones.
 pub fn styles_moved(app: &mut crate::DesignApp, kind: StyleKind, result: &Value, groups: &[(String, String)]) {
+    // A path's new place: by the longest moved group that is the path or holds it.
+    let moved = |path: &str| {
+        groups
+            .iter()
+            .filter_map(|(from, to)| {
+                let rest = path.strip_prefix(from.as_str())?;
+                (rest.is_empty() || rest.starts_with('/')).then(|| (from.len(), format!("{to}{rest}")))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, new)| new)
+    };
+    let open = &mut app.ui.style_groups_open;
+    let shifted: Vec<(String, String, bool)> = open
+        .iter()
+        .filter(|((k, _), _)| *k == kind)
+        .filter_map(|((_, path), on)| moved(path.as_str()).filter(|new| new != path).map(|new| (path.clone(), new, *on)))
+        .collect();
+    for (old, _, _) in &shifted {
+        open.remove(&(kind, old.clone()));
+    }
+    for (_, new, on) in shifted {
+        open.insert((kind, new), on);
+    }
     let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let list = app.ui.lists.styles(kind).of(doc);
     for (from, to) in result.get("renamed").and_then(Value::as_object).into_iter().flatten() {
