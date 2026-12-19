@@ -782,7 +782,8 @@ impl DesignApp {
 
     /// Relink graphics from delivered files, returning the files left to import. Files chosen
     /// to relink (`relink:{asset}`, `relinkFiles`) relink, each request's files in one undo step;
-    /// every other file (a dropped one too) is placed or opened as before.
+    /// every other file (a dropped one too) is placed or opened as before. A relink waits when a
+    /// dialog is open, as an import does: it must not make another document active behind an alert.
     fn relink_from_inbox(&mut self, files: Vec<ImportedFile>) -> Vec<ImportedFile> {
         let mut rest = Vec::new();
         // (request, files) in arrival order; a request's files arrive together.
@@ -798,6 +799,10 @@ impl DesignApp {
             }
         }
         for (request, batch) in batches {
+            if self.ui.dialog.is_some() {
+                self.status(crate::i18n::tr(&self.ui.language, "Relink cancelled while a dialog is open; choose the files again"));
+                continue;
+            }
             if self.activate_import_target(&request).is_err() {
                 continue;
             }
@@ -1162,6 +1167,62 @@ pub(crate) mod browser_import_tests {
     fn deliver(app: &mut DesignApp, request: ImportRequest, name: &str, bytes: Vec<u8>) {
         app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request, name: name.into(), bytes });
         app.drain_inbox();
+    }
+
+    /// A relink handed over with a package folder whose frame warning opens an alert does not
+    /// activate the relink's document behind the alert: Show stays with the package's document.
+    #[test]
+    fn a_package_frame_warning_stops_a_relink_in_the_same_drain() {
+        let mut app = app();
+        let b64 = designcraft_engine::cmd::base64_encode(&image());
+        app.run("file.place", json!({"name": "a.svg", "base64": b64, "x": 50, "y": 50})).unwrap();
+        let aid = make_missing(&mut app);
+        let target = app.session.active().map(|d| d.uid);
+        // An IDML whose text story has a GREP style that can't compile: its warning names the
+        // story's frame, so the package folder shows the warning alert at once.
+        let idml = {
+            let mut s = designcraft_engine::Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+            let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = doc.stories.iter().find(|(_, st)| !st.frames.is_empty()).map(|(id, _)| *id).expect("a story with a frame");
+            let mut story = doc.stories.remove(&sid).expect("the story");
+            let owned = std::sync::Arc::make_mut(&mut story);
+            owned.id = designcraft_doc::StoryId(2);
+            owned.paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: String::new(), pattern: "(".into() }]);
+            doc.stories.insert(designcraft_doc::StoryId(2), story);
+            for i in 0..doc.spreads.len() {
+                let spread = std::sync::Arc::make_mut(&mut doc.spreads[i]);
+                for k in 0..spread.items.len() {
+                    let item = std::sync::Arc::make_mut(spread.items.get_mut(k).unwrap());
+                    if let designcraft_doc::Content::Text(tf) = &mut item.content {
+                        tf.story = designcraft_doc::StoryId(2);
+                    }
+                }
+            }
+            designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true })
+        };
+        app.services.inbox.as_ref().unwrap().lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 1, ..Default::default() },
+                name: "Pack/Pack.idml".into(),
+                bytes: idml,
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "relinkFiles".into(), target, ..Default::default() },
+                name: "a.svg".into(),
+                bytes: image(),
+            },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "{}", app.ui.status);
+        assert_eq!(app.session.active().map(|d| d.title()), Some("Pack".to_string()), "the package stays active: {}", app.ui.status);
+        assert!(app.session.documents()[0].doc.assets[&aid].data.is_empty(), "the relink waits: {}", app.ui.status);
+        assert!(app.ui.status.contains("Relink cancelled while a dialog is open"), "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().expect("the package's frame warning alert");
+        assert_eq!(d.id, "alert");
+        let lines = d.fields.get("lines").and_then(serde_json::Value::as_array).expect("warning lines");
+        assert!(lines.iter().any(|l| l["item"].is_u64()), "a frame-linked warning offers Show: {lines:?}");
     }
 
     /// A document chosen or dropped in the browser is titled by its file name less one extension,
