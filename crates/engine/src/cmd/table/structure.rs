@@ -188,8 +188,10 @@ pub(super) fn convert_to_text(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.delete")?;
     s.edit(|d, sel| {
-        let (r, len) = {
+        let (caption, r, len) = {
             let st = d.story_mut(g.story).ok_or_else(|| bad("table.delete", "no story"))?;
+            // The caption paragraphs go with the table.
+            let caption = super::caption::remove(st, g.table);
             let a = st.table_anchor(g.table).ok_or_else(|| bad("table.delete", "no anchor"))?;
             // Remove the anchor paragraph (with one separator) so no empty paragraph is left behind.
             let end = a + designcraft_doc::TABLE_ANCHOR.len_utf8();
@@ -204,8 +206,11 @@ pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
                 a..end
             };
             st.delete(r.clone());
-            (r, st.len())
+            (caption, r, st.len())
         };
+        if let Some(c) = caption {
+            d.adjust_text_ranges(g.story, c, 0);
+        }
         d.adjust_text_ranges(g.story, r.clone(), 0);
         *sel = Selection::text(TextSel::caret(g.story, r.start.min(len)));
         ok()
