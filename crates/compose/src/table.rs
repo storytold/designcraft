@@ -440,8 +440,13 @@ pub(crate) fn place_table(
         .map(|(r, row)| match row.mode {
             RowHeightMode::Exactly => row.height.max(0.0),
             RowHeightMode::AtLeast => {
-                let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(|c| need(r, c)).fold(0.0, f64::max);
-                content.max(row.height)
+                let m = row_max(row);
+                let fits = |c: usize| {
+                    let cell = &table.cells[r * nc + c];
+                    capped_need(need(r, c), layouts[r * nc + c].as_ref(), cell.insets[0] + cell.insets[2], m)
+                };
+                let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(fits).fold(0.0, f64::max);
+                content.max(row.height).min(m)
             }
         })
         .collect();
@@ -458,7 +463,7 @@ pub(crate) fn place_table(
             if n > have
                 && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
             {
-                heights[i] += n - have;
+                heights[i] = (heights[i] + n - have).min(row_max(&table.rows[i]));
             }
         }
     }
@@ -721,6 +726,22 @@ fn keep_groups(table: &Table, group_end: &[usize], body_end: usize) -> Vec<usize
     keep_end
 }
 
+/// The most an At Least row grows to: its maximum, or its height when that is larger.
+fn row_max(row: &designcraft_doc::Row) -> f64 {
+    row.max_height.max(row.height)
+}
+
+/// What a single-row cell adds to its row's height under the row maximum `max`: all of `need`
+/// when it fits, else the tallest prefix of whole lines that fits (the lines `clip_overset`
+/// keeps), else `max`. `pad` is the cell's top and bottom insets.
+fn capped_need(need: f64, lay: Option<&CellLayout>, pad: f64, max: f64) -> f64 {
+    if need <= max {
+        return need;
+    }
+    let lines = lay.map_or(&[][..], |l| &l.line_heights[..]);
+    lines.iter().map(|h| h + pad).take_while(|h| *h <= max + 0.01).reduce(f64::max).map_or(max, |h| h.min(max))
+}
+
 /// A cell's text cut to the lines that fit `clip_height`, with where the overset text begins.
 /// Uses the same baseline/bounds test as auto-growth, and retains a prefix: overset text cannot
 /// reappear after a line that did not fit.
@@ -733,10 +754,13 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.lines.truncate(keep);
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
-        // The rules, shading and borders of paragraphs that are all overset go with them.
-        let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
-        frame.decos.retain(|d| d.paras.as_ref().is_none_or(|paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
+        // The rules, shading and borders of paragraphs that are all overset go with them, and
+        // the footnote separator (a frame-level decoration) goes when every note does.
+        let had_notes = !frame.notes.is_empty();
         frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
+        let separator = !had_notes || !frame.notes.is_empty();
+        let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
+        frame.decos.retain(|d| d.paras.as_ref().map_or(separator, |paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
     if let Some(at) = overset_at {
@@ -2062,6 +2086,32 @@ mod height_tests {
         let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
         assert!(placed.overset);
         assert!(placed.text.frames[0].notes.is_empty(), "overset cell footnote must not extend below the cell");
+    }
+
+    /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its
+    /// footnote and the separator included, is drawn below the row (#3187's regression).
+    #[test]
+    fn a_maximum_height_caps_the_row_and_oversets_the_cell() {
+        let text = (1..=50).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        let mut cell = text_cell(&text, 4.0);
+        cell.text.insert_note(4, "Cell footnote.", ParaFormat::default());
+        let full = measure(&cell, 92.0);
+        let pad = cell.insets[0] + cell.insets[2];
+        let max = 120.0;
+        assert!(full.content_h + pad > max);
+        let mut table = single_table(cell);
+        table.rows[0].max_height = max;
+        let composed = compose_table(table, 1000.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        let kept = placed.text.frames[0].lines.len();
+        assert!(placed.rect.height() <= max + 1e-6, "the row is not taller than its maximum");
+        assert!(kept > 0 && pad + full.line_heights[kept] > max, "one more line would pass the maximum");
+        assert!(placed.overset);
+        let frame = &placed.text.frames[0];
+        let drawn = frame.notes.iter().map(|n| n.rect.y1).chain(frame.decos.iter().map(|d| d.rect.y1)).filter(|y| y.is_finite());
+        for y1 in drawn {
+            assert!(placed.origin.y + y1 <= placed.rect.y1 + 0.01, "nothing is drawn below the row");
+        }
     }
 }
 
