@@ -84,14 +84,18 @@ impl Story {
         out
     }
 
-    /// The story a [`PointPath::cells`] path leads to: each address names a cell of a table in
-    /// the story reached so far (or, as in [`crate::Document::text_story`], a footnote's text).
+    /// The story a [`PointPath::cells`] path leads to: each address names a cell (or a position a
+    /// merged cell covers) of a table in the story reached so far, or, as in
+    /// [`crate::Document::text_story`], a footnote's text.
     pub fn cell_story(&self, path: &[CellAddr]) -> Option<&Story> {
         path.iter().try_fold(self, |st, c| {
             if c.table == FOOTNOTE_TABLE {
                 st.note(c.row as u64).map(|n| &n.text)
             } else {
-                st.tables.get(&c.table)?.cell(c.row, c.col).map(|x| &x.text)
+                // A covered position of a merged cell names its owner.
+                let t = st.tables.get(&c.table)?;
+                let (row, col) = t.owner(c.row, c.col);
+                t.cell(row, col).map(|x| &x.text)
             }
         })
     }
@@ -106,7 +110,9 @@ impl Story {
             st = if c.table == FOOTNOTE_TABLE {
                 &mut cur.note_mut(c.row as u64)?.text
             } else {
-                &mut cur.table_mut(c.table)?.cell_mut(c.row, c.col)?.text
+                let t = cur.table_mut(c.table)?;
+                let (row, col) = t.owner(c.row, c.col);
+                &mut t.cell_mut(row, col)?.text
             };
         }
         st.rev = st.rev.wrapping_add(1);
