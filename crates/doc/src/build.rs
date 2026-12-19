@@ -417,8 +417,6 @@ impl Document {
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
         let mut guide_owners: Vec<GuideOwner> = Vec::new();
         let mut abs = 0;
-        // The page after a kept spread starts a spread, so the kept one stays between the two.
-        let mut after_kept = false;
         let facing = self.settings.facing_pages;
         for sp in self.spreads.drain(..) {
             // A lone page split off a spread stays too, with its side, also while a move
@@ -429,12 +427,11 @@ impl Document {
             if !sp.allow_shuffle && !lone_single {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
-                after_kept = true;
                 continue;
             }
             for p in &sp.pages {
                 parity.push(odd.get(abs).copied().unwrap_or(abs % 2 == 0));
-                breaks.push(std::mem::take(&mut after_kept) || layout_starts.contains(&abs));
+                breaks.push(layout_starts.contains(&abs));
                 was_left.insert(p.id, p.side == PageSide::Left);
                 abs += 1;
             }
@@ -872,6 +869,16 @@ impl Document {
     /// side and columns before the spreads were flattened.
     fn reorder_page(&mut self, from: usize, to: usize, old: (PageSide, Columns), pair: (PageSide, PageSide)) -> Result<()> {
         let (si, pi) = self.page_loc(from).ok_or(DocError::NoPage(from))?;
+        // A split page keeps its whole spread unless dropped inside another spread.
+        if self.spreads.get(si).is_some_and(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
+            let next = to.saturating_add(usize::from(from < to));
+            if self.page_loc(next).is_none_or(|(_, pos)| pos == 0) {
+                let split = self.spreads.remove(si);
+                let di = self.page_loc(to).map_or(self.spreads.len(), |(di, _)| di);
+                self.spreads.insert(di, split);
+                return Ok(());
+            }
+        }
         let first = from.saturating_sub(pi);
         // Objects of the spreads that change, each with its page and placed relative to it.
         let mut lifted = Vec::new();
@@ -893,7 +900,12 @@ impl Document {
                 Some((di, dp)) if dp > 0 => {
                     let dst = Arc::make_mut(self.spreads.get_mut(di).ok_or(DocError::NoPage(to))?);
                     record_guides(dst, &mut guide_owners);
+                    let source_items = lifted.len();
                     lift_items(dst, &mut lifted);
+                    // Preserve stacking in original document order, as in repaginate.
+                    if di < si {
+                        lifted.rotate_left(source_items);
+                    }
                     (di, dp)
                 }
                 loc => {
@@ -1747,6 +1759,36 @@ mod tests {
     /// Spreads that don't shuffle hold several pages, so page and spread indices differ. Every
     /// move keeps the pages in the asked order, each spread laid out for the binding and each
     /// object on its page.
+    #[test]
+    fn move_page_keeps_a_split_page_alone_with_its_side() {
+        let mut d = Document::new(&NewDocument { pages: 5, facing_pages: true, ..Default::default() });
+        d.split_spread(1).unwrap();
+        let split = Arc::clone(&d.spreads[2]);
+        d.move_page(2, 3).unwrap();
+        let (si, _) = d.page_loc(3).unwrap();
+        let moved = &d.spreads[si];
+        assert!(!moved.allow_shuffle);
+        assert_eq!(moved.pages.len(), 1);
+        assert_eq!(moved.id, split.id);
+        assert_eq!((moved.pages[0].id, moved.pages[0].side), (split.pages[0].id, split.pages[0].side));
+    }
+
+    #[test]
+    fn move_page_stacks_joined_items_in_original_spread_order() {
+        let mut d = Document::new(&NewDocument { pages: 4, facing_pages: true, ..Default::default() });
+        Arc::make_mut(&mut d.spreads[1]).allow_shuffle = false;
+        let layer = d.default_layer();
+        let mut ids = Vec::new();
+        for si in [1, 2] {
+            let p = &d.spreads[si].pages[0];
+            let rect = designcraft_geom::Rect::new(p.x + 10.0, 10.0, p.x + p.width + 20.0, 100.0);
+            let (id, _) = d.add_text_frame(crate::SpreadRef::Doc(si), rect, layer, "t", Default::default()).unwrap();
+            ids.push(id);
+        }
+        d.move_page(3, 2).unwrap();
+        assert_eq!(d.spreads[1].items.iter().map(|it| it.id).collect::<Vec<_>>(), ids);
+    }
+
     #[test]
     fn moving_pages_among_multi_page_spreads_moves_that_page_and_its_items() {
         // (pages joined to a spread, spreads that stop shuffling)
