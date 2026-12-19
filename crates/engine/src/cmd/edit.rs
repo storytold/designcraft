@@ -235,6 +235,9 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
             d.adjust_text_ranges(t.story, r, slice_len);
         }
         sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
+        // The paste went in at the caret, as typing does: the cells are no longer selected, so the
+        // next Backspace edits text instead of clearing them.
+        sel.cells = None;
         Ok(json!({"pos": end, "formatted": true}))
     })
 }
