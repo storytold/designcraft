@@ -868,18 +868,16 @@ pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<Stri
     f["rtlFeatures.initial"] = json!(rtl);
     // The language previews as it changes; Cancel goes back to this one.
     f["openedLanguage"] = json!(app.ui.language);
-    let mut f = match f {
-        Value::Object(f) => f,
-        _ => Map::new(),
-    };
+    // Whether a page is shown depends on the draft, so each page is asked about the draft built so far.
+    let mut draft = crate::dialogs::Dialog::new("preferences", f);
     for section in crate::dialogs::preferences::SECTIONS {
         if let Some(load) = section.load
-            && (section.shown)(app)
+            && (section.shown)(app, &draft)
         {
-            load(app, source, &mut f);
+            load(app, source, &mut draft.fields);
         }
     }
-    f
+    draft.fields
 }
 
 /// The Preferences fields of the document settings `doc` (in `document.preferences` form), its measures in its own
@@ -1590,9 +1588,7 @@ fn set_interface_preferences(app: &mut DesignApp, p: &Value) -> Result<Value, St
     for (key, v) in keys {
         match key.as_str() {
             "dynamicSpelling" => spelling = Some(v.as_bool().ok_or("window.preferences: dynamicSpelling must be true or false")?),
-            "autoCollapseIconicPanels" => {
-                collapse = Some(v.as_bool().ok_or("window.preferences: autoCollapseIconicPanels must be true or false")?)
-            }
+            "autoCollapseIconicPanels" => collapse = Some(v.as_bool().ok_or("window.preferences: autoCollapseIconicPanels must be true or false")?),
             // A size that isn't finite is saved as `null`, and ui.json then fails to load.
             "storyEditorSize" => {
                 size = Some(

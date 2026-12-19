@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::DesignApp;
-use designcraft_engine::cmd::prefs::DOCUMENT_DEFAULT_KEYS;
 use crate::app::file_dialogs::{Bound, with_path};
+use designcraft_engine::cmd::prefs::DOCUMENT_DEFAULT_KEYS;
 
 mod cell_options_form;
 pub(crate) mod char_sections;
@@ -115,6 +115,9 @@ pub struct Dialog {
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
     pub(crate) move_pages_source: Option<MovePagesSource>,
+    /// What the Preferences window keeps between passes: the picked page, the search and the opening values.
+    #[serde(skip)]
+    preferences: Option<Box<preferences::Shell>>,
     #[cfg(windows)]
     #[serde(skip)]
     print_driver: print_controls::DriverDraft,
@@ -231,6 +234,7 @@ impl Dialog {
             document: None,
             announce_status: false,
             move_pages_source: None,
+            preferences: None,
             #[cfg(windows)]
             print_driver: Default::default(),
             #[cfg(unix)]
@@ -3768,6 +3772,10 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         crate::section_options::show_framework(app, ctx);
         return;
     }
+    if app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences") {
+        preferences::show(app, ctx, enabled);
+        return;
+    }
     if let Some(form) = app.ui.dialog.as_ref().and_then(|d| framework::form(&d.id)) {
         framework::show(app, ctx, form, enabled);
     }
@@ -4922,11 +4930,10 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 Ok(du) => du,
                 Err(e) => return refuse_preferences(app, d, e),
             };
-            let mut document =
-                if d.b("defaults") || d.fields.contains_key("horizontalUnits") { preferences_document(&d) } else { Map::new() };
+            let mut document = if d.b("defaults") || d.fields.contains_key("horizontalUnits") { preferences_document(&d) } else { Map::new() };
             let mut page = preferences::Apply::default();
             for section in preferences::SECTIONS {
-                if !(section.shown)(app) {
+                if !(section.shown)(app, &d) {
                     continue;
                 }
                 if let Some(apply) = section.apply
@@ -4944,9 +4951,7 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 let opened = preferences_document(&opened);
                 let mut defaults: Map<String, Value> = std::mem::take(&mut document)
                     .into_iter()
-                    .filter(|(k, v)| {
-                        DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) && preferences_draft_names(&d, k) && opened.get(k) != Some(v)
-                    })
+                    .filter(|(k, v)| DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) && preferences_draft_names(&d, k) && opened.get(k) != Some(v))
                     .collect();
                 let mut units = default_units.unwrap_or_else(|| json!({}));
                 for (k, v) in page.document {
