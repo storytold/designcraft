@@ -203,6 +203,7 @@ impl Notes {
             xrefs: opts.xrefs.clone(),
             placed: Vec::new(),
             starts: opts.starts.clone(),
+            table_depth: opts.table_depth,
             cell: false,
         };
         let cs = crate::compose(doc, &self.notes[k].text, std::slice::from_ref(&spec), &nopts);
