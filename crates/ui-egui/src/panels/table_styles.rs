@@ -544,8 +544,12 @@ mod tests {
     fn a_table_style_named_like_the_empty_cell_style_has_options() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({})).unwrap();
-        let styles = &mut app.session.active_mut().unwrap().doc.styles;
-        styles.table.push(designcraft_doc::TableStyle { name: designcraft_doc::NO_CELL_STYLE.into(), ..Default::default() });
+        app.session
+            .edit(|d, _| {
+                d.styles_mut().table.push(designcraft_doc::TableStyle { name: designcraft_doc::NO_CELL_STYLE.into(), ..Default::default() });
+                Ok(())
+            })
+            .unwrap();
         let mut h = harness(app);
         double_click(&mut h, designcraft_doc::NO_CELL_STYLE);
         assert_eq!(h.state_mut().ui.dialog.take().map(|d| d.id), Some("tableStyleOptions".to_owned()));
