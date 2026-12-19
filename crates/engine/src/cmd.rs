@@ -24,7 +24,8 @@ mod file;
 mod file_info;
 pub(crate) mod find;
 pub(crate) mod history;
-pub use edit::copied_objects_text;
+pub(crate) use edit::spread_png;
+pub use edit::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 pub use find::same_find_domain;
 pub(crate) mod flex;
 mod fonts;
@@ -46,14 +47,16 @@ mod mathexpr;
 mod media;
 mod notes;
 mod object;
+pub(crate) use object::MAX_FRAME_COLUMNS;
 pub use object::text_frame_options_frames;
 mod overrides;
 mod package;
 pub mod params;
 mod paste_image;
 mod paste_svg;
+pub(crate) mod paste_swatches;
 mod path_type;
-mod paths;
+pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
@@ -431,7 +434,10 @@ pub use file::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
-pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
+pub use paste_image::{
+    IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
+    is_readable_vector, pasted_pixels, pasted_png,
+};
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
 

@@ -19,7 +19,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod clipboard_image;
+mod clipboard;
 mod control_server;
 mod gpu;
 mod gpu_limits;
@@ -262,6 +262,7 @@ fn save_prefs(app: &DesignApp) {
 fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
     let (ctx, failures) = (ctx.clone(), opener_failures.clone());
     use designcraft_engine::file_access::{check_read, check_write};
+    let clip = clipboard::SystemClip::new();
     // An agent's request runs inside its agent folders (`designcraft_ui_egui::agents`): files read
     // and written through these services are checked as the engine's own are. The person's own
     // actions run with no folders in force, so nothing is checked for them.
@@ -274,11 +275,28 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
             check_write(p)?;
             designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string())
         })),
-        clipboard_text: Some(Box::new(|| arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok())),
+        clipboard_text: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.text()
+        })),
+        clipboard_svg: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.svg(wait)
+        })),
+        clipboard_image: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.image(wait)
+        })),
+        clipboard_write: Some(Box::new({
+            let clip = clip.clone();
+            move |formats, own| clip.write(formats, own)
+        })),
+        clipboard_own: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.own()
+        })),
+        clipboard_objects: Some(Box::new(move |mimes, wait| clip.objects(mimes, wait))),
         open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
-        clipboard_image: Some(Box::new(clipboard_image::read)),
-        #[cfg(target_os = "macos")]
-        clipboard_change: Some(Box::new(clipboard_image::change_count)),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),
         open_in_background: true,

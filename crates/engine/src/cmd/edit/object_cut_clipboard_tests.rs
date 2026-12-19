@@ -37,7 +37,7 @@ fn object_cut_replaces_old_text_copy_at_a_body_caret_and_survives_undo_redo() {
     assert_eq!(s.doc().unwrap().doc, after_cut);
 
     s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
-    // Native Paste removes its unchanged U+FFFC clipboard marker before engine execution.
+    // The system clipboard still holds the cut: Paste comes without its text.
     s.execute("edit.paste", &json!({})).unwrap();
     let after_paste = s.doc().unwrap().doc.clone();
     let list = s.execute("anchored.list", &json!({"story": target.0})).unwrap();
@@ -88,4 +88,62 @@ fn rejected_object_cut_keeps_the_previous_formatted_text_copy_and_redo() {
     assert_eq!(pasted.char_format_at(1), copied.char_format_at(1));
     assert!(pasted.objects.is_empty());
     d.check().unwrap();
+}
+
+/// A pasted hidden swatch whose name the destination has with another colour comes in under a
+/// free name, and the pasted text's fill and a pasted tint's base follow it.
+#[test]
+fn a_renamed_hidden_swatch_reaches_a_text_run_s_fill_and_a_tint_s_base() {
+    use designcraft_color::Color;
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    let hidden = |name: &str, color: Color| Swatch {
+        name: name.into(),
+        value: SwatchValue::Color { color, color_type: designcraft_color::ColorType::Process },
+        locked: false,
+        named: false,
+        hidden: true,
+    };
+    const CLASH: &str = "R=255 G=0 B=0";
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(hidden(CLASH, Color::rgb(1.0, 0.0, 0.0)));
+        d.swatches.push(Swatch {
+            name: "Half".into(),
+            value: SwatchValue::Tint { base: CLASH.into(), tint: 0.5 },
+            locked: false,
+            named: true,
+            hidden: false,
+        });
+        Ok(())
+    })
+    .unwrap();
+    let story = text_frame(&mut s, "Red");
+    s.execute("text.select", &json!({"story": story.0, "anchor": 0, "focus": 3})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fill": CLASH}})).unwrap();
+    s.execute("text.exitEditing", &json!({})).ok();
+    let frame = s.doc().unwrap().doc.spreads[0].items[0].id;
+    let rect = s.execute("frame.create", &json!({"rect": [36, 200, 136, 300]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [rect], "swatch": "Half"})).unwrap();
+    s.execute("selection.set", &json!({"ids": [frame.0, rect]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(hidden(CLASH, Color::rgb(0.0, 0.0, 1.0)));
+        Ok(())
+    })
+    .unwrap();
+    let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
+    let d = &s.doc().unwrap().doc;
+    let red = Some(Color::rgb(1.0, 0.0, 0.0));
+    let pasted: Vec<_> = ids.as_array().unwrap().iter().map(|id| d.item(ItemId(id.as_u64().unwrap())).unwrap()).collect();
+    let tf = pasted.iter().find_map(|it| it.text_frame()).unwrap();
+    let fill = d.story(tf.story).unwrap().chars[0].format.over.fill.clone().unwrap();
+    assert_ne!(fill, CLASH, "the text's fill follows the rename");
+    assert_eq!(d.resolve_color(&fill, 1.0), red);
+    let SwatchValue::Tint { base, .. } = &d.swatch("Half").unwrap().value else { panic!() };
+    assert_eq!(*base, fill, "the tint's base follows the rename");
+    assert_eq!(d.resolve_color("Half", 1.0), d.resolve_color(&fill, 0.5));
+    assert_eq!(d.resolve_color(CLASH, 1.0), Some(Color::rgb(0.0, 0.0, 1.0)), "the destination's keeps its colour");
 }

@@ -373,29 +373,59 @@ impl Document {
         }
     }
 
-    /// Copy from `src` the swatches that `items` of this document (pasted from `src`) name and
-    /// this document lacks: in their fills, strokes and effects, in the text, tables and anchored
-    /// objects of their frames, and the swatches those are built from (a tint's base, a gradient's
-    /// stop swatches). A name this document already has keeps this document's definition.
-    /// Returns how many were added.
-    pub fn adopt_swatches(&mut self, src: &Document, items: &[ItemId]) -> usize {
-        let items: Vec<Item> = items.iter().filter_map(|id| self.item(*id).cloned()).collect();
-        self.adopt_item_swatches(src, &items)
+    /// Copy from `src` what `items` of this document (pasted from `src`) name and this document
+    /// lacks: the paragraph and character styles of the text in their frames (with the styles
+    /// those are based on), and the swatches named in their fills, strokes and effects, in the
+    /// text, tables and anchored objects of their frames, in the adopted styles, and the swatches
+    /// those are built from (a tint's base, a gradient's stop swatches). A style or a visible
+    /// swatch whose name this document has keeps this document's definition. A hidden swatch (an
+    /// unnamed colour or gradient a paste made) whose name this document has with another
+    /// definition comes in under a free name, and the pasted references follow it, so the pasted
+    /// objects keep their own colours.
+    pub fn adopt_styles_and_swatches(&mut self, src: &Document, items: &[ItemId]) {
+        let ids: Vec<ItemId> = items.iter().copied().filter(|id| self.item(*id).is_some()).collect();
+        let mut copies: Vec<Item> = ids.iter().filter_map(|id| self.item(*id).cloned()).collect();
+        if self.adopt_names(src, &mut copies, None) {
+            for (id, copy) in ids.iter().zip(copies) {
+                if let Some(it) = self.item_mut(*id) {
+                    *it = copy;
+                }
+            }
+        }
     }
 
-    /// [`Document::adopt_swatches`] for `items` given as values: objects about to be anchored in
-    /// text, which [`Document::item`] doesn't find. Their frames' stories are this document's.
-    pub fn adopt_item_swatches(&mut self, src: &Document, items: &[Item]) -> usize {
+    /// [`Document::adopt_styles_and_swatches`] for `items` given as values: objects about to be
+    /// anchored in text, which [`Document::item`] doesn't find. Their frames' stories are this
+    /// document's.
+    pub fn adopt_item_styles_and_swatches(&mut self, src: &Document, items: &mut [Item]) {
+        self.adopt_names(src, items, None);
+    }
+
+    /// [`Document::adopt_styles_and_swatches`] for text `slice` copied from `src`, about to be
+    /// pasted into a story of this document. The stories of its anchored frames are this
+    /// document's.
+    pub fn adopt_text_styles_and_swatches(&mut self, src: &Document, slice: &mut Story) {
+        self.adopt_names(src, &mut [], Some(slice));
+    }
+
+    /// The adoption for pasted `items` and text `slice`; true when a hidden swatch came in under a
+    /// new name and `items` changed.
+    fn adopt_names(&mut self, src: &Document, items: &mut [Item], slice: Option<&mut Story>) -> bool {
         let used = RefCell::new(BTreeSet::new());
         let collect = |v: &mut String| {
             used.borrow_mut().insert(v.clone());
         };
         let n = Names { visit: &collect };
         let mut stories = BTreeSet::new();
-        for it in items {
+        for it in items.iter() {
             frame_stories(it, 0, &mut stories);
             // A copy: collecting changes nothing, but the walk takes what it visits mutably.
             n.item(&mut it.clone(), 0);
+        }
+        let (mut paras, mut chars) = (BTreeSet::new(), BTreeSet::new());
+        if let Some(st) = slice.as_deref() {
+            collect_names(&n, st, 0, &mut stories);
+            style_names(st, 0, &mut paras, &mut chars);
         }
         // Text frames anchored in those stories bring their own stories' text too.
         let mut todo: Vec<crate::StoryId> = stories.iter().copied().collect();
@@ -404,23 +434,101 @@ impl Document {
             let Some(st) = self.story(sid) else { continue };
             let mut inner = BTreeSet::new();
             collect_names(&n, st, 0, &mut inner);
+            style_names(st, 0, &mut paras, &mut chars);
             todo.extend(inner.into_iter().filter(|s| seen.insert(*s)));
         }
-        self.adopt_named(&src.swatches, used.into_inner())
-    }
-
-    /// [`Document::adopt_swatches`] for formatted text pasted from another document: the swatches
-    /// `text` (a copied story slice, with its tables and notes) names that this document lacks,
-    /// copied from `src`, the source document's swatches when the text was copied.
-    pub fn adopt_text_swatches(&mut self, src: &[Swatch], text: &Story) -> usize {
-        let used = RefCell::new(BTreeSet::new());
-        let collect = |v: &mut String| {
-            used.borrow_mut().insert(v.clone());
-        };
-        let n = Names { visit: &collect };
-        // Read as a pasted frame's story is, without copying its tables.
-        collect_names(&n, text, 0, &mut BTreeSet::new());
-        self.adopt_named(src, used.into_inner())
+        let adopted = self.adopt_styles(src, paras, chars);
+        {
+            let styles = self.styles.clone();
+            for p in styles.paragraph.iter().filter(|p| adopted.0.contains(&p.name)) {
+                n.para(&mut p.para.clone());
+                n.chars(&mut p.chars.clone());
+            }
+            for c in styles.character.iter().filter(|c| adopted.1.contains(&c.name)) {
+                n.chars(&mut c.chars.clone());
+            }
+        }
+        // The swatches those are built from, from `src`.
+        let mut needed = BTreeSet::new();
+        let mut renamed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut todo: Vec<String> = used.into_inner().into_iter().collect();
+        while let Some(name) = todo.pop() {
+            let Some(w) = src.swatch(&name) else { continue };
+            if let Some(here) = self.swatch(&name) {
+                if !w.hidden || here.value == w.value || renamed.contains_key(&name) {
+                    continue;
+                }
+                let taken = |n: &str| self.swatch(n).is_some() || renamed.values().any(|r| r == n) || src.swatch(n).is_some();
+                let free = crate::styles::Styles::unique_name(taken, &name);
+                renamed.insert(name.clone(), free);
+            } else if !needed.insert(name.clone()) {
+                continue;
+            }
+            match &w.value {
+                SwatchValue::Tint { base, .. } => todo.push(base.clone()),
+                SwatchValue::Gradient { gradient } => todo.extend(gradient.stops.iter().filter_map(|s| s.swatch.clone())),
+                _ => {}
+            }
+        }
+        // In `src`'s order, so they line up in the Swatches panel as they did there.
+        let mut added = 0;
+        for w in &src.swatches {
+            if let Some(new) = renamed.get(&w.name) {
+                self.swatches.push(Swatch { name: new.clone(), ..w.clone() });
+                added += 1;
+            } else if needed.contains(&w.name) && self.swatch(&w.name).is_none() {
+                self.swatches.push(w.clone());
+                added += 1;
+            }
+        }
+        let changed = !renamed.is_empty();
+        if changed {
+            let rename = |v: &mut String| {
+                if let Some(new) = renamed.get(v.as_str()) {
+                    *v = new.clone();
+                }
+            };
+            let r = Names { visit: &rename };
+            let new: BTreeSet<&String> = renamed.values().collect();
+            let from_src: BTreeSet<&String> = needed.iter().collect();
+            for w in self.swatches.iter_mut().filter(|w| new.contains(&w.name) || from_src.contains(&w.name)) {
+                match &mut w.value {
+                    SwatchValue::Tint { base, .. } => r.s(base),
+                    SwatchValue::Gradient { gradient } => gradient.stops.iter_mut().for_each(|s| r.o(&mut s.swatch)),
+                    _ => {}
+                }
+            }
+            for it in items.iter_mut() {
+                r.item(it, 0);
+            }
+            if let Some(st) = slice {
+                st.for_each_text_mut(&mut |t| r.story(t));
+                for e in &mut st.endnotes {
+                    Arc::make_mut(e).text.for_each_text_mut(&mut |t| r.story(t));
+                }
+            }
+            for sid in &seen {
+                if let Some(story) = self.story_mut(*sid) {
+                    story.for_each_text_mut(&mut |t| r.story(t));
+                    for e in &mut story.endnotes {
+                        Arc::make_mut(e).text.for_each_text_mut(&mut |t| r.story(t));
+                    }
+                }
+            }
+            let styles = self.styles_mut();
+            for p in styles.paragraph.iter_mut().filter(|p| adopted.0.contains(&p.name)) {
+                r.para(&mut p.para);
+                r.chars(&mut p.chars);
+            }
+            for c in styles.character.iter_mut().filter(|c| adopted.1.contains(&c.name)) {
+                r.chars(&mut c.chars);
+            }
+        }
+        // An adopted gradient's stops show this document's colour for a swatch it already had.
+        if added > 0 {
+            self.refresh_gradient_stops();
+        }
+        changed
     }
 
     /// Copy from `src` the swatches that this document's styles name and its styles `before` did
@@ -475,6 +583,66 @@ impl Document {
             self.refresh_gradient_stops();
         }
         added
+    }
+
+    /// Copy from `src` the paragraph styles `paras` and character styles `chars` this document
+    /// lacks, with the styles they are based on and the character styles a paragraph style's drop
+    /// cap, nested and GREP styles apply. Returns the names adopted (paragraph, character).
+    fn adopt_styles(&mut self, src: &Document, paras: BTreeSet<String>, chars: BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut adopted = (BTreeSet::new(), BTreeSet::new());
+        let mut todo: Vec<String> = paras.into_iter().collect();
+        let mut char_todo: Vec<String> = chars.into_iter().collect();
+        while let Some(name) = todo.pop() {
+            if self.styles.para(&name).is_some() || adopted.0.contains(&name) {
+                continue;
+            }
+            let Some(s) = src.styles.para(&name) else { continue };
+            todo.extend(s.based_on.clone());
+            char_todo.extend(para_char_styles(&s.para));
+            self.styles_mut().paragraph.push(s.clone());
+            adopted.0.insert(name);
+        }
+        while let Some(name) = char_todo.pop() {
+            if self.styles.char_style(&name).is_some() || adopted.1.contains(&name) {
+                continue;
+            }
+            let Some(s) = src.styles.char_style(&name) else { continue };
+            char_todo.extend(s.based_on.clone());
+            self.styles_mut().character.push(s.clone());
+            adopted.1.insert(name);
+        }
+        adopted
+    }
+}
+
+/// The character styles paragraph attributes `p` apply: drop cap, nested, line and GREP styles.
+fn para_char_styles(p: &ParaAttrs) -> Vec<String> {
+    let mut v: Vec<String> = p.drop_cap_style.iter().cloned().collect();
+    v.extend(p.nested_styles.iter().flatten().map(|s| s.style.clone()));
+    v.extend(p.nested_line_styles.iter().flatten().map(|s| s.style.clone()));
+    v.extend(p.grep_styles.iter().flatten().map(|s| s.style.clone()));
+    v.retain(|s| !s.is_empty());
+    v
+}
+
+/// Collect the paragraph and character style names story `st` and the texts inside it (table
+/// cells, footnotes, endnotes) use.
+fn style_names(st: &Story, depth: u32, paras: &mut BTreeSet<String>, chars: &mut BTreeSet<String>) {
+    if depth > MAX_ITEM_DEPTH {
+        return;
+    }
+    for p in &st.paras {
+        paras.insert(p.style.clone());
+        chars.extend(para_char_styles(&p.para));
+    }
+    chars.extend(st.chars.iter().map(|r| r.format.style.clone()));
+    for t in st.tables.values() {
+        for c in &t.cells {
+            style_names(&c.text, depth + 1, paras, chars);
+        }
+    }
+    for note in st.notes.iter().chain(&st.endnotes) {
+        style_names(&note.text, depth + 1, paras, chars);
     }
 }
 
