@@ -809,6 +809,45 @@ impl TableStyle {
     }
 }
 
+impl CellStyle {
+    /// Overlay the attributes `style` sets, as a style based on this one or a later region
+    /// style applied over it would: stroke edges field by field. Name and based-on stay.
+    pub fn merge(&mut self, style: &CellStyle) {
+        if style.fill.is_some() {
+            self.fill = style.fill.clone();
+        }
+        if style.fill_tint.is_some() {
+            self.fill_tint = style.fill_tint;
+        }
+        if let Some(insets) = style.insets {
+            self.inset_overrides = insets.map(Some);
+        }
+        for (slot, value) in self.inset_overrides.iter_mut().zip(style.inset_overrides) {
+            if value.is_some() {
+                *slot = value;
+            }
+        }
+        if style.vj.is_some() {
+            self.vj = style.vj;
+        }
+        if style.first_baseline.is_some() {
+            self.first_baseline = style.first_baseline;
+        }
+        if style.first_baseline_min.is_some() {
+            self.first_baseline_min = style.first_baseline_min;
+        }
+        if let Some(stroke) = &style.stroke {
+            self.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));
+        }
+        for (slot, attrs) in self.strokes.iter_mut().zip(&style.strokes) {
+            slot.merge(attrs);
+        }
+        if style.paragraph_style.is_some() {
+            self.paragraph_style = style.paragraph_style.clone();
+        }
+    }
+}
+
 /// Resolve a cell style with the same 32-level/cycle limit as paragraph styles.
 pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
     let mut chain = Vec::new();
@@ -822,38 +861,7 @@ pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
     }
     let mut out = CellStyle { name: name.into(), ..Default::default() };
     for style in chain.into_iter().rev() {
-        if style.fill.is_some() {
-            out.fill = style.fill.clone();
-        }
-        if style.fill_tint.is_some() {
-            out.fill_tint = style.fill_tint;
-        }
-        if let Some(insets) = style.insets {
-            out.inset_overrides = insets.map(Some);
-        }
-        for (slot, value) in out.inset_overrides.iter_mut().zip(style.inset_overrides) {
-            if value.is_some() {
-                *slot = value;
-            }
-        }
-        if style.vj.is_some() {
-            out.vj = style.vj;
-        }
-        if style.first_baseline.is_some() {
-            out.first_baseline = style.first_baseline;
-        }
-        if style.first_baseline_min.is_some() {
-            out.first_baseline_min = style.first_baseline_min;
-        }
-        if let Some(stroke) = &style.stroke {
-            out.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));
-        }
-        for (slot, attrs) in out.strokes.iter_mut().zip(&style.strokes) {
-            slot.merge(attrs);
-        }
-        if style.paragraph_style.is_some() {
-            out.paragraph_style = style.paragraph_style.clone();
-        }
+        out.merge(style);
     }
     out
 }

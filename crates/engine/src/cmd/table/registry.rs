@@ -127,7 +127,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Redefine Cell Style",
             [],
             None,
-            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {name, attrs: [attribute names]} — the style of the first target cell takes that cell's values for the attributes it sets and the cell overrides; cells using it or a style based on it take those attributes and keep their own others",
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {name, attrs: [attribute names]} — the style of the first target cell takes that cell's values for the attributes it sets and the cell overrides (the paragraph style only when all the cell's paragraphs share one); cells using it or a style based on it take those attributes and keep their own others",
             can_redefine_cell,
             cell_redefine
         ),
@@ -136,7 +136,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Redefine Table Style",
             [],
             None,
-            "{story?, table?} → {name, attrs: [attribute names]} — the target table's style takes the table's values for the options it sets and the table overrides; tables using it or a style based on it take those options and keep their cells and other options",
+            "{story?, table?} → {name, attrs: [attribute names]} — the target table's style ([Basic Table] for a table with none) takes the table's values for the options it sets and the table overrides; tables using it or a style based on it take those options and keep their cells and other options",
             can_redefine_table,
             table_redefine
         ),
