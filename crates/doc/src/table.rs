@@ -318,6 +318,26 @@ mod tests {
     }
 
     #[test]
+    fn stroke_patterns_skip_and_stop_like_fill_patterns() {
+        let heavy = CellStroke { weight: 2.0, ..Default::default() };
+        let skipped = AltStrokes { first: 1, next: 1, first_stroke: heavy.clone(), skip_first: 1, ..Default::default() };
+        assert!(skipped.stroke_for(0, 5).is_none(), "a skipped line is left to the cells");
+        assert_eq!(skipped.stroke_for(1, 5), Some(&heavy), "the first run starts after the skip");
+        let empty = AltStrokes::default();
+        assert_eq!(empty.first + empty.next, 0);
+        assert!((0..5).all(|i| empty.stroke_for(i, 5).is_none()), "no runs govern nothing");
+    }
+
+    #[test]
+    fn a_header_cell_takes_the_column_fill_and_not_the_row_fill() {
+        let mut t = Table::new(1, 2, 2, 1, 0, 100.0);
+        t.options.alt_rows = Some(AltFills { first_color: "Row".into(), next_color: "Row".into(), ..Default::default() });
+        t.options.alt_cols = Some(AltFills { first_color: "Column".into(), next_color: "Column".into(), ..Default::default() });
+        assert_eq!(t.drawn_fill(1, 0).map(|f| f.0), Some("Row"), "body rows take the row pattern first");
+        assert_eq!(t.drawn_fill(0, 0).map(|f| f.0), Some("Column"));
+    }
+
+    #[test]
     fn alternating_fill_counts_cannot_overflow() {
         let fills = AltFills { first: u32::MAX, next: 1, ..Default::default() };
         assert!(fills.fill_for(0, 2).is_some());
