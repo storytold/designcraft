@@ -48,11 +48,18 @@ impl<'r> Importer<'r> {
             chars.push(CharRun { len: 0, format: last });
         }
         let mut tables = BTreeMap::new();
-        for (pi, t) in tbls {
+        let mut captions = Vec::new();
+        for (pi, t, count) in tbls {
             if let Some(p) = paras.get_mut(pi) {
                 p.table = Some(t.id);
+                if count > 0 {
+                    captions.push((pi, t.id, count, t.options.caption_position));
+                }
                 tables.insert(t.id, Arc::new(t));
             }
+        }
+        for (pi, id, count, position) in captions {
+            mark_caption_paras(&mut paras, pi, id, count, position);
         }
         let notes = notes.into_iter().enumerate().map(|(i, text)| Arc::new(designcraft_doc::Footnote { id: i as u64 + 1, text })).collect();
         let mut anchor_list = Vec::new();
@@ -116,6 +123,7 @@ impl<'r> Importer<'r> {
             st.tables.retain(|_, _| false);
             for p in &mut st.paras {
                 p.table = None;
+                p.caption_of = None;
             }
         }
         st
@@ -217,8 +225,8 @@ impl<'r> Importer<'r> {
     fn table_node(&mut self, node: &craft_idml::model::TextNode, b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat) {
         // `None` once the file-wide cell budget is spent: the table is not read at all rather
         // than kept as a 1 x 1 (noted in review).
-        if let Some(t) = self.table(&crate::xml::from_craft(node.to_el())) {
-            b.push_table(t, pf, cf);
+        if let Some((t, captions)) = self.table(&crate::xml::from_craft(node.to_el())) {
+            b.push_table(t, captions, pf, cf);
         }
     }
 
@@ -529,8 +537,8 @@ struct StoryBuilder {
     /// The current paragraph has no content yet (its format can still be set by a range).
     fresh: bool,
     last: CharFormat,
-    /// Tables by anchor paragraph index.
-    tables: Vec<(usize, Table)>,
+    /// Tables by anchor paragraph index, with the caption paragraph count each claims.
+    tables: Vec<(usize, Table, usize)>,
     /// Content after a table anchor starts a new paragraph (with this format).
     after_table: Option<ParaFormat>,
     /// Footnote texts in reference order.
@@ -564,7 +572,7 @@ impl StoryBuilder {
     }
 
     /// A table gets an anchor paragraph of its own.
-    fn push_table(&mut self, t: Table, pf: &ParaFormat, cf: &CharFormat) {
+    fn push_table(&mut self, t: Table, captions: usize, pf: &ParaFormat, cf: &CharFormat) {
         let para_empty = self.text.rsplit('\n').next().is_none_or(str::is_empty);
         if !para_empty {
             self.after_table = None;
@@ -573,7 +581,7 @@ impl StoryBuilder {
         }
         self.after_table = None;
         self.push(&st::TABLE_ANCHOR.to_string(), cf);
-        self.tables.push((self.paras.len() - 1, t));
+        self.tables.push((self.paras.len() - 1, t, captions));
         self.after_table = Some(pf.clone());
         self.fresh = false;
     }
@@ -596,6 +604,23 @@ impl StoryBuilder {
             Some(r) if r.format == *f => r.len += s.len(),
             _ => self.runs.push(CharRun { len: s.len(), format: f.clone() }),
         }
+    }
+}
+
+/// Flags up to `count` paragraphs beside table `id`'s anchor paragraph `anchor` as its caption: the
+/// ones before it for a `Before` caption, after it otherwise. The run stops at another table's
+/// anchor or another table's caption, and at the story's edge.
+fn mark_caption_paras(paras: &mut [ParaFormat], anchor: usize, id: u64, count: usize, position: designcraft_doc::CaptionPosition) {
+    let step = |i: usize| match position {
+        designcraft_doc::CaptionPosition::Before => i.checked_sub(1),
+        designcraft_doc::CaptionPosition::After => i.checked_add(1),
+    };
+    let mut at = anchor;
+    for _ in 0..count {
+        let Some(next) = step(at) else { break };
+        let Some(p) = paras.get_mut(next).filter(|p| p.table.is_none() && p.caption_of.is_none()) else { break };
+        p.caption_of = Some(id);
+        at = next;
     }
 }
 

@@ -42,6 +42,35 @@ fn visible_table<'a>(
         .filter(|_| text.find(story::TABLE_ANCHOR).is_some_and(|at| !doc.hides_run(base, st.char_format_of(r.start + at))))
 }
 
+/// For each paragraph of `st`, the table it is a caption of when that table is written here: the
+/// paragraph is in the run flagged `caption_of` beside the table's visible anchor, on the side the
+/// table's options name. Also the last caption paragraph of each table with a caption after it.
+fn caption_runs(doc: &Document, st: &Story, ranges: &[std::ops::Range<usize>]) -> (Vec<Option<u64>>, BTreeMap<u64, usize>) {
+    let mut of = vec![None; st.paras.len()];
+    let mut last_after = BTreeMap::new();
+    for (pi, (r, pf)) in ranges.iter().zip(&st.paras).enumerate() {
+        let Some(text) = st.text.get(r.clone()) else { continue };
+        let base = doc.styles.resolve_para(pf).1;
+        let Some(t) = visible_table(doc, st, pf, &base, r, text) else { continue };
+        let flagged = |i: &usize| st.paras.get(*i).is_some_and(|p| p.caption_of == Some(t.id) && p.table.is_none());
+        let run: Vec<usize> = match t.options.caption_position {
+            designcraft_doc::CaptionPosition::Before => (0..pi).rev().take_while(flagged).collect(),
+            designcraft_doc::CaptionPosition::After => (pi + 1..st.paras.len()).take_while(flagged).collect(),
+        };
+        if t.options.caption_position == designcraft_doc::CaptionPosition::After
+            && let Some(&last) = run.last()
+        {
+            last_after.insert(t.id, last);
+        }
+        for i in run {
+            if let Some(slot) = of.get_mut(i) {
+                *slot = Some(t.id);
+            }
+        }
+    }
+    (of, last_after)
+}
+
 /// Writes stories with their tables and notes, numbering notes across the stories of one export.
 pub(crate) struct StoryWriter<'a, 'f> {
     doc: &'a Document,
@@ -147,6 +176,13 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let ranges = st.para_ranges();
         let mut labels = ListLabels::new(doc, st, &ranges);
         let xrefs = StoryXrefs::new(st);
+        // Caption paragraphs are written inside their table's `caption`, not at their story place.
+        // Past the nesting limit tables are left out, so their captions stay ordinary paragraphs.
+        let (caption_of, last_after) = if depth < MAX_DEPTH { caption_runs(doc, st, &ranges) } else { (vec![None; st.paras.len()], BTreeMap::new()) };
+        let mut caption = String::new();
+        let mut in_caption = false;
+        // A table with a caption after it waits for its caption paragraphs.
+        let mut waiting: Option<&Table> = None;
         // The number the browser gives the next item of the open `ol`.
         let mut next_value = 1u32;
         for (pi, (r, pf)) in ranges.iter().cloned().zip(&st.paras).enumerate() {
@@ -158,7 +194,14 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             // A table whose anchor is hidden or deleted is off the page, so it stays out.
             let table = visible_table(doc, st, pf, &base, &r, text);
             let only_table = table.is_some() && text.chars().all(|c| c == story::TABLE_ANCHOR || c.is_whitespace());
+            let cap_table = caption_of.get(pi).copied().flatten();
+            // Lists and preformatted blocks stay inside or outside the caption they started in.
+            if cap_table.is_some() != in_caption {
+                close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
+                in_caption = cap_table.is_some();
+            }
             if !only_table || !lead.is_empty() {
+                let out: &mut String = if in_caption { &mut caption } else { &mut *out };
                 // Export Tagging: the style's element and class.
                 let (tag, class) = export_mapping(&doc.styles, &pf.style, false, &self.pc);
                 let label = label.map(|l| within(l, &mut self.generated_bytes)).filter(|l| !l.is_empty());
@@ -168,7 +211,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
                 // Chapter files start only at top-level paragraphs, after any open list or
                 // preformatted block is closed, so each file stays balanced.
-                if depth == 0 && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
+                if depth == 0 && !in_caption && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
                     close_blocks(&mut list, &mut pre, out);
                     out.push_str(CHAPTER_MARK);
                 }
@@ -248,10 +291,23 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 && depth < MAX_DEPTH
             {
                 close_blocks(&mut list, &mut pre, out);
-                self.table(t, depth + 1, out);
+                if last_after.contains_key(&t.id) {
+                    waiting = Some(t);
+                } else {
+                    self.table(t, &std::mem::take(&mut caption), depth + 1, out);
+                }
+            }
+            if let Some(t) = waiting.filter(|t| cap_table == Some(t.id) && last_after.get(&t.id) == Some(&pi)) {
+                close_blocks(&mut list, &mut pre, &mut caption);
+                in_caption = false;
+                waiting = None;
+                self.table(t, &std::mem::take(&mut caption), depth + 1, out);
             }
         }
-        close_blocks(&mut list, &mut pre, out);
+        close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
+        if let Some(t) = waiting {
+            self.table(t, &std::mem::take(&mut caption), depth + 1, out);
+        }
     }
 
     /// The markup for one run's text `raw` (starting at byte `a` of the story): anchored objects
@@ -466,9 +522,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         out
     }
 
-    /// One table cell with its row and column spans, as `th` or `td`.
-    fn table_cell(&mut self, text: &Story, cell_tag: &str, (rs, cs): (usize, usize), depth: usize, out: &mut String) {
+    /// One table cell with its row and column spans, as `th` (with its `scope`) or `td`.
+    fn table_cell(&mut self, text: &Story, (cell_tag, scope): (&str, Option<&str>), (rs, cs): (usize, usize), depth: usize, out: &mut String) {
         let _ = write!(out, "<{cell_tag}");
+        if let Some(scope) = scope {
+            let _ = write!(out, " scope=\"{scope}\"");
+        }
         if rs > 1 {
             let _ = write!(out, " rowspan=\"{rs}\"");
         }
@@ -480,9 +539,10 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let _ = writeln!(out, "</{cell_tag}>");
     }
 
-    /// A table: header rows as `thead`, footer rows as `tfoot`, merged cells as row and column
-    /// spans (kept within their row group).
-    fn table(&mut self, t: &Table, depth: usize, out: &mut String) {
+    /// A table: `caption` (its caption paragraphs' markup) as `caption`, header rows as `thead` of
+    /// column headers, footer rows as `tfoot`, cells of header columns in the body and footer as row
+    /// headers, merged cells as row and column spans (kept within their row group).
+    fn table(&mut self, t: &Table, caption: &str, depth: usize, out: &mut String) {
         let (nr, nc) = (t.nrows(), t.ncols());
         if nr.checked_mul(nc) != Some(t.cells.len()) {
             return;
@@ -490,8 +550,17 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let (h, f) = (t.header_rows(), t.footer_rows());
         let body_end = nr.saturating_sub(f).max(h);
         let mut covered = vec![false; t.cells.len()];
+        // Header columns are the physically leftmost or rightmost ones; in a right-to-left table the
+        // physical left holds the last logical columns.
+        let header_cols = (t.options.header_cols as usize).min(nc);
+        let rtl = t.options.direction == designcraft_doc::TextDirection::RightToLeft;
+        let at_start = (t.options.header_cols_side == designcraft_doc::HeaderSide::Left) != rtl;
+        let row_header = |c: usize| if at_start { c < header_cols } else { c >= nc - header_cols };
         out.push_str("<table>\n");
-        for (rows, group, cell_tag) in [(0..h, "thead", "th"), (h..body_end, "tbody", "td"), (body_end..nr, "tfoot", "td")] {
+        if !caption.is_empty() {
+            let _ = writeln!(out, "<caption>{caption}</caption>");
+        }
+        for (rows, group, head) in [(0..h, "thead", true), (h..body_end, "tbody", false), (body_end..nr, "tfoot", false)] {
             if rows.is_empty() {
                 continue;
             }
@@ -513,7 +582,14 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                             }
                         }
                     }
-                    self.table_cell(&cell.text, cell_tag, (rs, cs), depth, out);
+                    let tag = if head {
+                        ("th", Some("col"))
+                    } else if row_header(c) {
+                        ("th", Some("row"))
+                    } else {
+                        ("td", None)
+                    };
+                    self.table_cell(&cell.text, tag, (rs, cs), depth, out);
                 }
                 out.push_str("</tr>\n");
             }

@@ -7317,3 +7317,55 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
         assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
 }
+
+#[test]
+fn table_options_round_trip() {
+    let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange><Content>Table 1</Content><Br/></CharacterStyleRange></ParagraphStyleRange>
+<ParagraphStyleRange><CharacterStyleRange>
+<Table HeaderRowCount="1" FooterRowCount="0" BreakHeaders="OncePerPage" SkipFirstHeader="true" StrokeOrder="RowOnTop"
+  NumHeaderColumns="1" CaptionParagraphCount="1" CaptionPosition="BeforeTable">
+  <Row Name="0" MinimumHeight="24"/><Row Name="1" MinimumHeight="24"/>
+  <Column Name="0" SingleColumnWidth="60"/><Column Name="1" SingleColumnWidth="60"/>
+  <Cell Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>Head</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+  <Cell Name="1:0"><ParagraphStyleRange><CharacterStyleRange><Content>Value</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+  <Cell Name="0:1"><ParagraphStyleRange><CharacterStyleRange><Content>Row</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+  <Cell Name="1:1"><ParagraphStyleRange><CharacterStyleRange><Content>1</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#;
+    // The options this file sets, and the caption paragraph's text, for one imported document.
+    let read = |d: &Document| {
+        d.check().unwrap();
+        let s = d.stories.values().find(|s| !s.tables.is_empty()).unwrap();
+        let (id, t) = s.tables.iter().next().unwrap();
+        let o = &t.options;
+        let ranges = s.para_ranges();
+        let captions: Vec<String> = s
+            .paras
+            .iter()
+            .zip(&ranges)
+            .filter(|(p, _)| p.caption_of == Some(*id))
+            .map(|(_, r)| s.text[r.clone()].trim_end_matches('\n').to_string())
+            .collect();
+        let options = (o.header_break, o.footer_break, o.skip_first_header, o.skip_last_footer, o.stroke_order, o.header_cols, o.header_cols_side);
+        (options, o.caption_position, captions)
+    };
+    let d = import_idml(&fixture_with_story(story)).unwrap();
+    let (options, position, captions) = read(&d);
+    assert_eq!(
+        options,
+        (
+            designcraft_doc::Break::OncePerPage,
+            designcraft_doc::Break::EveryColumn,
+            true,
+            false,
+            designcraft_doc::StrokeOrder::RowsInFront,
+            1,
+            designcraft_doc::HeaderSide::Left
+        )
+    );
+    assert_eq!(position, designcraft_doc::CaptionPosition::Before);
+    assert_eq!(captions, ["Table 1"], "the paragraph before the table is its caption");
+
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(read(&back), (options, position, captions), "export then import keeps the options and the caption");
+}
