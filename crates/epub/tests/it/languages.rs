@@ -308,3 +308,78 @@ fn a_note_uses_up_the_export_budget_where_it_is_referred_to() {
     let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
     assert!(opf.contains(">en"), "{opf}");
 }
+
+#[test]
+fn omitted_cells_do_not_set_the_book_language() {
+    for malformed in [false, true] {
+        let mut doc = Document::new(&NewDocument::default());
+        add(&mut doc, 36.0, "English", "English: USA");
+        let (_, id) = add(&mut doc, 120.0, "", "English: USA");
+        let mut table = Table::new(1, 1, 2, 0, 0, 200.0);
+        let mut hidden = Story::with_text(StoryId(0), GERMAN, ParaFormat::default());
+        hidden.format_chars(0..GERMAN.len(), |f| f.over.language = Some("German: 2006 Reform".into()));
+        table.cells[1].text = hidden;
+        if malformed {
+            table.cells.remove(0);
+        } else {
+            table.cells[0].col_span = 2;
+        }
+        doc.story_mut(id).unwrap().insert_table(0, table);
+        let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+        assert!(!entry(epub.clone(), "OEBPS/content.xhtml").contains(GERMAN));
+        assert!(package(epub).contains(">en"), "malformed={malformed}");
+    }
+}
+
+#[test]
+fn shown_reference_sets_the_book_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (_, id) = add(&mut doc, 36.0, "Title", "English: USA");
+    let story = doc.story_mut(id).unwrap();
+    story.insert_xref(5, CrossRef { target: 0, format: String::new(), text: Some(GERMAN.into()), page: None });
+    story.format_chars(5..story.len(), |f| f.over.language = Some("German: 2006 Reform".into()));
+    let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+    assert!(entry(epub.clone(), "OEBPS/content.xhtml").contains(GERMAN));
+    assert!(package(epub).contains(">de"));
+}
+
+#[test]
+fn labels_and_references_spend_the_variable_budget() {
+    for numbered in [true, false] {
+        let mut doc = Document::new(&NewDocument::default());
+        let (_, id) = add(&mut doc, 36.0, "Title", "English: USA");
+        let story = doc.story_mut(id).unwrap();
+        if numbered {
+            story.paras[0].para.list_type = Some(designcraft_doc::ListType::Numbers);
+        } else {
+            story.insert_xref(5, CrossRef { target: 0, format: String::new(), text: Some("See also".into()), page: None });
+        }
+        // Even one byte spent before this value makes it too large to emit.
+        let text = "x".repeat(designcraft_doc::generated::MAX_GENERATED_BYTES);
+        doc.text_variables.push(TextVariable { name: "big".into(), kind: VarKind::Custom { text }, before: String::new(), after: String::new() });
+        let marker = var_char(doc.variable("big").unwrap()).unwrap().to_string();
+        add(&mut doc, 120.0, &marker, "German: 2006 Reform");
+        let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+        let body = entry(epub.clone(), "OEBPS/content.xhtml");
+        assert!(body.contains(if numbered { "<ol" } else { "See also" }) && !body.contains("xxxx"));
+        assert!(package(epub).contains(">en"), "numbered={numbered}");
+    }
+}
+
+#[test]
+fn underscore_locale_marks_the_translated_heading() {
+    let mut doc = Document::new(&NewDocument::default());
+    add(&mut doc, 36.0, "English", "English: USA");
+    let opts = EpubOptions { language: "de_DE".into(), ..Default::default() };
+    let nav = entry(export_epub(&doc, &opts).unwrap(), "OEBPS/nav.xhtml");
+    assert_eq!(inherited(&nav, designcraft_epub::contents_title("de-DE")), "de-DE", "{nav}");
+}
+
+#[test]
+fn fixed_pages_inherit_regional_english() {
+    let mut doc = Document::new(&NewDocument::default());
+    add(&mut doc, 36.0, "English", "English: USA");
+    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
+    let nav = entry(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
+    assert!(nav.contains("<h1>Pages</h1>") && nav.contains("xml:lang=\"en-US\""), "{nav}");
+}

@@ -513,23 +513,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             let _ = writeln!(out, "<{group}>");
             for r in rows.clone() {
                 out.push_str("<tr>");
-                for c in 0..nc {
-                    let i = r * nc + c;
-                    if covered.get(i).copied().unwrap_or(true) {
-                        continue;
-                    }
-                    let Some(cell) = t.cells.get(i) else { continue };
-                    let rs = (cell.row_span.max(1) as usize).min(rows.end - r);
-                    let cs = (cell.col_span.max(1) as usize).min(nc - c);
-                    for rr in r..r + rs {
-                        for cc in c..c + cs {
-                            if let Some(slot) = covered.get_mut(rr * nc + cc) {
-                                *slot = true;
-                            }
-                        }
-                    }
-                    self.table_cell(&cell.text, cell_tag, (rs, cs), depth, out);
-                }
+                visit_row(t, &mut covered, r, rows.end, |text, spans| self.table_cell(text, cell_tag, spans, depth, out));
                 out.push_str("</tr>\n");
             }
             let _ = writeln!(out, "</{group}>");
@@ -633,12 +617,13 @@ pub(crate) fn collect_story_assets(doc: &Document, st: &Story, depth: usize, out
         if let Some(t) = table
             && depth < MAX_DEPTH
         {
-            collect_table_assets(doc, t, depth + 1, out);
+            visit_table_cells(t, |text| collect_story_assets(doc, text, depth + 1, out));
         }
     }
 }
 
-fn collect_table_assets(doc: &Document, t: &Table, depth: usize, out: &mut BTreeSet<AssetId>) {
+/// Visit only cells written to XHTML, in reading order.
+pub(crate) fn visit_table_cells(t: &Table, mut visit: impl FnMut(&Story)) {
     let (nr, nc) = (t.nrows(), t.ncols());
     if nr.checked_mul(nc) != Some(t.cells.len()) {
         return;
@@ -648,23 +633,29 @@ fn collect_table_assets(doc: &Document, t: &Table, depth: usize, out: &mut BTree
     let mut covered = vec![false; t.cells.len()];
     for rows in [0..h, h..body_end, body_end..nr] {
         for r in rows.clone() {
-            for c in 0..nc {
-                let i = r * nc + c;
-                if covered.get(i).copied().unwrap_or(true) {
-                    continue;
+            visit_row(t, &mut covered, r, rows.end, |text, _| visit(text));
+        }
+    }
+}
+
+/// A span cannot cover cells beyond its row group (head, body or foot).
+fn visit_row(t: &Table, covered: &mut [bool], r: usize, end: usize, mut visit: impl FnMut(&Story, (usize, usize))) {
+    let nc = t.ncols();
+    for c in 0..nc {
+        let i = r * nc + c;
+        if covered.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let Some(cell) = t.cells.get(i) else { continue };
+        let rs = (cell.row_span.max(1) as usize).min(end - r);
+        let cs = (cell.col_span.max(1) as usize).min(nc - c);
+        for rr in r..r + rs {
+            for cc in c..c + cs {
+                if let Some(slot) = covered.get_mut(rr * nc + cc) {
+                    *slot = true;
                 }
-                let Some(cell) = t.cells.get(i) else { continue };
-                let rs = (cell.row_span.max(1) as usize).min(rows.end.saturating_sub(r));
-                let cs = (cell.col_span.max(1) as usize).min(nc.saturating_sub(c));
-                for rr in r..r.saturating_add(rs) {
-                    for cc in c..c.saturating_add(cs) {
-                        if let Some(slot) = covered.get_mut(rr * nc + cc) {
-                            *slot = true;
-                        }
-                    }
-                }
-                collect_story_assets(doc, &cell.text, depth, out);
             }
         }
+        visit(&cell.text, (rs, cs));
     }
 }

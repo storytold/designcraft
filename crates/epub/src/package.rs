@@ -6,11 +6,12 @@ use super::fonts::font_file;
 use super::html::{Body, body_html};
 use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
 use super::nav::tag_languages;
-use super::story_writer::{MAX_DEPTH, expand_variables, visible_table};
+use super::story_writer::{MAX_DEPTH, expand_variables, visible_table, visit_table_cells};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
-use designcraft_doc::generated::MAX_GENERATED_BYTES;
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
+use designcraft_doc::numbering::NumberStarts;
 use designcraft_doc::story::TABLE_ANCHOR;
-use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story};
+use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story, XREF_MARK};
 
 /// The table of contents' title in `language` (a BCP 47 tag or a language name's code), English
 /// for languages without one here.
@@ -23,26 +24,50 @@ pub fn contents_title(language: &str) -> &'static str {
 fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -> Option<&'static str> {
     let mut chars = BTreeMap::new();
     let mut left = MAX_GENERATED_BYTES;
+    let generated = Generated { starts: doc.number_starts(), targets: XrefTargets::new(doc) };
     for story in stories {
-        count_languages(doc, story, 0, &mut chars, &mut left);
+        count_languages(doc, story, 0, false, &generated, &mut chars, &mut left);
     }
     chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag)
 }
 
-/// Add the characters of `story` per language, leaving out what [`StoryWriter`] leaves out and
-/// counting a variable as the value it exports (`left` is the budget for those, as in the writer,
-/// so text is visited in the writer's order: a note where its mark is).
-fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTreeMap<&'static str, usize>, left: &mut usize) {
+struct Generated<'a> {
+    starts: NumberStarts,
+    targets: XrefTargets<'a>,
+}
+
+/// Spend the writer's shared budget in output order. A note's first paragraph
+/// carries its number even when the paragraph otherwise holds only a table.
+fn count_languages(
+    doc: &Document,
+    story: &Story,
+    depth: usize,
+    note_lead: bool,
+    generated: &Generated<'_>,
+    chars: &mut BTreeMap<&'static str, usize>,
+    left: &mut usize,
+) {
+    let ranges = story.para_ranges();
+    let mut labels = ListLabels::new(doc, story, &ranges);
+    let xrefs = StoryXrefs::new(story);
+    let starts = || &generated.starts;
     let runs: Vec<_> = story.runs().collect();
     // The k-th mark of a kind belongs to the k-th note of that kind.
     let marks = |mark| story.text.match_indices(mark).map(|(at, _)| at).collect::<Vec<_>>();
     let (feet, ends) = (marks(FOOTNOTE_REF), marks(ENDNOTE_REF));
-    for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
+    for (pi, (para, format)) in ranges.into_iter().zip(&story.paras).enumerate() {
+        let label = labels.next(pi, &para, true, &starts);
         let base = doc.styles.resolve_para(format).1;
         let text = story.text.get(para.clone()).unwrap_or_default();
         let table = visible_table(doc, story, format, &base, &para, text);
         // The writer leaves out a paragraph that only holds a table's anchor and spaces.
         let only_table = table.is_some() && text.chars().all(|c| c == TABLE_ANCHOR || c.is_whitespace());
+        // Labels use the budget even when the browser draws the number.
+        if (!only_table || (note_lead && pi == 0))
+            && let Some(label) = label
+        {
+            within(label, left);
+        }
         let first = runs.partition_point(|(r, _)| r.end <= para.start);
         for (r, f) in runs.iter().skip(first).take_while(|(r, _)| !only_table && r.start < para.end) {
             if doc.hides_run(&base, f) {
@@ -52,14 +77,19 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             let text = story.text.get(start..r.end.min(para.end)).unwrap_or_default();
             let tag = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language);
             let mut from = 0;
-            for (at, mark) in text.match_indices([FOOTNOTE_REF, ENDNOTE_REF]) {
+            for (at, mark) in text.match_indices([FOOTNOTE_REF, ENDNOTE_REF, XREF_MARK]) {
                 tally(doc, text.get(from..at).unwrap_or_default(), tag, chars, left);
                 from = at + mark.len();
+                if mark.starts_with(XREF_MARK) {
+                    let shown = xrefs.shown(&generated.targets, start + at, &starts, left);
+                    count_text(&shown, tag, chars);
+                    continue;
+                }
                 let (positions, notes) = if mark.starts_with(FOOTNOTE_REF) { (&feet, &story.notes) } else { (&ends, &story.endnotes) };
                 if depth < MAX_DEPTH
                     && let Some(note) = notes.get(positions.partition_point(|&p| p < start + at))
                 {
-                    count_languages(doc, &note.text, depth + 1, chars, left);
+                    count_languages(doc, &note.text, depth + 1, true, generated, chars, left);
                 }
             }
             tally(doc, text.get(from..).unwrap_or_default(), tag, chars, left);
@@ -67,9 +97,7 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
         if depth < MAX_DEPTH
             && let Some(table) = table
         {
-            for cell in &table.cells {
-                count_languages(doc, &cell.text, depth + 1, chars, left);
-            }
+            visit_table_cells(table, |text| count_languages(doc, text, depth + 1, false, generated, chars, left));
         }
     }
 }
@@ -77,11 +105,15 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
 /// Count `text` as `tag`. The writer spends the variable budget on all text, whatever its
 /// language, so the values are expanded even without a tag.
 fn tally(doc: &Document, text: &str, tag: Option<&'static str>, chars: &mut BTreeMap<&'static str, usize>, left: &mut usize) {
-    let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-        expand_variables(doc, text, left).chars().filter(|c| !is_marker(*c)).count()
+    if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
+        count_text(&expand_variables(doc, text, left), tag, chars);
     } else {
-        text.chars().filter(|c| !is_marker(*c)).count()
-    };
+        count_text(text, tag, chars);
+    }
+}
+
+fn count_text(text: &str, tag: Option<&'static str>, chars: &mut BTreeMap<&'static str, usize>) {
+    let n = text.chars().filter(|c| !is_marker(*c)).count();
     if n > 0
         && let Some(tag) = tag
     {
@@ -183,7 +215,8 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
     };
     let epub = craft_epub::write(&book).map_err(|error| EpubError(error.to_string()))?;
     // The "Pages" heading is English; the numbers in the list have no language.
-    tag_languages(epub, lang, content_lang, "en", &BTreeMap::new())
+    let heading_lang = if content_lang == "en" || content_lang.starts_with("en-") { content_lang } else { "en" };
+    tag_languages(epub, lang, content_lang, heading_lang, &BTreeMap::new())
 }
 
 /// Export the document as a reflowable EPUB 3.
@@ -241,13 +274,21 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
     let heading = typed.unwrap_or(contents_title(&language));
     // A default title is in the book's language, or English where there is none for it; one typed
     // by the user counts as the content's.
-    let english = lang == "en" || lang.starts_with("en-");
+    // contents_title also accepts locale separators. Keep the metadata override unchanged.
+    let locale;
+    let heading_tag = if language.len() <= 63 && language.contains('_') {
+        locale = language.replace('_', "-");
+        language_tag(&locale)
+    } else {
+        lang
+    };
+    let english = heading_tag == "en" || heading_tag.starts_with("en-");
     let heading_lang = if typed.is_some() {
         content_lang
     } else if heading == contents_title("en") && !english {
         "en"
     } else {
-        lang
+        heading_tag
     };
     let mut resources = Vec::new();
     let css = stylesheet_with(doc, &opts.generic_families, &opts.fonts);
