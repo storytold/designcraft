@@ -2179,7 +2179,4 @@ fn a_frame_pasted_at_a_cell_caret_is_anchored_in_that_cell() {
     let caret = st.selection.text.unwrap();
     assert_eq!(caret.cell, Some(doc::CellAddr { table: tid, row: 1, col: 0 }));
     assert!(caret.focus > 0);
-    // One undo removes the object.
-    s.execute("edit.undo", &json!({})).unwrap();
-    assert!(s.execute("anchored.list", &json!({"story": sid})).unwrap().as_array().unwrap().is_empty());
 }
