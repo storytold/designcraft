@@ -643,11 +643,11 @@ impl DesignApp {
     pub fn open_named_file(&mut self, cmd: &str, params: Value, file: String) -> Result<Value, String> {
         let r = self.run(cmd, params);
         if let Err(e) = &r {
-            let title = if cmd == "file.place" || cmd == "place.load" { "Can't Place the File" } else { "Can't Open the File" };
+            let title = if matches!(cmd, "file.place" | "place.load" | "place.styles") { "Can't Place the File" } else { "Can't Open the File" };
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
                 self.session.reset_find_scope();
             }
-            self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
+            dialogs::replace_dialog(self, dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
             self.show_warnings("Import Warnings", &file, result);
         }
@@ -1516,6 +1516,89 @@ pub(crate) mod browser_import_tests {
         app.run("app.placeWithOptions", json!({"path": path})).unwrap();
         assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
         assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed before the page is chosen");
+    }
+
+    /// Place with Import Options shows the "Can't Place the File" alert when style discovery fails
+    /// on an unreadable `.doc` (as `place_path` does), in addition to the status-line error.
+    #[test]
+    fn place_with_options_alerts_when_doc_style_discovery_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.doc").to_string_lossy().to_string();
+        std::fs::write(&path, b"\xD0\xCF\x11\xE0bad").unwrap();
+        let mut app = app();
+        let err = app.run("app.placeWithOptions", json!({"path": path})).unwrap_err();
+        let dialog = app.ui.dialog.as_ref().expect("failed style discovery must show an alert");
+        assert_eq!(dialog.id, "alert");
+        assert_eq!(dialog.fields["title"], "Can't Place the File");
+        assert_eq!(dialog.fields["file"], "broken.doc");
+        assert_eq!(dialog.fields["message"], err);
+        assert!(app.ui.status.contains(&err), "status line keeps the error: {}", app.ui.status);
+    }
+
+    /// Replacing an open style-preview dialog with either the failed-discovery alert or
+    /// `importOptions` ends the preview interaction and restores the document's pre-preview state
+    /// before `place.styles` computes conflicts.
+    #[test]
+    fn place_with_options_ends_open_style_preview_on_error_and_success() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("broken.doc").to_string_lossy().to_string();
+        let docx = dir.path().join("styled.docx").to_string_lossy().to_string();
+        std::fs::write(&bad, b"\xD0\xCF\x11\xE0bad").unwrap();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        for (name, body) in [
+            (
+                "word/document.xml",
+                format!(
+                    r#"<w:document {w}><w:body><w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Lead"/></w:pPr><w:r><w:t>B</w:t></w:r></w:p></w:body></w:document>"#
+                ),
+            ),
+            (
+                "word/styles.xml",
+                format!(
+                    r#"<w:styles {w}><w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/></w:style><w:style w:type="paragraph" w:styleId="Lead"><w:name w:val="Lead"/></w:style></w:styles>"#
+                ),
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_string(),
+            ),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        std::fs::write(&docx, zip.finish().unwrap().into_inner()).unwrap();
+
+        for (path, expect_ok, expect_dialog) in [(&bad, false, "alert"), (&docx, true, "importOptions")] {
+            let mut app = app();
+            app.run("style.paragraph.create", json!({"name": "Body", "chars": {"size": 10}})).unwrap();
+            app.session.begin_interaction("Edit Paragraph Style").unwrap();
+            app.session.preview("style.paragraph.edit", json!({"name": "Body", "rename": "Lead", "chars": {"size": 24}})).unwrap();
+            let mut preview = dialogs::Dialog::new("paragraphStyleOptions", json!({"name": "Body", "preview": true, "_previewed": {}}));
+            dialogs::record_preview_owner(&app, &mut preview);
+            app.ui.dialog = Some(preview);
+            assert!(app.session.active().unwrap().interaction.is_some());
+            assert_eq!(app.session.active().unwrap().doc.styles.para("Lead").unwrap().chars.size, Some(24.0));
+            assert!(app.session.active().unwrap().doc.styles.para("Body").is_none());
+
+            let res = app.run("app.placeWithOptions", json!({"path": path}));
+            assert_eq!(res.is_ok(), expect_ok, "{path}: {res:?}");
+            let dialog = app.ui.dialog.as_ref().expect("dialog should open");
+            assert_eq!(dialog.id.as_str(), expect_dialog);
+            if expect_dialog == "importOptions" {
+                assert_eq!(dialog.fields["conflicts"], json!(["Body"]), "conflicts must match the unpreviewed document");
+            }
+            assert!(app.session.active().unwrap().interaction.is_none(), "{path}: preview interaction must end");
+            assert!(app.session.active().unwrap().doc.styles.para("Lead").is_none(), "{path}: preview rename must be reverted");
+            assert_eq!(
+                app.session.active().unwrap().doc.styles.para("Body").unwrap().chars.size,
+                Some(10.0),
+                "{path}: preview edit must be reverted"
+            );
+        }
     }
 
     /// A PDF first in a native batch joins the cursor like the rest; the selected frame keeps its

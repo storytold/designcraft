@@ -846,3 +846,152 @@ fn a_reference_inside_a_footnote_is_left_out_quietly() {
         assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
     }
 }
+
+#[test]
+fn legacy_doc_imports_styles_formatting_table_and_footnote() {
+    use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
+    use craft_wordmodel::props::{CellProps, CharProps, ParaProps, RowProps, TableProps};
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::table::{Cell, Row, Table};
+    use craft_wordmodel::{Document, PartKind, para_block};
+    use std::sync::Arc;
+
+    let mut d = Document::new();
+    let h1 = d.styles.styles.iter().find(|s| s.name == "Heading 1").map(|s| s.id.clone()).unwrap();
+    Arc::make_mut(&mut d.styles).styles.push(Style {
+        id: "Lead".into(),
+        name: "Lead".into(),
+        kind: StyleKind::Paragraph,
+        based_on: Some("Normal".into()),
+        chr: CharProps { italic: Some(true), ..Default::default() },
+        para: ParaProps { indent_left: Some(24.0), ..Default::default() },
+        ..Default::default()
+    });
+    let fn_id = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("Note text.", CharProps::default()))]);
+    let mut body = Paragraph::with_text("Bold and plain", CharProps::default()).styled("Lead");
+    body.format(0, 4, &|c| c.bold = Some(true)).unwrap();
+    let end = body.text.len();
+    body.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id: fn_id, custom: String::new() }, &CharProps::default()).unwrap();
+
+    let cell = |t: &str| Cell {
+        props: CellProps { span: 1, ..Default::default() },
+        blocks: vec![para_block(Paragraph::with_text(t, CharProps::default()))],
+        controls: Default::default(),
+    };
+    let table = Table {
+        props: TableProps::default(),
+        grid: vec![120.0, 120.0],
+        rows: vec![Row { props: RowProps::default(), cells: vec![cell("Cell A"), cell("Cell B")], controls: Default::default() }],
+        controls: Default::default(),
+    };
+    d.body = vec![para_block(Paragraph::with_text("Heading", CharProps::default()).styled(&h1)), para_block(body), Arc::new(Block::Table(table))];
+
+    let bytes = craft_doc_binary::write(&d).unwrap();
+    let imp = crate::import("memo.doc", &bytes).unwrap();
+    assert_eq!(imp.story.paras[0].style, "Heading 1");
+    assert_eq!(imp.story.paras[1].style, "Lead");
+    assert!(imp.story.text.starts_with("Heading\nBold and plain"));
+    let bold_at = "Heading\n".len();
+    assert_eq!(imp.story.format_after(bold_at).over.font_style.as_deref(), Some("Bold"));
+    let lead = imp.para_styles.iter().find(|s| s.name == "Lead").expect("Lead style imported");
+    assert_eq!(lead.based_on.as_deref(), Some("Normal"));
+    assert_eq!(lead.chars.font_style.as_deref(), Some("Italic"));
+    assert_eq!(lead.para.left_indent, Some(24.0));
+    assert_eq!(imp.story.notes.len(), 1);
+    assert_eq!(imp.story.notes[0].text.text, "Note text.");
+    assert_eq!(imp.story.tables.len(), 1);
+    let t = imp.story.tables.values().next().unwrap();
+    assert_eq!(t.cell(0, 0).unwrap().text.text, "Cell A");
+    assert_eq!(t.cell(0, 1).unwrap().text.text, "Cell B");
+}
+
+#[test]
+fn legacy_doc_rejects_password_protected_and_malformed_files() {
+    use craft_wordmodel::para::Paragraph;
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Document, para_block};
+
+    let mut d = Document::new();
+    d.body = vec![para_block(Paragraph::with_text("Secret", CharProps::default()))];
+    let mut encrypted = craft_doc_binary::write(&d).unwrap();
+    // Flip fEncrypted (0x0100) in the sector-aligned FIB header of the WordDocument stream.
+    let fib_off =
+        (512..encrypted.len()).step_by(512).find(|&o| encrypted.get(o..o + 4) == Some(&[0xEC, 0xA5, 0xC1, 0x00])).expect("FIB sector in .doc");
+    encrypted[fib_off + 0x0B] |= 0x01;
+    assert!(craft_doc_binary::is_encrypted(&encrypted));
+    let err = crate::import("locked.doc", &encrypted).unwrap_err();
+    assert!(matches!(&err, ImportError::Unsupported(msg) if msg.to_ascii_lowercase().contains("password")), "{err:?}");
+
+    for bad in [&b""[..], &b"\xD0\xCF\x11\xE0"[..], &b"not a compound file"[..]] {
+        assert!(matches!(crate::import("broken.doc", bad), Err(ImportError::Corrupt(_))));
+    }
+
+    // An RTF document saved with a .doc extension still sniffs as RTF.
+    let rtf_doc = crate::import("legacy.doc", br"{\rtf1 RTF inside doc}").unwrap();
+    assert_eq!(rtf_doc.story.text, "RTF inside doc");
+
+    // A Word 2007+ (.docx/ZIP) package saved with a .doc extension falls through to the .docx reader.
+    let ooxml_doc = docx(&format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>OOXML inside doc</w:t></w:r></w:p></w:body></w:document>"#), "", "");
+    let modern_doc = crate::import("modern.doc", &ooxml_doc).unwrap();
+    assert_eq!(modern_doc.story.text, "OOXML inside doc");
+}
+
+#[test]
+fn legacy_doc_refuses_character_budget_overrun_instead_of_truncating() {
+    use craft_wordmodel::para::Paragraph;
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Document, para_block};
+
+    let mut d = Document::new();
+    // "0123456789" plus its trailing paragraph mark = 11 characters in the .doc story.
+    d.body = vec![para_block(Paragraph::with_text("0123456789", CharProps::default()))];
+    let bytes = craft_doc_binary::write(&d).unwrap();
+
+    let at_cap = super::import_doc_with_limits(&bytes, craft_doc_binary::Limits { max_chars: 11, ..Default::default() })
+        .expect("document at the character cap imports in full");
+    assert_eq!(at_cap.story.text, "0123456789");
+
+    let over = super::import_doc_with_limits(&bytes, craft_doc_binary::Limits { max_chars: 10, ..Default::default() });
+    match over {
+        Err(err @ ImportError::TooLarge(_)) => {
+            let msg = err.to_string();
+            assert!(msg.contains("too large"), "{msg}");
+            assert!(msg.contains("characters"), "{msg}");
+            assert!(!msg.contains("can't read the file"), "{msg}");
+        }
+        other => panic!("expected TooLarge when character budget is exceeded, got {other:?}"),
+    }
+}
+
+#[test]
+fn paragraph_run_cursor_handles_zero_length_utf8_and_many_alternating_runs() {
+    use craft_wordmodel::para::{Paragraph, Run};
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Document, para_block};
+
+    let mut d = Document::new();
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    // Leading zero-length run plus alternating bold/italic single-character runs (including multi-byte UTF-8).
+    runs.push(Run { len: 0, props: CharProps { italic: Some(true), ..Default::default() } });
+    for i in 0..2_000usize {
+        let ch = if i % 2 == 0 { "é" } else { "b" };
+        text.push_str(ch);
+        runs.push(Run { len: ch.len(), props: CharProps { bold: Some(i % 2 == 0), italic: Some(i % 2 == 1), ..Default::default() } });
+        if i % 100 == 0 {
+            runs.push(Run { len: 0, props: CharProps::default() });
+        }
+    }
+    let mut p = Paragraph::with_text(&text, CharProps::default());
+    p.runs = runs;
+    d.body = vec![para_block(p)];
+
+    let imp = super::import_document(&d);
+    assert_eq!(imp.story.text, text);
+    assert_eq!(imp.story.format_after(0).over.font_style.as_deref(), Some("Bold"));
+    assert_eq!(imp.story.format_after("é".len()).over.font_style.as_deref(), Some("Italic"));
+    let last_offset = text.len() - "b".len();
+    assert_eq!(imp.story.format_after(last_offset).over.font_style.as_deref(), Some("Italic"));
+    let prev_offset = last_offset - "é".len();
+    assert_eq!(imp.story.format_after(prev_offset).over.font_style.as_deref(), Some("Bold"));
+}

@@ -104,7 +104,7 @@ external PDF/X certification.
 | WMF | `.wmf` | ✓ | ~ only when embedded in IDML: the largest readable bitmap a plain-copy `META_STRETCHDIB`, `META_DIBSTRETCHBLT` or `META_DIBBITBLT` record draws | vectors and text are not drawn; import warns when part of the drawing is dropped or no bitmap can be shown; linked and placed `.wmf` files are not read (#2829) | <1% |
 | SVG | `.svg` | ✓ | ✓ (usvg) | | <1% |
 | HEIC | `.heic` | ✓ | ✗ | | <1% |
-| Word | `.docx` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering from `numbering.xml` (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | `.doc` not supported (InDesign reads it) | 2% |
+| Word | `.docx`, `.doc` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | Word 97–2003 `.doc` read via `craft-doc-binary` (#4053); password-protected and over-limit `.doc` files return an error | 2% |
 | RTF | `.rtf` | ✓ | ✓ | | <1% |
 | Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` and `.xls` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; encrypted and BIFF5 `.xls` return an error | <1% |
 | OpenDocument Spreadsheet | `.ods` | ✗ | ~ `.ods` first sheet's used range | cell values, repeated cells and merged cells; a sheet over 1000 columns, 10,000 rows or 100,000 cells is placed in part with a warning, and one too large to read returns an error; password-protected files return an error; no sheet/range options | <1% |
@@ -154,6 +154,7 @@ up to 30 points.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-11 | minor | Legacy Word 97–2003 (`.doc`) placement via `craft-doc-binary` with style mapping, formatting, tables, footnotes and clear errors for password-protected or malformed files (#4053). Scores unchanged. |
 | 2026-12-08 | minor | IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show (#2829). Scores unchanged. |
 | 2026-11-18 | minor | IDML reads and writes alt text: custom alt text and decorative images (tagged-PDF artifacts) from `ObjectExportOption`, on frames, groups, anchored objects and through object styles; metadata-sourced alt text imports as none with a warning; export writes the element only where set (#2974). Score unchanged |
 | 2026-11-17 | minor | IDML object styles retain the anchored-object options flag and setting attributes through editable import, export and re-import (#2920); item-level positioning coverage remains separate (#562) |

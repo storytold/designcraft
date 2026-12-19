@@ -1,5 +1,6 @@
-//! DOCX to DesignCraft story adapter. Package, XML, styles and numbering are read by craft-docx;
-//! this module maps the neutral Word model into the app's story and style model.
+//! Word (`.docx` and legacy `.doc`) to DesignCraft story adapter. Package/container, styles and
+//! numbering are read by `craft-docx` and `craft-doc-binary`; this module maps the neutral Word
+//! model into the app's story and style model.
 
 use std::collections::{HashMap, HashSet};
 
@@ -522,17 +523,18 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             text.clear();
         }
     };
+    let mut run_idx = 0usize;
+    let mut run_start = 0usize;
     for (at, c) in p.text.char_indices() {
-        let run = p
-            .runs
-            .iter()
-            .scan(0usize, |offset, r| {
-                let range = *offset..offset.saturating_add(r.len);
-                *offset = range.end;
-                Some((range, r))
-            })
-            .find(|(range, _)| range.contains(&at))
-            .map(|(_, r)| r);
+        while let Some(r) = p.runs.get(run_idx) {
+            let end = run_start.saturating_add(r.len);
+            if at < end {
+                break;
+            }
+            run_start = end;
+            run_idx += 1;
+        }
+        let run = p.runs.get(run_idx).filter(|_| at >= run_start);
 
         if run.is_some_and(|r| r.props.del.is_some()) {
             if c == craft_wordmodel::para::OBJ {
@@ -713,6 +715,25 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let doc = craft_docx::read(bytes).map_err(|e| ImportError::Corrupt(e.to_string()))?;
+    Ok(import_document(&doc))
+}
+
+pub fn import_doc(bytes: &[u8]) -> Result<Imported, ImportError> {
+    import_doc_with_limits(bytes, craft_doc_binary::Limits::default())
+}
+
+fn import_doc_with_limits(bytes: &[u8], limits: craft_doc_binary::Limits) -> Result<Imported, ImportError> {
+    // Word 2007+ (.docx/ZIP) packages are sometimes saved or renamed with a `.doc` extension.
+    if bytes.starts_with(b"PK\x03\x04") {
+        return import(bytes);
+    }
+    let doc = craft_doc_binary::read_with_limits(bytes, None, limits).map_err(|e| match e {
+        craft_doc_binary::DocbinError::PasswordRequired
+        | craft_doc_binary::DocbinError::WrongPassword
+        | craft_doc_binary::DocbinError::Encryption(_) => ImportError::Unsupported(e.to_string()),
+        craft_doc_binary::DocbinError::Limit(detail) => ImportError::TooLarge(detail),
+        _ => ImportError::Corrupt(e.to_string()),
+    })?;
     Ok(import_document(&doc))
 }
 

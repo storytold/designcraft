@@ -1435,6 +1435,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-doc-binary"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=4b2db88329881496f2c1311ec43f22f86d582008#4b2db88329881496f2c1311ec43f22f86d582008"
+dependencies = [
+ "chrono",
+ "craft-cfb",
+ "craft-codepage",
+ "craft-offcrypto",
+ "craft-wordmodel",
+ "image",
+ "log",
+ "md4",
+ "miniz_oxide 0.9.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-docpath"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=4b2db88329881496f2c1311ec43f22f86d582008#4b2db88329881496f2c1311ec43f22f86d582008"
@@ -2728,6 +2745,7 @@ dependencies = [
  "caseless",
  "craft-atomic",
  "craft-csv",
+ "craft-doc-binary",
  "craft-docpath",
  "craft-file-formats",
  "craft-indd",
@@ -2739,6 +2757,7 @@ dependencies = [
  "craft-print",
  "craft-proof",
  "craft-svg",
+ "craft-wordmodel",
  "craft-xls",
  "craft-xml",
  "designcraft-color",
@@ -2950,6 +2969,7 @@ dependencies = [
 name = "designcraft-textimport"
 version = "0.23.0"
 dependencies = [
+ "craft-doc-binary",
  "craft-docx",
  "craft-file-formats",
  "craft-idml",
@@ -5243,6 +5263,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
+ "digest 0.11.3",
+]
+
+[[package]]
+name = "md4"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd76fb0fd6b2e4be62a73f8e0858ca97f81babcb1af322dcaca196f735f17f80"
+dependencies = [
  "digest 0.11.3",
 ]
 

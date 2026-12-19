@@ -1,5 +1,5 @@
-//! Text import (File › Place of text files): plain text, Word documents (`.docx`) and RTF become
-//! a frameless [`Story`] with paragraph and character styles, local bold/italic/underline/size,
+//! Text import (File › Place of text files): plain text, Word documents (`.docx`, `.doc`) and RTF
+//! become a frameless [`Story`] with paragraph and character styles, local bold/italic/underline/size,
 //! footnotes, tables and bullets/numbering (Word), ready to flow into text frames.
 //!
 //! Word styles are imported by name (their font, size, bold/italic and space before/after become
@@ -88,6 +88,7 @@ pub fn is_text_file(name: &str) -> bool {
             Some(
                 craft_file_formats::Format::PlainText
                     | craft_file_formats::Format::Docx
+                    | craft_file_formats::Format::LegacyDoc
                     | craft_file_formats::Format::Rtf
                     | craft_file_formats::Format::Xlsx
             )
@@ -106,11 +107,9 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
         Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
         Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => return xls::import(bytes),
         Some(craft_file_formats::Format::Docx) => return docx::import(bytes),
+        Some(craft_file_formats::Format::LegacyDoc) => return docx::import_doc(bytes),
         Some(craft_file_formats::Format::Rtf) => return rtf::import(bytes),
         Some(craft_file_formats::Format::TaggedText) => return tagged::import(bytes),
-        Some(craft_file_formats::Format::LegacyDoc) => {
-            return Err(ImportError::Unsupported("legacy Word .doc (save it as .docx)".into()));
-        }
         None if craft_xls::is_xls(bytes) => return xls::import(bytes),
         _ => {}
     }
@@ -142,9 +141,9 @@ mod tests {
         let i = import("a.txt", b"\xEF\xBB\xBFOne\r\nTwo\rThree").unwrap();
         assert_eq!(i.story.text, "One\nTwo\nThree");
         assert_eq!(i.story.paras.len(), 3);
-        assert!(is_text_file("Report.DOCX") && !is_text_file("a.png"));
+        assert!(is_text_file("Report.DOCX") && is_text_file("Report.DOC") && !is_text_file("a.png"));
         assert!(is_text_file("Budget.XLS") && !is_text_file("Macros.xlsm"));
-        assert!(matches!(import("x.doc", b"\xD0\xCF"), Err(ImportError::Unsupported(_))));
+        assert!(matches!(import("x.doc", b"\xD0\xCF"), Err(ImportError::Corrupt(_))));
     }
 
     #[test]
