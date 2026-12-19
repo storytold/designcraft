@@ -22,7 +22,7 @@ use super::{Dialog, SEPARATORS, same_separators, table_style_field};
 use crate::DesignApp;
 use crate::panels::cell_stroke::framework as stroke;
 
-/// Table › Insert Table.
+/// Table › Insert Table and Table › Create Table.
 pub(crate) const INSERT: Form = Form::new(insert_table);
 /// Table › Convert Text to Table and Convert Table to Text.
 pub(crate) const CONVERT: Form = Form::new(convert_table);
@@ -36,8 +36,9 @@ fn table_styles(app: &DesignApp) -> Vec<String> {
     app.session.active().map(|st| st.doc.styles.table.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
 }
 
-/// Table Dimensions (body rows and columns, then header and footer rows, within `table.insert`'s limits) and the Table
-/// Style to apply.
+/// Table Dimensions (body rows and columns, then header and footer rows, within `table.insert`'s limits, then header
+/// columns and their side) and the Table Style to apply. The same form is Insert Table at a text caret and Create Table
+/// without one (the draft's `create` flag), where OK arms the table cursor instead of inserting.
 fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
@@ -49,6 +50,9 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         ("footerRows", format!("{}:", tr("Footer Rows")), 0.0, MAX_HEADER_FOOTER_ROWS),
     ];
     let style_label = format!("{}:", tr("Table Style"));
+    let header_cols_label = format!("{}:", tr("Header Columns"));
+    let side_label = format!("{}:", tr("Position"));
+    let sides = super::frame_forms::captioned(&lang, &[("left", "Left"), ("right", "Right")]);
     Stack::new().id_salt("insert_table_form").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("Table Dimensions"), None).id_salt("insert_table_dimensions").show(ui, |ui, _| {
             FieldGroup::new(tr("Table Dimensions")).id_salt("insert_table_fields").show(ui, |ui, _| {
@@ -57,6 +61,16 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                         count_field(ui, d, key, label, *min, *max as f64);
                     });
                 }
+                // Up to one fewer than the columns: one column always stays a body column. Read after the
+                // Columns field above, so the limit follows an edit made in this pass.
+                let most = (d.n("columns").unwrap_or(1.0) - 1.0).max(0.0);
+                Field::new(header_cols_label.clone()).id_salt(("insert_table_field", "headerColumns")).enabled(most > 0.0).show(ui, |ui, _| {
+                    count_field(ui, d, "headerColumns", &header_cols_label, 0.0, most);
+                });
+                let any = d.n("headerColumns").is_some_and(|n| n >= 1.0) && most > 0.0;
+                Field::new(side_label.clone()).id_salt(("insert_table_field", "headerColumnsSide")).enabled(any).show(ui, |ui, _| {
+                    super::frame_forms::select(ui, d, "headerColumnsSide", &side_label, &sides, any);
+                });
             });
         });
         Field::new(style_label.clone()).id_salt("insert_table_style_field").show(ui, |ui, _| {
@@ -64,6 +78,72 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         });
     });
     None
+}
+
+/// Whether Table › Insert Table is available: there is a text caret to insert at.
+pub(crate) fn insert_table_enabled(app: &DesignApp) -> bool {
+    app.session.active().is_some_and(|d| d.selection.text.is_some())
+}
+
+/// Whether Table › Create Table is available: a document is open and there is no text caret (with one, Insert Table
+/// is the command).
+pub(crate) fn create_table_enabled(app: &DesignApp) -> bool {
+    app.session.active().is_some_and(|d| d.selection.text.is_none())
+}
+
+/// `app.insertTableDialog`: the Insert Table dialog at a text caret. Without one (its shortcut pressed with nothing to
+/// insert at) it is Create Table.
+pub(crate) fn open_insert_table(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if !insert_table_enabled(app) {
+        return open_create_table(app, p);
+    }
+    app.ui.dialog = Some(Dialog::new("insertTable", p.clone()));
+    Ok(Value::Null)
+}
+
+/// `app.createTableDialog`: the same dialog titled Create Table, whose OK arms the table cursor. A second Create Table
+/// while the cursor is armed disarms it.
+pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if app.ui.table_cursor.is_some() {
+        crate::canvas::table_cursor::disarm(app);
+        return Ok(Value::Null);
+    }
+    if !create_table_enabled(app) {
+        return Err(if app.session.active().is_none() { "no document open" } else { "the insertion point is in text: use Insert Table" }.into());
+    }
+    let mut d = Dialog::new("insertTable", p.clone());
+    d.fields.insert("create".into(), json!(true));
+    app.ui.dialog = Some(d);
+    Ok(Value::Null)
+}
+
+/// The `table.insert` parameters the Insert/Create Table draft gives: the counts as whole numbers within the dialog's
+/// limits, header columns kept below the column count.
+fn insert_params(d: &Dialog) -> Value {
+    let whole = |key: &str, default: f64, min: f64| d.n(key).unwrap_or(default).max(min) as u64;
+    let cols = whole("columns", 4.0, 1.0);
+    let side = if d.s("headerColumnsSide") == "right" { "right" } else { "left" };
+    json!({"rows": whole("bodyRows", 4.0, 1.0), "cols": cols,
+        "headerRows": whole("headerRows", 0.0, 0.0), "footerRows": whole("footerRows", 0.0, 0.0),
+        "headerColumns": whole("headerColumns", 0.0, 0.0).min(cols - 1), "headerColumnsSide": side,
+        "tableStyle": super::table_style_value(d)})
+}
+
+/// OK in Insert/Create Table. Insert Table runs `table.insert` at the caret: the table and its style in one step, and
+/// a style that is gone leaves the document alone with the dialog open to be corrected. Create Table arms the table
+/// cursor with the same parameters; the drag on the canvas runs the command.
+pub(crate) fn confirm_insert_table(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let params = insert_params(&d);
+    if d.b("create") {
+        crate::canvas::table_cursor::arm(app, params);
+        return Ok(Value::Null);
+    }
+    let r = app.run("table.insert", params);
+    if let Err(e) = &r {
+        app.status(e.clone());
+        app.ui.dialog = Some(d);
+    }
+    r
 }
 
 /// Column Separator and Row Separator, and, converting text to a table, Number of Columns (it applies only while both
@@ -706,7 +786,10 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(
             kit::journal(&h, "table.insert"),
-            vec![("table.insert".to_owned(), json!({"rows": 6, "cols": 3, "headerRows": 1, "footerRows": 0, "tableStyle": "Grid"}))]
+            vec![(
+                "table.insert".to_owned(),
+                json!({"rows": 6, "cols": 3, "headerRows": 1, "footerRows": 0, "headerColumns": 0, "headerColumnsSide": "left", "tableStyle": "Grid"})
+            )]
         );
         assert_eq!(table_counts(&mut h), (7, 3), "six body rows and a header row");
         assert_eq!(kit::undo_steps(&h), undo + 1);

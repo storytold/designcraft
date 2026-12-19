@@ -2032,3 +2032,47 @@ fn inserted_table_width(indent: bool) -> f64 {
 fn a_new_table_takes_the_paragraph_indents_into_account() {
     assert!(inserted_table_width(true) < inserted_table_width(false));
 }
+
+#[test]
+fn a_drawn_table_fits_its_new_frame() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let items = |s: &Session| s.doc().unwrap().doc.spreads[0].items.len();
+    let before = items(&s);
+    assert!(s.execute("table.insert", &json!({})).is_err(), "without a caret or `rect` there is nowhere to put the table");
+    let made = s.execute("table.insert", &json!({"rect": [100, 100, 400, 260], "rows": 3, "cols": 4, "headerRows": 1})).unwrap();
+    assert_eq!(items(&s), before + 1, "one new frame");
+    assert!(made["frame"].as_u64().is_some(), "{made}");
+    let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
+    let sum = |key: &str, field: &str| t[key].as_array().map_or(0.0, |a| a.iter().filter_map(|x| x[field].as_f64()).sum::<f64>());
+    let (width, height) = (sum("columns", "width"), sum("rows", "height"));
+    assert!(width > 0.0 && width <= 300.0, "the table is inside the frame's width: {width}");
+    assert!(height > 0.0 && height <= 160.0, "the rows fill at most the frame's height: {height}");
+    check(&s);
+}
+
+#[test]
+fn table_options_and_insert_refuse_or_clamp_junk() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].clone();
+    let target = json!({"story": sid, "table": tid});
+    for junk in [json!({"headerColumns": 1e12}), json!({"caption": {"paragraphs": -1}}), json!({"strokeOrder": 5}), json!({"headerBreak": ""})] {
+        let mut p = target.clone();
+        if let (Some(p), Some(junk)) = (p.as_object_mut(), junk.as_object()) {
+            p.extend(junk.clone());
+        }
+        let r = s.execute("table.options", &p);
+        let t = s.execute("table.get", &target).unwrap();
+        let ncols = t["columns"].as_array().map_or(0, Vec::len) as u64;
+        assert!(r.is_err() || t["headerColumns"].as_u64().is_some_and(|n| n < ncols), "{junk}: {t}");
+    }
+    for rect in [json!([f64::NAN, 0, 100, 100]), json!([0, 0, 0.5, 100]), json!([1, 2, 3]), json!("wide")] {
+        assert!(s.execute("table.insert", &json!({"rect": rect})).is_err(), "{rect}");
+    }
+    // Reversed corners name the same rectangle.
+    let made = s.execute("table.insert", &json!({"rect": [400, 300, 100, 100]})).unwrap();
+    let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
+    let width: f64 = t["columns"].as_array().map_or(0.0, |a| a.iter().filter_map(|c| c["width"].as_f64()).sum());
+    assert!(width > 0.0 && width <= 300.0, "{width}");
+    check(&s);
+}
