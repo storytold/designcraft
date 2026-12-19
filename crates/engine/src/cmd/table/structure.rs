@@ -230,7 +230,7 @@ pub(super) fn insert_row(s: &mut Session, p: &Value, above: Option<bool>) -> Res
 }
 
 /// After inserting rows/columns at `at`, selections at or after it follow their cells.
-fn shift_selection(s: &mut Session, table: u64, at: usize, n: usize, rows: bool) {
+pub(super) fn shift_selection(s: &mut Session, table: u64, at: usize, n: usize, rows: bool) {
     let Ok(st) = s.doc_mut() else { return };
     if let Some(t) = st.selection.text.as_mut()
         && let Some(c) = t.cell.as_mut()

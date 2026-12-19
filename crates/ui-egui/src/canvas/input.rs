@@ -509,8 +509,28 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         }
     });
     for e in events {
+        // A committed table gesture says what it changed.
+        let gesture = if e.kind == PointerKind::Up { designcraft_engine::cmd::table::table_gesture_change(&app.session) } else { None };
         if let Err(err) = app.session.pointer(&e, vi) {
             app.status(err.to_string());
+        } else if let Some(g) = gesture
+            && app.session.active().is_some_and(|st| st.interaction.is_none())
+        {
+            use designcraft_engine::cmd::table::TableGesture;
+            let (msg, n) = match g {
+                TableGesture::Tracks { column, change } => (
+                    match (change > 0, column) {
+                        (true, false) => "Added {n} rows",
+                        (true, true) => "Added {n} columns",
+                        (false, false) => "Removed {n} rows",
+                        (false, true) => "Removed {n} columns",
+                    },
+                    change.unsigned_abs(),
+                ),
+                TableGesture::ResizedTable => ("Resized table", 0),
+            };
+            let text = crate::i18n::tr(&app.ui.language, msg).replace("{n}", &n.to_string());
+            craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
         }
     }
     app.after_engine();

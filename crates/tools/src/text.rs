@@ -1,7 +1,9 @@
 //! Type tool (T): click in a frame to place the caret, drag in a frame to select text, drag on
 //! empty canvas to draw a new text frame, click on empty canvas to deselect. Keys move the caret / delete; typing goes through
 //! `text.insert` (sent by the UI as text input). Dragging a table's row or column border resizes
-//! it (`table.resizeBorder`); clicking or dragging a table's top edge, start edge, or top-start
+//! it (`table.resizeBorder`); with Alt pressed during the drag it adds or removes rows or columns
+//! (`table.dragTracks`). Dragging the lower-end corner of a table laid out in one frame resizes the
+//! whole table (`table.resizeTable`). Clicking or dragging a table's top edge, start edge, or top-start
 //! corner selects columns, rows, or the whole table (`table.select`).
 //!
 //! IME: the marked text of a composition is a preview of `text.insert` at the caret (so it lays

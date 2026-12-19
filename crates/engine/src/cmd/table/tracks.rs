@@ -115,22 +115,33 @@ pub(super) fn drag_tracks(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// The rows or columns the open `table.dragTracks` gesture adds (above zero) or removes (below
-/// zero), with `true` for columns: what the canvas announces when the gesture commits.
-pub fn drag_tracks_change(s: &Session) -> Option<(bool, isize)> {
+/// What a table gesture on the canvas changed, for the announcement after it commits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TableGesture {
+    /// Rows (`column` false) or columns added (`change` above zero) or removed (below zero).
+    Tracks { column: bool, change: isize },
+    /// The whole table resized from its corner.
+    ResizedTable,
+}
+
+/// The change the open table gesture would commit, read before its pointer release.
+pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
     let st = s.active()?;
     let it = st.interaction.as_ref()?;
     let (cmd, p) = it.preview.as_ref()?;
-    if cmd != "table.dragTracks" {
-        return None;
+    match cmd.as_str() {
+        "table.resizeTable" => Some(TableGesture::ResizedTable),
+        "table.dragTracks" => {
+            let column = str_param(p, "axis")? == "column";
+            let story = StoryId(p.get("story")?.as_u64()?);
+            let table = p.get("table")?.as_u64()?;
+            let count = |d: &Document| {
+                let t = d.story(story)?.tables.get(&table)?;
+                isize::try_from(if column { t.ncols() } else { t.nrows() }).ok()
+            };
+            let change = count(&st.doc)? - count(&it.doc)?;
+            (change != 0).then_some(TableGesture::Tracks { column, change })
+        }
+        _ => None,
     }
-    let column = str_param(p, "axis")? == "column";
-    let story = StoryId(p.get("story")?.as_u64()?);
-    let table = p.get("table")?.as_u64()?;
-    let count = |d: &Document| {
-        let t = d.story(story)?.tables.get(&table)?;
-        isize::try_from(if column { t.ncols() } else { t.nrows() }).ok()
-    };
-    let change = count(&st.doc)? - count(&it.doc)?;
-    (change != 0).then_some((column, change))
 }

@@ -26,8 +26,10 @@ mod sizing;
 mod structure;
 mod styles;
 mod target;
+mod tracks;
 
 pub use registry::specs;
+pub use tracks::{TableGesture, table_gesture_change};
 pub(crate) use selection::{one_selected_cell_to_text, step_cell};
 pub(crate) use sizing::composed_row_heights;
 pub use sizing::{MAX_TRACK, MIN_TRACK};
