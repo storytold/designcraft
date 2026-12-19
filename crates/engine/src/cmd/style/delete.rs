@@ -112,8 +112,9 @@ fn deepest_first(st: &Styles, kind: StyleKind, doomed: &[Doomed]) -> Vec<usize> 
     order
 }
 
-/// Delete `doomed` in one undo step, and with `group` every stored group path under it; the
-/// caret's pending character style follows its replacement.
+/// Delete `doomed` in one undo step, and with `group` every stored group path under it; without
+/// `group`, the groups the styles were in stay stored. The caret's pending character style follows
+/// its replacement.
 fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Option<&str>) -> Result<Deleted> {
     if kind == StyleKind::Object && doomed.iter().any(|x| !x.preserve) {
         return Err(bad(cmd, "Preserve Formatting off is not available for object styles yet"));
@@ -130,6 +131,14 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
         let done: Vec<_> = done.into_iter().flatten().collect();
         if let Some(g) = group {
             d.styles_mut().groups.remove_tree(kind, g);
+        } else {
+            // A group stays when its last style goes, as it does when its styles move out.
+            for Doomed { name, .. } in doomed {
+                let left = group_of(name);
+                if !left.is_empty() && check_group_path(left).is_ok() {
+                    d.styles_mut().groups.add(kind, left);
+                }
+            }
         }
         Ok(done)
     })?;
@@ -238,14 +247,14 @@ pub(super) fn delete_group(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Before text style `name` goes for the plain replacement: every paragraph (`para`) or run using
-/// it, in every story (frames, table cells, notes), takes the style's formatting as local
-/// overrides, as Break Link to Style does, so the text looks the same.
+/// it, in every story (frames, table cells, footnotes, endnotes), takes the style's formatting as
+/// local overrides, as Break Link to Style does, so the text looks the same.
 pub(super) fn unlink_text_uses(d: &mut Document, para: bool, name: &str) {
     use crate::cmd::text::format::{unlink_para, unlink_run};
     let styles = d.styles.clone();
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
         let Some(story) = d.story_mut(sid) else { continue };
-        story.for_each_text_mut(&mut |st| {
+        let mut visit = |st: &mut designcraft_doc::Story| {
             if para {
                 if st.paras.iter().any(|f| f.style == name) {
                     st.paras.iter_mut().filter(|f| f.style == name).for_each(|f| unlink_para(&styles, f));
@@ -271,6 +280,11 @@ pub(super) fn unlink_text_uses(d: &mut Document, para: bool, name: &str) {
                 }
                 st.rev = st.rev.wrapping_add(1);
             }
-        });
+        };
+        story.for_each_text_mut(&mut visit);
+        // Endnotes are kept apart from the text `for_each_text_mut` visits.
+        for e in &mut story.endnotes {
+            std::sync::Arc::make_mut(e).text.for_each_text_mut(&mut visit);
+        }
     }
 }

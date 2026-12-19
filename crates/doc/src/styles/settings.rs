@@ -7,8 +7,9 @@ use super::{StyleKind, Styles};
 
 /// Every attribute style `name` of `kind` sets, as `(key, value)`: the style serialised with
 /// serde, nested objects flattened to dotted camelCase keys (`para.spaceBefore`), in
-/// serialisation order. `name`, `shortcut` and empty values (null, "", [], {}) are left out;
-/// `basedOn` is kept. Empty when there is no such style.
+/// serialisation order. `name`, `shortcut` and empty values (null, "", {}) are left out; an empty
+/// list is kept, as a set attribute serialises one only when the style clears the list it would
+/// inherit (`tabs: []`); `basedOn` is kept. Empty when there is no such style.
 pub fn style_settings(kind: StyleKind, styles: &Styles, name: &str) -> Vec<(String, Value)> {
     let text = match kind {
         StyleKind::Paragraph => styles.paragraph.iter().find(|s| s.name == name).map(serde_json::to_string),
@@ -40,7 +41,6 @@ fn flatten(key: String, node: Node, out: &mut Vec<(String, Value)>) {
             let empty = match &v {
                 Value::Null => true,
                 Value::String(s) => s.is_empty(),
-                Value::Array(a) => a.is_empty(),
                 Value::Object(o) => o.is_empty(),
                 _ => false,
             };

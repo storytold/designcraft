@@ -115,8 +115,10 @@ fn plan_moves(cmd: &str, st: &Styles, kind: StyleKind, names: &[String], groups:
     let mut paths = existing.clone();
     let mut moves = Moves::default();
     let mut moved: Vec<&str> = Vec::new();
+    // A style whose own group isn't a valid path sits at the root of the tree, so it is in no group.
+    let grouped = |n: &&str| !kind.is_builtin(n) && check_group_path(group_of(n)).is_ok();
     for g in groups {
-        moved.extend(list.iter().copied().filter(|n| !kind.is_builtin(n) && in_group(n, g).is_some()));
+        moved.extend(list.iter().copied().filter(grouped).filter(|n| in_group(n, g).is_some()));
         let wanted = join(target, leaf_of(g));
         if wanted == *g {
             continue;
@@ -127,8 +129,7 @@ fn plan_moves(cmd: &str, st: &Styles, kind: StyleKind, names: &[String], groups:
         if depth(&to) + deepest - depth(g) > MAX_GROUP_DEPTH {
             return Err(bad(cmd, format!("group `{g}` would nest more than {MAX_GROUP_DEPTH} levels deep")));
         }
-        // A style whose own group isn't a valid path sits at the root of the tree, so it is not in `g`.
-        for n in list.iter().filter(|n| !kind.is_builtin(n) && check_group_path(group_of(n)).is_ok()) {
+        for n in list.iter().filter(|n| grouped(n)) {
             if let Some(rest) = in_group(n, g) {
                 let new = Styles::unique_name(|x| taken.contains(x), &format!("{to}{rest}"));
                 taken.remove(*n);
@@ -206,10 +207,20 @@ fn commit(
 /// `style.group {kind, names?, groups?, group, before?}` → `{renamed}`.
 pub(super) fn group(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.group";
-    let kind = kind_param(ID, p)?;
+    let kind = match p.get("kind") {
+        None | Some(Value::Null) => StyleKind::Paragraph,
+        Some(_) => kind_param(ID, p)?,
+    };
     let names = names_param(ID, p, "names")?;
     let groups = group_list_param(ID, p, "groups")?;
-    let target = group_path_param(ID, p, "group")?;
+    // The target may start and end with one "/", which is dropped.
+    let target = match p.get("group") {
+        Some(Value::String(g)) => {
+            let g = g.strip_prefix('/').unwrap_or(g);
+            group_path_param(ID, &json!({"group": g.strip_suffix('/').unwrap_or(g)}), "group")?
+        }
+        _ => group_path_param(ID, p, "group")?,
+    };
     let before = match p.get("before") {
         None | Some(Value::Null) => None,
         Some(Value::String(b)) => Some(b.as_str()),
@@ -289,7 +300,8 @@ pub(super) fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"group": new, "renamed": renamed}))
 }
 
-/// `style.setDefault {kind: paragraph|character, name}` → `{name}`: the style new text takes.
+/// `style.setDefault {kind: paragraph|character, name}` → `{name}`: the default style for new text
+/// (new text doesn't take the character default yet).
 pub(super) fn set_default(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.setDefault";
     let kind = kind_param(ID, p)?;

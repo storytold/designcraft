@@ -24,9 +24,9 @@ fn doc_kind(kind: craft_idml::model::StyleKind) -> designcraft_doc::StyleKind {
     }
 }
 
-/// Adds to `out` the path (`A/B`) of each group in the root group `root` that holds neither a style nor a group, so
-/// an empty group survives the import. Groups nested deeper than [`designcraft_doc::MAX_GROUP_DEPTH`] and names that
-/// are no group name are left out.
+/// Adds to `out` the path (`A/B`) of each group in the root group `root` that holds no style of its own (it is empty
+/// or holds only groups), so such a group survives the import as a stored group, as it was stored when exported.
+/// Groups nested deeper than [`designcraft_doc::MAX_GROUP_DEPTH`] and names that are no group name are left out.
 fn empty_groups(root: &craft_idml::model::StyleGroup, out: &mut Vec<(designcraft_doc::StyleKind, String)>) {
     use craft_idml::model::StyleNode;
     let kind = doc_kind(root.kind);
@@ -37,7 +37,6 @@ fn empty_groups(root: &craft_idml::model::StyleGroup, out: &mut Vec<(designcraft
             match child {
                 StyleNode::Style(_) => holds = true,
                 StyleNode::Group(g) => {
-                    holds = true;
                     let Some(name) = g.values.name() else { continue };
                     if depth < designcraft_doc::MAX_GROUP_DEPTH {
                         let inner = if path.is_empty() { name.to_string() } else { format!("{path}/{name}") };

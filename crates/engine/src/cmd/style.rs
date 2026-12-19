@@ -287,7 +287,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move to Group",
             [],
             None,
-            "{kind: paragraph|character|object|cell|table, names?: [style names], groups?: [group paths] (each moves with its styles and subgroups), group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group), before?: a style in the target group (the moved styles go just before it in the list)} — styles are named Group/Name; every use is renamed; a leaf name taken in the target gets \" 2\"; a group the styles leave stays, empty; built-in styles can't be grouped; one bad name refuses the whole call → {renamed: {old: new}}",
+            "{kind?: paragraph|character|object|cell|table (default paragraph), names?: [style names], groups?: [group paths] (each moves with its styles and subgroups), group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group; one leading or trailing \"/\" is dropped), before?: a style in the target group (the moved styles go just before it in the list)} — styles are named Group/Name; every use is renamed; a leaf name taken in the target gets \" 2\"; a group the styles leave stays, empty; built-in styles can't be grouped; one bad name refuses the whole call → {renamed: {old: new}}",
             has_doc,
             groups::group
         ),
@@ -314,7 +314,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Default Style",
             [],
             None,
-            "{kind: paragraph|character, name} — the style new text takes; [No Paragraph Style] is refused → {name}",
+            "{kind: paragraph|character, name} — the default style for new text, as `style.list` reports it (the character default is stored and listed, but new text doesn't take it yet); [No Paragraph Style] is refused → {name}",
             has_doc,
             groups::set_default
         ),

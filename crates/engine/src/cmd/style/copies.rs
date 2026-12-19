@@ -338,7 +338,13 @@ pub(super) fn copy_to_group(s: &mut Session, p: &Value) -> Result<Value> {
         paths.insert(to);
     }
     for n in names {
-        let to = Styles::unique_name(|x| taken.contains(x), &join(&target, copy_leaf(kind, n)));
+        let leaf = copy_leaf(kind, n);
+        // At the root a bracketed leaf would read as a built-in name, so the copy drops the brackets.
+        let leaf = if target.is_empty() && bracketed(kind, leaf) { leaf.trim_matches(['[', ']']) } else { leaf };
+        if leaf.is_empty() {
+            return Err(bad(ID, format!("`{n}` has no name outside its group")));
+        }
+        let to = Styles::unique_name(|x| taken.contains(x), &join(&target, leaf));
         taken.insert(to.clone());
         copies.styles.push((n.clone(), to));
     }

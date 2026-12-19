@@ -485,8 +485,19 @@ fn idml_kind(kind: StyleKind) -> craft_idml::model::StyleKind {
 /// `kind` that no style is in: the writer only makes the groups its styles are in. Ids and names follow the
 /// writer's (`ParagraphStyleGroup/A%3aB`, `Name="B"`), so a later group of the same path is the same element.
 fn push_style_groups(root: &mut El, writer: craft_idml::model::StyleGroupWriter, styles: &designcraft_doc::Styles, kind: StyleKind) {
+    fn self_ids(el: &El, out: &mut std::collections::HashSet<String>) {
+        out.extend(el.get("Self").map(str::to_string));
+        for c in &el.children {
+            if let Node::El(e) = c {
+                self_ids(e, out);
+            }
+        }
+    }
     let group = idml_kind(kind).group();
     let mut out = crate::xml::from_craft(writer.to_el());
+    // `:` joins the segments, so `A:B` and `A/B` would share an id: a taken one gets a suffix.
+    let mut taken = std::collections::HashSet::new();
+    self_ids(&out, &mut taken);
     for path in styles.groups.of(kind) {
         if designcraft_doc::check_group_path(path).is_err() {
             continue;
@@ -502,7 +513,14 @@ fn push_style_groups(root: &mut El, writer: craft_idml::model::StyleGroupWriter,
             let at = match found {
                 Some(at) => at,
                 None => {
-                    el.push(El::new(group).attr("Self", format!("{group}/{}", names::escape_id(&full))).attr("Name", segment));
+                    let base = format!("{group}/{}", names::escape_id(&full));
+                    let (mut id, mut n) = (base.clone(), 1);
+                    while taken.contains(&id) {
+                        n += 1;
+                        id = format!("{base}_{n}");
+                    }
+                    taken.insert(id.clone());
+                    el.push(El::new(group).attr("Self", id).attr("Name", segment));
                     el.children.len() - 1
                 }
             };

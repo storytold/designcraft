@@ -58,12 +58,19 @@ pub(crate) enum Conflict {
 pub(crate) struct Conflicts {
     all: Conflict,
     by_style: HashMap<(StyleKind, String), Conflict>,
+    /// The choice also applies to the styles the asked-for ones name; otherwise those never replace a style.
+    dependencies: bool,
 }
 
 impl Conflicts {
     /// The same choice for every style.
     pub(crate) fn all(choice: Conflict) -> Self {
-        Conflicts { all: choice, by_style: HashMap::new() }
+        Conflicts { all: choice, by_style: HashMap::new(), dependencies: false }
+    }
+
+    /// The same choices, applied to the styles the asked-for ones name as well.
+    pub(crate) fn with_dependencies(self) -> Self {
+        Conflicts { dependencies: true, ..self }
     }
 
     fn of(&self, kind: StyleKind, name: &str) -> Conflict {
@@ -73,7 +80,7 @@ impl Conflicts {
     /// The same choices with each style of `moved` named by its new name.
     fn moved(&self, moved: &Moved) -> Self {
         let by_style = self.by_style.iter().map(|((k, n), c)| ((*k, moved.get(&(*k, n.clone())).unwrap_or(n).clone()), *c)).collect();
-        Conflicts { all: self.all, by_style }
+        Conflicts { all: self.all, by_style, dependencies: self.dependencies }
     }
 }
 
@@ -355,7 +362,7 @@ fn compare(mine: &Styles, theirs: &Styles, kind: StyleKind, name: &str) -> Optio
 
 /// Decide what happens to every asked-for style and to the styles those name. A style the
 /// document defines the same way is left alone; one that is only named by another is added when
-/// the document has none, and never replaces one.
+/// the document has none, and replaces one only with [`Conflicts::with_dependencies`].
 fn plan(doc: &Document, src: &Document, asked: &Asked, conflicts: &Conflicts) -> Result<[Kind; 5]> {
     let (theirs, mine) = (&src.styles, &doc.styles);
     let mut todo: Vec<(StyleKind, String)> = Vec::new();
@@ -383,7 +390,7 @@ fn plan(doc: &Document, src: &Document, asked: &Asked, conflicts: &Conflicts) ->
         let Some((same, refs)) = compare(mine, theirs, key.0, &key.1) else { continue };
         let action = match same {
             None => Action::Add,
-            Some(false) if asked.contains(&key) => match conflicts.of(key.0, &key.1) {
+            Some(false) if conflicts.dependencies || asked.contains(&key) => match conflicts.of(key.0, &key.1) {
                 Conflict::Redefine => Action::Replace,
                 Conflict::UseExisting => Action::Skip,
                 Conflict::AutoRename => Action::Rename,
@@ -442,7 +449,7 @@ fn conflicts_param(p: &Value) -> Result<Conflicts> {
         }
         Some(_) => return Err(bad(ID, "`conflictsFor` must map kinds to {style name: choice}")),
     }
-    Ok(Conflicts { all, by_style })
+    Ok(Conflicts { all, by_style, dependencies: false })
 }
 
 /// Give the loaded style `ours` of `kind` the export tag the source had for `theirs`.
@@ -507,7 +514,7 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let asked = asked_param(p)?;
     let (src, style_warnings) = source(p, ID)?;
     let doc = s.doc()?.doc.clone();
-    let mut loaded = merge(&doc, &src, &asked, &conflicts, &style_warnings)?;
+    let mut loaded = merge(&doc, &src, &asked, &conflicts, &style_warnings, true)?;
     if let Some(looped) = &loaded.looped {
         return Err(looped_error(looped));
     }
@@ -526,7 +533,7 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
 /// says, and the result is `style.load`'s report. Book sync, Save Styles and other callers that copy styles between
 /// documents use it.
 pub(crate) fn load_styles(doc: &mut Document, src: &Document, asked: &Asked, conflicts: &Conflicts) -> Result<Value> {
-    let mut loaded = merge(doc, src, asked, conflicts, &HashMap::new())?;
+    let mut loaded = merge(doc, src, asked, conflicts, &HashMap::new(), true)?;
     if let Some(looped) = &loaded.looped {
         return Err(looped_error(looped));
     }
@@ -544,7 +551,8 @@ pub(crate) fn adopt_used(doc: &mut Document, src: &Document, paragraph: &[String
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let asked = Asked::none().with(StyleKind::Paragraph, Some(paragraph)).with(StyleKind::Character, Some(character));
-    let loaded = merge(doc, src, &asked, &Conflicts::all(Conflict::UseExisting), &HashMap::new())?;
+    // The copied text names the styles as `src` does, so they come in under those names, however deep their groups.
+    let loaded = merge(doc, src, &asked, &Conflicts::all(Conflict::UseExisting), &HashMap::new(), false)?;
     if let Some(looped) = &loaded.looped {
         return Err(bad(command, format!("{looped} would be based on itself here: change what it is based on in the document it comes from first")));
     }
@@ -572,17 +580,17 @@ struct Loaded {
 
 impl Loaded {
     fn apply(self, d: &mut Document) {
-        // The styles before the load, for the overrides tables keep.
-        let old = self.restyle.then(|| d.styles.clone());
-        *d.styles_mut() = self.styles;
+        // The styles before the load: tables keep their overrides against them, and a redefined object style's old
+        // paragraph style chain resolves in them.
+        let before = std::mem::replace(&mut d.styles, std::sync::Arc::new(self.styles));
         d.swatches.extend(self.swatches);
         d.settings.lists.extend(self.lists);
-        if let Some(old) = old {
-            restyle_tables(d, &old);
+        if self.restyle {
+            restyle_tables(d, &before);
         }
         // The items using a redefined object style follow it as they follow an edit of the style.
         for (old, new) in &self.redefined {
-            super::style::follow_object_style(d, old, new);
+            super::style::follow_object_style(d, &before, old, new);
         }
     }
 }
@@ -688,9 +696,17 @@ fn shallow(src: &Document) -> Option<(Document, Moved)> {
 }
 
 /// The styles of `doc` with the asked-for styles of `src` loaded (see [`plan`]), and the swatches
-/// and lists they bring.
-fn merge(doc: &Document, src: &Document, asked: &Asked, conflicts: &Conflicts, style_warnings: &HashMap<String, Vec<String>>) -> Result<Loaded> {
-    let cut = shallow(src);
+/// and lists they bring. With `cut`, styles grouped deeper than [`MAX_GROUP_DEPTH`] come in at that depth (see
+/// [`shallow`]).
+fn merge(
+    doc: &Document,
+    src: &Document,
+    asked: &Asked,
+    conflicts: &Conflicts,
+    style_warnings: &HashMap<String, Vec<String>>,
+    cut: bool,
+) -> Result<Loaded> {
+    let cut = if cut { shallow(src) } else { None };
     let (src, asked, conflicts, style_warnings) = match &cut {
         Some((cut, moved)) => {
             let warnings = style_warnings

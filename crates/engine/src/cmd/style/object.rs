@@ -444,15 +444,21 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("no object style `{name}`")));
         };
         *os = new.clone();
-        let (updated, restyled) = follow_style(d, &old, &new);
+        let before = d.styles.clone();
+        let (updated, restyled) = follow_style(d, &before, &old, &new);
         Ok(json!({"name": new.name, "updated": updated, "restyled": restyled}))
     })
 }
 
-/// Makes the items using the object style `new` (whose definition was `old`) follow the change, as
-/// `style.object.edit` does; Load Styles' redefine goes through it as well. Returns how many items
+/// Makes the items using the object style `new` (whose definition was `old`, in the styles `before`) follow the
+/// change, as `style.object.edit` does; Load Styles' redefine goes through it as well. Returns how many items
 /// changed and how many stories took a new paragraph style.
-pub(crate) fn follow_style(d: &mut designcraft_doc::Document, old: &ObjectStyle, new: &ObjectStyle) -> (usize, usize) {
+pub(crate) fn follow_style(
+    d: &mut designcraft_doc::Document,
+    before: &designcraft_doc::Styles,
+    old: &ObjectStyle,
+    new: &ObjectStyle,
+) -> (usize, usize) {
     // An item follows each attribute the style sets while it has the style's value. When the
     // style didn't set it before, items with the default follow (the default styles are on
     // most frames). An attribute the style no longer sets stays as it is on the items.
@@ -522,7 +528,7 @@ pub(crate) fn follow_style(d: &mut designcraft_doc::Document, old: &ObjectStyle,
         stories.dedup();
         let styles = d.styles.clone();
         for sid in stories {
-            let changes = d.story(sid).map(|st| new.restyle_from(old, &styles, st)).unwrap_or_default();
+            let changes = d.story(sid).map(|st| new.restyle_from(old, before, &styles, st)).unwrap_or_default();
             if !changes.is_empty()
                 && let Some(st) = d.story_mut(sid)
             {

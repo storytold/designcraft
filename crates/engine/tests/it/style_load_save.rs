@@ -2,9 +2,10 @@
 //! loading back.
 
 use designcraft_color::{Color, Swatch};
-use designcraft_doc::{ItemId, StyleKind, Styles};
+use designcraft_doc::{ItemId, ParaFormat, SpreadRef, StyleKind, Styles};
 use designcraft_engine::Session;
 use designcraft_engine::cmd::{base64_encode, to_bytes};
+use designcraft_geom::Rect;
 use serde_json::{Value, json};
 
 fn new_doc() -> Session {
@@ -96,4 +97,27 @@ fn saved_styles_load_back() {
     assert!(st.para("Body").is_some(), "the style it is based on was saved with it");
     assert!(st.para("Unsaved").is_none(), "a style not chosen stays out of the file");
     assert!(st.groups_of(StyleKind::Paragraph).iter().any(|g| g == "Heads"), "the group came with it");
+}
+
+/// Load Styles cuts groups nested deeper than 32 levels, but pages moved to another document bring the styles their
+/// text uses under the names that text has.
+#[test]
+fn moved_pages_bring_deeply_grouped_styles_under_their_own_names() {
+    let deep = format!("{}/Deep", (0..40).map(|i| format!("g{i}")).collect::<Vec<_>>().join("/"));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": deep, "chars": {"size": 20}})).unwrap();
+    assert!(styles(&s).para(&deep).is_some(), "the deep name is kept here");
+    s.edit(|d, _| {
+        let para = ParaFormat { style: deep.clone(), ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 300.0, 200.0), d.default_layer(), "Deep text", para)?;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.set_active(0);
+
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1})).unwrap();
+    let there = &s.documents()[1].doc;
+    assert!(there.styles.para(&deep).is_some(), "the style the moved text names came along under that name");
 }
