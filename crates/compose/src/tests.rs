@@ -17281,3 +17281,43 @@ fn headers_repeat_where_the_break_mode_and_skip_flags_say() {
     assert_eq!(shows(&skipped, footer), [true, true, false]);
     assert_eq!(editable(&skipped, footer), [false, true, false], "the last shown footer is the one to edit");
 }
+
+#[test]
+fn table_numbers_count_up_through_the_story_and_repeat_with_the_header() {
+    use designcraft_doc::{NumberedList, RowHeightMode};
+    // A named list numbers a caption paragraph and each table's header cell.
+    let attrs = ParaAttrs { list_name: Some("Tables".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
+    let (mut d, sid, f1) = doc_with("Caption", Rect::new(0.0, 0.0, 300.0, 300.0), attrs.clone());
+    d.settings.lists.push(NumberedList { name: "Tables".into(), continue_across_stories: false });
+    let lid = d.default_layer();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 600.0, 500.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for (id, rows) in [(77, 2), (78, 2), (79, 10)] {
+        let mut t = filled(rows, 1, 1, 100.0);
+        t.id = id;
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        t.cell_mut(0, 0).unwrap().text.paras[0].para = attrs.clone();
+        let st = d.story_mut(sid).unwrap();
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    // Story order: the caption, then the three tables, so the numbers rise in that order.
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let caption: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(caption, ["1."], "the caption comes before every table");
+    let headers: Vec<(u64, bool, Vec<String>)> = cs
+        .frames
+        .iter()
+        .flat_map(|f| &f.tables)
+        .map(|frag| {
+            let cell = frag.cell(0, 0).expect("each fragment shows the header");
+            (frag.table, cell.repeated, list_labels(&cell.text, LABEL_CHARS))
+        })
+        .collect();
+    let want = |t, repeated, n: &str| (t, repeated, vec![n.to_string()]);
+    assert_eq!(headers, [want(77, false, "2."), want(78, false, "3."), want(79, false, "4."), want(79, true, "4.")]);
+}

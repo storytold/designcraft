@@ -81,14 +81,12 @@ impl<'a> ListLabels<'a> {
                 &local
             }
         };
-        match pp.list_type {
+        let label = match pp.list_type {
             ListType::None => None,
             ListType::Bullets => Some(f(pp, None)),
+            ListType::Numbers if pp.list_name.is_empty() && self.st.para_table(k).is_some() => None,
             ListType::Numbers => {
                 let counter = if pp.list_name.is_empty() {
-                    if self.st.para_table(k).is_some() {
-                        return None;
-                    }
                     &mut self.unnamed
                 } else {
                     let (doc, st) = (self.doc, self.st);
@@ -100,7 +98,19 @@ impl<'a> ListLabels<'a> {
                 counter.advance(pp);
                 Some(f(pp, Some(counter)))
             }
+        };
+        // A table's cells number on from its anchor paragraph.
+        if let Some(table) = self.st.para_table(k) {
+            let (doc, st, named) = (self.doc, self.st, &mut self.named);
+            crate::numbering::visit_cell_list_paras(doc, table, &mut |_, cp| {
+                let counter = named.entry(cp.list_name.clone()).or_insert_with(|| {
+                    let continues = doc.settings.lists.iter().any(|l| l.name == cp.list_name && l.continue_across_stories);
+                    if continues { starts().list(st.id, &cp.list_name) } else { Default::default() }
+                });
+                counter.advance(cp);
+            });
         }
+        label
     }
 }
 

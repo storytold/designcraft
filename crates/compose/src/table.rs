@@ -381,6 +381,7 @@ pub(crate) fn place_table(
     out: &mut ComposedStory,
     notes: &mut crate::notes::Notes,
     opts: &ComposeOptions,
+    list_starts: &[Option<Arc<designcraft_doc::numbering::ListCounters>>],
 ) -> bool {
     if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 {
         return false;
@@ -412,6 +413,10 @@ pub(crate) fn place_table(
     let owners = table.owners();
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
     let cell_opts = ComposeOptions { cell: true, ..opts.clone() };
+    // A cell's named lists continue from where the cells before it left them.
+    let cell_opts_of = |i: usize| -> ComposeOptions {
+        ComposeOptions { list_starts: list_starts.get(i).cloned().flatten(), ..cell_opts.clone() }
+    };
     let cell_w = |r: usize, c: usize| {
         let cell = &table.cells[r * nc + c];
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
@@ -426,7 +431,7 @@ pub(crate) fn place_table(
                     layouts.push(None);
                     continue;
                 }
-                layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, host)));
+                layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts_of(r * nc + c), host)));
             }
         }
         layouts
@@ -547,7 +552,7 @@ pub(crate) fn place_table(
         let mut out = HashMap::new();
         for &(r, _, _) in rows {
             for c in (0..nc).filter(|&c| paged[r * nc + c]) {
-                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, frame));
+                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts_of(r * nc + c), frame));
             }
         }
         out

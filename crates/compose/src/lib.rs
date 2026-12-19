@@ -1500,6 +1500,10 @@ pub struct ComposeOptions {
     /// The story is a table cell's text: a paragraph without a tab of its own lines up on the tab
     /// stop its first line reaches when that stop aligns on a character ([`aligns_on_cell_tab`]).
     pub cell: bool,
+    /// Named-list counters the story's first paragraph of each list continues from, for a table
+    /// cell's text: the lists run on through the cells of the host story. A list not named here
+    /// starts as it does in any story.
+    pub list_starts: Option<Arc<designcraft_doc::numbering::ListCounters>>,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
@@ -2029,34 +2033,53 @@ pub fn visible_break(doc: &Document, story: &Story, p: usize, at: usize) -> Opti
     (!gone).then_some(start)
 }
 
+/// The label of each paragraph a named list numbers, and, for each table paragraph, the counters
+/// each of its cells starts from (the lists run on through the cells in row-major order, then on
+/// through the story).
 fn named_list_labels<'s>(
     doc: &Document,
     story: &Story,
     ranges: &[Range<usize>],
     deleted: &[bool],
     starts: &impl Fn() -> &'s designcraft_doc::numbering::NumberStarts,
-) -> Vec<Option<String>> {
+    list_starts: Option<&designcraft_doc::numbering::ListCounters>,
+) -> (Vec<Option<String>>, HashMap<usize, Vec<Option<Arc<designcraft_doc::numbering::ListCounters>>>>) {
     // Only lists that continue across stories need the document-wide starts.
     let continuing: std::collections::HashSet<&str> =
         doc.settings.lists.iter().filter(|l| l.continue_across_stories).map(|l| l.name.as_str()).collect();
-    let mut counters: std::collections::HashMap<String, ListCounter> = std::collections::HashMap::new();
-    story
-        .paras
-        .iter()
-        .zip(ranges)
-        .zip(deleted)
-        .map(|((paragraph, range), is_deleted)| {
-            let (props, _) = doc.styles.resolve_para(paragraph);
-            if props.list_type != designcraft_doc::ListType::Numbers || props.list_name.is_empty() || range.is_empty() || *is_deleted {
-                return None;
-            }
-            let counter = counters.entry(props.list_name.clone()).or_insert_with(|| {
-                if continuing.contains(props.list_name.as_str()) { starts().list(story.id, &props.list_name) } else { ListCounter::default() }
-            });
+    let init = |name: &str| -> ListCounter {
+        if let Some(c) = list_starts.and_then(|l| l.get(name)) {
+            c.clone()
+        } else if continuing.contains(name) {
+            starts().list(story.id, name)
+        } else {
+            ListCounter::default()
+        }
+    };
+    let mut counters: designcraft_doc::numbering::ListCounters = HashMap::new();
+    let mut cell_starts = HashMap::new();
+    let mut labels = Vec::with_capacity(story.paras.len());
+    for (k, ((paragraph, range), is_deleted)) in story.paras.iter().zip(ranges).zip(deleted).enumerate() {
+        if range.is_empty() || *is_deleted {
+            labels.push(None);
+            continue;
+        }
+        let (props, _) = doc.styles.resolve_para(paragraph);
+        let mut label = None;
+        if props.list_type == designcraft_doc::ListType::Numbers && !props.list_name.is_empty() {
+            let counter = counters.entry(props.list_name.clone()).or_insert_with(|| init(&props.list_name));
             counter.advance(&props);
-            Some(props.number_label_in(counter))
-        })
-        .collect()
+            label = Some(props.number_label_in(counter));
+        }
+        labels.push(label);
+        if let Some(table) = story.para_table(k) {
+            let table_starts = designcraft_doc::numbering::cell_list_starts(doc, table, &mut counters, &init);
+            if table_starts.iter().any(Option::is_some) {
+                cell_starts.insert(k, table_starts);
+            }
+        }
+    }
+    (labels, cell_starts)
 }
 
 fn deleted_paragraph_info(info: &[ParaInfo], cursor: &Cursor) -> ParaInfo {
@@ -2147,6 +2170,8 @@ struct TableParagraphInput<'a> {
     cursor: &'a mut Cursor,
     out: &'a mut ComposedStory,
     opts: &'a ComposeOptions,
+    /// The named-list counters each cell of the table starts from (by cell index).
+    cell_list_starts: &'a [Option<Arc<designcraft_doc::numbering::ListCounters>>],
     trial: &'a mut Option<Trial>,
     limits: &'a mut Rc<Vec<(BandKey, f64)>>,
     balance_runs: &'a mut usize,
@@ -2192,6 +2217,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         cursor,
         out,
         opts,
+        cell_list_starts,
         trial,
         limits,
         balance_runs,
@@ -2233,9 +2259,9 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let split_here = head < paragraph && force_to.get(head).copied().flatten() == Some(ForceTo::Stay);
     let placed = if split_here {
         let unkept = designcraft_doc::ParaProps { keep_all_lines: false, ..props.clone() };
-        table::place_table(doc, table, anchor, paragraph, &unkept, frames, columns, cursor, out, notes, opts)
+        table::place_table(doc, table, anchor, paragraph, &unkept, frames, columns, cursor, out, notes, opts, cell_list_starts)
     } else {
-        table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts)
+        table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts, cell_list_starts)
     };
     let budget = *restores < (4 * paragraph_count + 64) * (*balance_runs + 1);
     if !placed {
@@ -4288,7 +4314,7 @@ fn compose_run(
         starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
     };
     // Named lists number independently of layout: one pass up front, for the labels.
-    let named_labels = named_list_labels(doc, story, &para_ranges, &deleted, &starts);
+    let (named_labels, cell_list_starts) = named_list_labels(doc, story, &para_ranges, &deleted, &starts, opts.list_starts.as_deref());
     // Endnote, anchored-object and cross-reference marks before each paragraph, for their numbers.
     let marks_before = MarkCounts::before_paragraphs(story, &para_ranges);
     // Border and shading of each paragraph set, drawn once the lines are in place.
@@ -4422,6 +4448,7 @@ fn compose_run(
                 cursor: &mut cur,
                 out: &mut out,
                 opts,
+                cell_list_starts: cell_list_starts.get(&pi).map_or(&[][..], Vec::as_slice),
                 trial: &mut trial,
                 limits: &mut limits,
                 balance_runs: &mut balance_runs,
