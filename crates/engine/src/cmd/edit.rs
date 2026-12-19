@@ -107,7 +107,8 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let source = text_source(&st.doc, &slice);
     let slice = Arc::new(slice);
     let table = lone_table(&slice).filter(|_| t.cell.is_none());
-    s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table, cut_out: false });
+    s.copied_table =
+        table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table, cut_out: false });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some(text))
 }
@@ -595,31 +596,39 @@ pub fn specs() -> Vec<CommandSpec> {
             s.copied_table = None;
             ok()
         }),
-        cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay", has_selection_or_text, |s, p| {
-            if let Some(text) = cells_copy::cut_cells(s)? {
-                return Ok(json!({"text": text}));
+        cmd!(
+            "edit.cut",
+            "Cut",
+            ["Edit"],
+            Some("Cmd+X"),
+            "{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay",
+            has_selection_or_text,
+            |s, p| {
+                if let Some(text) = cells_copy::cut_cells(s)? {
+                    return Ok(json!({"text": text}));
+                }
+                // A selected table is cut as its anchor's text, which leaves the caret where it was.
+                if let Some(t) = s.active().and_then(clipboard_text) {
+                    s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
+                }
+                if let Some(text) = copy_text(s)? {
+                    super::text::delete_selection(s)?;
+                    return Ok(json!({"text": text}));
+                }
+                copy_items(s)?;
+                // The whole objects are on the clipboard, so the whole objects go, not just selected points.
+                let result = if p.get("ids").is_none() {
+                    let ids: Vec<u64> = s.doc()?.selection.items.iter().map(|i| i.0).collect();
+                    s.execute("edit.clear", &json!({"ids": ids}))
+                } else {
+                    s.execute("edit.clear", p)
+                }?;
+                // Only a successful object Cut replaces the earlier formatted text copy.
+                s.text_clipboard = None;
+                s.copied_table = None;
+                Ok(result)
             }
-            // A selected table is cut as its anchor's text, which leaves the caret where it was.
-            if let Some(t) = s.active().and_then(clipboard_text) {
-                s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
-            }
-            if let Some(text) = copy_text(s)? {
-                super::text::delete_selection(s)?;
-                return Ok(json!({"text": text}));
-            }
-            copy_items(s)?;
-            // The whole objects are on the clipboard, so the whole objects go, not just selected points.
-            let result = if p.get("ids").is_none() {
-                let ids: Vec<u64> = s.doc()?.selection.items.iter().map(|i| i.0).collect();
-                s.execute("edit.clear", &json!({"ids": ids}))
-            } else {
-                s.execute("edit.clear", p)
-            }?;
-            // Only a successful object Cut replaces the earlier formatted text copy.
-            s.text_clipboard = None;
-            s.copied_table = None;
-            Ok(result)
-        }),
+        ),
         cmd!(
             "edit.pasteWithoutFormatting",
             "Paste without Formatting",

@@ -51,12 +51,7 @@ fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, cont
     if let Some(tip) = tooltip {
         select = select.tooltip(tip.to_owned());
     }
-    select
-        .show_at(ui, rect)
-        .events
-        .committed()
-        .cloned()
-        .filter(|value| choices.iter().any(|(actual, _)| actual == value))
+    select.show_at(ui, rect).events.committed().cloned().filter(|value| choices.iter().any(|(actual, _)| actual == value))
 }
 
 fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str, choices: &[(String, String)], current: &str, label: &str) -> bool {
@@ -326,7 +321,11 @@ mod framework {
                     let n = v.round().max(1.0) as usize;
                     if n > rows.len() {
                         let last = rows.len() - 1;
-                        run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}), false);
+                        run(
+                            "table.insertRow",
+                            json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}),
+                            false,
+                        );
                     } else if n < rows.len() {
                         run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [n, rows.len() - 1]}), false);
                     }
@@ -340,7 +339,11 @@ mod framework {
                     let n = v.round().max(1.0) as usize;
                     if n > cols.len() {
                         let last = cols.len() - 1;
-                        run("table.insertColumn", json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}), false);
+                        run(
+                            "table.insertColumn",
+                            json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}),
+                            false,
+                        );
                     } else if n < cols.len() {
                         run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [n, cols.len() - 1]}), false);
                     }
@@ -352,7 +355,8 @@ mod framework {
             Row::new().id_salt("row-height").show(ui, |ui, _| {
                 let row_label = tr("Row Height");
                 caption(ui, row_label.clone());
-                let modes: Vec<_> = [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
+                let modes: Vec<_> =
+                    [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
                 let choice = TableChoice {
                     key: "row-height-mode",
                     label: &row_label,
@@ -435,7 +439,8 @@ mod framework {
             }
             let alt = !info["options"]["altRows"].is_null();
             if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt) {
-                let v = if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
+                let v =
+                    if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
                 run("table.options", json!({"altRows": v}), false);
             }
             let repeat = info["options"]["repeatHeader"].as_bool().unwrap_or(true);

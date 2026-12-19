@@ -94,7 +94,13 @@ fn target_table<'a>(s: &'a Session, target: &CellTarget) -> Result<&'a Table> {
 /// cell's spans. Positions on covered cells are skipped. Afterwards the pasted area, grown over
 /// the merges it touches, is the cell selection. Returns
 /// `{"cells", "rows", "cols", "skipped", "warnings"?}`.
-pub(super) fn paste_over(s: &mut Session, target: &CellTarget, rows: usize, cols: usize, mut write: impl FnMut(&mut Cell, usize, usize) -> bool) -> Result<Value> {
+pub(super) fn paste_over(
+    s: &mut Session,
+    target: &CellTarget,
+    rows: usize,
+    cols: usize,
+    mut write: impl FnMut(&mut Cell, usize, usize) -> bool,
+) -> Result<Value> {
     paste_over_with(s, target, rows, cols, |_| Ok(()), |_: &(), cell, i, j| write(cell, i, j))
 }
 
