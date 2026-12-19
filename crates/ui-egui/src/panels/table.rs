@@ -32,20 +32,26 @@ struct TableChoice<'a> {
     choices: &'a [(String, String)],
     current: &'a str,
     width: f32,
+    /// Hover text, which also describes the control to assistive technology.
+    tooltip: Option<&'a str>,
 }
 
 fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, control: &TableChoice<'_>) -> Option<String> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
-    let TableChoice { key, label, choices, current, width } = *control;
+    let TableChoice { key, label, choices, current, width, tooltip } = *control;
     let (id, valid) = table_control_identity(app, ui, info, key, choices, current);
     let entries: Vec<_> = choices.iter().map(|(value, label)| Entry::new(value.clone(), label.clone())).collect();
     // An orphaned current name is only a placeholder, not an invented enabled catalog entry.
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
-    craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
+    let mut select = craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
         .id(id)
         .enabled(valid && !entries.is_empty())
         .size(craft_theme::ControlSize::Sm)
-        .placeholder(current.to_owned())
+        .placeholder(current.to_owned());
+    if let Some(tip) = tooltip {
+        select = select.tooltip(tip.to_owned());
+    }
+    select
         .show_at(ui, rect)
         .events
         .committed()
@@ -71,11 +77,14 @@ fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str,
 enum StyleAction {
     Edit,
     Duplicate,
+    /// Cell styles only: apply the style after resetting the cells' own formatting.
+    ApplyClearingOverrides,
     Delete,
 }
 
-/// The menu of the current style: its options dialog, a copy of it, and deleting it (with what its users take). The
-/// built-in style has neither options nor a delete. Like the New Style button it belongs to the table it was shown for.
+/// The menu of the current style: its options dialog, a copy of it, for a cell style applying it with the cells' own
+/// formatting cleared, and deleting it (with what its users take). The built-in style has neither options, a clearing
+/// apply nor a delete. Like the New Style button it belongs to the table it was shown for.
 fn table_style_menu(
     app: &DesignApp,
     ui: &mut egui::Ui,
@@ -114,6 +123,9 @@ fn table_style_menu(
         }
         if item(ui, "duplicate", tr("Duplicate \"{name}\"").replace("{name}", &name), true) {
             chosen = Some(StyleAction::Duplicate);
+        }
+        if kind == "cell" && item(ui, "apply-clearing", tr("Apply \"{name}\", Clearing Overrides").replace("{name}", &name), !built_in) {
+            chosen = Some(StyleAction::ApplyClearingOverrides);
         }
         Divider::horizontal().show(ui);
         if item(ui, "delete", tr("Delete \"{name}\"…").replace("{name}", &name), !built_in) {
@@ -268,13 +280,22 @@ mod framework {
                     Row::new().id_salt(("style", kind)).wrap(true).show(ui, |ui, _| {
                         let label = tr(label);
                         caption(ui, label.clone());
-                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0 };
+                        // Alt (Option) held while a cell style is picked, by click or Enter, clears the cells' own formatting.
+                        let hint = tr(if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" });
+                        let tooltip = (kind == "cell").then_some(hint.as_str());
+                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0, tooltip };
+                        let target = json!({"story": sid, "table": tid, "rows": [range["r0"], range["r1"]], "cols": [range["c0"], range["c1"]]});
+                        let with_name = |name: &str, clear: bool| {
+                            let mut params = target.clone();
+                            params["name"] = json!(name);
+                            if clear {
+                                params["clearOverrides"] = json!(true);
+                            }
+                            params
+                        };
                         if let Some(name) = table_committed_choice(app, ui, &info, &choice) {
-                            run(
-                                &format!("style.{kind}.apply"),
-                                json!({"name": name, "story": sid, "table": tid, "rows": [range["r0"], range["r1"]], "cols": [range["c0"], range["c1"]]}),
-                                false,
-                            );
+                            let clear = kind == "cell" && ui.input(|i| i.modifiers.alt);
+                            run(&format!("style.{kind}.apply"), with_name(&name, clear), false);
                         }
                         let new_label = tr(if kind == "cell" { "New Cell Style" } else { "New Table Style" });
                         if table_new_style(app, ui, &info, kind, &choices, &cur, &new_label) {
@@ -286,10 +307,10 @@ mod framework {
                         }
                         let menu_label = tr(if kind == "cell" { "Cell Style Menu" } else { "Table Style Menu" });
                         if let Some(action) = table_style_menu(app, ui, &info, kind, &choices, &cur, &menu_label) {
-                            if action == StyleAction::Duplicate {
-                                run(&format!("style.{kind}.duplicate"), json!({"name": cur}), true);
-                            } else {
-                                style_dialogs.push((kind == "cell", action, cur.clone()));
+                            match action {
+                                StyleAction::Duplicate => run(&format!("style.{kind}.duplicate"), json!({"name": cur}), true),
+                                StyleAction::ApplyClearingOverrides => run("style.cell.apply", with_name(&cur, true), true),
+                                StyleAction::Edit | StyleAction::Delete => style_dialogs.push((kind == "cell", action, cur.clone())),
                             }
                         }
                     });
@@ -338,6 +359,7 @@ mod framework {
                     choices: &modes,
                     current: if exactly { "exactly" } else { "atLeast" },
                     width: 92.0,
+                    tooltip: None,
                 };
                 if let Some(mode) = table_committed_choice(app, ui, &info, &choice) {
                     run("table.setRowHeight", json!({"mode": mode}), false);
@@ -442,7 +464,8 @@ mod framework {
         for (cell, action, name) in style_dialogs {
             match action {
                 StyleAction::Edit => crate::dialogs::table_style_forms::open_options(app, cell, &name),
-                _ => crate::dialogs::table_style_forms::open_delete(app, cell, &name),
+                StyleAction::Delete => crate::dialogs::table_style_forms::open_delete(app, cell, &name),
+                StyleAction::Duplicate | StyleAction::ApplyClearingOverrides => {}
             }
         }
     }

@@ -114,17 +114,40 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("style.cell.apply", format!("no cell style `{name}`")));
     }
     let cs = designcraft_doc::resolve_cell_style(styles, &name);
+    let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
     let g = target(s, p, "style.cell.apply")?;
     edit_table(s, &g, "style.cell.apply", |t| {
         let mut n = 0;
         for (r, c) in t.selected_owners(g.range) {
             if let Some(cell) = t.cell_mut(r, c) {
+                if clear {
+                    clear_cell_overrides(cell);
+                }
                 cs.apply_to(cell);
                 n += 1;
             }
         }
         Ok(json!({"cells": n}))
     })
+}
+
+/// Resets the cell attributes a cell style can set, and the edge flags that go with its strokes,
+/// to a new cell's values, so the style applied next is the only formatting left. The cell's
+/// text, spans, graphic and applied style stay.
+fn clear_cell_overrides(cell: &mut designcraft_doc::Cell) {
+    let d = designcraft_doc::Cell::default();
+    cell.fill = d.fill;
+    cell.fill_tint = d.fill_tint;
+    cell.insets = d.insets;
+    cell.vj = d.vj;
+    cell.first_baseline = d.first_baseline;
+    cell.first_baseline_min = d.first_baseline_min;
+    cell.rotation = d.rotation;
+    cell.strokes = d.strokes;
+    cell.border_overrides = d.border_overrides;
+    cell.stroke_defined = d.stroke_defined;
+    cell.stroke_priorities = d.stroke_priorities;
+    cell.diagonal = d.diagonal;
 }
 
 /// Whether a table of `story`, or of a story nested in its table cells, footnotes or endnotes at
@@ -1159,6 +1182,23 @@ mod style_tests {
         s.execute("style.cell.edit", &json!({"name": "Shaded", "rename": "Dark"})).unwrap();
         let cell = table(&s, sid).cell(0, 0).unwrap().clone();
         assert_eq!((cell.style.as_str(), cell.fill.as_str()), ("Dark", "[Paper]"));
+    }
+
+    #[test]
+    fn clearing_overrides_resets_what_the_style_leaves_unset_and_keeps_the_text() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Roomy", "insets": 9})).unwrap();
+        s.execute("table.setCell", &json!({"row": 0, "col": 0, "fill": "[Black]", "text": "Kept"})).unwrap();
+        let fill = |s: &Session| table(s, sid).cell(0, 0).unwrap().fill.clone();
+        assert_ne!(fill(&s), designcraft_doc::Cell::default().fill);
+
+        s.execute("style.cell.apply", &json!({"name": "Roomy", "row": 0, "col": 0})).unwrap();
+        assert_eq!(fill(&s), "[Black]", "a plain apply keeps the cell's own fill");
+
+        s.execute("style.cell.apply", &json!({"name": "Roomy", "row": 0, "col": 0, "clearOverrides": true})).unwrap();
+        let cell = table(&s, sid).cell(0, 0).unwrap().clone();
+        assert_eq!(cell.fill, designcraft_doc::Cell::default().fill, "the fill goes back to a new cell's");
+        assert_eq!((cell.style.as_str(), cell.text.text.as_str()), ("Roomy", "Kept"));
     }
 
     #[test]
