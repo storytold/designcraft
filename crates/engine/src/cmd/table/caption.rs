@@ -82,6 +82,15 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
         CaptionPosition::Before => moved.start + ranges[anchor].len() + 1,
         CaptionPosition::After => ranges[anchor].start,
     };
+    // An `after` caption that ends the story has no return of its own: the return before it
+    // goes, and a new one follows it before the anchor.
+    let record = if old == CaptionPosition::After && ranges[last].end >= st.len() {
+        let sep = ranges[first].start.saturating_sub(1);
+        let len = ranges[last].end - ranges[first].start;
+        vec![Change::Replace(sep..sep + 1, 0), Change::Move(sep..sep + len, to), Change::Replace(to + len..to + len, 1)]
+    } else {
+        vec![Change::Move(moved, to)]
+    };
     remove(st, table);
     set_position(st, table, position);
     let anchor = anchor_para(st, table)?;
@@ -97,7 +106,7 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
             *p = ParaFormat { table: None, caption_of: Some(table), ..f };
         }
     }
-    changes.push(Change::Move(moved, to));
+    changes.extend(record);
     Ok(())
 }
 

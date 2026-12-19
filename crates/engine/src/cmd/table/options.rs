@@ -1,7 +1,7 @@
 use super::cell::StrokeEdit;
 use super::structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOTER_ROWS};
-use super::target::{color_param, edit_table, target};
-use super::{AltFills, Result, Session, Value, bad, f64_or, json};
+use super::target::{Tgt, clamp_selection, color_param, target};
+use super::{AltFills, CellRange, Result, Selection, Session, StoryId, Table, Value, bad, f64_or, json};
 use designcraft_doc::{Break, CaptionPosition, CellStroke, HeaderSide, StrokeOrder};
 
 fn parse_alt(v: &Value) -> Option<AltFills> {
@@ -91,17 +91,24 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let footer_rows = count_param(p, "footerRows", 0, MAX_HEADER_FOOTER_ROWS)?;
     let caption = parse_caption(s, p)?;
     let p = p.clone();
-    let mut out = edit_table(s, &g, CMD, |t| {
+    let mut out = edit_table_following(s, &g, |t, moves| {
         // Header and footer counts first: lowering one turns rows into body rows, which the body
         // count then settles.
         if header_rows.is_some() || footer_rows.is_some() {
-            t.set_header_footer_counts(header_rows.unwrap_or(t.header_rows()), footer_rows.unwrap_or(t.footer_rows()));
+            let h = t.header_rows();
+            let header = header_rows.unwrap_or(h);
+            t.set_header_footer_counts(header, footer_rows.unwrap_or(t.footer_rows())).map_err(|e| bad(CMD, e))?;
+            moves.rows.push(Shift::Insert(0, header.saturating_sub(h)));
         }
         if let Some(n) = body_rows {
+            let (body, before) = (t.body_rows(), t.nrows());
             t.set_body_row_count(n);
+            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
         }
         if let Some(n) = columns {
-            t.set_column_count(n);
+            let before = t.ncols();
+            let at = t.set_column_count(n);
+            moves.cols.push(Shift::of(before, t.ncols(), at, at));
         }
         let ncols = t.ncols();
         let o = &mut t.options;
@@ -156,7 +163,12 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         super::caption::apply(s, &g, c)?;
     }
     let st = s.doc()?;
-    let position = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).map(|t| t.options.caption_position);
+    let table = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table));
+    let position = table.map(|t| t.options.caption_position);
+    // The options as the caption edit left them.
+    if let Some(t) = table {
+        out["options"] = json!(t.options);
+    }
     let paragraphs = super::caption::paragraphs(&st.doc, g.story, g.table).len();
     out["caption"] = json!({"position": position, "paragraphs": paragraphs});
     Ok(out)
@@ -164,6 +176,77 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Space Before / Space After limit, in points.
 const MAX_TABLE_SPACE: f64 = 1000.0;
+
+/// How a structure change moves a table's rows or columns.
+#[derive(Clone, Copy)]
+enum Shift {
+    /// `n` were inserted before index `at`.
+    Insert(usize, usize),
+    /// `n` were deleted from index `at` on. A selection in them goes to the one before.
+    Delete(usize, usize),
+}
+
+impl Shift {
+    /// The change from `before` to `now` rows or columns: an insertion at `ins` or a deletion
+    /// from `del`.
+    fn of(before: usize, now: usize, ins: usize, del: usize) -> Self {
+        if now >= before { Shift::Insert(ins, now - before) } else { Shift::Delete(del, before - now) }
+    }
+
+    fn map(self, i: usize) -> usize {
+        match self {
+            Shift::Insert(at, n) if i >= at => i + n,
+            Shift::Delete(at, n) if i >= at + n => i - n,
+            Shift::Delete(at, _) if i >= at => at.saturating_sub(1),
+            _ => i,
+        }
+    }
+}
+
+/// The row and column moves of one `table.options` call, in the order they happened.
+#[derive(Default)]
+struct Moves {
+    rows: Vec<Shift>,
+    cols: Vec<Shift>,
+}
+
+impl Moves {
+    fn row(&self, r: usize) -> usize {
+        self.rows.iter().fold(r, |r, s| s.map(r))
+    }
+
+    fn col(&self, c: usize) -> usize {
+        self.cols.iter().fold(c, |c, s| s.map(c))
+    }
+
+    /// Keep the cell selection and a caret in table `table` on the cells they were in.
+    fn follow(&self, sel: &mut Selection, story: StoryId, table: u64) {
+        if let Some(ts) = sel.cells.as_mut().filter(|ts| ts.story == story && ts.table == table) {
+            let r = ts.range;
+            ts.range = CellRange::new(self.row(r.r0), self.col(r.c0), self.row(r.r1), self.col(r.c1));
+        }
+        if let Some(c) =
+            sel.text.as_mut().filter(|t| t.story == story).and_then(|t| t.cell.as_mut()).filter(|c| c.table == table && c.footnote_id().is_none())
+        {
+            c.row = self.row(c.row);
+            c.col = self.col(c.col);
+        }
+    }
+}
+
+/// `edit_table` for an edit that may insert or delete rows and columns: the selection follows
+/// the cells it was in, and only a selection in removed cells moves to a neighbour.
+fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, &mut Moves) -> Result<T>) -> Result<T> {
+    s.edit(|d, sel| {
+        let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
+        let t = st.table_mut(g.table).ok_or_else(|| bad(CMD, "no table"))?;
+        let mut moves = Moves::default();
+        let r = f(t, &mut moves)?;
+        moves.follow(sel, g.story, g.table);
+        clamp_selection(d, sel);
+        Ok(r)
+    })
+}
 
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.get")?;

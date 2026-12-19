@@ -1,4 +1,4 @@
-use super::target::{column_width, count, edit_table, in_cell, insert_width, para_direction, target};
+use super::target::{column_width, count, edit_table, in_cell, insert_width, para_direction, para_indents, target};
 use super::{CellAddr, Result, RowHeightMode, RowKind, Selection, Session, Table, TextSel, Value, bad, compose, json, ok, str_param};
 
 /// The most body rows, columns, and header or footer rows `table.insert` makes (the Insert Table
@@ -112,7 +112,10 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let story = designcraft_doc::StoryId(sid);
             let (w, h) = frame_inner(s, story, fid).unwrap_or((r[2] - r[0], r[3] - r[1]));
-            (TextSel { story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(fid)), cell: None }, w, Some(h), Some(fid))
+            let t = TextSel { story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(fid)), cell: None };
+            // Composition sets the table inside the new paragraph's indents.
+            let w = (w - para_indents(s, &t)).max(3.0 * cols as f64);
+            (t, w, Some(h), Some(fid))
         }
         None => {
             let Some(t) = caret else { return Err(bad("table.insert", "no insertion point")) };

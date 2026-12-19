@@ -407,6 +407,14 @@ fn footer_shows(o: &designcraft_doc::TableOptions, frames: &[FrameSpec], cols: &
         })
 }
 
+/// The height of a table set whole in one fragment, which shows no header rows with Skip First
+/// and no footer rows with Skip Last.
+fn whole_shown_height(heights: &[f64], header: usize, body_end: usize, o: &designcraft_doc::TableOptions) -> f64 {
+    let start = if o.skip_first_header { header } else { 0 };
+    let end = if o.skip_last_footer { body_end } else { heights.len() };
+    heights[start..end].iter().sum()
+}
+
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
 /// when it doesn't fit the remaining frames (overset).
 #[allow(clippy::too_many_arguments)]
@@ -554,7 +562,7 @@ pub(crate) fn place_table(
     // A keep-all anchor makes a table atomic: it moves to the first following column (in any
     // frame) that holds it whole, at the widths composed for this column (a narrower column
     // would need the table recomposed). When none does, it splits from here, as other tables do.
-    let whole_height: f64 = heights.iter().sum();
+    let whole_height = whole_shown_height(&heights, header, body_end, o);
     if pp.keep_all_lines && y + whole_height > col.y1 + 0.01 {
         let here = cur.clone();
         let mut found = None;
@@ -683,6 +691,8 @@ pub(crate) fn place_table(
         }
         cur.next_column(cols);
         if cur.fi >= frames.len() {
+            // Overset: the last footer rows shown are the ones to edit.
+            unrepeat_at(out, last_footer, body_end..nr);
             return false;
         }
         col = col_rect(cur);

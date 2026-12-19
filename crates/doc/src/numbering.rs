@@ -181,7 +181,9 @@ impl crate::Document {
             }
             out.order.insert(st.id, pos);
             let mut touched: BTreeSet<usize> = BTreeSet::new();
-            for (k, (p, r)) in st.paras.iter().zip(st.para_ranges()).enumerate() {
+            let ranges = st.para_ranges();
+            let deleted = st.deleted_paras(&ranges);
+            for (k, (p, r)) in st.paras.iter().zip(&ranges).enumerate() {
                 if r.is_empty() {
                     continue;
                 }
@@ -193,8 +195,9 @@ impl crate::Document {
                     n.advance(&pp);
                     touched.insert(i);
                 }
-                // The table's cells number on from its anchor paragraph.
-                if let Some(table) = st.para_table(k) {
+                // The table's cells number on from its anchor paragraph, unless a tracked
+                // deletion removes that paragraph from the layout.
+                if let Some(table) = st.para_table(k).filter(|_| !deleted.get(k).copied().unwrap_or(false)) {
                     visit_cell_list_paras(self, table, &mut |_, cp| {
                         if let Ok(i) = names.binary_search(&cp.list_name.as_str())
                             && let Some(n) = counters.get_mut(i)

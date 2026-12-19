@@ -180,14 +180,20 @@ pub(super) fn column_width(s: &Session, t: &TextSel) -> f64 {
 /// Default width of a table inserted at `t`: the text column at the caret minus the paragraph's
 /// resolved left and right indents, at least 3 pt per column of the table.
 pub(super) fn insert_width(s: &Session, t: &TextSel, cols: usize) -> f64 {
-    let column = column_width(s, t);
-    let indents = s.active().and_then(|st| {
-        let story = st.doc.story(t.story)?;
-        let pf = story.paras.get(story.para_at(t.range().start))?;
-        let (pp, _) = st.doc.styles.resolve_para(pf);
-        Some(pp.left_indent + pp.right_indent)
-    });
-    (column - indents.unwrap_or(0.0)).max(3.0 * cols as f64)
+    (column_width(s, t) - para_indents(s, t)).max(3.0 * cols as f64)
+}
+
+/// The resolved left plus right indent of the paragraph at `t`, which a table set there keeps
+/// clear of.
+pub(super) fn para_indents(s: &Session, t: &TextSel) -> f64 {
+    s.active()
+        .and_then(|st| {
+            let story = st.doc.story(t.story)?;
+            let pf = story.paras.get(story.para_at(t.range().start))?;
+            let (pp, _) = st.doc.styles.resolve_para(pf);
+            Some(pp.left_indent + pp.right_indent)
+        })
+        .unwrap_or(0.0)
 }
 
 /// The direction of the paragraph at `offset` in `story`, as composition resolves it (its style

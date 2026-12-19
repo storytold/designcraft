@@ -434,6 +434,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
         let c = pointer_cursor(app, ui, &xf, p);
         let c = locked_rows::lock_cursor(app, &resp, &xf, p, c);
+        let c = table_cursor::cursor(app, c);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
         draw_cursor_badge(&painter, p, c);
@@ -441,7 +442,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_loaded_thumbnail(app, &painter, p);
         }
     }
-    table_cursor::draw(app, ui, &painter, &xf, resp.hover_pos().is_some_and(|p| screen.contains(p) && !elsewhere));
+    table_cursor::draw(app, &painter, &xf);
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
     // once, as the end of its pass. The root viewport observes at the end of `DesignApp::ui`.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {

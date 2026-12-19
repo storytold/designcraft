@@ -209,8 +209,9 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let (caption_of, last_after) = if depth < MAX_DEPTH { caption_runs(doc, st, &ranges) } else { (vec![None; st.paras.len()], BTreeMap::new()) };
         let mut caption = String::new();
         let mut in_caption = false;
-        // A table with a caption after it waits for its caption paragraphs.
-        let mut waiting: Option<&Table> = None;
+        // A table with a caption after it waits for its caption paragraphs, its rows already
+        // written so notes in its cells number before the caption's.
+        let mut waiting: Option<(&Table, Option<String>)> = None;
         // The number the browser gives the next item of the open `ol`.
         let mut next_value = 1u32;
         for (pi, (r, pf)) in ranges.iter().cloned().zip(&st.paras).enumerate() {
@@ -301,22 +302,24 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 && depth < MAX_DEPTH
             {
                 close_blocks(&mut list, &mut pre, out);
+                let rows = self.table_rows(t, labels.cell_starts(t.id), depth + 1);
                 if last_after.contains_key(&t.id) {
-                    waiting = Some(t);
+                    waiting = Some((t, rows));
                 } else {
-                    self.table(t, &std::mem::take(&mut caption), labels.cell_starts(t.id), depth + 1, out);
+                    write_table(t, &std::mem::take(&mut caption), rows.as_deref(), out);
                 }
             }
-            if let Some(t) = waiting.filter(|t| cap_table == Some(t.id) && last_after.get(&t.id) == Some(&pi)) {
+            if waiting.as_ref().is_some_and(|(t, _)| cap_table == Some(t.id) && last_after.get(&t.id) == Some(&pi))
+                && let Some((t, rows)) = waiting.take()
+            {
                 close_blocks(&mut list, &mut pre, &mut caption);
                 in_caption = false;
-                waiting = None;
-                self.table(t, &std::mem::take(&mut caption), labels.cell_starts(t.id), depth + 1, out);
+                write_table(t, &std::mem::take(&mut caption), rows.as_deref(), out);
             }
         }
         close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
-        if let Some(t) = waiting {
-            self.table(t, &std::mem::take(&mut caption), labels.cell_starts(t.id), depth + 1, out);
+        if let Some((t, rows)) = waiting {
+            write_table(t, &std::mem::take(&mut caption), rows.as_deref(), out);
         }
     }
 
@@ -549,14 +552,16 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let _ = writeln!(out, "</{cell_tag}>");
     }
 
-    /// A table: `caption` (its caption paragraphs' markup) as `caption`, header rows as `thead` of
-    /// column headers, footer rows as `tfoot`, cells of header columns in the body and footer as row
-    /// headers, merged cells as row and column spans (kept within their row group).
-    fn table(&mut self, t: &Table, caption: &str, cell_lists: &[Option<Arc<ListCounters>>], depth: usize, out: &mut String) {
+    /// A table's rows (see [`write_table`]): header rows as `thead` of column headers, footer rows
+    /// as `tfoot`, cells of header columns in the body and footer as row headers, merged cells as
+    /// row and column spans (kept within their row group). `None` for a malformed table.
+    fn table_rows(&mut self, t: &Table, cell_lists: &[Option<Arc<ListCounters>>], depth: usize) -> Option<String> {
         let (nr, nc) = (t.nrows(), t.ncols());
         if nr.checked_mul(nc) != Some(t.cells.len()) {
-            return;
+            return None;
         }
+        let mut out = String::new();
+        let out = &mut out;
         let (h, f) = (t.header_rows(), t.footer_rows());
         let body_end = nr.saturating_sub(f).max(h);
         let mut covered = vec![false; t.cells.len()];
@@ -566,10 +571,6 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let rtl = t.options.direction == designcraft_doc::TextDirection::RightToLeft;
         let at_start = (t.options.header_cols_side == designcraft_doc::HeaderSide::Left) != rtl;
         let row_header = |c: usize| if at_start { c < header_cols } else { c >= nc - header_cols };
-        out.push_str("<table>\n");
-        if !caption.is_empty() {
-            let _ = writeln!(out, "<caption>{caption}</caption>");
-        }
         for (rows, group, head) in [(0..h, "thead", true), (h..body_end, "tbody", false), (body_end..nr, "tfoot", false)] {
             if rows.is_empty() {
                 continue;
@@ -607,8 +608,23 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             }
             let _ = writeln!(out, "</{group}>");
         }
-        out.push_str("</table>\n");
+        Some(std::mem::take(out))
     }
+}
+
+/// Table `t` with its `rows` ([`StoryWriter::table_rows`]; nothing for `None`) and `caption` (its
+/// caption paragraphs' markup), on the side its options name. A right-to-left table says so, so
+/// its first logical column is drawn on the right, where its header columns expect it.
+fn write_table(t: &Table, caption: &str, rows: Option<&str>, out: &mut String) {
+    let Some(rows) = rows else { return };
+    let dir = if t.options.direction == designcraft_doc::TextDirection::RightToLeft { " dir=\"rtl\"" } else { "" };
+    let _ = writeln!(out, "<table{dir}>");
+    if !caption.is_empty() {
+        let side = if t.options.caption_position == designcraft_doc::CaptionPosition::After { " style=\"caption-side:bottom\"" } else { "" };
+        let _ = writeln!(out, "<caption{side}>{caption}</caption>");
+    }
+    out.push_str(rows);
+    out.push_str("</table>\n");
 }
 
 /// Run text with variables replaced by their values; `left` is what the export may still write

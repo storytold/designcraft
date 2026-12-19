@@ -135,7 +135,11 @@ fn insert_params(d: &Dialog) -> Value {
 pub(crate) fn confirm_insert_table(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let params = insert_params(&d);
     if d.b("create") {
-        crate::canvas::table_cursor::arm(app, params);
+        if let Err(e) = crate::canvas::table_cursor::arm(app, params) {
+            app.status(e.clone());
+            app.ui.dialog = Some(d);
+            return Err(e);
+        }
         return Ok(Value::Null);
     }
     let r = app.run("table.insert", params);
@@ -573,7 +577,10 @@ fn setup_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         });
         GroupBox::new(tr("Table Border"), None).id_salt("table_options_border").show(ui, |ui, _| {
             let current = d.fields.get("border").cloned().unwrap_or(Value::Null);
-            if let Some((key, value)) = stroke::stroke_fields(app, ui, "table_options_border", &current, true) {
+            // The dialog's table, for a Type pick with no cell selected (the caret at the table's marker).
+            let id = |key: &str| d.fields.get(key).and_then(Value::as_u64);
+            let whole = id("story").zip(id("table")).map(|(story, table)| (designcraft_doc::StoryId(story), table));
+            if let Some((key, value)) = stroke::stroke_fields(app, ui, "table_options_border", &current, true, whole) {
                 let mut border = current.as_object().cloned().unwrap_or_default();
                 border.insert(key.into(), value);
                 d.fields.insert("border".into(), Value::Object(border));

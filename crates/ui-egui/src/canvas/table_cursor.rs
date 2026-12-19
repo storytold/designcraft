@@ -3,7 +3,8 @@
 //! `table.insert {rect, spread, …}`. Esc, a tool change, another document or a second Create
 //! Table disarms it without an edit.
 
-use super::{CanvasLayout, DesignApp, Pos2, Rect, Stroke, Tokens, Xf, json, pos2, vec2};
+use super::{CanvasLayout, DesignApp, Point, Pos2, Rect, Stroke, Tokens, Xf, json, pos2, vec2};
+use designcraft_doc::SpreadRef;
 use serde_json::Value;
 
 /// A press that moves less than this many screen pixels is a click.
@@ -21,17 +22,19 @@ pub struct TableCursor {
     pub doc: u64,
     /// The tool active when it was armed: another tool disarms it.
     pub tool: String,
-    /// The press in progress: its pane, where it started and where the pointer is (screen).
-    pub drag: Option<(u8, Pos2, Pos2)>,
+    /// The press in progress: its pane, the spread it started on and the point there (spread coordinates, so a
+    /// scroll or zoom during the drag keeps it), and where the pointer is (screen).
+    pub drag: Option<(u8, SpreadRef, Point, Pos2)>,
 }
 
 /// Arm the table cursor with the dialog's `table.insert` parameters, and say so in the status bar (the live region).
-pub(crate) fn arm(app: &mut DesignApp, params: Value) {
-    let Some(doc) = app.session.active().map(|st| st.uid) else { return };
+pub(crate) fn arm(app: &mut DesignApp, params: Value) -> Result<(), String> {
+    let doc = app.session.active().map(|st| st.uid).ok_or("no document open")?;
     let tool = app.session.tool_id().to_string();
     app.ui.table_cursor = Some(TableCursor { params, doc, tool, drag: None });
     let text = crate::i18n::tr(&app.ui.language, "Drag to draw the table, or press Esc to cancel.").to_string();
     app.status(text);
+    Ok(())
 }
 
 /// Disarm the table cursor without an edit.
@@ -56,14 +59,17 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
     let (pressed, released, origin, latest) = ui.input(|i| {
         (i.pointer.primary_pressed(), i.pointer.primary_released() || !i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos())
     });
+    // A quarter-turned view's rectangle is unrotated: the visible bounds are the response's.
+    let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
     if tc.drag.is_none()
         && pressed
         && resp.hovered()
-        && let Some(o) = origin.filter(|o| rect.contains(*o))
+        && let Some(o) = origin.filter(|o| in_view(*o))
+        && let Some((spread, at)) = app.session.active().and_then(|st| CanvasLayout::new(&st.doc, st.editing_parents).spread_at(xf.to_canvas(o)))
     {
-        tc.drag = Some((app.pane, o, o));
+        tc.drag = Some((app.pane, spread, at, o));
     }
-    let Some((pane, start, mut end)) = tc.drag.filter(|d| d.0 == app.pane) else {
+    let Some((pane, spread, start, mut end)) = tc.drag.filter(|d| d.0 == app.pane) else {
         app.ui.table_cursor = Some(tc);
         return true;
     };
@@ -71,13 +77,13 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
         end = p;
     }
     if !released {
-        tc.drag = Some((pane, start, end));
+        tc.drag = Some((pane, spread, start, end));
         app.ui.table_cursor = Some(tc);
         return true;
     }
     tc.drag = None;
     app.ui.table_cursor = Some(tc.clone());
-    let Some((spread, r)) = spread_rect(app, xf, start, end, &tc.params) else { return true };
+    let Some(r) = spread_rect(app, xf, (spread, start), end, &tc.params) else { return true };
     let mut params = tc.params.clone();
     if let Some(p) = params.as_object_mut() {
         p.insert("rect".into(), json!(r));
@@ -91,33 +97,38 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
     true
 }
 
-/// The frame a press from `start` to `end` (screen) asks for: the dragged rectangle, or for a click a table of the
-/// default size with its top left at the click; in the coordinates of the spread under `start`.
-fn spread_rect(app: &DesignApp, xf: &Xf, start: Pos2, end: Pos2, params: &Value) -> Option<(designcraft_doc::SpreadRef, [f64; 4])> {
+/// Where the press that started at point `a` of `spread` shows on screen now.
+fn start_on_screen(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point)) -> Option<Pos2> {
+    let st = app.session.active()?;
+    Some(xf.to_screen(CanvasLayout::new(&st.doc, st.editing_parents).to_canvas(spread, a)))
+}
+
+/// The frame a press from point `a` of `spread` to `end` (screen) asks for, in that spread's coordinates: the dragged
+/// rectangle, or for a click a table of the default size with its top left at the click.
+fn spread_rect(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point), end: Pos2, params: &Value) -> Option<[f64; 4]> {
     let st = app.session.active()?;
     let layout = CanvasLayout::new(&st.doc, st.editing_parents);
-    let (spread, a) = layout.spread_at(xf.to_canvas(start))?;
+    let start = xf.to_screen(layout.to_canvas(spread, a));
     if (end - start).length() < CLICK_PX {
         let n = |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default).max(0.0);
         let rows = n("rows", 4.0).max(1.0) + n("headerRows", 0.0) + n("footerRows", 0.0);
         let cols = n("cols", 4.0).max(1.0);
-        return Some((spread, [a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * CLICK_ROW_PT]));
+        return Some([a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * CLICK_ROW_PT]);
     }
     let b = layout.to_spread(spread, xf.to_canvas(end));
-    Some((spread, [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)]))
+    Some([a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
 }
 
-/// The armed cursor's crosshair, and while dragging the dashed frame with its size beside it, so colour is not the only
-/// sign. Drawn after the canvas sets the tool's cursor, which this one replaces.
-pub(super) fn draw(app: &DesignApp, ui: &egui::Ui, painter: &egui::Painter, xf: &Xf, hovered: bool) {
+/// The pointer over the canvas: the crosshair while the table cursor is armed, else the tool's cursor `c`.
+pub(super) fn cursor(app: &DesignApp, c: designcraft_tools::Cursor) -> designcraft_tools::Cursor {
+    if app.ui.table_cursor.is_some() { designcraft_tools::Cursor::Crosshair } else { c }
+}
+
+/// While dragging with the armed cursor, the dashed frame with its size beside it, so colour is not the only sign.
+pub(super) fn draw(app: &DesignApp, painter: &egui::Painter, xf: &Xf) {
     let Some(tc) = app.ui.table_cursor.as_ref() else { return };
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-    }
-    let Some((pane, start, end)) = tc.drag else { return };
-    if pane != app.pane || (end - start).length() < CLICK_PX {
-        return;
-    }
+    let Some((pane, spread, at, end)) = tc.drag else { return };
+    let Some(start) = start_on_screen(app, xf, (spread, at)).filter(|s| pane == app.pane && (end - *s).length() >= CLICK_PX) else { return };
     let tok = Tokens::get(painter.ctx());
     let r = Rect::from_two_pos(start, end);
     let stroke = Stroke::new(1.0, tok.accent);
@@ -127,7 +138,7 @@ pub(super) fn draw(app: &DesignApp, ui: &egui::Ui, painter: &egui::Painter, xf: 
         super::page_decor::dashed(painter, a, b, stroke, 4.0, 3.0);
     }
     let Some(st) = app.session.active() else { return };
-    let Some((_, [x0, y0, x1, y1])) = spread_rect(app, xf, start, end, &tc.params) else { return };
+    let Some([x0, y0, x1, y1]) = spread_rect(app, xf, (spread, at), end, &tc.params) else { return };
     let units = &st.doc.settings;
     let w = designcraft_geom::units::format_measure_prec(x1 - x0, units.horizontal_units, 2);
     let h = designcraft_geom::units::format_measure_prec(y1 - y0, units.vertical_units, 2);

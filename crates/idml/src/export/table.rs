@@ -188,12 +188,15 @@ impl<'a> Ex<'a> {
     }
 
     /// `CaptionParagraphCount` and `CaptionPosition` of the table anchored in paragraph `anchor` of
-    /// `s`: the run of paragraphs flagged as its caption on the side its options name.
+    /// `s`: the run of paragraphs flagged as its caption on the side its options name. A position
+    /// before the table is kept without a caption too, for the caption paragraphs added later.
     pub(super) fn caption_attrs(el: &mut El, s: &designcraft_doc::Story, t: &designcraft_doc::Table) {
         let before = t.options.caption_position == designcraft_doc::CaptionPosition::Before;
         let count = s.caption_paras(t.id).len();
         if count > 0 {
             el.set("CaptionParagraphCount", count);
+        }
+        if count > 0 || before {
             el.set("CaptionPosition", if before { "BeforeTable" } else { "AfterTable" });
         }
     }

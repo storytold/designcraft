@@ -2017,6 +2017,8 @@ fn raising_header_rows_inserts_rows_and_keeps_body_text() {
     let raised = s.execute("table.get", &json!({})).unwrap();
     assert!(rows(&raised) > rows(&before));
     assert!(row_of_first(&raised).is_some_and(|r| Some(r) >= raised["headerRows"].as_u64()), "the old first row is a body row: {raised}");
+    let caret_row = s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.row as u64);
+    assert_eq!(caret_row, row_of_first(&raised), "the caret stays in the cell it was typing in");
     s.execute("table.options", &json!({"headerRows": 0})).unwrap();
     let lowered = s.execute("table.get", &json!({})).unwrap();
     assert_eq!(lowered["headerRows"], 0);

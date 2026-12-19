@@ -1,6 +1,8 @@
 use super::Table;
 use super::cell::{Cell, Column, HeaderSide, RowKind};
 
+const STRADDLED: &str = "unmerge the cells that span header, body and footer rows first";
+
 impl Table {
     /// Insert `n` rows before row `at` (formatted like the neighbouring row).
     pub fn insert_rows(&mut self, at: usize, n: usize) {
@@ -221,17 +223,23 @@ impl Table {
     }
 
     /// Make the table `n` columns wide, adding or removing columns at the logical end. New
-    /// columns take the last column's width.
-    pub fn set_column_count(&mut self, n: usize) {
+    /// columns take the last column's width. Returns the logical column where columns were added
+    /// or from which they were removed.
+    pub fn set_column_count(&mut self, n: usize) -> usize {
         let have = self.ncols();
         // Header columns at the logical end stay there: columns come and go on their body side.
         let (b0, b1) = self.header_col_block();
         let end = if b0 < b1 && b1 == have { b0 } else { have };
-        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return };
+        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return end };
         if n > have {
             self.insert_cols_beside(end, n - have, width, end - 1);
-        } else if n < have {
-            self.delete_cols(end.saturating_sub(have - n), have - n);
+            end
+        } else {
+            let at = end.saturating_sub(have - n);
+            if n < have {
+                self.delete_cols(at, have - n);
+            }
+            at
         }
     }
 
@@ -297,11 +305,16 @@ impl Table {
     /// Set the header and footer row counts (Table Options). Raising a count adds blank rows at
     /// the top (formatted like the first row) or the bottom (like the last row); lowering one
     /// turns the rows next to the body into body rows, with their content. One body row stays.
-    pub fn set_header_footer_counts(&mut self, header: usize, footer: usize) {
-        if self.nrows() == 0 {
-            return;
+    /// Refused when a merged cell spans a boundary that lowering a count moves.
+    pub fn set_header_footer_counts(&mut self, header: usize, footer: usize) -> Result<(), String> {
+        let n = self.nrows();
+        if n == 0 {
+            return Ok(());
         }
         let (h, f) = (self.header_rows(), self.footer_rows());
+        if (header < h && self.straddles_row(header)) || (footer < f && self.straddles_row(n - footer)) {
+            return Err(STRADDLED.into());
+        }
         if header > h {
             self.insert_rows(0, header - h);
         }
@@ -309,6 +322,14 @@ impl Table {
             self.insert_rows(self.nrows(), footer - f);
         }
         self.set_header_footer(header, footer);
+        Ok(())
+    }
+
+    /// Whether a merged cell spans the boundary above row `b`.
+    fn straddles_row(&self, b: usize) -> bool {
+        let owners = self.owners();
+        let nc = self.ncols();
+        (0..nc).any(|c| owners.get(b * nc + c).is_some_and(|o| o.0 < b))
     }
 
     /// Header and footer row counts after Table ▸ Convert Rows turns rows `r0..=r1` into `kind`
@@ -343,11 +364,8 @@ impl Table {
         if nh + nf >= n {
             return Err("a table keeps at least one body row".into());
         }
-        let owners = self.owners();
-        let nc = self.ncols();
-        let straddled = |b: usize| (0..nc).any(|c| owners.get(b * nc + c).is_some_and(|o| o.0 < b));
-        if (nh != h && straddled(nh)) || (nf != f && straddled(n - nf)) {
-            return Err("unmerge the cells that span header, body and footer rows first".into());
+        if (nh != h && self.straddles_row(nh)) || (nf != f && self.straddles_row(n - nf)) {
+            return Err(STRADDLED.into());
         }
         Ok((nh, nf))
     }
