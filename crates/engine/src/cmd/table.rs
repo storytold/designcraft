@@ -27,6 +27,7 @@ mod structure;
 mod styles;
 mod target;
 
+pub(crate) use cell::check_stroke_edges;
 pub use registry::specs;
 pub(crate) use selection::{one_selected_cell_to_text, step_cell};
 pub(crate) use sizing::composed_row_heights;
