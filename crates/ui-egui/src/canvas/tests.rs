@@ -1,6 +1,7 @@
 use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
+use super::input::update_link_at_badge;
 use super::rulers::{RULER_UNITS, ruler_units};
 use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
@@ -429,6 +430,47 @@ fn linked_pictures_carry_the_link_badge() {
     assert_eq!(paint(&mut app), 0, "hidden badges draw no missing-file circles");
     app.run("view.linkBadge", json!({})).unwrap();
     assert!(paint(&mut app) > 0, "shown badges draw the missing-file circles");
+}
+
+/// Double-clicking the yellow Modified badge updates that link in one undo step; the Linked badge
+/// and a point away from the badge do nothing.
+#[test]
+fn double_clicking_the_modified_badge_updates_the_link() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pic.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": frame})).unwrap();
+    let ctx = egui::Context::default();
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    let badge = |app: &mut DesignApp, expected: &str| {
+        let doc = app.session.active().unwrap().doc.clone();
+        for _ in 0..1000 {
+            let status = link_statuses(app, &ctx, &doc);
+            if !status.is_empty() && status.values().all(|s| s == expected) {
+                return link_badges(&doc, &CanvasLayout::new(&doc, false), &xf, &status)[0];
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the link check didn't finish");
+    };
+    let undo = |app: &DesignApp| app.session.active().unwrap().history.undo.len();
+    let steps = undo(&app);
+    let linked = badge(&mut app, "ok");
+    assert!(!update_link_at_badge(&mut app, &ctx, linked.0, &xf), "the plain link badge is not an update button");
+    std::fs::write(&path, designcraft_render::Rendered { width: 20, height: 20, pixels: vec![100; 1600] }.to_png()).unwrap();
+    let modified = badge(&mut app, "modified");
+    assert_eq!(modified.1, LinkBadge::Modified);
+    assert!(!update_link_at_badge(&mut app, &ctx, modified.0 + vec2(60.0, 40.0), &xf), "away from the badge nothing happens");
+    app.ui.screen_mode = ScreenMode::Preview;
+    assert!(!update_link_at_badge(&mut app, &ctx, modified.0, &xf), "Preview hides the badge");
+    app.ui.screen_mode = ScreenMode::Normal;
+    assert_eq!(badge(&mut app, "modified").1, LinkBadge::Modified);
+    assert!(update_link_at_badge(&mut app, &ctx, modified.0, &xf));
+    assert_eq!(undo(&app), steps + 1, "one undo step");
+    assert_eq!(badge(&mut app, "ok").1, LinkBadge::Linked, "the link is up to date");
 }
 
 /// The badge is editing chrome for visible artwork, so inactive object states do not show it.
