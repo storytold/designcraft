@@ -649,6 +649,169 @@ fn every_picture_in_a_shadowed_frame_with_states_is_reported() {
     assert!(warnings.contains("image `inactive.png` could not be decoded"), "{warnings}");
 }
 
+/// A 2-bit gray PNG of `side` x `side`: black and transparent (`tRNS`) on the left half, white on
+/// the right. Small, though it expands past the full decode's budget. (Not 1-bit: a 1-bit PNG is a bitmap,
+/// whose white is clear.)
+fn half_clear_png(side: u32) -> Vec<u8> {
+    use std::io::Write;
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc.sum().to_be_bytes());
+    };
+    let bytes = side.div_ceil(4) as usize;
+    let mut row = vec![0u8; 1 + bytes];
+    row[1 + bytes / 2..].fill(0xFF);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for _ in 0..side {
+        z.write_all(&row).unwrap();
+    }
+    let mut ihdr = [side.to_be_bytes(), side.to_be_bytes()].concat();
+    ihdr.extend([2, 0, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"tRNS", &[0, 0]);
+    chunk(&mut png, b"IDAT", &z.finish().unwrap());
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// A placed PNG too large to decode in full, in an object drawn as an effects image, is drawn from
+/// a reduced copy: the shadow follows its transparency, and the export names the copy.
+#[test]
+fn an_oversized_png_in_a_shadowed_frame_is_drawn_from_a_reduced_copy() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "huge.png", "frame": f})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 0, "size": 6, "opacity": 1})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(f)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(half_clear_png(16_400));
+
+    let d = &s.doc().unwrap().doc;
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1);
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    let g = it.graphic().unwrap();
+    let img = designcraft_images::decode_rgba(fx.assets[&g.asset].data.embedded_bytes().unwrap()).unwrap();
+    let to_px = (it.xf * g.xf).inverse();
+    let alpha = |x: f64, y: f64| {
+        let p = to_px * designcraft_geom::Point::new(x, y);
+        img.get_pixel(p.x as u32, p.y as u32)[3]
+    };
+    assert_eq!(alpha(120.0, 172.0), 0, "no shadow under the clear half");
+    assert_eq!(alpha(230.0, 172.0), 255, "the white half is drawn");
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("huge.png") && warnings.contains("1025 x 1025 px copy (369 ppi)"), "{warnings}");
+    assert!(!warnings.contains("could not be decoded"), "{warnings}");
+}
+
+/// In a shadowed group, each placed file gets its own warning, even under a name another file
+/// shares, and a picture the effects image doesn't draw (hidden or nonprinting) gets none.
+#[test]
+fn a_shadowed_group_warns_for_each_drawn_file_it_holds() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let side = 17_000u32.to_be_bytes();
+    let broken = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat();
+    let files = [("huge.png", half_clear_png(16_400)), ("huge.png", broken.clone()), ("hidden.png", broken.clone()), ("nonprinting.png", broken)];
+    let mut frames = Vec::new();
+    for (i, (name, _)) in files.iter().enumerate() {
+        let x = 72 + 120 * i as u64;
+        let f = s.execute("frame.create", &json!({"rect": [x, 72, x + 100, 172]})).unwrap()["id"].as_u64().unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![i as u8 * 60; 64] }.to_png();
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": name, "frame": f})).unwrap();
+        frames.push(f);
+    }
+    let group = s.execute("object.group", &json!({"ids": frames})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [group], "on": true, "distance": 8, "size": 6})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    for (k, (f, (_, bytes))) in frames.into_iter().zip(files).enumerate() {
+        let kid = d.item_mut(designcraft_doc::ItemId(f)).unwrap();
+        kid.hidden = k == 2;
+        kid.nonprinting = k == 3;
+        let aid = kid.graphic().unwrap().asset;
+        std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(bytes);
+    }
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("image `huge.png` is too large to decode in full and was drawn from"), "{warnings}");
+    assert!(warnings.contains("image `huge.png` could not be decoded and was skipped"), "{warnings}");
+    assert!(!warnings.contains("hidden.png") && !warnings.contains("nonprinting.png"), "{warnings}");
+}
+
+/// A PNG whose header passes the reduced estimate but whose pixels end early is not drawn, so the
+/// export says it was skipped, not that it was drawn from a reduced copy.
+#[test]
+fn a_truncated_oversized_png_warns_as_skipped() {
+    use std::io::Write;
+    let side = 16_400u32;
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc.sum().to_be_bytes());
+    };
+    let bytes = side.div_ceil(4) as usize;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for _ in 0..side - 1 {
+        z.write_all(&vec![0u8; 1 + bytes]).unwrap();
+    }
+    let mut ihdr = [side.to_be_bytes(), side.to_be_bytes()].concat();
+    ihdr.extend([2, 0, 0, 0, 0]);
+    let mut short = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut short, b"IHDR", &ihdr);
+    chunk(&mut short, b"IDAT", &z.finish().unwrap());
+    chunk(&mut short, b"IEND", &[]);
+    assert!(designcraft_images::too_large_to_decode(&short));
+    assert!((1..=designcraft_images::MAX_REDUCED_SHRINK).all(|k| designcraft_images::decode_rgba_reduced(&short, k).is_none()));
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = shadowed_picture(&mut s, 72, 40, "short.png");
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 0, "size": 6, "opacity": 1})).unwrap();
+    set_file(&mut s, f, short);
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("image `short.png` could not be decoded and was skipped"), "{warnings}");
+    assert!(!warnings.contains("was drawn from"), "{warnings}");
+}
+
+/// The resolution a warning names is measured along the picture's own width, so turning the
+/// frame doesn't change it.
+#[test]
+fn a_turned_picture_warns_with_the_same_resolution() {
+    let ppi = |angle: f64| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = shadowed_picture(&mut s, 72, 40, "huge.png");
+        s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 0, "size": 6})).unwrap();
+        set_file(&mut s, f, half_clear_png(16_400));
+        if angle != 0.0 {
+            s.execute("transform.rotate", &json!({"ids": [f], "angle": angle})).unwrap();
+        }
+        let r = s.execute("file.exportPdf", &json!({})).unwrap();
+        let warnings = r["warnings"].to_string();
+        let end = warnings.find(" ppi)").unwrap_or_else(|| panic!("{warnings}"));
+        warnings[..end].rsplit('(').next().unwrap().to_string()
+    };
+    assert_eq!(ppi(45.0), ppi(0.0));
+}
+
 #[test]
 fn export_story_as_text_and_rtf() {
     let mut s = Session::new();
