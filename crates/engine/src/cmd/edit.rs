@@ -39,11 +39,14 @@ fn can_undo(s: &Session) -> std::result::Result<(), String> {
 fn can_redo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| !d.history.redo.is_empty()).map(|_| ()).ok_or_else(|| "nothing to redo".into())
 }
-/// Paste Into needs one selected graphic or empty frame. The system clipboard may hold objects
-/// from another app or process, which the caller reads only when the command runs, so the
-/// clipboard itself isn't checked (as for Paste).
+/// Paste Into needs one selected graphic or empty frame, or an insertion point where it pastes
+/// text as Paste does. The system clipboard may hold objects from another app or process, which the
+/// caller reads only when the command runs, so the clipboard itself isn't checked (as for Paste).
 fn has_paste_into_target(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or_else(|| "no document open".to_string())?;
+    if st.selection.text.is_some() {
+        return Ok(());
+    }
     let [id] = st.selection.items.as_slice() else { return Err("select one frame to paste into".into()) };
     match st.doc.find(*id).and_then(|loc| st.doc.item_at(&loc)) {
         Some(it) if !it.is_group() && !it.is_text_frame() => Ok(()),
@@ -580,12 +583,25 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Into",
             ["Edit"],
             Some("Cmd+Alt+V"),
-            "{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it",
+            "{id?, text?: the system clipboard's text (at an insertion point; as edit.paste)} — the copied objects become the content of the selected frame (or `id`), clipped by it",
             has_paste_into_target,
             paste_into
         ),
-        cmd!("edit.pasteInPlace", "Paste in Place", ["Edit"], Some("Cmd+Alt+Shift+V"), "{spread?: index (0)}", has_doc, |s, p| s
-            .execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread")}))),
+        cmd!(
+            "edit.pasteInPlace",
+            "Paste in Place",
+            ["Edit"],
+            Some("Cmd+Alt+Shift+V"),
+            "{spread?: index (0), text?: the system clipboard's text (at an insertion point)}",
+            has_doc,
+            |s, p| {
+                let mut q = json!({"inPlace": true, "spread": p.get("spread")});
+                if let Some(text) = p.get("text") {
+                    q["text"] = text.clone();
+                }
+                s.execute("edit.paste", &q)
+            }
+        ),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Alt+Shift+D"), "{}", has_selection, |s, _| s
             .execute("transform.move", &json!({"dx": 12.0, "dy": 12.0, "copy": true}))),
         // Live previews (a panel slider being dragged): the change shows on the page, and only
@@ -761,6 +777,12 @@ mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
+    if p.get("id").is_some_and(|v| v.as_u64().is_none()) {
+        return Err(super::bad("edit.pasteInto", "`id` must be a non-negative integer"));
+    }
+    if s.doc()?.selection.text.is_some() && super::id_param(p, "id").is_none() {
+        return s.execute("edit.paste", p);
+    }
     let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
     let target = match super::id_param(p, "id") {
         Some(id) => id,
@@ -811,6 +833,43 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod paste_into_tests {
     use super::*;
+
+    #[test]
+    fn paste_into_with_an_explicit_frame_ignores_an_insertion_point() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [250, 250, 350, 350]})).unwrap()["id"].as_u64().unwrap();
+        let story =
+            s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "target"})).unwrap()["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("edit.pasteInto", &json!({"id": frame})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert!(d.item(ItemId(frame)).unwrap().has_nested_items(), "the named frame takes the paste");
+        assert_eq!(d.story(designcraft_doc::StoryId(story)).unwrap().text, "target", "the text is untouched");
+        d.check().unwrap();
+    }
+
+    #[test]
+    fn paste_into_with_a_malformed_id_at_a_caret_is_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let story =
+            s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "target"})).unwrap()["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        for id in [json!("12"), json!(12.5), json!(null)] {
+            let e = s.execute("edit.pasteInto", &json!({"id": id})).unwrap_err().to_string();
+            assert!(e.contains("`id` must be a non-negative integer"), "{id}: {e}");
+        }
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.story(designcraft_doc::StoryId(story)).unwrap().text, "target", "the text is untouched");
+        d.check().unwrap();
+    }
 
     #[test]
     fn paste_into_nests_and_clips() {
