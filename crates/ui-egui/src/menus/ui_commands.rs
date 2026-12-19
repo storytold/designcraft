@@ -141,7 +141,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{types?: [paragraphStyles|characterStyles|objectStyles|tableStyles|cellStyles|commands]} or {type, on?} — the kinds of item Quick Apply lists; {type} alone toggles one; at least one stays listed; answers {types}",
     ),
-    ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
+    ("app.preferences", "Preferences…", Some("Cmd+K"), "{section?: id} — opens on that page (General when it isn't listed)"),
     (
         "app.agentSettings",
         "Agent Settings",

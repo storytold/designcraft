@@ -8,6 +8,8 @@ use super::tables::workspace_groups;
 use super::tree::recent_label;
 use super::{DesignApp, ScreenMode, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
+use crate::dialogs::preferences::Source;
+use serde_json::Map;
 
 /// A path the save dialog returned, with `ext` (the Save documents as format) added unless the name
 /// already ends in `.idml` or `.designcraft`: "Brochure" and "Issue 3.1" save as "Brochure.idml"
@@ -788,92 +790,130 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "window.quickApplyTypes" => super::quick_apply::set_types(&mut app.ui, p),
         "app.preferences" => {
-            let mut f = app.session.execute("prefs.set", &json!({})).unwrap_or_default();
-            if app.session.active().is_some() {
-                let doc = app.session.execute("document.preferences", &json!({})).unwrap_or_default();
-                f["horizontalUnits"] = doc["horizontalUnits"].clone();
-                f["rulerOrigin"] = doc["rulerOrigin"].clone();
-                f["overprintBlack"] = doc["overprintBlack"].clone();
-                f["glyphFallback"] = doc["glyphFallback"].clone();
-                for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
-                    f[format!("adv.{k}")] = json!(format!("{}", doc["advancedType"][k].as_f64().unwrap_or(0.0)));
-                }
-                f["verticalUnits"] = doc["verticalUnits"].clone();
-                let words = app.session.execute("spelling.words", &json!({})).unwrap_or_default();
-                f["userWords"] =
-                    json!(words.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default());
-                let inc = doc["keyboardIncrement"].as_f64().unwrap_or(1.0);
-                f["keyboardIncrement"] = json!(designcraft_geom::format_measure(inc, designcraft_geom::Unit::Points));
-                f["kerningIncrement"] = json!(format!("{}", doc["kerningIncrement"].as_f64().unwrap_or(20.0)));
-                let units = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or_default();
-                let m = |v: &Value| json!(designcraft_geom::format_measure(v.as_f64().unwrap_or(0.0), units));
-                let (bg, g) = (&doc["baselineGrid"], &doc["grid"]);
-                f["bg.start"] = m(&bg["start"]);
-                f["bg.increment"] = m(&bg["increment"]);
-                f["bg.relativeTo"] = bg["relativeTo"].clone();
-                f["bg.viewThreshold"] = json!((bg["viewThreshold"].as_f64().unwrap_or(0.75) * 100.0).round());
-                f["bg.color"] = bg["color"].clone();
-                f["grid.horizontal"] = m(&g["horizontal"]);
-                f["grid.vertical"] = m(&g["vertical"]);
-                f["grid.subdivisions"] = g["subdivisions"].clone();
-                f["grid.inBack"] = g["inBack"].clone();
-                f["grid.color"] = g["color"].clone();
-                for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
-                    f[k] = doc[k].clone();
-                }
-                f["pasteboard.h"] = m(&doc["pasteboard"][0]);
-                f["pasteboard.v"] = m(&doc["pasteboard"][1]);
-            } else {
-                // No document: Units & Increments are what new documents start with, as InDesign's.
-                let du = app.session.prefs.default_units;
-                f["defaults"] = json!(true);
-                f["horizontalUnits"] = json!(du.horizontal_units);
-                f["verticalUnits"] = json!(du.vertical_units);
-                f["rulerOrigin"] = json!(du.ruler_origin);
-                f["keyboardIncrement"] = json!(designcraft_geom::format_measure(du.keyboard_increment, designcraft_geom::Unit::Points));
-                f["kerningIncrement"] = json!(format!("{}", du.kerning_increment));
-            }
-            f["snap.alignEdges"] = json!(app.ui.align_edges);
-            f["snap.alignCenters"] = json!(app.ui.align_centers);
-            f["snap.dimensions"] = json!(app.ui.smart_dimensions);
-            f["snap.spacing"] = json!(app.ui.smart_spacing);
-            f["snap.zone"] = json!(app.ui.snap_zone);
-            f["displayQuality"] = json!(match app.ui.display_quality {
-                designcraft_render::DisplayQuality::Fast => "fast",
-                designcraft_render::DisplayQuality::Typical => "typical",
-                designcraft_render::DisplayQuality::High => "high",
-            });
-            f["uiScale"] = json!((app.ui.ui_scale * 100.0).round());
-            let listed = super::shown_types(&app.ui);
-            for kind in super::QuickType::ALL {
-                f[format!("quickApply.{}", kind.key())] = json!(listed.contains(&kind));
-            }
-            f["autoCollapseIconicPanels"] = json!(app.ui.dock_auto_collapse);
-            f["toolsColumns"] = json!(if app.ui.tools_double_column { "double" } else { "single" });
-            f["controlBarDock"] = json!(app.ui.control_bar_dock);
-            f["richBlack"] = json!(app.ui.rich_black);
-            f["dynamicSpelling"] = json!(app.ui.dynamic_spelling);
-            f["storyEditorSize"] = json!(app.ui.story_editor_size);
-            let list = app.session.prefs.autocorrect_list.iter().map(|(a, b)| format!("{a} → {b}")).collect::<Vec<_>>().join("\n");
-            f["autocorrectText"] = json!(list);
-            // The effective setting; it becomes an explicit preference only when the user changes it,
-            // so an untouched one keeps following the interface language.
-            let cjk = crate::cjk_features(app);
-            f["cjkFeatures"] = json!(cjk);
-            f["cjkFeatures.initial"] = json!(cjk);
-            let rtl = crate::rtl_features(app);
-            f["rtlFeatures"] = json!(rtl);
-            f["rtlFeatures.initial"] = json!(rtl);
-            f["section"] = json!("general");
-            // The language previews as it changes; Cancel goes back to this one.
-            f["openedLanguage"] = json!(app.ui.language);
+            let mut f = preferences_draft(app, Source::Current);
+            // A page the list doesn't show opens General (the form's rule).
+            let section = p.get("section").and_then(Value::as_str).unwrap_or("general");
+            f.insert("section".into(), json!(section));
             // A Preferences dialog this replaces is neither cancelled nor accepted: its unsaved theme pick goes.
             app.appearance.drop_draft();
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", f));
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", Value::Object(f)));
             Ok(Value::Null)
         }
         _ => return None,
     })
+}
+
+/// The Preferences draft: the application preferences, the open document's settings (with none open, the ones new
+/// documents start with, and `defaults`), the interface's, then each shown page's own `load`. `Source::Defaults`
+/// builds it from the factory values (Reset Page) without reading the open document or the window's state, except
+/// what follows the window rather than a preference: whether a document is open, the language Preferences opened with
+/// and the CJK and right-to-left features' starting state.
+pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<String, Value> {
+    let factory = source == Source::Defaults;
+    let factory_prefs = factory.then(designcraft_engine::Prefs::default);
+    let factory_ui = factory.then(crate::UiState::default);
+    let mut f = match &factory_prefs {
+        Some(prefs) => serde_json::to_value(prefs).unwrap_or_default(),
+        None => app.session.execute("prefs.set", &json!({})).unwrap_or_default(),
+    };
+    let has_doc = app.session.active().is_some();
+    let doc = if factory {
+        let du = designcraft_engine::Prefs::default().default_units;
+        let mut settings = designcraft_doc::DocSettings { horizontal_units: du.horizontal_units, ..designcraft_doc::DocSettings::default() };
+        du.apply(&mut settings, false);
+        serde_json::to_value(settings).unwrap_or_default()
+    } else if has_doc {
+        app.session.execute("document.preferences", &json!({})).unwrap_or_default()
+    } else {
+        app.session.execute("prefs.documentDefaults", &json!({})).unwrap_or_default()
+    };
+    document_preference_fields(&mut f, &doc);
+    if !has_doc {
+        f["defaults"] = json!(true);
+    } else if !factory {
+        let words = app.session.execute("spelling.words", &json!({})).unwrap_or_default();
+        f["userWords"] = json!(words.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default());
+    }
+    let ui = factory_ui.as_ref().unwrap_or(&app.ui);
+    f["snap.alignEdges"] = json!(ui.align_edges);
+    f["snap.alignCenters"] = json!(ui.align_centers);
+    f["snap.dimensions"] = json!(ui.smart_dimensions);
+    f["snap.spacing"] = json!(ui.smart_spacing);
+    f["snap.zone"] = json!(ui.snap_zone);
+    f["displayQuality"] = json!(match ui.display_quality {
+        designcraft_render::DisplayQuality::Fast => "fast",
+        designcraft_render::DisplayQuality::Typical => "typical",
+        designcraft_render::DisplayQuality::High => "high",
+    });
+    f["uiScale"] = json!((ui.ui_scale * 100.0).round());
+    let listed = super::shown_types(ui);
+    for kind in super::QuickType::ALL {
+        f[format!("quickApply.{}", kind.key())] = json!(listed.contains(&kind));
+    }
+    f["autoCollapseIconicPanels"] = json!(ui.dock_auto_collapse);
+    f["toolsColumns"] = json!(if ui.tools_double_column { "double" } else { "single" });
+    f["controlBarDock"] = json!(ui.control_bar_dock);
+    f["richBlack"] = json!(ui.rich_black);
+    f["dynamicSpelling"] = json!(ui.dynamic_spelling);
+    f["storyEditorSize"] = json!(ui.story_editor_size);
+    let prefs = factory_prefs.as_ref().unwrap_or(&app.session.prefs);
+    let list = prefs.autocorrect_list.iter().map(|(a, b)| format!("{a} → {b}")).collect::<Vec<_>>().join("\n");
+    f["autocorrectText"] = json!(list);
+    // The effective setting; it becomes an explicit preference only when the user changes it,
+    // so an untouched one keeps following the interface language.
+    let (cjk, rtl) = (crate::cjk_features(app), crate::rtl_features(app));
+    f["cjkFeatures"] = json!(prefs.cjk_features.unwrap_or_else(|| crate::i18n::is_cjk(&app.ui.language)));
+    f["cjkFeatures.initial"] = json!(cjk);
+    f["rtlFeatures"] = json!(prefs.rtl_features.unwrap_or_else(|| crate::i18n::is_rtl(&app.ui.language)));
+    f["rtlFeatures.initial"] = json!(rtl);
+    // The language previews as it changes; Cancel goes back to this one.
+    f["openedLanguage"] = json!(app.ui.language);
+    let mut f = match f {
+        Value::Object(f) => f,
+        _ => Map::new(),
+    };
+    for section in crate::dialogs::preferences::SECTIONS {
+        if let Some(load) = section.load
+            && (section.shown)(app)
+        {
+            load(app, source, &mut f);
+        }
+    }
+    f
+}
+
+/// The Preferences fields of the document settings `doc` (in `document.preferences` form), its measures in its own
+/// horizontal unit.
+fn document_preference_fields(f: &mut Value, doc: &Value) {
+    let units: designcraft_geom::Unit = serde_json::from_value(doc["horizontalUnits"].clone()).unwrap_or_default();
+    f["horizontalUnits"] = doc["horizontalUnits"].clone();
+    f["rulerOrigin"] = doc["rulerOrigin"].clone();
+    f["overprintBlack"] = doc["overprintBlack"].clone();
+    f["glyphFallback"] = doc["glyphFallback"].clone();
+    for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
+        f[format!("adv.{k}")] = json!(format!("{}", doc["advancedType"][k].as_f64().unwrap_or(0.0)));
+    }
+    f["verticalUnits"] = doc["verticalUnits"].clone();
+    let inc = doc["keyboardIncrement"].as_f64().unwrap_or(1.0);
+    f["keyboardIncrement"] = json!(designcraft_geom::format_measure(inc, designcraft_geom::Unit::Points));
+    f["kerningIncrement"] = json!(format!("{}", doc["kerningIncrement"].as_f64().unwrap_or(20.0)));
+    let m = |v: &Value| json!(designcraft_geom::format_measure(v.as_f64().unwrap_or(0.0), units));
+    let (bg, g) = (&doc["baselineGrid"], &doc["grid"]);
+    f["bg.start"] = m(&bg["start"]);
+    f["bg.increment"] = m(&bg["increment"]);
+    f["bg.relativeTo"] = bg["relativeTo"].clone();
+    f["bg.viewThreshold"] = json!((bg["viewThreshold"].as_f64().unwrap_or(0.75) * 100.0).round());
+    f["bg.color"] = bg["color"].clone();
+    f["grid.horizontal"] = m(&g["horizontal"]);
+    f["grid.vertical"] = m(&g["vertical"]);
+    f["grid.subdivisions"] = g["subdivisions"].clone();
+    f["grid.inBack"] = g["inBack"].clone();
+    f["grid.color"] = g["color"].clone();
+    for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
+        f[k] = doc[k].clone();
+    }
+    f["pasteboard.h"] = m(&doc["pasteboard"][0]);
+    f["pasteboard.v"] = m(&doc["pasteboard"][1]);
 }
 
 /// One slice of the UI commands: `None` if `id` isn't one of them.
