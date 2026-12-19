@@ -2412,7 +2412,9 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
                 (col.width() - pp.left_indent - pp.right_indent - ind).max(1.0)
             };
             apply_desired_spacing(&mut gl, pp);
+            mojikumi::grid_track(&mut gl, grid_tracking_aki(story, pp));
             mojikumi::apply(&mut gl, &doc.styles, &pp.mojikumi);
+            mojikumi::grid_edges(&mut gl);
             let mut hy = hyphenation_points(
                 &story.text,
                 &gl,
@@ -3982,7 +3984,9 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     }
     let bidi_text = paragraph_bidi(&mut glyphs, &story.text, pp);
     apply_desired_spacing(&mut glyphs, pp);
+    mojikumi::grid_track(&mut glyphs, grid_tracking_aki(story, pp));
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
+    mojikumi::grid_edges(&mut glyphs);
     let mut hyph_after =
         hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english), korean);
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
@@ -5135,6 +5139,12 @@ fn is_cjk_char(c: char) -> bool {
 }
 
 /// Desired word spacing, letter spacing and glyph scaling apply to every line (any alignment).
+/// The character aki grid tracking adds ([`mojikumi::grid_track`]): the story's frame grid's, when
+/// the paragraph has grid tracking on; 0 elsewhere.
+fn grid_tracking_aki(story: &Story, pp: &ParaProps) -> f64 {
+    story.frame_grid.as_ref().filter(|_| pp.cjk_grid_tracking).map_or(0.0, |g| g.sanitized().char_aki)
+}
+
 fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
     for i in 0..glyphs.len() {
         let (left, right) = glyphs.split_at_mut(i + 1);
