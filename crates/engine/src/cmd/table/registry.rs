@@ -123,7 +123,7 @@ fn table_specs() -> Vec<CommandSpec> {
             [],
             // InDesign's Cmd+Alt+Shift+T opens the Insert Table dialog (`app.insertTableDialog`).
             None,
-            "{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step",
+            "{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step; in a table cell the table nests in that cell (at most 8 deep) → {story, table, parent: {table, row, col} | null}",
             has_text,
             insert
         ),
@@ -464,6 +464,6 @@ fn table_specs() -> Vec<CommandSpec> {
             in_cell,
             |s, _| toggle_selection(s)
         ),
-        cmd!(query "table.get", "Get Table", [], None, "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill), options. Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.", in_table_or_ids, get),
+        cmd!(query "table.get", "Get Table", [], None, "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill, tables: ids of the tables anchored in the cell), options, parent ({table, row, col} of the cell holding a nested table, else null). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.", in_table_or_ids, get),
     ]
 }

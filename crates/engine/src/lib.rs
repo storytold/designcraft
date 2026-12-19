@@ -1194,7 +1194,7 @@ impl Session {
             {
                 let story = cmd::table_story(params, id)?;
                 let st = self.doc()?;
-                if !st.doc.stories.iter().any(|(sid, x)| story.is_none_or(|n| sid.0 == n) && x.tables.contains_key(&table)) {
+                if !st.doc.stories.iter().any(|(sid, x)| story.is_none_or(|n| sid.0 == n) && x.find_table(table).is_some()) {
                     return Err(EngineError::Disabled(id.into(), format!("no table {table}")));
                 }
                 return Ok(());

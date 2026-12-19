@@ -43,8 +43,9 @@ pub(super) struct Tgt {
     pub(super) range: CellRange,
 }
 
-fn find_table(doc: &Document, id: u64, cmd: &str) -> Result<StoryId> {
-    let mut stories = doc.stories.iter().filter(|(_, story)| story.tables.contains_key(&id)).map(|(sid, _)| *sid);
+/// The story whose tree holds table `id` (in its text or nested in its cells).
+pub(super) fn find_table(doc: &Document, id: u64, cmd: &str) -> Result<StoryId> {
+    let mut stories = doc.stories.iter().filter(|(_, story)| story.find_table(id).is_some()).map(|(sid, _)| *sid);
     let first = stories.next().ok_or_else(|| bad(cmd, format!("no table {id}")))?;
     if stories.next().is_some() {
         return Err(bad(cmd, format!("table {id} exists in multiple stories; specify `story`")));
@@ -93,7 +94,7 @@ pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
     } else {
         return Err(bad(cmd, "place the insertion point in a table"));
     };
-    let t = doc.story(story).and_then(|x| x.tables.get(&table)).ok_or_else(|| bad(cmd, format!("no table {table}")))?;
+    let t = doc.story(story).and_then(|x| x.find_table(table)).ok_or_else(|| bad(cmd, format!("no table {table}")))?;
     let (nr, nc) = (t.nrows(), t.ncols());
     let mut range = range.unwrap_or(CellRange { r0: 0, c0: 0, r1: nr - 1, c1: nc - 1 });
     if let Some((a, b)) = pair(p, "rows", "row") {
@@ -115,7 +116,7 @@ pub(super) fn edit_table<T>(s: &mut Session, g: &Tgt, cmd: &str, f: impl FnOnce(
     let cmd = cmd.to_string();
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(&cmd, "no story"))?;
-        let t = st.table_mut(g.table).ok_or_else(|| bad(&cmd, "no table"))?;
+        let t = st.find_table_mut(g.table).ok_or_else(|| bad(&cmd, "no table"))?;
         let r = f(t)?;
         clamp_selection(d, sel);
         Ok(r)
@@ -125,7 +126,7 @@ pub(super) fn edit_table<T>(s: &mut Session, g: &Tgt, cmd: &str, f: impl FnOnce(
 /// Keep text/cell selections valid after the table changed shape (or disappeared).
 pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
     if let Some(ts) = sel.cells {
-        match d.story(ts.story).and_then(|x| x.tables.get(&ts.table)) {
+        match d.story(ts.story).and_then(|x| x.find_table(ts.table)) {
             Some(t) => {
                 let (mr, mc) = (t.nrows() - 1, t.ncols() - 1);
                 let r = ts.range;
@@ -140,7 +141,7 @@ pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
         && c.footnote_id().is_none()
     {
         let story = d.story(t.story);
-        match story.and_then(|x| x.tables.get(&c.table)) {
+        match story.and_then(|x| x.find_table(c.table)) {
             Some(tb) => {
                 let (r, col) = tb.owner(c.row.min(tb.nrows() - 1), c.col.min(tb.ncols() - 1));
                 let text = tb.cell(r, col).map_or("", |x| x.text.text.as_str());
@@ -177,10 +178,10 @@ pub(super) fn column_width(s: &Session, t: &TextSel) -> f64 {
     spec.and_then(|f| f.columns().first().map(|c| c.width())).unwrap_or(300.0)
 }
 
-/// The direction of the paragraph at `offset` in `story`, as composition resolves it (its style
-/// chain, then local overrides). A table created there takes it.
-pub(super) fn para_direction(d: &Document, story: StoryId, offset: usize) -> designcraft_doc::TextDirection {
-    d.story(story)
+/// The direction of the paragraph at `offset` in `story` (in `cell`'s text when set), as
+/// composition resolves it (its style chain, then local overrides). A table created there takes it.
+pub(super) fn para_direction(d: &Document, story: StoryId, cell: Option<CellAddr>, offset: usize) -> designcraft_doc::TextDirection {
+    d.text_story(story, cell)
         .and_then(|st| st.paras.get(st.para_at(offset)))
         .map_or(designcraft_doc::TextDirection::LeftToRight, |pf| d.styles.resolve_para(pf).0.direction)
 }

@@ -19,11 +19,14 @@ pub(super) fn draw_text_selection(
     let tint = super::marks::TEXT_SELECTION;
     // Selected table cells: tint every selected cell.
     if let Some(sel) = cells.filter(|c| c.story == ts.story) {
-        let selected = doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map(|t| t.selected_owners(sel.range)).unwrap_or_default();
+        let selected = doc.story(sel.story).and_then(|s| s.find_table(sel.table)).map(|t| t.selected_owners(sel.range)).unwrap_or_default();
         for ft in &cs.frames {
             let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
             let m = a * doc.text_xf(it);
-            for t in ft.tables.iter().filter(|t| t.table == sel.table) {
+            for (t, off, clip) in compose::table_frags(ft, sel.table) {
+                // A nested table's cells show only inside their container cells.
+                let painter = &clipped(painter, xf, m, clip);
+                let m = m * designcraft_geom::Affine::translate(off);
                 for c in t.cells.iter().filter(|c| selected.binary_search(&(c.row, c.col)).is_ok()) {
                     let q = [
                         xf.to_screen(m * Point::new(c.rect.x0, c.rect.y0)),
@@ -117,10 +120,41 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
     (s < e || (s == e && past && l.last_in_para)).then_some((s, e, past))
 }
 
+/// Says once, through the polite live region, that the caret is in a cell outside its container
+/// cell: it is the only signal, since the cell and its caret are clipped away. The cell last
+/// announced is kept, so each move into it announces again but a redraw does not.
+fn announce_hidden_cell(app: &DesignApp, ctx: &egui::Context, story: designcraft_doc::StoryId, cell: designcraft_doc::CellAddr, hidden: bool) {
+    let key = egui::Id::unique("hidden-cell-announced");
+    let now = (story, cell);
+    let last: Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)> =
+        ctx.data(|d| d.get_temp::<Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)>>(key)).flatten();
+    if hidden && last != Some(now) {
+        craft_ui_widgets::contract::announce(
+            ctx,
+            crate::i18n::tr(&app.ui.language, "Cell is outside its container cell"),
+            craft_ui_widgets::contract::Politeness::Polite,
+        );
+    }
+    let next = hidden.then_some(now);
+    if next != last {
+        ctx.data_mut(|d| d.insert_temp(key, next));
+    }
+}
+
+/// `painter` limited to `clip` (frame inner space, moved to the canvas by `m`); unchanged without one.
+fn clipped(painter: &egui::Painter, xf: &Xf, m: Affine, clip: Option<designcraft_geom::Rect>) -> egui::Painter {
+    let Some(r) = clip else { return painter.clone() };
+    let mut area = Rect::NOTHING;
+    for p in [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)] {
+        area.extend_with(xf.to_screen(m * p));
+    }
+    painter.with_clip_rect(area.intersect(painter.clip_rect()))
+}
+
 /// Caret / text highlight inside a table cell (the cell's lines are offset by the cell origin).
 #[allow(clippy::too_many_arguments)]
 fn draw_cell_selection(
-    _app: &DesignApp,
+    app: &DesignApp,
     painter: &egui::Painter,
     xf: &Xf,
     doc: &Document,
@@ -131,12 +165,17 @@ fn draw_cell_selection(
 ) {
     // Footnote text or a cell: its composed story and where it sits in the frame.
     let found = match cell.footnote_id() {
-        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone())),
-        None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(fi, _, pc)| (fi, pc.origin, pc.text.clone())),
+        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone(), None, false)),
+        None => {
+            compose::find_cell_placed(cs, cell.table, cell.row, cell.col).map(|f| (f.frame, f.origin(), f.cell.text.clone(), f.clip, f.is_clipped()))
+        }
     };
-    let Some((fi, origin, text)) = found else { return };
+    let Some((fi, origin, text, clip, hidden)) = found else { return };
+    announce_hidden_cell(app, painter.ctx(), ts.story, cell, hidden);
     let Some(ft) = cs.frames.get(fi) else { return };
     let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { return };
+    // The highlight and caret of a hidden cell of a nested table are clipped to its container.
+    let painter = &clipped(painter, xf, a * doc.text_xf(it), clip);
     let m = a * doc.text_xf(it) * designcraft_geom::Affine::translate(origin.to_vec2());
     let range = ts.range();
     if !range.is_empty()

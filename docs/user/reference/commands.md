@@ -3455,7 +3455,7 @@ How to read an entry:
 **Edit Story**
 
 ```text
-{story, start, end, text} — replace a byte range keeping surrounding formatting
+{story, cell?: {table, row, col} (a table cell of the story; row and col 0-based), start, end, text} — replace a byte range of the story's text, or of the cell's text, keeping surrounding formatting
 ```
 
 ### `story.setDirection`
@@ -3991,7 +3991,7 @@ How to read an entry:
 **Get Table**
 
 ```text
-{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill), options. Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill, tables: ids of the tables anchored in the cell), options, parent ({table, row, col} of the cell holding a nested table, else null). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
 ```
 
 ### `table.getCellDiagonal`
@@ -4023,7 +4023,7 @@ How to read an entry:
 **Create Table**
 
 ```text
-{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step
+{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step; in a table cell the table nests in that cell (at most 8 deep) → {story, table, parent: {table, row, col} | null}
 ```
 
 ### `table.insertColumn`

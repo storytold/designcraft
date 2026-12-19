@@ -60,7 +60,8 @@ fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
 
 /// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
 /// Select › Table), the table's anchor, with the paragraph's separator when the paragraph holds
-/// only the anchor. A selected table is copied and cut as a text selection of its anchor is.
+/// only the anchor. A selected table is copied and cut as a text selection of its anchor is: in
+/// the story's text, or in the parent cell's story for a nested table.
 fn clipboard_text(st: &crate::DocState) -> Option<TextSel> {
     let sel = &st.selection;
     if let Some(t) = sel.text.filter(|t| !t.is_caret()) {
@@ -68,17 +69,19 @@ fn clipboard_text(st: &crate::DocState) -> Option<TextSel> {
     }
     let cells = sel.cells?;
     let story = st.doc.story(cells.story)?;
-    let table = story.tables.get(&cells.table)?;
+    let table = story.find_table(cells.table)?;
     let every_cell = CellRange::new(0, 0, table.nrows().checked_sub(1)?, table.ncols().checked_sub(1)?);
     if cells.range != every_cell {
         return None;
     }
-    let anchor = story.table_anchor(cells.table)?;
+    let host = story.table_host(cells.table)?;
+    let anchor = host.table_anchor(cells.table)?;
     let mut focus = anchor + TABLE_ANCHOR.len_utf8();
-    if story.lone_table(story.para_at(anchor)).is_some() && story.text[focus..].starts_with('\n') {
+    if host.lone_table(host.para_at(anchor)).is_some() && host.text[focus..].starts_with('\n') {
         focus += 1;
     }
-    Some(TextSel { story: cells.story, anchor, focus, frame: sel.text.and_then(|t| t.frame), cell: None })
+    let cell = story.table_parent(cells.table)?;
+    Some(TextSel { story: cells.story, anchor, focus, frame: sel.text.and_then(|t| t.frame), cell })
 }
 
 /// Plain text of a story slice: markers and anchored objects dropped, footnote text omitted.
@@ -188,24 +191,33 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
         }
     }
     let use_clip = formatted && clip.as_ref().is_some_and(|(_, p, _)| text.as_ref().is_none_or(|x| x.replace("\r\n", "\n") == *p));
-    // Footnotes, endnotes, editorial notes, cross-references and tables cannot be pasted into cells or footnotes.
+    // Footnotes, endnotes, editorial notes and cross-references cannot be pasted into cells or
+    // footnotes, and tables cannot be pasted into footnotes.
     if use_clip && let Some((slice, _, source)) = clip {
-        let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
+        let mut slice = match t.cell {
+            Some(c) => strip_objects(&slice, c.footnote_id().is_some()),
+            None => (*slice).clone(),
+        };
+        check_paste_depth(s, &t, &slice)?;
         return s.edit(|d, sel| {
             adopt_text(d, &mut slice, &source);
-            let (end, r, slice_len) = {
+            let (end, r, slice_len, before) = {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let r = r.start.min(st.len())..r.end.min(st.len());
                 st.delete(r.clone());
+                // The tables still anchored once the selection is gone: a deleted table's id may
+                // be handed to a pasted one.
+                let before: std::collections::HashSet<u64> = st.paras.iter().filter_map(|p| p.table).collect();
                 let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
                 pad_end_tables(&mut slice, &caret);
                 let end = st.insert_story(r.start, &slice);
-                (end, r, slice.text.len())
+                (end, r, slice.text.len(), before)
             };
             if t.cell.is_none() {
                 d.adjust_text_ranges(t.story, r, slice_len);
             }
+            fresh_pasted_tables(d, &t, &before)?;
             sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
             Ok(json!({"pos": end, "formatted": true}))
         });
@@ -214,6 +226,63 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
     let text = outside_text(&text)?;
     s.execute("text.insert", &json!({"text": text, "raw": true}))
+}
+
+/// Refuse a paste into a cell that would nest a table deeper than
+/// [`designcraft_doc::MAX_TABLE_NESTING`]: the cell's own depth plus the depth of the slice's
+/// tables. Checked before anything changes, so a refused paste leaves the document as it was.
+fn check_paste_depth(s: &Session, t: &TextSel, slice: &designcraft_doc::Story) -> Result<()> {
+    let Some(c) = t.cell.filter(|c| c.footnote_id().is_none()) else { return Ok(()) };
+    let deep = slice.table_tree_depth();
+    if deep == 0 {
+        return Ok(());
+    }
+    let depth = s.doc()?.doc.story(t.story).and_then(|st| st.table_depth(c.table)).unwrap_or(0);
+    if depth + deep > designcraft_doc::MAX_TABLE_NESTING {
+        return Err(super::bad("edit.paste", "tables nest at most 8 deep"));
+    }
+    Ok(())
+}
+
+/// Give the tables a paste put into a story or cell (those not in `before`), and the tables nested
+/// in them, ids from [`designcraft_doc::Document::alloc`] that are free in the whole story's
+/// tree. `insert_story` only sees the receiving story, so in a cell the ids it gives can repeat a
+/// table elsewhere in the tree (the outer table, its other cells), and anywhere they can repeat a
+/// table of another story.
+fn fresh_pasted_tables(d: &mut designcraft_doc::Document, t: &TextSel, before: &std::collections::HashSet<u64>) -> Result<()> {
+    let sid = t.story;
+    let st = d.text_story_mut(sid, t.cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+    let new: Vec<u64> = st.tables.keys().filter(|id| !before.contains(id)).copied().collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    // Out of the tree while they are renumbered, so the free-id check below sees only the rest.
+    let mut moved: Vec<(u64, Arc<designcraft_doc::Table>)> = new.iter().filter_map(|id| Some((*id, st.tables.remove(id)?))).collect();
+    let mut alloc = || loop {
+        let id = d.alloc();
+        if d.story(sid).is_none_or(|st| st.find_table(id).is_none()) {
+            break id;
+        }
+    };
+    let mut ids = std::collections::HashMap::new();
+    for (old, table) in &mut moved {
+        let tm = Arc::make_mut(table);
+        tm.id = alloc();
+        for c in &mut tm.cells {
+            c.text.fresh_table_ids(&mut alloc);
+        }
+        ids.insert(*old, tm.id);
+    }
+    let st = d.text_story_mut(sid, t.cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+    for (_, table) in moved {
+        st.tables.insert(table.id, table);
+    }
+    for p in &mut st.paras {
+        if let Some(&id) = p.table.and_then(|id| ids.get(&id)) {
+            p.table = Some(id);
+        }
+    }
+    Ok(())
 }
 
 /// `slice` made ready to paste at a caret in a paragraph formatted `caret`. The paste merges the
@@ -310,15 +379,19 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
     })
 }
 
-fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
+/// `st` without the markers a cell or footnote can't hold: footnotes, endnotes, editorial notes
+/// and cross-references, and with `tables` (footnote text) tables too.
+fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> designcraft_doc::Story {
     let mut out = st.clone();
-    let marks = [
+    let marks: &[char] = &[
         designcraft_doc::FOOTNOTE_REF,
         designcraft_doc::ENDNOTE_REF,
         designcraft_doc::NOTE_MARK,
         designcraft_doc::XREF_MARK,
         designcraft_doc::TABLE_ANCHOR,
     ];
+    // TABLE_ANCHOR is last, so cells drop it from the list.
+    let marks = if tables { marks } else { &marks[..marks.len() - 1] };
     while let Some(i) = out.text.find(marks) {
         let n = out.text[i..].chars().next().map_or(1, char::len_utf8);
         out.delete(i..i + n);

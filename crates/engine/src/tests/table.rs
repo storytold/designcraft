@@ -1972,3 +1972,224 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+#[test]
+fn a_nested_table_is_found_and_edited_through_its_parent_cell() {
+    let (mut s, _, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let made = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let inner = made["table"].as_u64().unwrap();
+    check(&s);
+    assert_eq!(made["parent"], json!({"table": outer, "row": 0, "col": 0}));
+    assert_eq!(s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.table), Some(inner), "the caret is in the new table");
+    let outer_before = s.execute("table.get", &json!({"table": outer})).unwrap();
+    assert_eq!(outer_before["cells"][0]["tables"], json!([inner]));
+    let inner_before = s.execute("table.get", &json!({"table": inner})).unwrap();
+    assert_eq!(inner_before["parent"]["table"], outer);
+
+    s.execute("table.setCell", &json!({"table": inner, "fill": "[Black]"})).unwrap();
+    check(&s);
+    let inner_after = s.execute("table.get", &json!({"table": inner})).unwrap();
+    assert_ne!(inner_after["cells"], inner_before["cells"], "the nested table changed");
+    assert_eq!(s.execute("table.get", &json!({"table": outer})).unwrap(), outer_before, "the outer table did not");
+}
+
+#[test]
+fn duplicate_table_ids_are_repaired_on_open() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // The nested table takes its parent's id, as a file written before ids were unique per story
+    // tree can have it.
+    s.edit(|d, _| {
+        let cell = d.text_story_mut(doc::StoryId(sid), Some(doc::CellAddr { table: outer, row: 0, col: 0 })).unwrap();
+        let mut t = (*cell.tables.remove(&inner).unwrap()).clone();
+        t.id = outer;
+        cell.tables.insert(outer, std::sync::Arc::new(t));
+        for p in &mut cell.paras {
+            if p.table == Some(inner) {
+                p.table = Some(outer);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    back.check().unwrap();
+    let st = back.story(doc::StoryId(sid)).unwrap();
+    let first = st.tables.get(&outer).expect("the first table in anchor order keeps its id");
+    let nested: Vec<u64> = first.cell(0, 0).unwrap().text.tables.keys().copied().collect();
+    assert_eq!(nested.len(), 1, "the nested table is still there");
+    assert_ne!(nested[0], outer, "and has an id of its own");
+    assert_eq!(st.table_parent(nested[0]), Some(Some(doc::CellAddr { table: outer, row: 0, col: 0 })));
+}
+
+#[test]
+fn converting_a_table_to_text_keeps_its_nested_tables() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Inner"})).unwrap();
+    s.execute("table.convertToText", &json!({"table": outer})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(outer).is_none(), "the outer table became text");
+    assert_eq!(st.table_parent(inner), Some(None), "the nested table is anchored in the story's own text");
+    assert_eq!(st.tables[&inner].cell(0, 0).unwrap().text.text, "Inner", "with its content");
+}
+
+#[test]
+fn a_nested_table_fits_its_cell() {
+    // The width of a table inserted into the first cell of a two-column table whose cells have
+    // `insets`, and that cell's content width.
+    let nested = |insets: Option<f64>| {
+        let (mut s, sid, _) = session_with_frame();
+        let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        if let Some(n) = insets {
+            s.execute("table.setCell", &json!({"table": outer, "row": 0, "col": 0, "insets": n})).unwrap();
+        }
+        let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+        let o = st.find_table(outer).unwrap();
+        let c = o.cell(0, 0).unwrap();
+        (st.find_table(inner).unwrap().columns.iter().map(|c| c.width).sum::<f64>(), o.columns[0].width - c.insets[1] - c.insets[3])
+    };
+    let (plain, content) = nested(None);
+    assert!(plain <= content + 1e-6, "the nested table fits its cell: {plain} in {content}");
+    let (padded, padded_content) = nested(Some(20.0));
+    assert!(padded <= padded_content + 1e-6, "also with larger insets: {padded} in {padded_content}");
+    assert!(padded < plain, "larger insets make the nested table narrower: {padded} < {plain}");
+}
+
+/// Every table id in `st`'s tree, nested tables included.
+fn tree_table_ids(st: &doc::Story) -> Vec<u64> {
+    st.tables.values().flat_map(|t| std::iter::once(t.id).chain(t.cells.iter().flat_map(|c| tree_table_ids(&c.text)))).collect()
+}
+
+fn caret_in_cell(s: &mut Session, sid: u64, table: u64, row: usize, col: usize) {
+    let cell = Some(doc::CellAddr { table, row, col });
+    let text = doc::TextSel { cell, ..doc::TextSel::caret(doc::StoryId(sid), 0) };
+    s.doc_mut().unwrap().selection = doc::Selection { text: Some(text), ..Default::default() };
+}
+
+/// Copy a table that holds one nested table, whole, then put the caret at the start of a new,
+/// empty story. Returns that story.
+fn copy_a_table_with_a_nested_table(s: &mut Session) -> u64 {
+    let src = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.selectTable", &json!({"table": src})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let sid = s.execute("frame.create", &json!({"rect": [36, 520, 336, 760], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    sid
+}
+
+#[test]
+fn pasting_a_table_twice_into_cells_gives_distinct_ids() {
+    let (mut s, _, _) = session_with_frame();
+    let sid = copy_a_table_with_a_nested_table(&mut s);
+    // In the empty story the copy takes the ids free there. A paste into its own empty cell would
+    // get the same ids from that cell's story if only the cell's story were checked.
+    s.execute("edit.paste", &json!({})).unwrap();
+    let outer = *s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().tables.keys().next().unwrap();
+    caret_in_cell(&mut s, sid, outer, 0, 1);
+    s.execute("edit.paste", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    let mut ids = tree_table_ids(st);
+    let all = ids.len();
+    assert_eq!(all, 6, "the copy in the story and the two in its cell, each with its nested table: {ids:?}");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "every table id in the story's tree is its own");
+    let pasted: Vec<u64> = st.find_table(outer).unwrap().cell(0, 1).unwrap().text.paras.iter().filter_map(|p| p.table).collect();
+    let [first, second] = pasted[..] else { panic!("two tables pasted into the cell: {pasted:?}") };
+
+    let get = |s: &mut Session, table: u64| s.execute("table.get", &json!({"story": sid, "table": table})).unwrap();
+    let (first_before, second_before) = (get(&mut s, first), get(&mut s, second));
+    s.execute("table.setCell", &json!({"story": sid, "table": first, "fill": "[Black]"})).unwrap();
+    assert_ne!(get(&mut s, first), first_before, "the edited copy changed");
+    assert_eq!(get(&mut s, second), second_before, "the other copy did not");
+}
+
+#[test]
+fn a_paste_that_would_nest_too_deep_is_refused() {
+    let (mut s, _, _) = session_with_frame();
+    let sid = copy_a_table_with_a_nested_table(&mut s);
+    // Each table goes into the first cell of the one before: chain[k] is k + 1 deep.
+    let chain: Vec<u64> = (0..7).map(|_| s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    let story = |s: &Session| serde_json::to_value(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap()).unwrap();
+
+    // The copy is two deep, so in a cell of a table 7 deep its nested table would be 9 deep.
+    caret_in_cell(&mut s, sid, chain[6], 0, 1);
+    let before = story(&s);
+    let err = s.execute("edit.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("tables nest at most 8 deep"), "{err}");
+    assert_eq!(story(&s), before, "the refused paste changed nothing");
+
+    // One level up it reaches the limit exactly, which is allowed.
+    caret_in_cell(&mut s, sid, chain[5], 0, 1);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth(), doc::MAX_TABLE_NESTING);
+}
+
+/// `story.replaceRange` with `cell` edits that cell's text only: the outer story and the other cells keep their text,
+/// and the cell's untouched text keeps its character format.
+#[test]
+fn replace_range_in_a_cell_touches_only_that_cell() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Alpha"})).unwrap();
+    s.execute("table.nextCell", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Beta"})).unwrap();
+    let cell = doc::CellAddr { table: tid, row: 0, col: 0 };
+    let text = doc::TextSel { anchor: 0, focus: 5, cell: Some(cell), ..doc::TextSel::caret(doc::StoryId(sid), 0) };
+    s.doc_mut().unwrap().selection = doc::Selection { text: Some(text), ..Default::default() };
+    s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+    let texts = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        let outer = d.story(doc::StoryId(sid)).unwrap().text.clone();
+        let cells: Vec<String> = d.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().cells.iter().map(|c| c.text.text.clone()).collect();
+        (outer, cells)
+    };
+    let format = |s: &Session| s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().char_format_at(0).clone();
+    let (outer, cells) = texts(&s);
+    let before = format(&s);
+
+    let r = s.execute("story.replaceRange", &json!({"story": sid, "cell": {"table": tid, "row": 0, "col": 0}, "start": 5, "end": 5, "text": " One"}));
+    assert_eq!(r.unwrap()["length"], json!("Alpha One".len()));
+    check(&s);
+    let (outer_after, cells_after) = texts(&s);
+    assert_eq!(outer_after, outer, "the outer story is unchanged");
+    assert_eq!(cells_after[0], "Alpha One");
+    assert_eq!(cells_after[1..], cells[1..], "the other cells are unchanged");
+    assert_eq!(format(&s), before, "the cell's untouched text keeps its format");
+}
+
+/// `story.replaceRange` refuses a cell it can't edit and a bad range in a cell, and changes nothing.
+#[test]
+fn replace_range_refuses_bad_cell_addresses() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let cell = |row: usize, col: usize| json!({"table": tid, "row": row, "col": col});
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell(1, 0), "start": 0, "end": 0, "text": "é"})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    let bad = [
+        json!({"story": sid, "cell": cell(0, 1), "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": cell(9, 0), "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": {"table": u64::MAX, "row": 0, "col": 0}, "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": cell(1, 0), "start": 1, "end": 1, "text": "x"}),
+        json!({"story": sid, "cell": cell(1, 0), "start": 2, "end": 0, "text": "x"}),
+    ];
+    for params in bad {
+        let before = s.doc().unwrap().revision;
+        assert!(s.execute("story.replaceRange", &params).is_err(), "refused: {params}");
+        assert_eq!(s.doc().unwrap().revision, before, "a refusal changes nothing: {params}");
+    }
+}

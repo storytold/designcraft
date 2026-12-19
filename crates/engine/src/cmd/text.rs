@@ -177,38 +177,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Story",
             [],
             None,
-            "{story, start, end, text} — replace a byte range keeping surrounding formatting",
+            "{story, cell?: {table, row, col} (a table cell of the story; row and col 0-based), start, end, text} — replace a byte range of the story's text, or of the cell's text, keeping surrounding formatting",
             has_doc,
-            |s, p| {
-                let sid = StoryId(p.get("story").and_then(Value::as_u64).ok_or_else(|| bad("story.replaceRange", "missing story"))?);
-                let offset = |v: u64| usize::try_from(v).map_err(|_| bad("story.replaceRange", format!("offset {v} is out of range")));
-                let a = offset(p.get("start").and_then(Value::as_u64).unwrap_or(0))?;
-                let b = match p.get("end").and_then(Value::as_u64) {
-                    Some(v) => offset(v)?,
-                    None => a,
-                };
-                let text = super::text_param(p, "text");
-                s.edit(|d, sel| {
-                    let len = {
-                        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-                        let n = st.len();
-                        if a > b || b > n || !st.text.is_char_boundary(a) || !st.text.is_char_boundary(b) {
-                            let msg =
-                                format!("range {a}..{b} must be UTF-8 byte offsets on character boundaries, start <= end; the story is {n} bytes");
-                            return Err(bad("story.replaceRange", msg));
-                        }
-                        st.replace(a..b, &text);
-                        st.len()
-                    };
-                    d.adjust_text_ranges(sid, a..b, text.len());
-                    if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid) {
-                        let st_text = d.story(sid).map(|st| st.text.as_str()).unwrap_or("");
-                        t.anchor = floor_char_boundary(st_text, t.anchor);
-                        t.focus = floor_char_boundary(st_text, t.focus);
-                    }
-                    Ok(json!({"length": len}))
-                })
-            }
+            replace_range
         ),
         cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits) and oversetChars (how many characters that leaves, as preflight reports them)", has_doc, |s, p| {
             let st = s.doc()?;
@@ -658,3 +629,75 @@ mod alignment_shortcut_tests {
 
 #[cfg(test)]
 mod target_tests;
+
+/// `story.replaceRange`: replaces a byte range of a story's text, or of the text of one of its table cells.
+fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "story.replaceRange";
+    let sid = StoryId(p.get("story").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "missing story"))?);
+    let offset = |v: u64| usize::try_from(v).map_err(|_| bad(CMD, format!("offset {v} is out of range")));
+    let a = offset(p.get("start").and_then(Value::as_u64).unwrap_or(0))?;
+    let b = match p.get("end").and_then(Value::as_u64) {
+        Some(v) => offset(v)?,
+        None => a,
+    };
+    let cell = match p.get("cell").filter(|v| !v.is_null()) {
+        Some(v) => Some(cell_param(v)?),
+        None => None,
+    };
+    let text = super::text_param(p, "text");
+    s.edit(|d, sel| {
+        if let Some(c) = cell {
+            check_cell(d, sid, c)?;
+        }
+        let len = {
+            let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+            let n = st.len();
+            if a > b || b > n || !st.text.is_char_boundary(a) || !st.text.is_char_boundary(b) {
+                let what = if cell.is_some() { "the cell text" } else { "the story" };
+                let msg = format!("range {a}..{b} must be UTF-8 byte offsets on character boundaries, start <= end; {what} is {n} bytes");
+                return Err(bad(CMD, msg));
+            }
+            st.replace(a..b, &text);
+            st.len()
+        };
+        // Hyperlinks and the other text ranges belong to the outer story, so a cell edit leaves them (as `text.insert`).
+        if cell.is_none() {
+            d.adjust_text_ranges(sid, a..b, text.len());
+        }
+        if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
+            let st_text = d.text_story(sid, cell).map(|st| st.text.as_str()).unwrap_or("");
+            t.anchor = floor_char_boundary(st_text, t.anchor);
+            t.focus = floor_char_boundary(st_text, t.focus);
+        }
+        Ok(json!({"length": len}))
+    })
+}
+
+/// The `cell` parameter of `story.replaceRange`: `{table, row, col}`.
+fn cell_param(v: &Value) -> Result<CellAddr> {
+    const CMD: &str = "story.replaceRange";
+    let field = |key: &str| v.get(key).and_then(Value::as_u64).ok_or_else(|| bad(CMD, format!("cell.{key} must be a whole number")));
+    let index = |key: &str| field(key).and_then(|n| usize::try_from(n).map_err(|_| bad(CMD, format!("cell.{key} is out of range"))));
+    let table = field("table")?;
+    if table == designcraft_doc::FOOTNOTE_TABLE {
+        return Err(bad(CMD, "cell.table must be a table id"));
+    }
+    Ok(CellAddr { table, row: index("row")?, col: index("col")? })
+}
+
+/// Refuses a cell that is not an owning cell of a table in story `sid`'s tree: a covered cell's text is never shown or
+/// composed.
+fn check_cell(d: &designcraft_doc::Document, sid: StoryId, c: CellAddr) -> Result<()> {
+    const CMD: &str = "story.replaceRange";
+    let st = d.story(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+    let t = st.find_table(c.table).ok_or_else(|| bad(CMD, format!("no table {} in story {}", c.table, sid.0)))?;
+    let (rows, cols) = (t.nrows(), t.ncols());
+    if c.row >= rows || c.col >= cols {
+        return Err(bad(CMD, format!("cell {},{} is outside the {rows}×{cols} table", c.row, c.col)));
+    }
+    let (r, k) = t.owner(c.row, c.col);
+    if (r, k) != (c.row, c.col) {
+        return Err(bad(CMD, format!("cell {},{} is covered by the merged cell at {r},{k}", c.row, c.col)));
+    }
+    Ok(())
+}

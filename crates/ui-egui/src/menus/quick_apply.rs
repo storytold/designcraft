@@ -464,6 +464,8 @@ const NOT_SEARCHED: &[&str] = &[
     "app.agentSettings",
     // The Special Characters panel's view, which its menu sets.
     "window.specialCharactersView",
+    // A Story Editor table block's view, which its header row and context menu set.
+    "app.storyEditorTable",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",
