@@ -4,8 +4,9 @@
 //! The server only ever reads requests: a line that is not a JSON object with a string `method`
 //! (an HTTP request line from a browser's cross-origin `fetch`, a stray `nc`, binary junk) gets
 //! one error reply and the connection is closed, so nothing after it is executed. Lines are
-//! bounded ([`MAX_LINE`]) and so is the number of open connections ([`MAX_CONNECTIONS`]); junk
-//! never reaches the UI thread. See `docs/control-protocol.md`.
+//! bounded ([`MAX_LINE`]) and so is the number of open connections ([`MAX_CONNECTIONS`]); a
+//! connection that stays silent past [`IDLE_TIMEOUT`] is closed so it cannot hold a slot forever.
+//! Junk never reaches the UI thread. See `docs/control-protocol.md`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,6 +23,9 @@ use serde_json::{Value, json};
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
 /// Connections served at once; further ones get an error line and are closed.
 pub const MAX_CONNECTIONS: usize = 16;
+/// How long a connection may stay silent (no request line) before the server closes it and frees
+/// its slot. A client that keeps a connection open between requests reconnects on its next one.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
     let (tx, rx) = channel::<ControlRequest>();
@@ -38,12 +42,19 @@ pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
 }
 
 fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context) {
+    accept_loop_with(listener, tx, ctx, IDLE_TIMEOUT);
+}
+
+fn accept_loop_with(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, idle: Duration) {
     let open = Arc::new(AtomicUsize::new(0));
     for mut stream in listener.incoming().flatten() {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::SeqCst);
             let _ = writeln!(stream, "{}", json!({"ok": false, "error": "too many control connections"}));
             continue;
+        }
+        if let Err(e) = stream.set_read_timeout(Some(idle)) {
+            log::warn!("control: cannot set the read timeout: {e}");
         }
         let tx = tx.clone();
         let ctx = ctx.clone();
@@ -115,12 +126,17 @@ fn parse_line(bytes: &[u8]) -> Line {
 }
 
 /// Read one `\n`-terminated line of at most `max` bytes into `buf` (newline stripped).
-/// `Ok(false)` at end of stream; `Err` when the line is too long or the read fails.
+/// `Ok(false)` at end of stream or when the read times out (the connection is idle); `Err` when
+/// the line is too long or the read fails.
 fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -> Result<bool, String> {
     buf.clear();
     // `take` bounds the bytes buffered for one line: a peer can't make us allocate more than `max`.
     let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
-    let n = reader.take(limit).read_until(b'\n', buf).map_err(|e| e.to_string())?;
+    let n = match reader.take(limit).read_until(b'\n', buf) {
+        Ok(n) => n,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
     if n == 0 {
         return Ok(false);
     }
@@ -287,5 +303,42 @@ mod tests {
         BufReader::new(&mut extra).read_line(&mut line).unwrap();
         assert!(line.contains("too many control connections"), "{line}");
         drop(held);
+    }
+
+    #[test]
+    fn an_idle_connection_is_closed_and_frees_its_slot() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, _rx) = channel::<ControlRequest>();
+        std::thread::spawn(move || accept_loop_with(listener, tx, egui::Context::default(), Duration::from_millis(50)));
+        // Silent connections hold every slot.
+        let held: Vec<TcpStream> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let s = TcpStream::connect(addr).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                s
+            })
+            .collect();
+        let mut refused = TcpStream::connect(addr).unwrap();
+        refused.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut refused).read_line(&mut line).unwrap();
+        assert!(line.contains("too many control connections"), "{line}");
+        // After the idle timeout the server closes each silent connection.
+        for mut s in held {
+            let mut byte = [0u8; 1];
+            assert_eq!(s.read(&mut byte).unwrap(), 0, "an idle connection is closed");
+        }
+        // The freed slot serves a new connection (it is not refused as too many).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut reply = String::new();
+        while reply.is_empty() && std::time::Instant::now() < deadline {
+            let mut next = TcpStream::connect(addr).unwrap();
+            next.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            next.write_all(b"not a request\n").unwrap();
+            BufReader::new(&mut next).read_line(&mut reply).unwrap();
+        }
+        assert!(reply.contains("closing the connection"), "{reply}");
+        assert!(!reply.contains("too many"), "{reply}");
     }
 }
