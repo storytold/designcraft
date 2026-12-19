@@ -1182,10 +1182,12 @@ fn read_text(path: impl AsRef<Path>) -> Result<(Vec<u8>, Fingerprint)> {
 }
 
 /// Import a linked text file again; a warning says when edits made in the layout were replaced.
+/// A spreadsheet table placed Formatted on First Import keeps the layout's formatting and takes
+/// only the file's cell texts, as that option promises, so it gets no warning.
 fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fingerprint) -> Result<Vec<String>> {
     let edited = d.stories.get(&sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_edited(st, &l.story_hash)));
-    let mut warnings = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
-    if edited {
+    let (mut warnings, kept) = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
+    if edited && !kept {
         warnings.insert(0, format!("{}: edits made to story {} in the layout were replaced by the file's text", file_name(path), sid.0));
     }
     Ok(warnings)
