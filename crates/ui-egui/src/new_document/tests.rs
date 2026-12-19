@@ -76,7 +76,7 @@ fn enter_in_the_preset_popup_saves_the_preset_and_keeps_the_dialog() {
         let app = h.state_mut();
         let d = app.ui.dialog.as_ref().expect("Enter saves the preset; it doesn't create the document");
         assert_eq!(app.session.documents().len(), 1, "no document was made (the window opens with one)");
-        assert_eq!(app.session.prefs.document_presets.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Brochure"]);
+        assert_eq!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["Brochure"]);
         assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Brochure".into()));
         // The saved preset makes documents by name, as file.new {preset} does from anywhere.
         app.run("file.new", json!({"preset": "Brochure"})).unwrap();
@@ -113,7 +113,7 @@ fn saved_preset_delete_buttons_keep_the_preview_and_never_create_a_document() {
     let count = h.state().session.documents().len();
     let fields = params(kit::draft(&h));
     kit::click(&mut h, &[Role::Button], "Delete Preset", 0);
-    assert_eq!(h.state().session.prefs.document_presets.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Landscape draft"]);
+    assert_eq!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&h.state().session).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["Landscape draft"]);
     {
         let app = h.state();
         assert_eq!(app.session.new_document_preview(), preview);
@@ -126,7 +126,7 @@ fn saved_preset_delete_buttons_keep_the_preview_and_never_create_a_document() {
     kit::click_at(&mut h, landscape);
     kit::click(&mut h, &[Role::Button], "Delete Preset", 0);
     let app = h.state();
-    assert!(app.session.prefs.document_presets.is_empty());
+    assert!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session).is_empty());
     assert_eq!(app.session.documents().len(), count);
     assert!(app.session.journal[journal..].iter().all(|(id, _)| id != "file.new"), "no document was created");
 }
@@ -151,7 +151,7 @@ fn presets_are_saved_by_name_and_recent_documents_once() {
     save_preset(&mut app, &mut d, " Newsletter ").unwrap();
     d.fields.insert("pages".into(), json!(8));
     save_preset(&mut app, &mut d, "Newsletter").unwrap();
-    assert_eq!(app.session.prefs.document_presets.len(), 1, "the same name replaces the preset");
+    assert_eq!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session).len(), 1, "the same name replaces the preset");
     assert!(save_preset(&mut app, &mut d, "Letter").is_err(), "a built-in name is refused");
     assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Newsletter".into()));
     let saved = cards(&app, "saved");

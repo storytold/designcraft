@@ -34,6 +34,7 @@ pub mod notes;
 pub mod numbering;
 pub mod otf;
 pub mod page;
+pub mod presets;
 pub mod ruby;
 pub mod selection;
 mod slice;
@@ -1087,6 +1088,9 @@ pub struct Document {
     /// Custom stroke styles (Object › Stroke Styles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stroke_styles: Vec<StrokeStyleDef>,
+    /// Named presets kept with the document, by preset kind (kinds that travel).
+    #[serde(default, skip_serializing_if = "presets::DocPresets::is_empty")]
+    pub presets: presets::DocPresets,
     /// Ink Manager: spot inks printed as process, and spot inks aliased to others.
     #[serde(default, skip_serializing_if = "InkManager::is_default")]
     pub inks: InkManager,

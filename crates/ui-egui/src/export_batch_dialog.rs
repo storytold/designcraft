@@ -49,7 +49,7 @@ fn job_of(d: &Dialog) -> ExportJob {
 }
 
 fn presets(app: &DesignApp) -> Vec<ExportPreset> {
-    builtin_presets().into_iter().chain(app.session.prefs.export_presets.iter().cloned()).collect()
+    builtin_presets().into_iter().chain(designcraft_engine::presets::saved::<ExportJob>(&app.session).into_iter().map(|(name, job)| ExportPreset { name, job })).collect()
 }
 
 /// A PDF version's settings as one of the quick choices, or "custom".
@@ -340,7 +340,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
             preset = all[at].name.clone();
             version_generation = version_generation.wrapping_add(1);
         }
-        let saved = app.session.prefs.export_presets.iter().any(|p| p.name == preset);
+        let saved = designcraft_engine::presets::saved::<ExportJob>(&app.session).iter().any(|(name, _)| *name == preset);
         if saved && controls.button(ui, &tr("Delete Preset"), true).clicked {
             match app.run("file.deleteExportPreset", json!({"name": preset})) {
                 Ok(_) => preset.clear(),
@@ -739,7 +739,7 @@ mod tests {
         h.get_by_label("Save Preset").click();
         h.run_steps(3);
         let app = &h.state().app;
-        assert_eq!(app.session.prefs.export_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Client"]);
+        assert_eq!(designcraft_engine::presets::saved::<ExportJob>(&app.session).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["Client"]);
         assert_eq!(app.ui.dialog.as_ref().unwrap().s("preset"), "Client");
         assert!(h.query_by_label("Delete Preset").is_some());
     }
@@ -1030,7 +1030,7 @@ mod ui223_export_batch_workflow_tests {
         let disabled = sdk_element(&h, "Button", "Save Preset", 0);
         assert!(disabled.facts.as_ref().unwrap().disabled);
         click_rect(&mut h, disabled.rect);
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         choose(&mut h, "Preset:", 0, "Images per Layout");
         assert_eq!(job(&h), builtin_presets().into_iter().find(|p| p.name == "Images per Layout").unwrap().job);
         type_text(&mut h, "File Names", 0, "Client {document}");
@@ -1044,10 +1044,10 @@ mod ui223_export_batch_workflow_tests {
         key(&mut h, Key::Space);
         assert_eq!(last_payload(&h, "file.saveExportPreset"), json!({"name": "Client Café", "job": saved}));
         assert_eq!(dialog(&h).s("preset"), "Client Café");
-        assert_eq!(h.state().session.prefs.export_presets.len(), 1);
+        assert_eq!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).len(), 1);
         sdk_click(&mut h, "Button", "Delete Preset", 0);
         assert_eq!(last_payload(&h, "file.deleteExportPreset"), json!({"name": "Client Café"}));
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         assert_eq!(job(&h), saved);
         assert!(dialog(&h).s("preset").is_empty());
         assert_eq!(undo(&h), steps);
@@ -1222,18 +1222,18 @@ mod ui223_export_batch_workflow_tests {
         sdk_click(&mut h, "Button", "Save Preset", 0);
         assert!(dialog(&h).s("status").contains("built-in"));
         assert_eq!(dialog(&h).s("presetName"), "Print + Screen");
-        let too_long = "é".repeat(81);
+        let too_long = "é".repeat(101);
         type_text(&mut h, "Preset name", 0, &too_long);
         sdk_click(&mut h, "Button", "Save Preset", 0);
-        assert!(dialog(&h).s("status").contains("80"));
+        assert!(dialog(&h).s("status").contains("100"));
         assert_eq!(dialog(&h).s("presetName"), too_long);
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         assert_eq!(job(&h), original);
         type_text(&mut h, "Preset name", 0, "   ");
         let disabled = sdk_element(&h, "Button", "Save Preset", 0);
         assert!(disabled.facts.as_ref().unwrap().disabled);
         click_rect(&mut h, disabled.rect);
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         no_idle_replay(&mut h);
     }
 
@@ -1292,14 +1292,14 @@ mod ui223_export_batch_workflow_tests {
         let mut h = harness(app(), true);
         let document = h.state().session.active().unwrap().doc.clone();
         let steps = undo(&h);
-        let preferences = h.state().session.prefs.export_presets.clone();
+        let preferences = designcraft_engine::presets::saved::<ExportJob>(&h.state().session);
         assert!(sdk_element(&h, "Button", "Save Preset", 0).facts.as_ref().unwrap().disabled);
         idle(&mut h, 5);
         click(&mut h, "Cancel");
         assert!(h.state().ui.dialog.is_none());
         assert!(h.state().ui.export_batch.is_none());
         assert_eq!(h.state().session.active().unwrap().doc, document);
-        assert_eq!(h.state().session.prefs.export_presets, preferences);
+        assert_eq!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session), preferences);
         assert_eq!(undo(&h), steps);
         assert_eq!(actual_exports(&h), 0);
         no_idle_replay(&mut h);

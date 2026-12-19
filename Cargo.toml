@@ -143,6 +143,8 @@ craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "4b2db883
 craft-theme-store = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008" }
 craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008" }
 craft-host = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008" }
+# Named presets, one entry per preset (`PresetFolder`), for the engine's preset store.
+craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", version = "=0.1.0" }
 craft-window-sdk = { package = "craft-window", git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", features = ["ui", "appkit"] }
 # Shared frontend components; keep this dependency above the engine boundary.
 # The craft UI framework umbrella (contract, widgets, panels, patterns, shell).

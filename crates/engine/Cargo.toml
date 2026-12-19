@@ -19,6 +19,9 @@ craft-docpath = { workspace = true }
 # Style shortcuts are stored and compared as the keymap reads chords.
 craft-keymap = { workspace = true }
 craft-proof = { workspace = true }
+# The preset store: `PresetFolder` over a folder or a `SectionStore` (`presets`).
+craft-host = { workspace = true }
+craft-settings = { workspace = true }
 designcraft-images = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }

@@ -969,7 +969,7 @@ How to read an entry:
 **Delete Export Preset**
 
 ```text
-{name} — a saved export preset
+{name} — a saved export preset (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.deletePreset`
@@ -977,7 +977,7 @@ How to read an entry:
 **Delete Document Preset**
 
 ```text
-{name} — a saved document preset
+{name} — a saved document preset (also `preset.*` with kind `document`)
 ```
 
 ### `file.exportBatch`
@@ -985,7 +985,7 @@ How to read an entry:
 **Export Layouts and Versions…** · menu: File
 
 ```text
-{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: "{document} - {layout}" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: "YYYY-MM-DD" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}
+{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: "{document} - {layout}" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`; also `preset.*` with kind `exportJob`), dir?: folder to write into, dryRun?: bool (list the files only), date?: "YYYY-MM-DD" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}
 ```
 
 ### `file.exportEpub`
@@ -1057,7 +1057,7 @@ How to read an entry:
 **Export Presets**
 
 ```text
-{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]}
+{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]} (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.exportText`
@@ -1121,7 +1121,7 @@ How to read an entry:
 **Document…** · menu: File › New · shortcut: `Cmd+N`
 
 ```text
-{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
+{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset; also `preset.*` with kind `document`), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
 ```
 
 ### `file.newSample`
@@ -1193,7 +1193,7 @@ How to read an entry:
 **Document Presets**
 
 ```text
-{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft)
+{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft) (also `preset.*` with kind `document`)
 ```
 
 ### `file.print`
@@ -1313,7 +1313,7 @@ How to read an entry:
 **Save Export Preset**
 
 ```text
-{name, job} — kept with the preferences; a saved preset of that name is replaced, built-in names are refused
+{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.savePreset`
@@ -1321,7 +1321,7 @@ How to read an entry:
 **Save Document Preset**
 
 ```text
-{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the preferences; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused
+{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused (also `preset.*` with kind `document`)
 ```
 
 ### `file.serialize`

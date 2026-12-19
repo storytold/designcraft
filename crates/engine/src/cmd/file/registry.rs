@@ -4,37 +4,29 @@ use super::open::{file_open, file_open_bytes, file_open_recent, has_recent, rece
 use super::place::{file_place, place_contact_sheet, place_cycle, place_drop, place_grid, place_load, place_skip, read_source};
 use super::save::{FolderAccess, can_revert, file_revert, file_save, file_save_a_copy, recovery_dir};
 use super::snippets::{snippet_export, snippet_place};
-use super::{CommandSpec, PRESETS, Value, always, bad, cmd, has_doc, json, ok, str_param};
+use super::{CommandSpec, NewDocument, PRESETS, Value, always, bad, cmd, has_doc, json, ok, str_param};
+use crate::presets::KindOps;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "Document…", ["File", "New"], Some("Cmd+N"),
-            "{preset?: \"Letter\"|\"A4\"|… or a saved preset (file.savePreset), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only",
+            "{preset?: \"Letter\"|\"A4\"|… or a saved preset (file.savePreset; also `preset.*` with kind `document`), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only",
             always, file_new),
         cmd!(noundo "file.newSample", "Sample Document", ["Help"], None, "{} — a multi-page magazine sample", always, file_sample),
-        cmd!(query "file.presets", "Document Presets", [], None, "{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft)", always, |s, _| {
+        cmd!(query "file.presets", "Document Presets", [], None, "{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft) (also `preset.*` with kind `document`)", always, |s, _| {
             let mut presets: Vec<Value> = PRESETS.iter().map(|p| serde_json::to_value(p).unwrap_or_default()).collect();
-            presets.extend(
-                s.prefs
-                    .document_presets
-                    .iter()
-                    .map(|p| {
-                        let binding = if p.right_to_left_binding { "rightToLeft" } else { "leftToRight" };
-                        json!({"name": p.title, "intent": p.intent, "width": p.width, "height": p.height, "units": p.units, "binding": binding, "saved": true})
-                    }),
-            );
+            presets.extend(crate::presets::saved::<NewDocument>(s).into_iter().map(|(name, p)| {
+                let binding = if p.right_to_left_binding { "rightToLeft" } else { "leftToRight" };
+                json!({"name": name, "intent": p.intent, "width": p.width, "height": p.height, "units": p.units, "binding": binding, "saved": true})
+            }));
             Ok(Value::Array(presets))
         }),
         cmd!(noundo "file.savePreset", "Save Document Preset", [], None,
-            "{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the preferences; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused",
+            "{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused (also `preset.*` with kind `document`)",
             always, save_preset),
-        cmd!(noundo "file.deletePreset", "Delete Document Preset", [], None, "{name} — a saved document preset", always, |s, p| {
-            let name = str_param(p, "name").unwrap_or_default().trim().to_string();
-            let before = s.prefs.document_presets.len();
-            s.prefs.document_presets.retain(|x| !x.title.eq_ignore_ascii_case(&name));
-            if s.prefs.document_presets.len() == before {
-                return Err(bad("file.deletePreset", format!("no saved preset `{name}`")));
-            }
+        cmd!(noundo "file.deletePreset", "Delete Document Preset", [], None, "{name} — a saved document preset (also `preset.*` with kind `document`)", always, |s, p| {
+            let name = str_param(p, "name").unwrap_or_default().to_string();
+            crate::presets::Kind::<NewDocument>::NEW.delete(s, "file.deletePreset", &[name], crate::presets::Source::User)?;
             ok()
         }),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"),

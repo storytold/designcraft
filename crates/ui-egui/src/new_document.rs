@@ -340,11 +340,11 @@ fn cards(app: &DesignApp, tab: &str) -> Vec<Card> {
             .chain(app.ui.recent_new_documents.iter().enumerate().map(|(i, nd)| named(format!("recent:{i}"), nd.clone())))
             .collect(),
         "saved" => std::iter::once(default)
-            .chain(app.session.prefs.document_presets.iter().map(|nd| Card {
-                key: format!("saved:{}", nd.title),
-                label: nd.title.clone(),
-                nd: nd.clone(),
-                custom: preset_name(nd).is_none(),
+            .chain(designcraft_engine::presets::saved::<NewDocument>(&app.session).into_iter().map(|(name, nd)| Card {
+                key: format!("saved:{name}"),
+                label: name,
+                custom: preset_name(&nd).is_none(),
+                nd,
             }))
             .collect(),
         tab => {

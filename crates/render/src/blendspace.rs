@@ -106,6 +106,7 @@ fn same_document(old: &Document, new: &Document) -> bool {
         xml,
         articles,
         stroke_styles,
+        presets,
         inks,
         endnote_options,
         endnote_story,
@@ -149,6 +150,7 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.xml == *xml
         && old.articles == *articles
         && old.stroke_styles == *stroke_styles
+        && old.presets == *presets
         && old.inks == *inks
         && old.endnote_options == *endnote_options
         && old.endnote_story == *endnote_story

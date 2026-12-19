@@ -727,7 +727,7 @@ mod tests {
         type_into(&mut h, "Preset Name", "Flyer");
         key(&mut h, Key::Enter, Modifiers::NONE);
         assert_eq!(journal(&h, "file.savePreset").len(), 1);
-        assert!(h.state().session.prefs.document_presets.iter().any(|p| p.title == "Flyer"));
+        assert!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&h.state().session).iter().any(|(name, _)| name == "Flyer"));
         let d = draft(&h);
         assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Flyer".into()));
         assert!(journal(&h, "file.new").is_empty(), "saving a preset creates no document");
