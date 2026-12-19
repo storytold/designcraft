@@ -4881,7 +4881,6 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
     Ok(Value::Null)
 }
 
-/// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 /// The Preferences choices made with radio buttons, each only as a value the dialog shows: Save
 /// documents as (File Handling) and When Pasting from Other Applications (Clipboard Handling).
 fn radio_prefs(d: &Dialog, prefs: &mut Value) {
@@ -4893,6 +4892,7 @@ fn radio_prefs(d: &Dialog, prefs: &mut Value) {
     }
 }
 
+/// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
         "preferences" => {

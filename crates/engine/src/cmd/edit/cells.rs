@@ -219,7 +219,11 @@ const NO_NESTED_TABLES: &str = "tables can't be nested in cells yet; select cell
 fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document>) -> Result<Option<Value>> {
     let Some(target) = cell_target(s, false) else {
         let sel = &s.doc()?.selection;
-        let in_cell = sel.cells.is_none() && sel.text.and_then(|t| t.cell).is_some_and(|c| c.footnote_id().is_none());
+        // Selected cells that no longer name a table cell: refused, not pasted at the caret.
+        if sel.cells.is_some() {
+            return Err(bad("the selected cells are gone; select them again"));
+        }
+        let in_cell = sel.text.and_then(|t| t.cell).is_some_and(|c| c.footnote_id().is_none());
         return if in_cell { Err(bad(NO_NESTED_TABLES)) } else { Ok(None) };
     };
     let Some(copy) = super::lone_table(slice) else { return Ok(None) };
