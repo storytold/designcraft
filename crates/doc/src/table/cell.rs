@@ -195,6 +195,19 @@ impl Default for AltStrokes {
 }
 
 impl AltStrokes {
+    /// The stroke this pattern gives grid line `i` of the `n` lines it can govern (body row `i`'s
+    /// bottom line, or logical column `i`'s end line), as [`AltFills::fill_for`] picks a fill.
+    /// `None` leaves the line to the cells; an invisible stroke still governs it (drawn as nothing).
+    pub fn stroke_for(&self, i: usize, n: usize) -> Option<&CellStroke> {
+        let (sf, sl) = (self.skip_first as usize, self.skip_last as usize);
+        let period = u64::from(self.first) + u64::from(self.next);
+        if period == 0 || i < sf || i >= n.saturating_sub(sl) {
+            return None;
+        }
+        let k = (i - sf) as u64 % period;
+        Some(if k < u64::from(self.first) { &self.first_stroke } else { &self.next_stroke })
+    }
+
     /// A phase-independent stroke for unskipped, visually uniform patterns. Unequal
     /// patterns and skip settings are preserved for round trips until their boundary
     /// phase is supported; they must not be rendered with a guessed phase.
