@@ -382,6 +382,9 @@ mod tests {
         s.execute("text.select", &json!({"story": r["story"], "anchor": end, "focus": end})).unwrap();
         s.execute("note.new", &json!({"text": "check this"})).unwrap();
         s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
+        // Insert Endnote leaves the caret in the new endnote: the footnote goes at the end of the text.
+        let end = s.doc().unwrap().doc.stories[&sid].len();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": end, "focus": end})).unwrap();
         s.execute("footnote.insert", &json!({"text": "A footnote."})).unwrap();
         let st = &s.doc().unwrap().doc.stories[&sid];
         st.check().unwrap();
