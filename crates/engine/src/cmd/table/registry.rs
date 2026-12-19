@@ -2,7 +2,7 @@ use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
 use super::options::{get, options};
 use super::selection::{go_to_row, has_section_rows, move_rc, select, step_cell, toggle_selection};
-use super::sizing::{distribute_cols, distribute_rows, resize_border, set_col_width, set_row_height};
+use super::sizing::{distribute_cols, distribute_rows, resize_border, resize_table, set_col_width, set_row_height};
 use super::structure::{
     can_convert_rows, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
     merge, split, unmerge,
@@ -379,6 +379,15 @@ fn table_specs() -> Vec<CommandSpec> {
             "{story?, table?, frame?, axis: column|row, index, delta? | size?, keepTableSize?: bool} — moves the border after column/row `index` by `delta` (or makes that column/row `size` wide/high); later columns/rows move along. The last index is the table's end/bottom edge. keepTableSize: on an inner border the next column/row gives or takes the change; on the edge all columns/rows scale proportionally. A dragged row becomes At Least. Refuses a locked `frame`",
             in_table_or_ids,
             resize_border
+        ),
+        cmd!(
+            "table.resizeTable",
+            "Resize Table",
+            [],
+            None,
+            "{story?, table?, frame?, width? | dx?, height? | dy?, proportional?: bool} → {width, height} (the stored totals) — scales the whole table: columns to `width` points in all (or by `dx`), rows' laid-out heights to `height` (or by `dy`); give at least one, `dx`/`dy` win over `width`/`height`. proportional: both use the factor further from 1. No column or row goes below 3 pt or above 10000 pt, and a row keeps its height mode. Refuses a table laid out in more than one frame or column, and a locked `frame`",
+            in_table_or_ids,
+            resize_table
         ),
         cmd!(
             "table.distributeColumns",
