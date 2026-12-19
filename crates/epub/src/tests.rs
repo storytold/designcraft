@@ -251,7 +251,7 @@ fn navigation_follows_the_headings() {
     let link = |f: &str, t: &str, l: &str| format!("<a href=\"{f}#{t}\">{l}</a>");
     // Split Document is off: every heading is in the one content file.
     let want = format!(
-        "<h1>Inhoud</h1><ol><li>{}<ol><li>{}</li></ol></li><li>{}</li></ol>",
+        "<h1 lang=\"nl\" xml:lang=\"nl\">Inhoud</h1><ol><li>{}<ol><li>{}</li></ol></li><li>{}</li></ol>",
         link("content.xhtml", "s0-p0", "One"),
         link("content.xhtml", "s0-p2", "One point one"),
         link("content.xhtml", "s0-p4", "Two")
@@ -1055,7 +1055,8 @@ fn text_hidden_by_inherited_conditions_or_deletion_is_not_exported() {
     for gone in ["classified line", "dropped", "On a hidden layer"] {
         assert!(!html.contains(gone), "{gone} must not be exported: {html}");
     }
-    let labels: Vec<String> = chapters::toc_entries(&d, &html::reading_order(&d)).into_iter().map(|(_, label, _)| label).collect();
+    let labels: Vec<String> =
+        chapters::toc_entries(&d, &html::reading_order(&d), None, &mut Default::default()).into_iter().map(|(_, label, _)| label).collect();
     assert_eq!(labels, ["Public heading"]);
 }
 

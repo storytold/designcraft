@@ -92,6 +92,22 @@ fn epub_cover_and_fixed_layout() {
     assert!(p1.contains("width=612, height=792") && p1.contains("Page one words"), "{p1}");
 }
 
+#[test]
+fn fixed_epub_checks_printing_only_on_the_requested_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "First page", "caret": false})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let mut calls = 0;
+    let mut prints = |id| {
+        calls += 1;
+        d.item_prints(id)
+    };
+    assert!(super::formats::page_text(d, &s.cache, 0, &mut prints).contains("First page"));
+    assert!(super::formats::page_text(d, &s.cache, 1, prints).is_empty());
+    assert_eq!(calls, 1);
+}
+
 /// Fixed-layout page text leaves out frames in a multi-state object's inactive states.
 #[test]
 fn fixed_epub_text_skips_inactive_states() {
