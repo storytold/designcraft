@@ -150,7 +150,7 @@ impl Tool for PlaceGun {
             }
             PointerKind::Up => {
                 let Some(mut a) = self.start.take() else { return vec![] };
-                self.unconstrained = false;
+                let unconstrained = std::mem::take(&mut self.unconstrained);
                 if ev.mods.space {
                     let d = ev.pos - self.cur;
                     if d.x.is_finite() && d.y.is_finite() {
@@ -190,9 +190,9 @@ impl Tool for PlaceGun {
                 }
                 // The frame the drag drew: at the graphic's proportions from where it started, or
                 // the dragged rectangle unconstrained when Shift is held.
-                let r = if ev.mods.shift { r } else { cx.loaded.map_or(r, |size| proportional(sa, b, size).0) };
+                let r = if unconstrained { r } else { cx.loaded.map_or(r, |size| proportional(sa, b, size).0) };
                 let mut params = json!({"spread": crate::spread_json(sr), "x": sa.x, "y": sa.y, "rect": [r.x0, r.y0, r.x1, r.y1]});
-                if ev.mods.shift {
+                if unconstrained {
                     params["unconstrained"] = json!(true);
                 }
                 vec![Action::Exec("place.drop".into(), params)]
@@ -299,7 +299,14 @@ impl Tool for PlaceGun {
             return vec![crate::Overlay::Marquee(canvas_r), crate::Overlay::Measure { p: self.cur, text: format!("W: {w}\nH: {h}") }];
         }
         // As InDesign: the frame the graphic will fill, and its scale beside the pointer.
-        let (r, k) = drawn_frame(a, self.cur, size);
+        let (r, k) = match cx.layout.spread_at(a) {
+            Some((sr, sa)) => {
+                let (sr_r, k) = drawn_frame(sa, cx.layout.to_spread(sr, self.cur), size);
+                let on_canvas = |x: f64, y: f64| cx.layout.to_canvas(sr, Point::new(x, y));
+                (designcraft_geom::Rect::from_points(on_canvas(sr_r.x0, sr_r.y0), on_canvas(sr_r.x1, sr_r.y1)), k)
+            }
+            None => drawn_frame(a, self.cur, size),
+        };
         let pct = format!("{:.2}%", k * 100.0);
         vec![
             crate::Overlay::Marquee(r),

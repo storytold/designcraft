@@ -153,7 +153,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Loaded Graphic",
             [],
             None,
-            "{spread?, x, y, rect?: [x0,y0,x1,y1], unconstrained?: bool, frame?: id}",
+            "{spread?, x, y, rect?: [x0,y0,x1,y1], unconstrained?: bool (with rect), frame?: id}",
             has_doc,
             place_drop
         ),

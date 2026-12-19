@@ -614,6 +614,9 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("place.drop", "`unconstrained` must be true or false"))?,
     };
+    if unconstrained && frame.is_some() {
+        return Err(bad("place.drop", "`unconstrained` cannot be combined with `frame`"));
+    }
     let (x, y) = (crate::cmd::f64_or(p, "x", 0.0), crate::cmd::f64_or(p, "y", 0.0));
     let d = &s.doc()?.doc;
     let (frame_rect, xf, auto_fit) = if let Some(fid) = frame {

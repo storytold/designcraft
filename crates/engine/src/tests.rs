@@ -737,10 +737,15 @@ fn place_gun_shift_unconstrains_and_space_repositions_placed_frame() {
     let it = s.doc().unwrap().doc.spreads[0].items.last().unwrap().clone();
     assert_eq!(it.bounds(), designcraft_geom::Rect::new(150.0, 130.0, 230.0, 170.0));
 
-    // Invalid `unconstrained` parameter is rejected without consuming the loaded image.
+    // Invalid `unconstrained` parameter or combining it with `frame` is rejected without consuming
+    // the loaded image.
     s.execute("place.load", &json!({"base64": b64, "name": "a.png"})).unwrap();
     assert!(s.execute("place.drop", &json!({"rect": [10, 10, 90, 90], "unconstrained": "yes"})).is_err());
     assert!(s.loaded.is_some());
+    let f = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.execute("place.drop", &json!({"frame": f, "unconstrained": true})).is_err());
+    assert!(s.loaded.is_some());
+    assert!(s.execute("place.drop", &json!({"frame": f, "unconstrained": false})).is_ok());
 }
 
 #[test]

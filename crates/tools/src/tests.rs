@@ -3618,6 +3618,55 @@ fn place_gun_shift_unconstrains_and_space_repositions_during_drag() {
     for (b, a) in before.iter().zip(&after) {
         assert_eq!(*a, Rect::new(b.x0 + 40.0, b.y0 + 25.0, b.x1 + 40.0, b.y1 + 25.0));
     }
+
+    // Release matches the previewed unconstrained state even if Up carries a different Shift flag.
+    let mut u = create("placeGun");
+    let _ = u.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = u.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0).with_mods(shift));
+    let shown = marquee(&u.overlays(&cx));
+    let out = u.pointer(&cx, &PointerEvent::new(PointerKind::Up, 180.0, 300.0));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    assert_eq!(p["unconstrained"], serde_json::json!(true));
+    let expected = l.xf(sr).inverse().transform_rect_bbox(shown);
+    assert_eq!(p["rect"], serde_json::json!([expected.x0, expected.y0, expected.x1, expected.y1]));
+
+    let mut c_tool = create("placeGun");
+    let _ = c_tool.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = c_tool.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0));
+    let shown = marquee(&c_tool.overlays(&cx));
+    let out = c_tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, 180.0, 300.0).with_mods(shift));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    assert!(p.get("unconstrained").is_none(), "{p:?}");
+    let expected = l.xf(sr).inverse().transform_rect_bbox(shown);
+    assert_eq!(p["rect"], serde_json::json!([expected.x0, expected.y0, expected.x1, expected.y1]));
+
+    // On a quarter-turned spread the constrained preview is computed in spread space so it matches
+    // what release places.
+    let mut rot = Document::new(&NewDocument::default());
+    std::sync::Arc::make_mut(&mut rot.spreads[0]).pages[0].view_rotation = 1;
+    let rot_layout = CanvasLayout::new(&rot, false);
+    let mut rot_cx = ctx(&rot, &s, &c, &rot_layout);
+    rot_cx.loaded = Some((40.0, 20.0));
+    let mut rt = create("placeGun");
+    let _ = rt.pointer(&rot_cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = rt.pointer(&rot_cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0));
+    let rot_preview = marquee(&rt.overlays(&rot_cx));
+    let out = rt.pointer(&rot_cx, &PointerEvent::new(PointerKind::Up, 180.0, 300.0));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    let rot_sr = rot_layout.spread_at(Point::new(100.0, 100.0)).unwrap().0;
+    let placed: Vec<f64> = p["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let placed_canvas = rot_layout.xf(rot_sr).transform_rect_bbox(Rect::new(placed[0], placed[1], placed[2], placed[3]));
+    for (g, w) in [
+        (rot_preview.x0, placed_canvas.x0),
+        (rot_preview.y0, placed_canvas.y0),
+        (rot_preview.x1, placed_canvas.x1),
+        (rot_preview.y1, placed_canvas.y1),
+    ] {
+        assert!((g - w).abs() < 1e-6, "preview {rot_preview:?} vs placed {placed_canvas:?}");
+    }
 }
 
 /// A turned object's handles sit on its own (turned) box, not on the bounding box around it; a
