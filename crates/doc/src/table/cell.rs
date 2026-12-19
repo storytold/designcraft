@@ -207,23 +207,6 @@ impl AltStrokes {
         let k = (i - sf) as u64 % period;
         Some(if k < u64::from(self.first) { &self.first_stroke } else { &self.next_stroke })
     }
-
-    /// A phase-independent stroke for unskipped, visually uniform patterns. Unequal
-    /// patterns and skip settings are preserved for round trips until their boundary
-    /// phase is supported; they must not be rendered with a guessed phase.
-    pub fn uniform_stroke(&self) -> Option<&CellStroke> {
-        if self.skip_first > 0 || self.skip_last > 0 {
-            return None;
-        }
-        match (self.first > 0, self.next > 0) {
-            (true, false) => Some(&self.first_stroke),
-            (false, true) => Some(&self.next_stroke),
-            (true, true) if self.first_stroke == self.next_stroke || (!self.first_stroke.is_visible() && !self.next_stroke.is_visible()) => {
-                Some(&self.first_stroke)
-            }
-            _ => None,
-        }
-    }
 }
 
 fn no_flags(flags: &[bool; 4]) -> bool {
