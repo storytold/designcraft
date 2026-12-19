@@ -470,7 +470,14 @@ mod grid_tracking {
 
     /// [`line`] in frame `rect`.
     fn line_in(text: &str, rect: Rect, grid: bool, on: bool, set: &str, vertical: bool) -> Vec<Vec<PlacedGlyph>> {
-        let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('漢', '‰'), ('字', '‰'), ('（', '‰'), ('A', 'A')]).unwrap();
+        line_with(text, rect, grid, on, set, vertical, |_| {})
+    }
+
+    /// [`line_in`] after `edit` of the story.
+    fn line_with(text: &str, rect: Rect, grid: bool, on: bool, set: &str, vertical: bool, edit: impl FnOnce(&mut Story)) -> Vec<Vec<PlacedGlyph>> {
+        // ◌́ is a mark without an advance, in its base's cluster.
+        let glyphs = [('漢', '‰'), ('字', '‰'), ('（', '‰'), ('A', 'A'), ('１', '‰'), ('２', '‰'), ('1', '1'), ('2', '2'), ('\u{301}', '\u{301}')];
+        let font = designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap();
         designcraft_fonts::FontDb::global().add_font(font);
         let para = ParaAttrs { cjk_grid_tracking: Some(on), ..Default::default() };
         let (mut d, sid, _) = doc_with(text, rect, para);
@@ -482,6 +489,7 @@ mod grid_tracking {
             f.over.font_family = Some(FAMILY.into());
             f.over.size = Some(12.0);
         });
+        edit(d.story_mut(sid).unwrap());
         let cs = compose_story(&d, sid, &ComposeOptions::default());
         all_lines(&cs).iter().map(|l| l.glyphs.clone()).collect()
     }
@@ -550,5 +558,66 @@ mod grid_tracking {
         let width = 5.0 * pitch - 2.0 * em / 12.0;
         let lines = line_in("漢字漢字漢字漢", Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true);
         assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [5, 2]);
+    }
+
+    /// Tracking and the paragraph's letter spacing are room between characters: the character
+    /// grows by its share of the aki whatever follows it (noted in review).
+    #[test]
+    fn tracking_and_letter_spacing_do_not_grow_with_the_character() {
+        let wide = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let pitch = |on: bool, edit: fn(&mut Story)| {
+            let l = line_with("漢字漢字", wide, true, on, "Nothing", false, edit);
+            let x = xs(&l[0]);
+            x[2] - x[1]
+        };
+        let grown = |edit: fn(&mut Story)| pitch(true, edit) - pitch(false, edit);
+        let plain = grown(|_| {});
+        let tracked = |st: &mut Story| st.format_chars(0..12, |f| f.over.tracking = Some(100.0));
+        let spaced = |st: &mut Story| st.format_paras(0..12, |p| p.para.letter_space_desired = Some(0.5));
+        assert!(pitch(false, tracked) > pitch(false, |_| {}) && pitch(false, spaced) > pitch(false, |_| {}), "the spacing is set");
+        assert!(close(grown(tracked), plain), "tracking: {} {plain}", grown(tracked));
+        assert!(close(grown(spaced), plain), "letter spacing: {} {plain}", grown(spaced));
+    }
+
+    /// A tate-chu-yoko group is one character (InDesign, observed black-box with 12, １２, 1 and 123
+    /// in 100 pt cells and a 20 pt aki): the character after it is where it is after a kanji in the
+    /// group's place, and the group's glyphs keep one place along the line (noted in review).
+    #[test]
+    fn a_tate_chu_yoko_group_is_tracked_as_one_character() {
+        let tall = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let after = |gs: &[PlacedGlyph]| gs.iter().rfind(|g| g.rendered_char == '字').map(|g| g.x).unwrap();
+        // A kanji in the group's place: where the next character is, and how far tracking moves it.
+        let place = |on: bool| line_in("漢漢字漢", tall, true, on, "Nothing", true).remove(0);
+        let kanji = after(&place(true));
+        let kanji_moved = xs(&place(true))[1] - xs(&place(false))[1];
+        for digits in ["１２", "12"] {
+            let text = format!("漢{digits}字漢");
+            let group = |st: &mut Story| st.format_chars(3..3 + digits.len(), |f| f.over.tate_chu_yoko = Some(true));
+            let along = |on: bool| {
+                let glyphs = line_with(&text, tall, true, on, "Nothing", true, group).remove(0);
+                (glyphs.iter().filter_map(|g| g.tcy.map(|t| g.x + t[0])).collect::<Vec<f64>>(), after(&glyphs))
+            };
+            let ((on, next), (off, _)) = (along(true), along(false));
+            assert!(on.len() == 2 && close(on[0], on[1]), "{digits}: the digits are at {on:?}");
+            assert!(close(next, kanji), "{digits}: the next character is at {next}, after a kanji at {kanji}");
+            assert!(close(on[0] - off[0], kanji_moved), "{digits}: the group moved {}, a kanji {kanji_moved}", on[0] - off[0]);
+        }
+    }
+
+    /// A line's last character gives its half back with a mark after it too: the mark ends the
+    /// cluster, and without the half there it went to a line of its own (noted in review).
+    #[test]
+    fn a_mark_after_the_last_character_stays_on_its_line() {
+        let em = {
+            let off = line("漢字", 300.0, true, false, "Nothing", true);
+            xs(&off[0])[1] - xs(&off[0])[0]
+        };
+        // Five cells and the four aki between them.
+        let width = 5.0 * (em + 2.0 * em / 12.0) - 2.0 * em / 12.0;
+        let lines = |text: &str| line_in(text, Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true);
+        assert_eq!(lines("漢字漢字漢").len(), 1);
+        let marked = lines("漢字漢字漢\u{301}");
+        assert_eq!(marked.len(), 1, "{:?}", marked.iter().map(Vec::len).collect::<Vec<_>>());
+        assert_eq!(marked[0].iter().filter(|g| g.adv > 0.0).count(), 5);
     }
 }
