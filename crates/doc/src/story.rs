@@ -260,6 +260,123 @@ pub struct TextFileLink {
     /// was edited in the layout (an update replaces those edits).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub story_hash: String,
+    /// The Spreadsheet Import Options a spreadsheet was placed with (absent for other files and
+    /// for links made before they existed, which update with the defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<SheetImport>,
+}
+
+/// Spreadsheet Import Options: which cells of a workbook File › Place brings in and how. The
+/// defaults give one plain table of the first worksheet's used range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SheetImport {
+    /// A worksheet by its exact name; `None`: the first worksheet in workbook order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// `A1:G15`, `B3` or a range name; `None`: the sheet's used range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// Hidden rows and columns come along.
+    pub hidden: bool,
+    pub table: SheetTable,
+    /// The table style of an unformatted table; `None`: [Basic Table].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_style: Option<String>,
+    pub align: SheetAlign,
+    /// Pictures in or over cells become graphic cells.
+    pub pictures: bool,
+    /// Numbers shown in General form keep at most this many fraction digits (0 to 15).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
+    /// Straight quotes in text cells become typographer's quotes.
+    pub quotes: bool,
+}
+
+impl Default for SheetImport {
+    fn default() -> Self {
+        SheetImport {
+            sheet: None,
+            range: None,
+            hidden: true,
+            table: SheetTable::default(),
+            table_style: None,
+            align: SheetAlign::default(),
+            pictures: false,
+            decimals: None,
+            quotes: false,
+        }
+    }
+}
+
+impl SheetImport {
+    /// The largest `decimals`.
+    pub const MAX_DECIMALS: u8 = 15;
+}
+
+/// How a placed worksheet lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SheetTable {
+    /// A table with the spreadsheet's fills, fonts, alignment, borders and sizes.
+    Formatted,
+    /// A plain table with a table style.
+    #[default]
+    Unformatted,
+    /// No table: one paragraph per row, cells joined by tabs.
+    TabbedText,
+    /// Formatted when placed; Update Link changes only the cell texts.
+    FormattedOnce,
+}
+
+impl SheetTable {
+    pub const ALL: [SheetTable; 4] = [SheetTable::Formatted, SheetTable::Unformatted, SheetTable::TabbedText, SheetTable::FormattedOnce];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SheetTable::Formatted => "formatted",
+            SheetTable::Unformatted => "unformatted",
+            SheetTable::TabbedText => "tabbedText",
+            SheetTable::FormattedOnce => "formattedOnce",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == s)
+    }
+
+    /// Does the table carry the spreadsheet's cell formatting?
+    pub fn formatted(self) -> bool {
+        matches!(self, SheetTable::Formatted | SheetTable::FormattedOnce)
+    }
+}
+
+/// The horizontal alignment of placed cells: the spreadsheet's own, or one for every cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SheetAlign {
+    #[default]
+    Current,
+    Left,
+    Center,
+    Right,
+}
+
+impl SheetAlign {
+    pub const ALL: [SheetAlign; 4] = [SheetAlign::Current, SheetAlign::Left, SheetAlign::Center, SheetAlign::Right];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SheetAlign::Current => "current",
+            SheetAlign::Left => "left",
+            SheetAlign::Center => "center",
+            SheetAlign::Right => "right",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.name() == s)
+    }
 }
 
 fn is_zero_i64(v: &i64) -> bool {

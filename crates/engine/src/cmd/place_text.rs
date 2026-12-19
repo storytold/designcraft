@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use super::bad;
 use crate::{Result, Session};
 
+mod cell;
+mod refresh;
+mod sheet;
+
 /// Add the imported styles the document doesn't have yet (existing styles win, as in InDesign's
 /// default style-conflict option).
 /// How imported styles that share a name with the document's are handled (Word Import Options).
@@ -217,6 +221,7 @@ fn text_link(
         style_conflicts: conflict.name().into(),
         remove_styles: remove,
         story_hash: super::links::story_hash(story),
+        sheet: None,
     }
 }
 
@@ -232,7 +237,9 @@ pub(crate) fn reimport(
     let link =
         d.story(sid).and_then(|s| s.file_link.clone()).ok_or_else(|| bad("links.update", format!("story {} isn't linked to a file", sid.0)))?;
     let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
-    let mut imp = designcraft_textimport::import(&name, bytes).map_err(|e| bad("links.update", format!("{name}: {e}")))?;
+    let options = link.sheet.clone().unwrap_or_default();
+    let mut imp = designcraft_textimport::import_with(&name, bytes, &options).map_err(|e| bad("links.update", format!("{name}: {e}")))?;
+    let spreadsheet = designcraft_textimport::is_spreadsheet(&name, bytes);
     if link.remove_styles {
         strip(&mut imp.story);
         imp.para_styles.clear();
@@ -244,9 +251,14 @@ pub(crate) fn reimport(
         link.style_map.into_iter().filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some()).collect();
     let map = map_styles(d, &mut imp, &map, conflict);
     add_styles(d, &imp, conflict);
+    if spreadsheet {
+        let more = sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Warn)?;
+        imp.warnings.extend(more);
+    }
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
     fill(story, &imp.story);
-    story.file_link = Some(text_link(path, bytes, before, map, conflict, link.remove_styles, story));
+    let sheet = spreadsheet.then_some(options);
+    story.file_link = Some(TextFileLink { sheet, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
     Ok(imp.warnings)
 }
 
@@ -553,7 +565,12 @@ pub(super) fn place_text(
     path: Option<String>,
     before: Option<designcraft_doc::Fingerprint>,
 ) -> Result<Value> {
-    let mut imp = designcraft_textimport::import(name, bytes).map_err(|e| bad("file.place", e.to_string()))?;
+    let options = sheet::param(p, "file.place")?;
+    let spreadsheet = designcraft_textimport::is_spreadsheet(name, bytes);
+    if spreadsheet {
+        sheet::check(&s.doc()?.doc, &options, "file.place")?;
+    }
+    let mut imp = designcraft_textimport::import_with(name, bytes, &options).map_err(|e| bad("file.place", e.to_string()))?;
     let remove = p.get("removeStyles").and_then(Value::as_bool).unwrap_or(false);
     if remove {
         strip(&mut imp.story);
@@ -589,6 +606,9 @@ pub(super) fn place_text(
     s.edit(|d, sel| {
         let had_notes = d.stories.values().any(|st| holds_notes(st));
         add_styles(d, &imp, conflict);
+        if spreadsheet {
+            warnings.extend(sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Fail)?);
+        }
         if !had_notes {
             adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
         }
@@ -644,7 +664,11 @@ pub(super) fn place_text(
             d.prune_story_text_ranges(sid);
             let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             fill(story, &imp.story);
-            story.file_link = link.as_deref().map(|path| text_link(path, bytes, before, map.clone(), conflict, remove, story));
+            story.file_link = link.as_deref().map(|path| TextFileLink {
+                // A linked spreadsheet keeps its import options for Update Link.
+                sheet: spreadsheet.then(|| options.clone()),
+                ..text_link(path, bytes, before, map.clone(), conflict, remove, story)
+            });
             *sel = designcraft_doc::Selection::items(vec![fid]);
             sid
         };

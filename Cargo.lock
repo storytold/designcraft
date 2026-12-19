@@ -2951,6 +2951,7 @@ name = "designcraft-textimport"
 version = "0.23.0"
 dependencies = [
  "craft-docx",
+ "craft-drawingml",
  "craft-file-formats",
  "craft-idml",
  "craft-markdown",
