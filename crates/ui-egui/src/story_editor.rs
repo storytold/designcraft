@@ -9,7 +9,7 @@ use egui::pos2;
 use serde_json::json;
 
 use designcraft_compose::ComposedStory;
-use designcraft_doc::StoryId;
+use designcraft_doc::{CellAddr, Story, StoryId};
 
 use crate::DesignApp;
 use crate::theme::Tokens;
@@ -37,8 +37,12 @@ const RULER_LABEL_SIZE: f32 = 9.0;
 /// is on, as Type › Show Hidden Characters marks paragraph ends on the canvas.
 const PARAGRAPH_MARK: &str = "¶";
 
-/// Rows the text shows at least.
+/// Rows the text of a story without tables shows at least.
 const TEXT_ROWS: usize = 20;
+/// How far a table's cells are indented from its header, in screen points.
+const INDENT: f32 = 16.0;
+
+mod blocks;
 
 /// The story open in the Story Editor. Story ids are counted per document, so the editor is bound
 /// to the document the story belongs to.
@@ -62,24 +66,77 @@ pub fn title(app: &DesignApp) -> Option<String> {
     Some(crate::i18n::tr(&app.ui.language, "Story Editor — {count} words").replace("{count}", &words))
 }
 
-/// What the editor shows of its story this frame.
-struct Snapshot {
-    sid: StoryId,
-    text: String,
-    /// Each paragraph's style name, in the interface language.
-    styles: Vec<String>,
-    /// The first byte that does not fit the story's frames.
-    overset: Option<usize>,
-    /// The depth ruler's values, while it shows.
-    depths: Option<Vec<(usize, f64)>>,
+/// How the editor shows every field this frame: the View menu's settings.
+struct View {
     unit: designcraft_geom::Unit,
     /// The style name column's width, while it shows.
     style_width: Option<f32>,
+    /// The depth ruler shows beside the story's text.
+    ruler: bool,
     /// The text size, in points.
     size: f32,
     /// View › Story Editor › Show Paragraph Break Marks: a ¶ after each paragraph's last row, as Type › Show Hidden
     /// Characters marks paragraph ends on the canvas.
     marks: bool,
+}
+
+/// One text field of the editor: a text block of the story, or the text of a table cell.
+struct Field {
+    /// The cell whose text it shows; `None` for the story's own text.
+    cell: Option<CellAddr>,
+    /// The bytes of the story's (or the cell's) text it shows.
+    range: std::ops::Range<usize>,
+    text: String,
+    /// The style name of each paragraph it lays out, in the interface language.
+    styles: Vec<String>,
+    /// The first byte of `text` that does not fit.
+    overset: Option<usize>,
+    /// The depth ruler's values, as bytes of `text`, while the ruler shows beside it.
+    depths: Option<Vec<(usize, f64)>>,
+    /// Its accessible name: `Story Editor` for the story's text, a cell's label line for a cell's.
+    name: String,
+    /// The line above the text that names it (a cell's row and column).
+    caption: Option<String>,
+    /// How far it is indented from the editor's text column, in screen points.
+    indent: f32,
+}
+
+/// A cell of a table block.
+enum CellItem {
+    /// A cell of text: its field, captioned with its name.
+    Text(Field),
+    /// A graphic cell: its name.
+    Graphic(String),
+}
+
+/// A table of the story, as the editor lists it.
+struct TableItem {
+    id: u64,
+    /// `Table: {rows} rows, {columns} columns`.
+    header: String,
+    /// The style name of the anchor's paragraph.
+    style: String,
+    /// The story's text stops fitting at the table.
+    overset: bool,
+    cells: Vec<CellItem>,
+}
+
+/// A block of the editor's body.
+enum Item {
+    Text(Field),
+    Table(TableItem),
+}
+
+/// What the editor shows of its story this frame.
+struct Snapshot {
+    sid: StoryId,
+    /// The story's own text.
+    text: String,
+    /// The first byte of the story's text that does not fit its frames.
+    overset: Option<usize>,
+    view: View,
+    /// The story's blocks, in text order: one text block for a story without tables.
+    items: Vec<Item>,
 }
 
 impl Snapshot {
@@ -91,42 +148,174 @@ impl Snapshot {
         let story = st.doc.story(sid)?;
         let cs = app.session.cache.get(&st.doc, sid, None);
         let lang = app.ui.language.as_str();
-        Some(Snapshot {
-            sid,
-            text: story.text.clone(),
-            styles: story.paras.iter().map(|para| crate::i18n::style_name(lang, &para.style).to_owned()).collect(),
-            overset: cs.overset_at,
-            depths: app.ui.story_editor_depth_ruler.then(|| line_depths(&cs)),
+        let view = View {
             unit: st.doc.settings.vertical_units,
             style_width: app.ui.story_editor_style_column.then(|| style_column_width(app.ui.story_editor_style_width)),
+            ruler: app.ui.story_editor_depth_ruler,
             size: app.ui.story_editor_size.clamp(8.0, 36.0),
             marks: app.ui.story_editor_paragraph_marks,
-        })
+        };
+        let depths = view.ruler.then(|| line_depths(&cs));
+        let split = blocks::blocks(story);
+        let last = split.len().saturating_sub(1);
+        let items = split
+            .iter()
+            .enumerate()
+            .map(|(i, block)| match block {
+                blocks::Block::Text(range) => Item::Text(text_block(lang, story, range, cs.overset_at, depths.as_deref(), i == last)),
+                blocks::Block::Table { range, table, para } => Item::Table(table_item(lang, story, &cs, range, *table, *para)),
+            })
+            .collect();
+        Some(Snapshot { sid, text: story.text.clone(), overset: cs.overset_at, view, items })
     }
 
     /// The characters of the text after the overset point.
     fn overset_chars(&self, overset: usize) -> usize {
         self.text[overset.min(self.text.len())..].chars().count()
     }
+
+    /// The story has tables, so its blocks are listed in a scroll container rather than as one text filling the panel.
+    fn has_tables(&self) -> bool {
+        self.items.iter().any(|item| matches!(item, Item::Table(_)))
+    }
+}
+
+/// The style names of `story`'s paragraphs `paras`, in the interface language.
+fn style_names(lang: &str, story: &Story, paras: std::ops::Range<usize>) -> Vec<String> {
+    story.paras.get(paras).unwrap_or_default().iter().map(|para| crate::i18n::style_name(lang, &para.style).to_owned()).collect()
+}
+
+/// The field of the text block over `range` of `story`: the overset point and the depth ruler's values that fall in it
+/// (in the last block, also those at the end of the story).
+fn text_block(
+    lang: &str,
+    story: &Story,
+    range: &std::ops::Range<usize>,
+    overset: Option<usize>,
+    depths: Option<&[(usize, f64)]>,
+    last: bool,
+) -> Field {
+    let inside = |at: usize| range.contains(&at) || (last && at == range.end);
+    Field {
+        cell: None,
+        range: range.clone(),
+        text: story.text[range.clone()].to_owned(),
+        styles: style_names(lang, story, blocks::label_paras(story, range)),
+        overset: overset.filter(|&at| inside(at)).map(|at| at - range.start),
+        depths: depths.map(|depths| depths.iter().filter(|(at, _)| inside(*at)).map(|&(at, depth)| (at - range.start, depth)).collect()),
+        name: crate::i18n::tr(lang, "Story Editor").to_owned(),
+        caption: None,
+        indent: 0.0,
+    }
+}
+
+/// The table block of table `id`, anchored in paragraph `para` of `story`, covering `range`: its header and its
+/// cells in row order, each named by its row and column. A cell's overset point is where its first placement that is
+/// not a repeat stops fitting; a cell with no placement in a table that does not fit is overset from its start.
+fn table_item(lang: &str, story: &Story, cs: &ComposedStory, range: &std::ops::Range<usize>, id: u64, para: usize) -> TableItem {
+    let tr = |text: &str| crate::i18n::tr(lang, text).to_owned();
+    let style = style_names(lang, story, para..para + 1).pop().unwrap_or_default();
+    let Some(table) = story.tables.get(&id) else {
+        return TableItem { id, header: String::new(), style, overset: false, cells: Vec::new() };
+    };
+    let header =
+        tr("Table: {rows} rows, {columns} columns").replace("{rows}", &table.nrows().to_string()).replace("{columns}", &table.ncols().to_string());
+    let frags: Vec<_> = cs.frames.iter().flat_map(|frame| frame.tables.iter()).filter(|frag| frag.table == id).collect();
+    let table_overset = !frags.iter().any(|frag| frag.last);
+    let cell_overset =
+        |row: usize, col: usize| match frags.iter().flat_map(|frag| frag.cells.iter()).find(|p| p.row == row && p.col == col && !p.repeated) {
+            Some(placed) => placed.text.overset_at,
+            None => table_overset.then_some(0),
+        };
+    let cells = blocks::shown_cells(table)
+        .into_iter()
+        .filter_map(|(row, col)| {
+            let cell = table.cell(row, col)?;
+            let overset = cell_overset(row, col);
+            let name = cell_label(lang, blocks::cell_name(table, row, col), overset.is_some());
+            if cell.graphic.is_some() {
+                return Some(CellItem::Graphic(name));
+            }
+            let text = &cell.text;
+            let all = 0..text.len();
+            Some(CellItem::Text(Field {
+                cell: Some(CellAddr { table: id, row, col }),
+                styles: style_names(lang, text, blocks::label_paras(text, &all)),
+                range: all,
+                text: text.text.clone(),
+                overset,
+                depths: None,
+                name: name.clone(),
+                caption: Some(name),
+                indent: INDENT,
+            }))
+        })
+        .collect();
+    TableItem { id, header, style, overset: cs.overset_at.is_some_and(|at| range.contains(&at)), cells }
+}
+
+/// A cell's label line and accessible name: `Row {row}, Column {column}`, a merged cell's rows and columns, ` (header)`
+/// or ` (footer)` in those rows, and ` (overset)` while its text does not fit.
+fn cell_label(lang: &str, name: blocks::CellName, overset: bool) -> String {
+    let tr = |text: &str| crate::i18n::tr(lang, text).to_owned();
+    let n = |v: usize| v.to_string();
+    let ((r0, r1), (c0, c1)) = (name.rows, name.cols);
+    let mut label = match (r0 == r1, c0 == c1) {
+        (true, true) => tr("Row {row}, Column {column}").replace("{row}", &n(r0)).replace("{column}", &n(c0)),
+        (false, true) => tr("Rows {first}–{last}, Column {column}").replace("{first}", &n(r0)).replace("{last}", &n(r1)).replace("{column}", &n(c0)),
+        (true, false) => tr("Row {row}, Columns {first}–{last}").replace("{row}", &n(r0)).replace("{first}", &n(c0)).replace("{last}", &n(c1)),
+        (false, false) => tr("Rows {firstRow}–{lastRow}, Columns {firstColumn}–{lastColumn}")
+            .replace("{firstRow}", &n(r0))
+            .replace("{lastRow}", &n(r1))
+            .replace("{firstColumn}", &n(c0))
+            .replace("{lastColumn}", &n(c1)),
+    };
+    if name.header {
+        label.push_str(&tr(" (header)"));
+    } else if name.footer {
+        label.push_str(&tr(" (footer)"));
+    }
+    if overset {
+        label.push_str(&tr(" (overset)"));
+    }
+    label
+}
+
+/// An edit in one field: the field's cell and range, and the edit as bytes of the field's text.
+struct FieldEdit {
+    cell: Option<CellAddr>,
+    range: std::ops::Range<usize>,
+    edit: (usize, usize, String),
 }
 
 /// What the person did in the editor this frame.
 #[derive(Default)]
 struct Changes {
-    /// The text edit as a range replacement: start and end bytes of the story's text, and the new text.
-    edit: Option<(usize, usize, String)>,
+    /// The text edit of one field, as a range replacement of its text.
+    edit: Option<FieldEdit>,
     /// The style name column's width the bar was dragged to.
     width: Option<f32>,
 }
 
-/// Applies `changes` to the story `sid`: the column width, then the text edit.
+/// Applies `changes` to the story `sid`: the column width, then the text edit. A text block's edit is shifted to the
+/// story's text, with the returns that keep tables in paragraphs of their own; a cell's edit goes to the cell.
 fn apply(app: &mut DesignApp, sid: StoryId, changes: Changes) {
     if let Some(w) = changes.width {
         let _ = app.run("view.storyEditorStyleColumn", json!({"width": w}));
     }
-    if let Some((a, b, text)) = changes.edit {
-        let _ = app.run("story.replaceRange", json!({"story": sid.0, "start": a, "end": b, "text": text}));
+    let Some(FieldEdit { cell, range, edit }) = changes.edit else { return };
+    let (a, b, text) = match cell {
+        Some(_) => (edit.0 + range.start, edit.1 + range.start, edit.2),
+        None => {
+            let Some(story) = app.session.active().and_then(|st| st.doc.story(sid)) else { return };
+            blocks::story_edit(story, &range, edit)
+        }
+    };
+    let mut params = json!({"story": sid.0, "start": a, "end": b, "text": text});
+    if let Some(c) = cell {
+        params["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
     }
+    let _ = app.run("story.replaceRange", params);
 }
 
 /// Floats the editor's panel while it has a story, and closes it while it has none: `app.storyEditor` calls it after
@@ -244,14 +433,21 @@ fn minimal_edit(old: &str, new: &str) -> Option<(usize, usize, String)> {
     Some((pre, old.len() - suf, new[pre..new.len() - suf].to_string()))
 }
 
-/// The depth ruler of `s` in `bar`, beside its text laid out as `galley` from screen y `top`: its strip, and a tick and
-/// a label at the row each mark's line starts on.
-fn paint_ruler(painter: &egui::Painter, s: &Snapshot, depths: &[(usize, f64)], bar: egui::Rect, galley: &egui::Galley, top: f32) {
+/// The depth ruler of the field over `text` in `bar`, beside the text laid out as `galley` from screen y `top`: its
+/// strip, and a tick and a label at the row each mark's line starts on.
+fn paint_ruler(
+    painter: &egui::Painter,
+    unit: designcraft_geom::Unit,
+    text: &str,
+    depths: &[(usize, f64)],
+    bar: egui::Rect,
+    galley: &egui::Galley,
+    top: f32,
+) {
     let t = Tokens::get(painter.ctx());
-    let unit = s.unit;
     painter.rect_filled(bar, 0.0, t.ruler);
     let ticks = depth_ticks(depths, unit.ruler_ticks(1.0).0);
-    let rows = start_rows(galley, &char_offsets(&s.text, ticks.iter().map(|tick| tick.0)));
+    let rows = start_rows(galley, &char_offsets(text, ticks.iter().map(|tick| tick.0)));
     let marks = ticks.iter().zip(rows).map(|(&(_, depth), row)| (top + row.1, depth));
     for (y, depth) in spaced_marks(marks, RULER_LABEL_GAP) {
         painter.line_segment([pos2(bar.max.x - 8.0, y), pos2(bar.max.x, y)], egui::Stroke::new(1.0, t.ruler_tick));
@@ -412,9 +608,6 @@ fn char_offsets(text: &str, bytes: impl Iterator<Item = usize>) -> Vec<usize> {
     out
 }
 
-/// The editor's body on the craft UI framework, while it is installed: one app-defined component holds the story's
-/// text part and paints the style name column, its bar, the depth ruler and the overset line beside the rows the text
-/// part laid out; the OVERSET line under it is framework text.
 /// Vertical offset of the first laid-out row of each paragraph, from `(row y, row ends with a newline)` in layout
 /// order. A paragraph that wraps spans several rows, so counting characters per line drifts from what the editor
 /// draws; the rows themselves are the truth.
@@ -430,10 +623,15 @@ fn paragraph_start_offsets(rows: impl Iterator<Item = (f32, bool)>) -> Vec<f32> 
     starts
 }
 
+/// The editor's body on the craft UI framework, while it is installed. Each text field is one app-defined component that
+/// holds its text part and paints the style name column, its bar, the depth ruler and the overset line beside the rows
+/// the text part laid out. A story without tables is one such field filling the panel; a story with tables lists its
+/// blocks in a scroll container: text blocks, and for each table its header line, its cell fields and a closing rule.
+/// The OVERSET line under them is framework text.
 mod framework {
     use super::{
-        Changes, LABEL_HEIGHT, LABEL_SIZE, OVERSET_RED, RULER_WIDTH, STYLE_BAR_WIDTH, Snapshot, TEXT_ROWS, char_offsets, minimal_edit, paint_ruler,
-        paragraph_start_offsets, start_rows, style_column_width,
+        CellItem, Changes, Field, FieldEdit, Item, LABEL_HEIGHT, LABEL_SIZE, OVERSET_RED, RULER_WIDTH, STYLE_BAR_WIDTH, Snapshot, TEXT_ROWS,
+        TableItem, View, char_offsets, minimal_edit, paint_ruler, paragraph_start_offsets, start_rows, style_column_width,
     };
     use crate::DesignApp;
     use crate::theme::Tokens;
@@ -441,25 +639,35 @@ mod framework {
     use craft_theme::variant::Tone;
     use craft_ui_widgets::contract::{
         Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
-        Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing,
+        Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
     };
     use craft_ui_widgets::display::{Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::primitives::{TextKey, TextLayout, TextOptions};
+    use craft_ui_widgets::primitives::{TextKey, TextLayout, TextOptions, TextRun, Wrap};
     use craft_ui_widgets::style::{ComponentStyle, StyleCx, TypeRole};
-    use egui::{Pos2, Rect, Response, Stroke, Vec2, pos2, vec2};
+    use egui::{FontId, Pos2, Rect, Response, Stroke, Vec2, pos2, vec2};
 
     const TEXT: PartKey = PartKey::new("text");
     const BAR: PartKey = PartKey::new("bar");
     const STYLE: PartKey = PartKey::new("style");
     /// The least room the text takes beside the columns, in screen points.
     const LEAST_TEXT: Vec2 = Vec2::new(120.0, 60.0);
+    /// Room a text field takes beyond its laid-out rows: the text part's one-point margin above and below.
+    const TEXT_SLACK: f32 = 2.0;
+    /// Height of a table block's header line and of a graphic cell's line, in screen points.
+    const LINE_HEIGHT: f32 = 22.0;
+    /// Size of the text on those lines, in points.
+    const LINE_TEXT_SIZE: f32 = 13.0;
+    /// Side of the table icon on a header line, in screen points.
+    const ICON: f32 = 16.0;
+    /// Height of the rule that closes a table block, the rule centred in it, in screen points.
+    const RULE_ROOM: f32 = 7.0;
 
     fn text_key() -> TextKey<String> {
         TextKey::new(TEXT)
     }
 
-    /// The look of the editor's body: no surface of its own; the text part and the columns are the body.
+    /// The look of the editor's fields and lines: no surface of their own; the text parts and the columns are the body.
     #[derive(Clone, Debug, PartialEq)]
     pub(super) struct StoryTextStyle;
 
@@ -475,7 +683,7 @@ mod framework {
         drag: Option<(f32, f32)>,
     }
 
-    /// What the body reports: the text's edit and the column width the bar was dragged to in this pass.
+    /// What a field reports: the text's edit and the column width the bar was dragged to in this pass.
     #[derive(Debug)]
     pub(super) struct StoryTextOutput {
         pub(super) edit: EditResponse<String>,
@@ -490,8 +698,8 @@ mod framework {
         }
     }
 
-    /// Where the body's columns are: the style names and their bar while the column shows, the depth ruler while it
-    /// shows, and the text in the rest, left to right.
+    /// Where a field's or line's columns are: the style names and their bar while the column shows, the depth ruler
+    /// while it shows, and the text in the rest, left to right, `indent` in from the ruler.
     struct Geometry {
         column: Option<Rect>,
         bar: Option<Rect>,
@@ -499,7 +707,7 @@ mod framework {
         text: Rect,
     }
 
-    fn geometry(s: &Snapshot, rect: Rect) -> Geometry {
+    fn geometry(view: &View, rect: Rect, indent: f32) -> Geometry {
         let mut x = rect.min.x;
         let mut take = |width: Option<f32>| {
             width.map(|width| {
@@ -508,32 +716,72 @@ mod framework {
                 taken
             })
         };
-        let column = take(s.style_width);
-        let bar = take(s.style_width.map(|_| STYLE_BAR_WIDTH));
-        let ruler = take(s.depths.as_ref().map(|_| RULER_WIDTH));
-        let text = Rect::from_x_y_ranges(x.min(rect.max.x)..=rect.max.x, rect.y_range());
+        let column = take(view.style_width);
+        let bar = take(view.style_width.map(|_| STYLE_BAR_WIDTH));
+        let ruler = take(view.ruler.then_some(RULER_WIDTH));
+        let x = (x + indent).min(rect.max.x);
+        let text = Rect::from_x_y_ranges(x..=rect.max.x, rect.y_range());
         Geometry { column, bar, ruler, text }
     }
 
-    /// Each paragraph's style name and the screen y of the first row it is laid out on.
-    fn labels<'s>(s: &'s Snapshot, layout: &TextLayout, origin: Pos2) -> impl Iterator<Item = (&'s String, f32)> {
-        let starts = paragraph_start_offsets(layout.galley.rows.iter().map(|row| (row.pos.y, row.ends_with_newline)));
-        s.styles.iter().zip(starts).map(move |(name, y)| (name, origin.y + y))
+    /// The height of a field's label line: a cell's name above its text.
+    fn caption_height(field: &Field) -> f32 {
+        if field.caption.is_some() { LABEL_HEIGHT } else { 0.0 }
     }
 
-    /// The story's text beside its paragraphs' style names and its depth ruler. The text part is the framework's
-    /// multi-line text at the editor's text size; the columns are painted at the rows it laid out this pass. The bar
-    /// between the names and the text resizes the column with the pointer; the column's width is also a View menu
-    /// command, so the bar takes no keys, as the native bar takes none.
+    /// Where the text part goes in the text column `column` of a field showing `value`: under the label line, and, while
+    /// paragraph marks show, clear of the gutter they are drawn in.
+    fn text_rect(view: &View, field: &Field, value: &str, column: Rect) -> Rect {
+        let mut text_rect = column;
+        text_rect.min.y = (text_rect.min.y + caption_height(field)).min(text_rect.max.y);
+        if view.marks {
+            let gutter = view.size.round();
+            // Keep the right gutter. Reserve space on the left only if a paragraph with a break can end there.
+            // The laid-out rows still decide where each mark goes, including neutral rows that follow RTL text.
+            let rtl_break = value.rsplit_once('\n').is_some_and(|(marked, _)| {
+                !marked.is_ascii() && marked.split('\n').any(|para| unicode_bidi::get_base_direction(para) == unicode_bidi::Direction::Rtl)
+            });
+            text_rect.max.x = (text_rect.max.x - gutter).max(text_rect.min.x);
+            if rtl_break {
+                // Leave a font-size worth of editing room when possible. In a narrower column,
+                // let the clip trim the optional mark rather than taking space from the text.
+                let left_gutter = (text_rect.width() - gutter).clamp(0.0, gutter);
+                text_rect.min.x += left_gutter;
+            }
+        }
+        text_rect
+    }
+
+    /// Each paragraph's style name and the screen y of the first row it is laid out on.
+    fn labels<'s>(field: &'s Field, layout: &TextLayout, origin: Pos2) -> impl Iterator<Item = (&'s String, f32)> {
+        let starts = paragraph_start_offsets(layout.galley.rows.iter().map(|row| (row.pos.y, row.ends_with_newline)));
+        field.styles.iter().zip(starts).map(move |(name, y)| (name, origin.y + y))
+    }
+
+    /// The overset line across the text, and the ruler when it shows, at screen y `y`.
+    fn paint_overset(painter: &egui::Painter, g: &Geometry, y: f32) {
+        let x0 = g.ruler.map_or(g.text.min.x, |ruler| ruler.min.x);
+        painter.line_segment([pos2(x0, y), pos2(g.text.max.x, y)], Stroke::new(1.5, OVERSET_RED));
+    }
+
+    /// A text field of the editor: a text block of the story, or a table cell's text, beside its paragraphs' style names
+    /// and, for the story's text, its depth ruler. The text part is the framework's multi-line text at the editor's text
+    /// size; the columns are painted at the rows it laid out this pass. The bar between the names and the text resizes
+    /// the column with the pointer; the column's width is also a View menu command, so the bar takes no keys, as the
+    /// native bar takes none.
     #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
     #[component(content_painter)]
     pub(super) struct StoryText<'a> {
         #[common]
         common: Common,
         value: Bind<'a, String>,
-        s: &'a Snapshot,
-        /// The bar's accessible name.
-        divider: String,
+        view: &'a View,
+        field: &'a Field,
+        /// The bar's accessible name: the first field's bar is a node of its own; the others' bars only drag.
+        divider: Option<String>,
+        /// The field fills the room it is given, as the one text of a story without tables does; otherwise it is as
+        /// tall as its text, at least one row.
+        fill: bool,
         width: Option<f32>,
     }
 
@@ -552,48 +800,61 @@ mod framework {
             Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
         }
 
-        /// The room it is given, as a filling multi-line field takes; at least the columns and a little text.
+        /// A filling field takes the room it is given; at least the columns and a little text. Any other field is the
+        /// height of its text wrapped at the width it is offered.
         fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-            if let Proposal::Size(room) = cx.proposal
-                && room.x.is_finite()
-                && room.y.is_finite()
-            {
-                return room;
+            let ruler = if self.view.ruler { RULER_WIDTH } else { 0.0 };
+            let columns = self.view.style_width.map_or(0.0, |w| w + STYLE_BAR_WIDTH) + ruler + self.field.indent;
+            if self.fill {
+                if let Proposal::Size(room) = cx.proposal
+                    && room.x.is_finite()
+                    && room.y.is_finite()
+                {
+                    return room;
+                }
+                return vec2(columns + LEAST_TEXT.x, LEAST_TEXT.y);
             }
-            let columns = self.s.style_width.map_or(0.0, |w| w + STYLE_BAR_WIDTH) + self.s.depths.as_ref().map_or(0.0, |_| RULER_WIDTH);
-            vec2(columns + LEAST_TEXT.x, LEAST_TEXT.y)
+            let offered = cx.room.filter(|width| width.is_finite()).or(match cx.proposal {
+                Proposal::Width(width) if width.is_finite() => Some(width),
+                Proposal::Size(room) if room.x.is_finite() => Some(room.x),
+                _ => None,
+            });
+            let width = offered.unwrap_or(columns + LEAST_TEXT.x);
+            let value = cx.value().map_or("", String::as_str);
+            let g = geometry(self.view, Rect::from_min_size(Pos2::ZERO, vec2(width, 0.0)), self.field.indent);
+            let wrap_at = text_rect(self.view, self.field, value, g.text).width().max(1.0);
+            // The text part sets the text in the body role's face at the editor's size.
+            let base = cx.tokens.typography.get(TypeRole::Body).size;
+            let scale = if base > 0.0 { self.view.size / base } else { 1.0 };
+            let line = cx.layout_at(&TextRun::new("M").role(TypeRole::Body).size_scale(scale), f32::INFINITY).size().y;
+            let tall = cx.layout_at(&TextRun::new(value).role(TypeRole::Body).size_scale(scale).wrap(Wrap::Wrap), wrap_at).size().y;
+            vec2(width, caption_height(self.field) + tall.max(line) + TEXT_SLACK)
+        }
+
+        fn height_follows_width(&self) -> bool {
+            !self.fill
         }
 
         fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
-            let g = geometry(self.s, cx.content_rect);
+            let g = geometry(self.view, cx.content_rect, self.field.indent);
             if let Some(bar) = g.bar {
                 let _ = cx.part(BAR, bar).sense(Sense::DRAG).cursor(CursorIcon::ResizeHorizontal).drag_cursor(CursorIcon::ResizeHorizontal);
             }
             let mut options = TextOptions::new();
-            options.lines = Some(TEXT_ROWS);
-            options.size = Some(self.s.size);
-            // The text starts at the top of the editor, beside the style names and the ruler that follow its rows.
+            if self.fill {
+                options.lines = Some(TEXT_ROWS);
+            } else {
+                options.lines = Some(1);
+                options.wraps = true;
+            }
+            options.size = Some(self.view.size);
+            // The text starts at the top of the field, beside the style names and the ruler that follow its rows.
             options.top = true;
             // The editor has no edit menu of its own, as the native editor has none.
             options.own_menu = true;
             if let Some(value) = cx.value() {
-                let mut text_rect = g.text;
-                if self.s.marks {
-                    let gutter = self.s.size.round();
-                    // Keep the right gutter. Reserve space on the left only if a paragraph with a break can end there.
-                    // The laid-out rows still decide where each mark goes, including neutral rows that follow RTL text.
-                    let rtl_break = value.rsplit_once('\n').is_some_and(|(marked, _)| {
-                        !marked.is_ascii() && marked.split('\n').any(|para| unicode_bidi::get_base_direction(para) == unicode_bidi::Direction::Rtl)
-                    });
-                    text_rect.max.x = (text_rect.max.x - gutter).max(text_rect.min.x);
-                    if rtl_break {
-                        // Leave a font-size worth of editing room when possible. In a narrower column,
-                        // let the clip trim the optional mark rather than taking space from the text.
-                        let left_gutter = (text_rect.width() - gutter).clamp(0.0, gutter);
-                        text_rect.min.x += left_gutter;
-                    }
-                }
-                cx.text(text_key(), text_rect, &PlainText, value, &options);
+                let rect = text_rect(self.view, self.field, value, g.text);
+                cx.text(text_key(), rect, &PlainText, value, &options);
             }
         }
 
@@ -604,7 +865,7 @@ mod framework {
         /// A drag of the bar sets the column's width: the width it had when the drag started plus how far the pointer
         /// has moved since, so the bar comes back with the pointer after the drag passes the narrowest or widest width.
         fn update(&mut self, cx: &mut Cx<'_, Self>) {
-            let Some(width) = self.s.style_width else { return };
+            let Some(width) = self.view.style_width else { return };
             let mut held = cx.memory::<Held>().clone();
             let to = |held: &Held, x: f32| held.drag.map(|(width, origin)| style_column_width(width + x - origin));
             match cx.part(BAR).press.phase {
@@ -623,39 +884,43 @@ mod framework {
             let content = ui.content_painter(cx);
             let painter = &content.painter;
             let t = Tokens::get(painter.ctx());
-            let g = geometry(self.s, cx.content_rect);
+            let g = geometry(self.view, cx.content_rect, self.field.indent);
             if let Some(bar) = g.bar {
                 let part = cx.part(BAR);
                 let lit = part.hovered || part.press.phase.is_drag();
                 let line = Rect::from_center_size(bar.center(), vec2(1.0, bar.height()));
                 painter.rect_filled(line, 0.0, if lit { t.text_dim } else { t.section_divider });
             }
+            if let Some(caption) = &self.field.caption {
+                let galley = crate::rtl::truncated(painter.ctx(), caption, FontId::proportional(LABEL_SIZE), t.text_dim, g.text.width());
+                painter.galley(pos2(g.text.min.x, cx.content_rect.min.y), galley, t.text_dim);
+            }
             let Some(outcome) = cx.text(&text_key()) else { return };
             let Some(layout) = outcome.layout.as_ref() else { return };
             let origin = outcome.origin;
             if let Some(column) = g.column {
-                for (name, y) in labels(self.s, layout, origin) {
-                    let galley = crate::rtl::truncated(painter.ctx(), name, egui::FontId::proportional(LABEL_SIZE), t.text_dim, column.width());
+                for (name, y) in labels(self.field, layout, origin) {
+                    let galley = crate::rtl::truncated(painter.ctx(), name, FontId::proportional(LABEL_SIZE), t.text_dim, column.width());
                     painter.galley(pos2(column.min.x, y), galley, t.text_dim);
                 }
             }
             // The ruler and the overset line place the composed story's offsets on the rows: not in a pass whose typing
             // the story does not hold yet, whose rows show other text.
-            if layout.full() != self.s.text {
+            if layout.full() != self.field.text {
                 return;
             }
-            let overset_y = self.s.overset.map(|o| {
-                let at = char_offsets(&self.s.text, std::iter::once(o));
+            let overset_y = self.field.overset.map(|o| {
+                let at = char_offsets(&self.field.text, std::iter::once(o));
                 origin.y + start_rows(&layout.galley, &at).first().map_or(0.0, |row| row.0)
             });
-            if let (Some(ruler), Some(depths)) = (g.ruler, self.s.depths.as_ref()) {
+            if let (Some(ruler), Some(depths)) = (g.ruler, self.field.depths.as_ref()) {
                 let bottom = overset_y.unwrap_or(origin.y + layout.galley.size().y);
                 let bar = Rect::from_min_max(pos2(ruler.min.x, origin.y), pos2(ruler.max.x, bottom));
-                paint_ruler(painter, self.s, depths, bar, &layout.galley, origin.y);
+                paint_ruler(painter, self.view.unit, &self.field.text, depths, bar, &layout.galley, origin.y);
             }
             // A ¶ past each paragraph's last row, in the faint text, while the View menu shows them.
-            if self.s.marks {
-                let font = egui::FontId::proportional(self.s.size);
+            if self.view.marks {
+                let font = FontId::proportional(self.view.size);
                 let marks = painter.with_clip_rect(g.text);
                 for (at, align) in super::paragraph_mark_spots(&layout.galley) {
                     marks.text(origin + at.to_vec2(), align, super::PARAGRAPH_MARK, font.clone(), t.text_dim);
@@ -663,22 +928,21 @@ mod framework {
             }
             // The overset line: across the text, and the ruler when it shows, above the first character that doesn't fit.
             if let Some(y) = overset_y {
-                let x0 = g.ruler.map_or(g.text.min.x, |ruler| ruler.min.x);
-                painter.line_segment([pos2(x0, y), pos2(g.text.max.x, y)], Stroke::new(1.5, OVERSET_RED));
+                paint_overset(painter, &g, y);
             }
         }
 
-        /// The bar, and each style name the column shows, as nodes of their own.
+        /// The first field's bar, and each style name the column shows, as nodes of their own.
         fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-            let g = geometry(self.s, cx.content_rect);
-            if let Some(bar) = g.bar {
+            let g = geometry(self.view, cx.content_rect, self.field.indent);
+            if let (Some(bar), Some(divider)) = (g.bar, self.divider.as_ref()) {
                 let node = access.node(BAR, Role::SPLITTER);
-                node.name = Name::Text(self.divider.clone());
+                node.name = Name::Text(divider.clone());
                 node.bounds(bar);
             }
             let (Some(column), Some(outcome)) = (g.column, cx.text(&text_key())) else { return };
             let Some(layout) = outcome.layout.as_ref() else { return };
-            for (at, (name, y)) in labels(self.s, layout, outcome.origin).enumerate() {
+            for (at, (name, y)) in labels(self.field, layout, outcome.origin).enumerate() {
                 let rect = Rect::from_min_size(pos2(column.min.x, y), vec2(column.width(), LABEL_HEIGHT));
                 if !rect.intersects(cx.rect) {
                     continue;
@@ -694,23 +958,251 @@ mod framework {
         }
     }
 
-    /// The editor's body: the text with its columns, filling the panel, and the OVERSET line under it while text does
-    /// not fit.
+    /// A line of a table block that is not a text field, laid out on the editor's columns: a table's header (its icon
+    /// and size, its anchor paragraph's style in the column) or a graphic cell (its name above `Graphic cell`). With
+    /// `overset`, the overset line goes above it: the story's text stops fitting at the table.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(content_painter)]
+    pub(super) struct BlockLine<'a> {
+        #[common]
+        common: Common,
+        view: &'a View,
+        /// The style name the column shows beside the line.
+        style: Option<&'a str>,
+        /// The label line above the text, at the label size.
+        caption: Option<&'a str>,
+        text: &'a str,
+        /// The icon before the text, in the faint text colour; a line with an icon sets its text in the text colour,
+        /// one without in the faint one.
+        icon: Option<&'static str>,
+        indent: f32,
+        overset: bool,
+    }
+
+    impl Component for BlockLine<'_> {
+        const ROLE: Role = Role::LABEL;
+        const PARTS: bool = false;
+        const STOPS: bool = false;
+        const INPUT: Input = Input::Display;
+        const OVERLAYS: bool = false;
+        type Style = StoryTextStyle;
+        type Output = Response;
+
+        fn style(_: &StyleCx<'_>, _: BlockLineStyleKey) -> StoryTextStyle {
+            StoryTextStyle
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::empty()
+        }
+
+        fn fills(&self) -> Option<craft_behavior::Axis> {
+            Some(craft_behavior::Axis::X)
+        }
+
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+            let caption = if self.caption.is_some() { LABEL_HEIGHT } else { 0.0 };
+            vec2(LEAST_TEXT.x, caption + LINE_HEIGHT)
+        }
+
+        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+            let content = ui.content_painter(cx);
+            let painter = &content.painter;
+            let t = Tokens::get(painter.ctx());
+            let rect = cx.content_rect;
+            let g = geometry(self.view, rect, self.indent);
+            let mut top = rect.min.y;
+            if let Some(caption) = self.caption {
+                let galley = crate::rtl::truncated(painter.ctx(), caption, FontId::proportional(LABEL_SIZE), t.text_dim, g.text.width());
+                painter.galley(pos2(g.text.min.x, top), galley, t.text_dim);
+                top += LABEL_HEIGHT;
+            }
+            let row = Rect::from_x_y_ranges(g.text.x_range(), top..=rect.max.y.max(top));
+            if let (Some(column), Some(style)) = (g.column, self.style) {
+                let galley = crate::rtl::truncated(painter.ctx(), style, FontId::proportional(LABEL_SIZE), t.text_dim, column.width());
+                painter.galley(pos2(column.min.x, row.center().y - galley.size().y / 2.0), galley, t.text_dim);
+            }
+            let mut x = row.min.x;
+            if let Some(icon) = self.icon {
+                let square = Rect::from_min_size(pos2(x, row.center().y - ICON / 2.0), Vec2::splat(ICON));
+                crate::icons::paint_with(&content, square, icon, t.text_dim);
+                x += ICON + 4.0;
+            }
+            let ink = if self.icon.is_some() { t.text } else { t.text_dim };
+            let galley = crate::rtl::truncated(painter.ctx(), self.text, FontId::proportional(LINE_TEXT_SIZE), ink, (row.max.x - x).max(0.0));
+            painter.galley(pos2(x, row.center().y - galley.size().y / 2.0), galley, ink);
+            if self.overset {
+                paint_overset(painter, &g, rect.min.y + 1.0);
+            }
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Response {
+            cx.response.clone()
+        }
+    }
+
+    /// The rule that closes a table block, across the text column.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(content_painter)]
+    pub(super) struct BlockRule<'a> {
+        #[common]
+        common: Common,
+        view: &'a View,
+    }
+
+    impl Component for BlockRule<'_> {
+        const ROLE: Role = Role::None;
+        const PARTS: bool = false;
+        const STOPS: bool = false;
+        const INPUT: Input = Input::Display;
+        const SHOWS_LABEL: bool = false;
+        const OVERLAYS: bool = false;
+        type Style = StoryTextStyle;
+        type Output = Response;
+
+        fn style(_: &StyleCx<'_>, _: BlockRuleStyleKey) -> StoryTextStyle {
+            StoryTextStyle
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::empty()
+        }
+
+        fn fills(&self) -> Option<craft_behavior::Axis> {
+            Some(craft_behavior::Axis::X)
+        }
+
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+            vec2(LEAST_TEXT.x, RULE_ROOM)
+        }
+
+        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+            let content = ui.content_painter(cx);
+            let t = Tokens::get(content.painter.ctx());
+            let g = geometry(self.view, cx.content_rect, 0.0);
+            let y = cx.content_rect.center().y;
+            content.painter.line_segment([pos2(g.text.min.x, y), pos2(g.text.max.x, y)], Stroke::new(1.0, t.section_divider));
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Response {
+            cx.response.clone()
+        }
+    }
+
+    /// Shows `field`, salted with `salt`, and records its edit and bar drag in `changes`. `divider` names the field's
+    /// bar; a filling field takes the room left in the panel.
+    fn show_field(
+        ui: &mut egui::Ui,
+        view: &View,
+        field: &Field,
+        salt: impl egui::AsIdSalt,
+        divider: Option<String>,
+        fill: bool,
+        changes: &mut Changes,
+    ) {
+        let output = StoryText { common: Common::new(), value: Bind::given(field.text.clone()), view, field, divider, fill, width: None }
+            .label(field.name.clone())
+            .id_salt(salt)
+            .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth })
+            .show(ui);
+        if output.width.is_some() {
+            changes.width = output.width;
+        }
+        if changes.edit.is_none()
+            && let Some(edit) = output.edit.value().and_then(|text| minimal_edit(&field.text, text))
+        {
+            changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
+        }
+    }
+
+    /// The cells a table block lists, in the order it lists them.
+    fn shown_cells(table: &TableItem) -> impl Iterator<Item = &CellItem> {
+        table.cells.iter()
+    }
+
+    /// A table block's header line: its icon, its size and its anchor paragraph's style, with the overset line above it
+    /// while the story's text stops fitting at the table.
+    fn table_header(ui: &mut egui::Ui, view: &View, table: &TableItem) {
+        BlockLine {
+            common: Common::new(),
+            view,
+            style: Some(table.style.as_str()),
+            caption: None,
+            text: &table.header,
+            icon: Some("panel-table"),
+            indent: 0.0,
+            overset: table.overset,
+        }
+        .label(table.header.clone())
+        .id_salt(("story_editor_table_header", table.id))
+        .show(ui);
+    }
+
+    /// A table block: a group named like its header, holding the header line, the cells' fields and the closing rule.
+    fn table_block(ui: &mut egui::Ui, view: &View, table: &TableItem, tr: &dyn Fn(&str) -> String, changes: &mut Changes) {
+        Stack::new().id_salt(("story_editor_table", table.id)).label(table.header.clone()).fill_width().show(ui, |ui, _| {
+            table_header(ui, view, table);
+            for (i, cell) in shown_cells(table).enumerate() {
+                match cell {
+                    CellItem::Text(field) => {
+                        let addr = field.cell.map(|c| (c.row, c.col));
+                        show_field(ui, view, field, ("story_editor_cell", table.id, addr), None, false, changes);
+                    }
+                    CellItem::Graphic(name) => {
+                        let line = tr("Graphic cell");
+                        BlockLine {
+                            common: Common::new(),
+                            view,
+                            style: None,
+                            caption: Some(name.as_str()),
+                            text: &line,
+                            icon: None,
+                            indent: super::INDENT,
+                            overset: false,
+                        }
+                        .label(format!("{name}: {line}"))
+                        .id_salt(("story_editor_graphic_cell", table.id, i))
+                        .show(ui);
+                    }
+                }
+            }
+            BlockRule { common: Common::new(), view }.id_salt(("story_editor_table_rule", table.id)).show(ui);
+        });
+    }
+
+    /// The editor's body: the story's text with its columns, filling the panel, or, for a story with tables, its blocks
+    /// in a scroll container; the OVERSET line under it while text does not fit.
     pub(super) fn body(app: &DesignApp, ui: &mut egui::Ui, s: &Snapshot) -> Changes {
         let lang = app.ui.language.as_str();
         let tr = |text: &str| crate::i18n::tr(lang, text).to_owned();
         let mut changes = Changes::default();
         let room = ui.available_rect_before_wrap();
+        let tables = s.has_tables();
         Stack::new().id_salt("story_editor_body").fill().show_at(ui, room, |ui, _| {
-            // The text has a fixed id, so it keeps its focus and caret when the columns before it show or hide.
-            let editor =
-                StoryText { common: Common::new(), value: Bind::given(s.text.clone()), s, divider: tr("Style name column divider"), width: None }
-                    .label(tr("Story Editor"))
-                    .id_salt("story_editor_text")
-                    .sizing(Sizing::Fill)
-                    .show(ui);
-            changes.width = editor.width;
-            changes.edit = editor.edit.value().and_then(|text| minimal_edit(&s.text, text));
+            if tables {
+                Stack::new().id_salt("story_editor_blocks").fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                    let mut divider = Some(tr("Style name column divider"));
+                    let mut texts = 0usize;
+                    for item in &s.items {
+                        match item {
+                            Item::Text(field) => {
+                                // The first text block keeps the id of a story's one text, so it keeps its focus and caret
+                                // when a table is added after it.
+                                if texts == 0 {
+                                    show_field(ui, &s.view, field, "story_editor_text", divider.take(), false, &mut changes);
+                                } else {
+                                    show_field(ui, &s.view, field, ("story_editor_text", texts), divider.take(), false, &mut changes);
+                                }
+                                texts += 1;
+                            }
+                            Item::Table(table) => table_block(ui, &s.view, table, &tr, &mut changes),
+                        }
+                    }
+                });
+            } else if let Some(Item::Text(field)) = s.items.first() {
+                // The text has a fixed id, so it keeps its focus and caret when the columns before it show or hide.
+                show_field(ui, &s.view, field, "story_editor_text", Some(tr("Style name column divider")), true, &mut changes);
+            }
             if let Some(o) = s.overset {
                 Row::new().id_salt("story_editor_overset").show(ui, |ui, _| {
                     Text::new(tr("OVERSET")).role(TypeRole::BodyStrong).tone(Tone::Bad).show(ui);
@@ -1178,6 +1670,24 @@ mod framework_tests {
         app.run("file.new", json!({})).unwrap();
         let r = app.run("frame.create", json!({"rect": frame, "content": "text", "text": text, "caret": false})).unwrap();
         app.run("app.storyEditor", json!({"story": r["story"].as_u64().unwrap()})).unwrap();
+        harness(app, size)
+    }
+
+    /// The editor open on the story `Before`, a 2×2 table, `After`, and the table's id.
+    fn open_with_table() -> (Window, u64) {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({})).unwrap();
+        let r = app.run("frame.create", json!({"rect": [72, 72, 372, 672], "content": "text", "text": "Before\nAfter", "caret": false})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        app.run("text.select", json!({"story": sid, "anchor": 7, "focus": 7})).unwrap();
+        let table = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        app.run("app.storyEditor", json!({"story": sid})).unwrap();
+        (harness(app, vec2(560.0, 520.0)), table)
+    }
+
+    /// `app`'s editor body alone in a panel of `size`.
+    fn harness(app: DesignApp, size: egui::Vec2) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
@@ -1306,6 +1816,42 @@ mod framework_tests {
         assert!(name_after.width() > name_before.width() + 50.0, "the name's column widened: {name_before:?} → {name_after:?}");
         let bar = h.get_by_label("Style name column divider").rect().center();
         assert!((bar.x - a.x - 60.0).abs() < 1.0, "the bar moved with the pointer: {a:?} → {bar:?}");
+    }
+
+    /// The open story, with its tables.
+    fn story(h: &Window) -> &designcraft_doc::Story {
+        h.state().session.active().unwrap().doc.stories.values().next().unwrap()
+    }
+
+    /// Typing in the field of a cell edits that cell's text, and the story keeps the table.
+    #[test]
+    fn typing_in_a_cell_field_edits_that_cell() {
+        let (mut h, table) = open_with_table();
+        h.get_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput && n.label().is_some_and(|label| label.starts_with("Row 1, Column 1")))
+            .focus();
+        steps(&mut h, 2);
+        event(&mut h, Event::Text("x".into()));
+        steps(&mut h, 3);
+        let st = story(&h);
+        assert_eq!(st.find_table(table).and_then(|t| t.cell(0, 0)).map(|c| c.text.text.as_str()), Some("x"), "the cell holds the typing");
+        assert!(st.text.contains(designcraft_doc::TABLE_ANCHOR), "the story keeps the table's anchor: {:?}", st.text);
+    }
+
+    /// Select All and Delete in the text before a table deletes that text only: the table stays.
+    #[test]
+    fn select_all_and_delete_before_a_table_keeps_the_table() {
+        let (mut h, table) = open_with_table();
+        h.get_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput && n.value().as_deref() == Some("Before")).focus();
+        steps(&mut h, 2);
+        for pressed in [true, false] {
+            event(&mut h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+        }
+        key(&mut h, Key::Delete);
+        steps(&mut h, 3);
+        let st = story(&h);
+        assert!(!st.text.contains("Before"), "the text before the table is deleted: {:?}", st.text);
+        assert!(st.find_table(table).is_some() && st.text.contains(designcraft_doc::TABLE_ANCHOR), "the table stays: {:?}", st.text);
+        assert!(st.text.contains("After"), "the text after the table stays: {:?}", st.text);
     }
 
     /// Text that does not fit its frames shows the overset line and the OVERSET label; a story that fits shows
