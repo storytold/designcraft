@@ -205,9 +205,19 @@ fn stroke_attrs(stroke: &CellStroke) -> designcraft_doc::CellStrokeAttrs {
     }
 }
 
+/// The `name` of a new style, trimmed (`fallback` when absent): as for a rename, it can't be
+/// empty or in brackets, which built-in style names take.
+fn create_name(p: &Value, cmd: &str, fallback: &str) -> Result<String> {
+    let Some(name) = str_param(p, "name").map(str::trim) else { return Ok(fallback.to_string()) };
+    if name.is_empty() || name.starts_with('[') {
+        return Err(bad(cmd, format!("can't name a style `{name}`")));
+    }
+    Ok(name.to_string())
+}
+
 pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.create";
-    let base = str_param(p, "name").unwrap_or("Cell Style 1").to_string();
+    let base = create_name(p, ID, "Cell Style 1")?;
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?.unwrap_or_default();
     let mut cs = designcraft_doc::CellStyle::default();
     if p.get("fromSelection").and_then(Value::as_bool).unwrap_or(false) {
@@ -816,7 +826,7 @@ fn alt_strokes_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Opt
 
 pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.create";
-    let base = str_param(p, "name").unwrap_or("Table Style 1").to_string();
+    let base = create_name(p, ID, "Table Style 1")?;
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?.unwrap_or_default();
     let mut ts = designcraft_doc::TableStyle::default();
     if p.get("fromSelection").and_then(Value::as_bool).unwrap_or(false) {
@@ -946,12 +956,12 @@ fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String,
     if repl == name {
         return Err(bad(cmd, "`replaceWith` can't be the deleted style"));
     }
-    let strip = repl == default
-        && match p.get("preserveFormatting") {
-            None => false,
-            Some(Value::Bool(keep)) => !keep,
-            Some(_) => return Err(bad(cmd, "`preserveFormatting` must be true or false")),
-        };
+    let preserve = match p.get("preserveFormatting") {
+        None => true,
+        Some(Value::Bool(keep)) => *keep,
+        Some(_) => return Err(bad(cmd, "`preserveFormatting` must be true or false")),
+    };
+    let strip = repl == default && !preserve;
     Ok((name, repl, strip))
 }
 
@@ -959,80 +969,40 @@ fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String,
 /// not override go back to a new cell's values, and the cell loses the style name. Paragraphs
 /// keep their paragraph style.
 fn strip_cell_style(style: &designcraft_doc::CellStyle, cell: &mut designcraft_doc::Cell) {
-    use designcraft_doc::CellAttr as A;
-    let blank = designcraft_doc::Cell::default();
     let overridden = style.differs(cell);
-    for a in style.defined().into_iter().filter(|a| !overridden.contains(a)) {
-        let side = match a {
-            A::InsetLeft | A::StrokeLeft => 1,
-            A::InsetBottom | A::StrokeBottom => 2,
-            A::InsetRight | A::StrokeRight => 3,
-            _ => 0,
-        };
-        match a {
-            A::Fill => cell.fill = blank.fill.clone(),
-            A::FillTint => cell.fill_tint = blank.fill_tint,
-            A::InsetTop | A::InsetLeft | A::InsetBottom | A::InsetRight => cell.insets[side] = blank.insets[side],
-            A::Vj => cell.vj = blank.vj,
-            A::FirstBaseline => cell.first_baseline = blank.first_baseline,
-            A::FirstBaselineMin => cell.first_baseline_min = blank.first_baseline_min,
-            A::StrokeTop | A::StrokeLeft | A::StrokeBottom | A::StrokeRight => {
-                cell.strokes[side] = blank.strokes[side].clone();
-                cell.border_overrides[side] = blank.border_overrides[side];
-                cell.stroke_defined[side] = blank.stroke_defined[side];
-            }
-            A::ParagraphStyle => {}
-        }
-    }
+    let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
+    style.reset_only(cell, &attrs);
     cell.style.clear();
 }
 
 /// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
-/// not override go back to a new table's values, cells still holding the region style `style`
-/// gives them lose it as in [`strip_cell_style`], and the table loses the style name.
+/// not override go back to a new table's values, cells still holding a region style `style`
+/// names lose it and the other region styles their place gives them, as in
+/// [`strip_cell_style`], and the table loses the style name.
 fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
-    use designcraft_doc::TableAttr as A;
-    let blank = designcraft_doc::TableOptions::default();
     let overridden = style.differs(t);
     let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
-    let o = &mut t.options;
-    let sides: Vec<usize> = attrs
-        .iter()
-        .filter_map(|a| match a {
-            A::BorderTop => Some(0),
-            A::BorderLeft => Some(1),
-            A::BorderBottom => Some(2),
-            A::BorderRight => Some(3),
-            _ => None,
-        })
+    style.reset_only(t, &attrs);
+    // Any region name counts, not only the one the cell's place gives it now: a converted row
+    // keeps the cell style of its old kind.
+    let names: Vec<&String> = [&style.body, &style.header, &style.footer, &style.left_column, &style.right_column]
+        .into_iter()
+        .flatten()
+        .filter(|n| n.as_str() != designcraft_doc::NO_CELL_STYLE)
         .collect();
-    if !sides.is_empty() {
-        let mut borders = std::array::from_fn::<_, 4, _>(|i| o.border_for(i).clone());
-        for i in sides {
-            borders[i] = blank.border_for(i).clone();
-        }
-        // The legacy uniform accessor stays representative, as `TableStyle::apply_only` keeps it.
-        o.border = borders[0].clone();
-        o.borders = borders.map(Some);
-    }
-    for a in attrs {
-        match a {
-            A::RowFills => o.alt_rows = blank.alt_rows.clone(),
-            A::ColumnFills => o.alt_cols = blank.alt_cols.clone(),
-            A::RowStrokes => o.row_strokes = blank.row_strokes.clone(),
-            A::ColumnStrokes => o.column_strokes = blank.column_strokes.clone(),
-            A::SpaceBefore => o.space_before = blank.space_before,
-            A::SpaceAfter => o.space_after = blank.space_after,
-            A::BorderTop | A::BorderLeft | A::BorderBottom | A::BorderRight => {}
-        }
-    }
     let nc = t.columns.len();
     for r in 0..t.rows.len() {
         for c in 0..nc {
-            // The highest-precedence region style is the one the cell was left holding.
-            let Some(region) = style.region_styles(t, r, c).pop() else { continue };
-            if let Some(cell) = t.cells.get_mut(r * nc + c).filter(|cell| cell.style == region) {
-                strip_cell_style(&designcraft_doc::resolve_cell_style(cells, &region), cell);
+            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()).filter(|h| names.contains(&h)) else { continue };
+            // The cell holds the highest-precedence style it got, and the lower ones under it:
+            // strip from the top, so a lower style's value for an attribute the top one set reads
+            // as overridden and stays reset.
+            let mut order = vec![held.clone()];
+            order.extend(style.region_styles(t, r, c).into_iter().rev().filter(|n| *n != held));
+            if let Some(cell) = t.cells.get_mut(r * nc + c) {
+                for region in &order {
+                    strip_cell_style(&designcraft_doc::resolve_cell_style(cells, region), cell);
+                }
             }
         }
     }
@@ -1550,13 +1520,27 @@ mod style_tests {
     #[test]
     fn only_the_built_in_styles_are_protected_not_every_name_in_brackets() {
         let (mut s, _) = with_table();
-        s.execute("style.cell.create", &json!({"name": "[Custom]"})).unwrap();
-        s.execute("style.table.create", &json!({"name": "[Custom]"})).unwrap();
+        // New styles can't take a name in brackets, but a loaded document can hold such styles.
+        assert!(s.execute("style.cell.create", &json!({"name": "[Custom]"})).is_err());
+        let custom = |name: &str| {
+            (
+                designcraft_doc::CellStyle { name: name.into(), ..Default::default() },
+                designcraft_doc::TableStyle { name: name.into(), ..Default::default() },
+            )
+        };
+        s.edit(|d, _| {
+            let (cell, table) = custom("[Custom]");
+            let styles = d.styles_mut();
+            styles.cell.push(cell);
+            styles.table.push(table);
+            styles.cell.push(custom("[Again]").0);
+            Ok(())
+        })
+        .unwrap();
         s.execute("style.cell.edit", &json!({"name": "[Custom]", "rename": "Custom"})).unwrap();
         s.execute("style.table.edit", &json!({"name": "[Custom]", "rename": "Custom"})).unwrap();
         s.execute("style.cell.delete", &json!({"name": "Custom"})).unwrap();
         s.execute("style.table.delete", &json!({"name": "Custom"})).unwrap();
-        s.execute("style.cell.create", &json!({"name": "[Again]"})).unwrap();
         s.execute("style.cell.delete", &json!({"name": "[Again]"})).unwrap();
         assert!(s.execute("style.cell.delete", &json!({"name": "[None]"})).is_err());
         assert!(s.execute("style.table.edit", &json!({"name": "[Basic Table]", "rename": "Plain"})).is_err());
