@@ -406,6 +406,10 @@ impl Startup {
         let _ = self.ui.set(ctx.clone());
     }
 
+    pub fn record_start(&self) {
+        self.with_fallback(backend::Fallback::record_start);
+    }
+
     /// The app is ready to draw its first frame.
     pub fn ready(&self) {
         // Set once, like `created`.

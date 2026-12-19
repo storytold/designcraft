@@ -176,30 +176,31 @@ pub fn choose(candidates: &[Backend], previous: &Record, version: &str, skipped:
     })
 }
 
-/// The record in `path`; a missing or unreadable file is an empty record.
-pub fn read(path: &Path) -> Record {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("graphics: cannot read {}: {e}", path.display());
-            }
-            return Record::default();
-        }
-    };
-    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-        log::warn!("graphics: {} is not a valid record: {e}", path.display());
-        Record::default()
-    })
+// Two attempts can have identical backend and failure lists. Advance the revision
+// under the lock even on clean completion. Older files start at revision zero.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Snapshot {
+    #[serde(default)]
+    revision: u64,
+    #[serde(flatten)]
+    record: Record,
 }
 
-/// Write `record` to `path` (creating the directory).
-pub fn write(path: &Path, record: &Record) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let bytes = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
-    std::fs::write(path, bytes)
+fn load(path: &Path) -> std::io::Result<Snapshot> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Snapshot::default()),
+        Err(e) => return Err(e),
+    };
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("graphics: {} is not a valid record: {e}", path.display());
+        Snapshot::default()
+    }))
+}
+
+fn store(path: &Path, snapshot: &Snapshot) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(snapshot).map_err(std::io::Error::other)?;
+    designcraft_engine::atomic::write_atomic(path, &bytes)
 }
 
 /// See [`Fallback::backends`].
@@ -226,29 +227,37 @@ pub struct Fallback {
     instance: wgpu::Backends,
     /// `gpu.json`, when the record is persisted.
     path: Option<PathBuf>,
+    expected: Snapshot,
+    cleanup_pending: bool,
     record: Record,
 }
 
 impl Fallback {
-    /// Choose the backend for this start and record it in `path` (nothing is recorded without
-    /// one), leaving out the backends a restart `skipped`. `None` when `WGPU_BACKEND` is set —
+    /// Choose the backend without writing the record until [`Self::record_start`].
+    /// Leave out the backends a restart `skipped`. `None` when `WGPU_BACKEND` is set —
     /// wgpu follows it and the fallback is off — or the platform has no candidates.
-    pub fn begin(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
+    pub fn prepare(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
         if wgpu::Backends::from_env().is_some_and(|b| !b.is_empty()) {
             log::info!("graphics: WGPU_BACKEND is set, wgpu picks the backend and the start-up fallback is off");
             return None;
         }
-        Self::begin_unforced(path, version, skipped)
+        Self::prepare_unforced(path, version, skipped)
     }
 
-    fn begin_unforced(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
-        let previous = path.as_deref().map(read).unwrap_or_default();
-        let choice = choose(candidates(), &previous, version, skipped)?;
-        if let Some(p) = &path
-            && let Err(e) = write(p, &choice.record)
-        {
-            log::warn!("graphics: {}: {e}", p.display());
-        }
+    fn prepare_unforced(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
+        let previous = path
+            .as_deref()
+            .map(|p| {
+                load(p).unwrap_or_else(|e| {
+                    log::warn!("graphics: cannot read {}: {e}", p.display());
+                    Snapshot::default()
+                })
+            })
+            .unwrap_or_default();
+        let mut choice = choose(candidates(), &previous.record, version, skipped)?;
+        // A display connection can fail before the driver is used. Even a clean
+        // exit during this interval must not clear a concurrent start's record.
+        choice.record.trying = None;
         match choice.switched_from {
             Some(from) => log::warn!(
                 "graphics: the last start with {} never showed a frame; trying {} (failed so far: {:?})",
@@ -256,7 +265,7 @@ impl Fallback {
                 choice.backend.name(),
                 choice.record.failed
             ),
-            // Not a switch from an unfinished start. `begin` has already returned when
+            // Not a switch from an unfinished start. `prepare` has already returned when
             // `WGPU_BACKEND` names a backend, so wgpu is not being told which to use here -- an
             // empty or unrecognised value is no choice and reaches this line like an unset one.
             // The message used to say the environment had been asked, which reads in a log as
@@ -273,7 +282,20 @@ impl Fallback {
             ),
         }
         let instance = instance_backends(choice.backend, &choice.record.failed);
-        Some(Fallback { backend: choice.backend, switched_from: choice.switched_from, instance, path, record: choice.record })
+        Some(Fallback {
+            backend: choice.backend,
+            switched_from: choice.switched_from,
+            instance,
+            path,
+            expected: previous,
+            cleanup_pending: false,
+            record: choice.record,
+        })
+    }
+
+    /// Mark this start just before window creation, before wgpu can load a driver.
+    pub fn record_start(&mut self) {
+        self.started_with(self.backend);
     }
 
     /// The backends wgpu may use: the chosen one, with OpenGL as the in-process fallback when it
@@ -291,8 +313,9 @@ impl Fallback {
             return;
         }
         self.backend = backend;
+        let claiming = self.record.trying.is_none();
         self.record.trying = Some(backend);
-        self.save();
+        self.save(claiming);
     }
 
     /// The backend to start again with when no adapter of this start's backends could show the
@@ -308,8 +331,8 @@ impl Fallback {
     /// Returns the backend that was being tried, for [`Fallback::retry`].
     pub fn finished(&mut self) -> Option<Backend> {
         let trying = self.record.trying.take();
-        if trying.is_some() {
-            self.save();
+        if trying.is_some() || self.cleanup_pending {
+            self.save(false);
         }
         trying
     }
@@ -317,9 +340,9 @@ impl Fallback {
     /// A frame was presented, or the app exited normally ([`Fallback::finished`]): no driver
     /// fault took this start down, so the failures may be forgotten again later.
     pub fn presented(&mut self) {
-        if self.record.retried {
+        // Clear both markers in one revision, only after this start reached the driver.
+        if self.record.trying.is_some() {
             self.record.retried = false;
-            self.save();
         }
         self.finished();
     }
@@ -328,7 +351,7 @@ impl Fallback {
     pub fn retry(&mut self, trying: Option<Backend>) {
         if self.record.trying != trying {
             self.record.trying = trying;
-            self.save();
+            self.save(false);
         }
     }
 
@@ -353,14 +376,14 @@ impl Fallback {
         self.record.trying = None;
         self.record.retried = true;
         self.switched_from = None;
-        self.save();
+        self.save(false);
         before
     }
 
     /// Put back the record [`Fallback::forget`] returned: starting again failed.
     pub fn restore(&mut self, record: Record) {
         self.record = record;
-        self.save();
+        self.save(false);
     }
 
     /// Whether the failures were already forgotten once since a frame was last presented.
@@ -373,12 +396,46 @@ impl Fallback {
         self.switched_from.is_some() || !self.record.failed.is_empty()
     }
 
-    fn save(&self) {
-        if let Some(p) = &self.path
-            && let Err(e) = write(p, &self.record)
-        {
-            log::warn!("graphics: {}: {e}", p.display());
+    // Only the first driver attempt may claim a newly idle record. Adapter
+    // changes and cleanup must still own the exact revision they last wrote.
+    fn save(&mut self, claiming: bool) {
+        let Some(path) = self.path.as_deref() else { return };
+        self.cleanup_pending = false;
+        match self.save_if_current(path, claiming) {
+            Ok(Some(saved)) => {
+                self.record.clone_from(&saved.record);
+                self.expected = saved;
+            }
+            Ok(None) => {
+                self.path = None;
+                log::info!("graphics: keeping a newer startup record");
+            }
+            Err(e) => {
+                self.cleanup_pending = self.record.trying.is_none();
+                log::warn!("graphics: {}: {e}", path.display());
+            }
         }
+    }
+
+    fn save_if_current(&self, path: &Path, claiming: bool) -> std::io::Result<Option<Snapshot>> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let guard = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("json.lock"))?;
+        guard.lock()?;
+        let current = load(path)?;
+        let mut record = self.record.clone();
+        if current != self.expected {
+            if !claiming || current.record.trying.is_some() || current.record.version != record.version {
+                return Ok(None);
+            }
+            record.failed = current.record.failed;
+            record.retried = current.record.retried;
+        }
+        let revision = current.revision.checked_add(1).ok_or_else(|| std::io::Error::other("GPU record revision exhausted"))?;
+        let next = Snapshot { revision, record };
+        store(path, &next)?;
+        Ok(Some(next))
     }
 }
 
@@ -389,6 +446,15 @@ mod tests {
 
     const V: &str = "0.5.0";
     const WIN: &[Backend] = &[Backend::Dx12, Backend::Gl, Backend::Vulkan];
+
+    fn read(path: &Path) -> Record {
+        load(path).unwrap().record
+    }
+
+    fn write(path: &Path, record: &Record) -> std::io::Result<()> {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        store(path, &Snapshot { revision: 0, record: record.clone() })
+    }
 
     fn temp_path(tag: &str) -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
@@ -529,7 +595,7 @@ mod tests {
         assert_eq!(next_candidate(&[Backend::Vulkan, Backend::Gl], wgpu::Backends::VULKAN | wgpu::Backends::GL, &[]), None);
         assert_eq!(next_candidate(&[Backend::Metal], wgpu::Backends::METAL | wgpu::Backends::GL, &[]), None);
 
-        let s = Fallback::begin_unforced(None, V, &[]).expect("candidates");
+        let s = Fallback::prepare_unforced(None, V, &[]).expect("candidates");
         let next = s.next_after(&[]);
         if cfg!(windows) {
             assert_eq!(next, Some(Backend::Gl));
@@ -558,9 +624,122 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_display_connection_preserves_the_other_gpu_record() {
+        let path = temp_path("display-retry");
+        let mut pending = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        assert!(!path.exists(), "selecting a backend does not start the driver");
+        // Another process reaches the driver while this one is still connecting to the display.
+        let other = record(Some(Backend::Gl), &[Backend::Vulkan]);
+        write(&path, &other).expect("record the other launch");
+        pending.finished();
+        assert_eq!(read(&path), other);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn connecting_to_the_display_cannot_overwrite_a_newer_driver_failure() {
+        let path = temp_path("display-connected");
+        let mut pending = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let other = record(Some(Backend::Gl), &[Backend::Vulkan]);
+        write(&path, &other).expect("concurrent crash");
+        pending.record_start();
+        assert_eq!(read(&path), other);
+        pending.started_with(Backend::Gl);
+        pending.finished();
+        assert_eq!(read(&path), other);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn a_reader_keeps_the_complete_previous_record_during_replacement() {
+        let path = temp_path("replace");
+        let previous = record(None, &[Backend::Vulkan]);
+        write(&path, &previous).unwrap();
+        let reader = std::fs::File::open(&path).unwrap();
+        let mut start = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        start.record_start();
+        assert_eq!(read(&path).trying, Some(start.backend));
+        assert_eq!(serde_json::from_reader::<_, Record>(reader).unwrap(), previous);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_delayed_start_claims_a_record_released_by_a_clean_launch() {
+        let path = temp_path("idle");
+        let begin = || Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut delayed = begin();
+        let mut other = begin();
+        other.record_start();
+        other.finished();
+        delayed.record_start();
+        assert_eq!(read(&path).trying, Some(delayed.backend));
+        delayed.finished();
+        assert_eq!(read(&path).trying, None);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_delayed_display_preserves_the_adapter_retry_until_a_frame_is_shown() {
+        let path = temp_path("display-adapter-retry");
+        let begin = || Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut delayed = begin();
+        let mut other = begin();
+        other.record_start();
+        other.forget();
+        // An early return before the display connects cannot consume the retry.
+        begin().presented();
+        assert!(read(&path).retried);
+        delayed.record_start();
+        assert!(delayed.retried());
+        assert!(read(&path).retried);
+        delayed.presented();
+        assert_eq!(read(&path), record(None, &[]));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn delayed_cleanup_cannot_clear_a_later_crash_on_the_same_backend() {
+        let path = temp_path("same-backend");
+        let lock = path.with_extension("json.lock");
+        let begin = || Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut first = begin();
+        first.record_start();
+        let original = read(&path);
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        first.finished();
+        std::fs::remove_dir(&lock).unwrap();
+        // Exhaust the candidates so the next crash has the same backend and history.
+        for _ in candidates() {
+            begin().record_start();
+        }
+        assert_eq!(read(&path), original);
+        first.finished();
+        assert_eq!(read(&path), original, "the newer crash must survive the first window closing");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn completion_retries_after_the_lock_file_becomes_accessible() {
+        let path = temp_path("retry-cleanup");
+        let lock = path.with_extension("json.lock");
+        let mut start = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        start.record_start();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(start.finished(), Some(start.backend));
+        assert_eq!(read(&path).trying, Some(start.backend));
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(start.finished(), None, "completion reports the backend only once");
+        assert_eq!(read(&path).trying, None, "a later clean exit must clear the marker");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_start_records_its_backend_until_a_frame_is_presented() {
         let path = temp_path("startup");
-        let mut s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        s.record_start();
         let first = candidates()[0];
         assert_eq!(s.backend, first);
         assert_eq!(read(&path).trying, Some(first));
@@ -589,7 +768,7 @@ mod tests {
         // The next start after one that never presented: switches, says so, and leaves OpenGL
         // out of the set once it failed.
         write(&path, &record(Some(Backend::Gl), &[])).expect("write");
-        let s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let s = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
         // This synthetic prior start records OpenGL even on Metal-only macOS.
         // Switching depends on the chosen backend, not the candidate count.
         if s.backend != Backend::Gl {
@@ -609,7 +788,8 @@ mod tests {
     #[test]
     fn a_start_that_ends_cleanly_before_its_first_frame_does_not_fail_its_backend() {
         let path = temp_path("clean-end");
-        let fallback = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut fallback = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        fallback.record_start();
         let first = fallback.backend;
         assert_eq!(read(&path).trying, Some(first));
         let startup = super::super::Startup::new(Some(fallback), Vec::new());
@@ -632,7 +812,8 @@ mod tests {
         assert_ne!(first, Backend::Gl, "OpenGL is a fallback, not a first candidate");
         let path = temp_path("forget");
         write(&path, &record(Some(first), &[])).expect("write");
-        let mut s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        s.record_start();
         // macOS has only Metal: there is nowhere to move, so the record is cleared and it is
         // chosen again at once.
         if candidates().len() > 1 {
@@ -648,7 +829,8 @@ mod tests {
         assert_eq!(read(&path), before);
         assert!(!s.retried());
         s.forget();
-        let mut s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        s.record_start();
         assert_eq!(s.backend, first, "the unproven failure is gone");
         // That start dies at the driver after all: the note stays, so the next start doesn't
         // forget again, until a frame is presented.
@@ -660,7 +842,8 @@ mod tests {
 
     #[test]
     fn without_a_path_nothing_is_written_and_a_bad_path_is_not_fatal() {
-        let mut s = Fallback::begin_unforced(None, V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(None, V, &[]).expect("candidates");
+        s.record_start();
         s.started_with(Backend::Gl);
         s.finished();
         // A file where the directory should be: every write fails, nothing panics.
@@ -668,7 +851,8 @@ mod tests {
         let dir = blocked.parent().expect("dir");
         std::fs::create_dir_all(dir.parent().expect("tmp")).expect("tmp");
         std::fs::write(dir, "a file where the directory should be").expect("block");
-        let mut s = Fallback::begin_unforced(Some(blocked.clone()), V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(Some(blocked.clone()), V, &[]).expect("candidates");
+        s.record_start();
         s.started_with(Backend::Gl);
         s.finished();
         let _ = std::fs::remove_file(dir);
