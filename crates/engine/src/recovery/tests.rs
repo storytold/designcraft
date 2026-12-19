@@ -1271,6 +1271,48 @@ fn manual_recovery_revert_removes_its_previous_checkpoint() {
     run_restart_case("revert");
 }
 
+/// Undo and redo back to the saved state remove the checkpoint written while the document was
+/// dirty. The recovery timer skips a clean document, so it would not retire that snapshot.
+#[test]
+fn undo_and_redo_to_the_saved_state_remove_the_checkpoint() {
+    let saved = tempfile::tempdir().unwrap();
+    let path = saved.path().join("saved.designcraft");
+
+    // Undo back to the saved snapshot.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.recovery_dir = Some(dir.path().to_path_buf());
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+    assert_eq!(s.execute("file.recovery.save", &json!({})).unwrap()["saved"], 1);
+    let uid = s.doc().unwrap().uid;
+    assert_eq!(list(dir.path()).len(), 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(!files(dir.path(), uid).0.exists() && !files(dir.path(), uid).1.exists(), "undo back to the saved state drops the checkpoint");
+    assert!(list(dir.path()).is_empty());
+
+    // Redo back to a snapshot saved after the first edit.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.recovery_dir = Some(dir.path().to_path_buf());
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+    s.execute("frame.create", &json!({"rect": [20, 20, 60, 60]})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("file.recovery.save", &json!({})).unwrap()["saved"], 1);
+    let uid = s.doc().unwrap().uid;
+    assert_eq!(list(dir.path()).len(), 1);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(!files(dir.path(), uid).0.exists() && !files(dir.path(), uid).1.exists(), "redo back to the saved state drops the checkpoint");
+    assert!(list(dir.path()).is_empty());
+}
+
 /// The recovery folder was cleared while the app runs: the next save makes the run's folder
 /// again, and its lock with it.
 #[cfg(unix)]
