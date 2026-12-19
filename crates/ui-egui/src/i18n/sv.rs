@@ -2076,6 +2076,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Fancy", "Dekorativ"),
     ("Gap Tint:", "Färgton för mellanrum:"),
     ("Strokes and Fills…", "Konturer och fyllningar…"),
+    ("Alternating Row Strokes…", "Alternerande radkonturer…"),
+    ("Alternating Column Strokes…", "Alternerande kolumnkonturer…"),
     ("Alternating Fills…", "Alternerande fyllningar…"),
     ("Diagonal Lines…", "Diagonala linjer…"),
     ("Text…", "Text…"),

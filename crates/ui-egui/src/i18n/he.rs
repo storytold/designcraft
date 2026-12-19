@@ -3319,6 +3319,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Left-to-Right Mark", "סימן משמאל לימין"),
     ("Special Characters", "תווים מיוחדים"),
     ("Placed PDF Page…", "עמוד PDF ממוקם…"),
+    ("Alternating Row Strokes…", "קווי מתאר של שורות לסירוגין…"),
+    ("Alternating Column Strokes…", "קווי מתאר של עמודות לסירוגין…"),
     ("Alternating Fills…", "מילויים לסירוגין…"),
 ];
 
