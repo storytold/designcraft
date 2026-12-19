@@ -339,3 +339,21 @@ fn opening_idml_grows_an_auto_size_frame_whose_text_is_overset() {
     assert!((f[1].0 - 40.0).abs() < 1e-3 && !f[1].2, "a frame whose text fits keeps its height, not shrunk to the text: {f:?}");
     assert!((f[2].0 - 40.0).abs() < 1e-3 && f[2].2, "a frame without auto-size keeps its height and stays overset: {f:?}");
 }
+
+/// In a thread of two auto-size frames only the last one grows when the story is overset on open.
+#[test]
+fn growing_an_overset_thread_grows_only_its_last_frame() {
+    let mut s = session();
+    let (a, sid) = frame(&mut s, [36.0, 36.0, 186.0, 76.0], json!({"autoSize": "heightOnly"}));
+    let b = s.execute("frame.create", &json!({"rect": [36.0, 200.0, 186.0, 240.0], "content": "x"})).unwrap()["id"].as_u64().unwrap();
+    s.edit(|d, _| Ok(d.thread(a, ItemId(b))?)).unwrap();
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.item_mut(ItemId(b)).and_then(designcraft_doc::Item::text_frame_mut).unwrap().options.auto_size = AutoSize::HeightOnly;
+    let text = LONG.repeat(3);
+    d.set_story_text(sid, &text).unwrap();
+    let (ha, hb) = (d.item(a).unwrap().inner_bounds().height(), d.item(ItemId(b)).unwrap().inner_bounds().height());
+    assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert!((d.item(a).unwrap().inner_bounds().height() - ha).abs() < 1e-6, "the first frame keeps its height");
+    assert!(d.item(ItemId(b)).unwrap().inner_bounds().height() > hb + 1.0, "the last frame grows");
+}

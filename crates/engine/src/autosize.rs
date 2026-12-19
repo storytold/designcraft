@@ -10,6 +10,7 @@
 //! Scope: an unthreaded frame or the last frame of a thread. Vertical (Japanese) frames and type
 //! on a path are left as they are.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, compose, frame_specs};
@@ -43,9 +44,15 @@ pub fn apply(d: &mut Document, before: Option<&Document>) -> bool {
 /// narrower or shorter. The reference point, the minimum height and the other options apply as in
 /// [`fitted`]. Returns whether any frame grew.
 pub fn grow_overset(d: &mut Document) -> bool {
+    // Only the last frame of a thread auto-sizes (see `fitted`), and a story is composed once
+    // however many of its frames are candidates.
+    let mut overset: HashMap<StoryId, bool> = HashMap::new();
     let todo: Vec<(ItemId, StoryId)> = candidates(d, None)
         .into_iter()
-        .filter(|&(_, sid)| designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset())
+        .filter(|&(fid, sid)| d.story(sid).is_some_and(|st| st.frames.last() == Some(&fid)))
+        .filter(|&(_, sid)| {
+            *overset.entry(sid).or_insert_with(|| designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset())
+        })
         .collect();
     let mut changed = false;
     // Growing a frame can pull text out of the one before it or leave room for the next, so the
