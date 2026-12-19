@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use designcraft_doc::{Story, TABLE_ANCHOR, Table};
+use designcraft_doc::{CellAddr, MAX_TABLE_NESTING, Story, TABLE_ANCHOR, Table};
 
 /// A part of a story's text, as the editor lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +100,42 @@ pub(crate) fn label_paras(story: &Story, range: &Range<usize>) -> Range<usize> {
 pub(crate) fn shown_cells(table: &Table) -> Vec<(usize, usize)> {
     let cols = table.ncols().max(1);
     table.owners().into_iter().enumerate().filter(|&(i, owner)| owner == (i / cols, i % cols)).map(|(_, owner)| owner).collect()
+}
+
+/// The cells from `story` down to the cell whose text anchors table `id`, outermost first: empty for a table of
+/// `story`'s own text. `None` when no table the editor lists has that id: it lists tables down to one level below
+/// the deepest it shows the cells of.
+pub(crate) fn table_path(story: &Story, id: u64) -> Option<Vec<CellAddr>> {
+    fn walk(story: &Story, id: u64, depth: usize, path: &mut Vec<CellAddr>) -> bool {
+        let anchored: Vec<&Table> = story.paras.iter().filter_map(|p| p.table).filter_map(|t| story.tables.get(&t)).map(|t| &**t).collect();
+        if anchored.iter().any(|t| t.id == id) {
+            return true;
+        }
+        if depth > MAX_TABLE_NESTING {
+            return false;
+        }
+        for table in anchored {
+            for (row, col) in shown_cells(table) {
+                let Some(cell) = table.cell(row, col) else { continue };
+                path.push(CellAddr { table: table.id, row, col });
+                if walk(&cell.text, id, depth + 1, path) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        false
+    }
+    let mut path = Vec::new();
+    walk(story, id, 1, &mut path).then_some(path)
+}
+
+/// The byte ranges of `story`'s text blocks, in text order.
+pub(crate) fn text_ranges(story: &Story) -> impl Iterator<Item = Range<usize>> {
+    blocks(story).into_iter().filter_map(|block| match block {
+        Block::Text(range) => Some(range),
+        Block::Table { .. } => None,
+    })
 }
 
 /// How a cell is named: its rows and columns, 1-based, counting every row of the grid, and whether it is in a header
