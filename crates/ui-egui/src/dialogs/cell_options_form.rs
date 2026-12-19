@@ -34,7 +34,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let tab = PAGES.iter().copied().find(|id| *id == d.s("tab")).unwrap_or("text");
-    let tab_list: Vec<(&str, String)> = super::CELL_OPTIONS_TABS.iter().map(|(id, caption)| (*id, tr(caption))).collect();
+    let tab_list: Vec<(&str, String)> = super::CELL_OPTIONS_TABS.iter().map(|(id, caption)| (*id, tr(*caption))).collect();
     let overset = d.fields.get("_overset").and_then(Value::as_u64).unwrap_or(0);
     Stack::new().id_salt("cell_options").fill_width().show(ui, |ui, _| {
         if let Some(next) = tabs(ui, "cell_options", &tr("Cell Options"), tab, &tab_list) {
