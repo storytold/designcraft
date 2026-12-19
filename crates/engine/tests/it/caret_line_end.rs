@@ -69,3 +69,23 @@ fn up_and_the_drawn_caret_stay_on_the_line_end_was_pressed_on() {
     assert_eq!(mv(&mut s, "up"), first_end, "Up from the end of the first line has no line above");
     assert!(!s.line_end_held(sel));
 }
+
+#[test]
+fn end_on_a_line_indented_by_spaces_after_a_forced_line_break_goes_to_its_end() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let text = "First line of text\u{2028}    indented second line\nNext paragraph";
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 500], "content": "text", "text": text})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    let mv = |s: &mut Session, dir: &str| s.execute("text.move", &json!({"dir": dir})).unwrap()["pos"].as_u64().unwrap() as usize;
+    let after_break = text.find('\u{2028}').unwrap() + '\u{2028}'.len_utf8();
+    let line_end = text.find('\n').unwrap();
+
+    // From the start of the indented line, and from inside its indent, End goes to its end and Home
+    // back to its start.
+    for at in after_break..after_break + 3 {
+        s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+        assert_eq!(mv(&mut s, "lineEnd"), line_end, "End from {at}");
+        assert_eq!(mv(&mut s, "lineStart"), after_break, "Home from the end of the indented line");
+    }
+}
