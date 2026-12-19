@@ -65,7 +65,8 @@ impl DesignApp {
     /// Place and Paste Into take the objects copied here as anchored objects, the text copied here
     /// while the clipboard still holds it, and formatted text from another Craft app. With
     /// Clipboard Handling set to text only, another Craft app's formatted text is not read. With
-    /// cells selected, Paste takes the clipboard's text, which fills them. At a caret outside table
+    /// cells selected, Paste takes the clipboard's text, which fills them, and no objects: the
+    /// objects copied here stay the session's copy for a later paste. At a caret outside table
     /// cells, Paste of tab-separated text also takes the HTML beside it: another application's
     /// table, which the engine pastes as a table.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
@@ -81,8 +82,8 @@ impl DesignApp {
             _ => return Pasted::Params { params, dropped: Vec::new() },
         };
         let left = || CLIPBOARD_WAIT.saturating_sub(started.elapsed());
-        // The copied objects themselves, not their text, PDF or picture.
-        let own_objects = self.take_own_copy();
+        // The copied objects themselves, not their text, PDF or picture. Selected cells take text.
+        let own_objects = !cells && self.take_own_copy();
         let own_text = !own_objects && elsewhere && typing && self.own_text_copy();
         let dropped = if own_objects {
             Some(Vec::new())
@@ -96,8 +97,8 @@ impl DesignApp {
         };
         // At a caret, no object source was found: the session's object copy is stale. Drop it so
         // Paste Into with a named frame cannot paste it. Where the clipboard's owner cannot be read
-        // (the web), keep it.
-        if typing && dropped.is_none() && self.services.clipboard_own.is_some() {
+        // (the web), keep it. With cells selected no object source was looked for, so it stays.
+        if typing && !cells && dropped.is_none() && self.services.clipboard_own.is_some() {
             self.session.clipboard = None;
         }
         if let Some(dropped) = dropped {
