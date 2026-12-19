@@ -30,24 +30,35 @@ impl StyleRow {
 /// The Paragraph, Character and Object Styles panels: rows, menus, commands and Undo steps, drawn with the framework's
 /// components. Each pass collects what the user asked for and runs it after the components are shown.
 mod framework {
-    use craft_ui_panels::sections::Section;
+    use std::borrow::Cow;
+
+    use craft_behavior::{DisplayOrder, ItemSource, keyed};
+    use craft_ui_panels::sections::FooterAction;
     use craft_ui_widgets::buttons::{Button, IconButton};
-    use craft_ui_widgets::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-    use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
+    use craft_ui_widgets::contract::{
+        ActivateOn, Bind, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+    };
+    use craft_ui_widgets::display::{Divider, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::list::ThumbAspect;
+    use craft_ui_widgets::list::{List, ListRow};
     use craft_ui_widgets::menu::{Menu, MenuItem};
-    use craft_ui_widgets::primitives::{HAlign, IconSpec};
+    use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec};
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::text::TextField;
     use serde_json::{Value, json};
 
-    use super::{object_style_of_selection, selection_overrides_styles};
-
-    /// The look of the row of the current style: a tinted accent fill, which reads as the selected row.
-    const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
+    use super::{StyleRow, object_style_of_selection, selection_overrides_styles};
     use crate::DesignApp;
+    use crate::list_select::{NameSelect, SELECT_BY_NAME, SELECT_ONE_TO_APPLY, applies, multi};
     use crate::theme::Tokens;
+
+    /// The reason Delete is off while several style rows are selected.
+    const SELECT_ONE_TO_DELETE: &str = "Select one style to delete it";
+    /// The reason Duplicate Style is off while several object style rows are selected.
+    const SELECT_ONE_TO_DUPLICATE: &str = "Select one style to duplicate it";
+
+    /// The folder icon of a style group's row.
+    static FOLDER: FooterAction = FooterAction::Group;
 
     /// What a pass of a panel asks for.
     enum Act {
@@ -61,6 +72,8 @@ mod framework {
         ObjectNew,
         /// A dialog that asks before deleting the named style.
         Delete(&'static str, String),
+        /// A line in the status bar.
+        Status(String),
     }
 
     fn finish(app: &mut DesignApp, acts: Vec<Act>) {
@@ -82,6 +95,7 @@ mod framework {
                     let doc = crate::object_style_dialog::document_key(app);
                     app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name, "doc": doc})));
                 }
+                Act::Status(line) => app.status(line),
             }
         }
     }
@@ -106,6 +120,97 @@ mod framework {
             .tooltip(label.to_owned())
             .enabled(enabled);
         if menu { button.popup(PopupKind::Menu).show(ui) } else { button.show(ui) }
+    }
+
+    /// Where the list was last pass: an Alt+Cmd press there arms select-by-name before the list shows again.
+    fn last_rect(ui: &egui::Ui, list: egui::Id) -> egui::Rect {
+        ui.data(|d| d.get_temp(list.with("rect"))).unwrap_or(egui::Rect::NOTHING)
+    }
+
+    fn keep_rect(ui: &egui::Ui, list: egui::Id, rect: egui::Rect) {
+        ui.data_mut(|d| d.insert_temp(list.with("rect"), rect));
+    }
+
+    /// The menu of a list's empty area, opened by a secondary click there (`asked`) and shown until it closes; none while
+    /// a row's menu is open. True when its Select by Name ran.
+    fn empty_menu(ui: &mut egui::Ui, lang: &str, (list, label): (egui::Id, &str), opener: &egui::Response, asked: bool, row_menu: bool) -> bool {
+        let open = list.with("empty-menu");
+        if row_menu {
+            ui.data_mut(|d| d.remove::<bool>(open));
+            return false;
+        }
+        if asked {
+            ui.data_mut(|d| d.insert_temp(open, true));
+        }
+        if !ui.data(|d| d.get_temp::<bool>(open)).unwrap_or(false) {
+            return false;
+        }
+        let shown = Menu::context(label.to_owned(), opener)
+            .id(list.with("empty-menu-popup"))
+            .show(ui, |ui, _| item(ui, "select_by_name", crate::i18n::tr(lang, SELECT_BY_NAME).to_owned(), true));
+        if shown.output.closed.is_some() {
+            ui.data_mut(|d| d.remove::<bool>(open));
+        }
+        shown.inner.unwrap_or(false)
+    }
+
+    /// A row of the Paragraph or Character Styles tree.
+    struct StyleLine {
+        key: StyleRow,
+        /// What the row shows: a style's name without its group path (a built-in one translated), or a group's path.
+        text: String,
+        /// `Some(open)` for a group's folder.
+        open: Option<bool>,
+    }
+
+    impl StyleLine {
+        /// A group's styles stand under its folder.
+        fn depth(&self) -> usize {
+            match &self.key {
+                StyleRow::Style(name) if name.contains('/') => 1,
+                StyleRow::Style(_) | StyleRow::Group(_) => 0,
+            }
+        }
+    }
+
+    /// The text style rows in display order: the ungrouped styles, then each group and, while it is open, its styles.
+    struct StyleLines(Vec<StyleLine>);
+
+    impl DisplayOrder<StyleRow> for StyleLines {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn key(&self, at: usize) -> StyleRow {
+            self.0[at].key.clone()
+        }
+
+        fn index_of(&self, key: &StyleRow) -> Option<usize> {
+            self.0.iter().position(|line| line.key == *key)
+        }
+
+        fn depth(&self, at: usize) -> usize {
+            self.0.get(at).map_or(0, StyleLine::depth)
+        }
+
+        fn has_children(&self, at: usize) -> bool {
+            self.0.get(at).is_some_and(|line| line.open.is_some())
+        }
+
+        fn open(&self, at: usize) -> bool {
+            self.0.get(at).is_some_and(|line| line.open == Some(true))
+        }
+
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            self.0.get(at).map(|line| Cow::Borrowed(line.text.as_str()))
+        }
+    }
+
+    impl ItemSource<StyleRow> for StyleLines {}
+
+    /// The temp-data key of a style group's open state in one document's panel.
+    fn group_open_id(para: bool, identity: (u64, u64), group: &str) -> egui::Id {
+        egui::Id::new(("style_group_open", para, identity, group))
     }
 
     pub(super) fn list(app: &mut DesignApp, ui: &mut egui::Ui, para: bool) {
@@ -156,25 +261,141 @@ mod framework {
             g.dedup();
             g
         };
+        let hidden = |n: &str| para && n == designcraft_doc::NO_PARA_STYLE;
+        let mut lines: Vec<StyleLine> = names
+            .iter()
+            .filter(|n| !n.contains('/') && !hidden(n))
+            .map(|n| StyleLine { key: StyleRow::Style(n.clone()), text: crate::i18n::style_name(&lang, n).to_owned(), open: None })
+            .collect();
+        for g in &groups {
+            let open = ui.data(|d| d.get_temp::<bool>(group_open_id(para, identity, g))).unwrap_or(true);
+            lines.push(StyleLine { key: StyleRow::Group(g.clone()), text: g.clone(), open: Some(open) });
+            if open {
+                for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
+                    let shown = n.rsplit('/').next().unwrap_or(n);
+                    lines.push(StyleLine { key: StyleRow::Style(n.clone()), text: shown.to_owned(), open: None });
+                }
+            }
+        }
+        let lines = StyleLines(lines);
+        let exists = |key: &StyleRow| match key {
+            StyleRow::Style(n) => !hidden(n) && names.contains(n),
+            StyleRow::Group(g) => groups.contains(g),
+        };
         let state = (current.as_deref(), overrides > 0);
+        let list_label = tr(if para { "Paragraph Styles" } else { "Character Styles" });
+        let store = if para { &mut app.ui.lists.paragraph_styles } else { &mut app.ui.lists.character_styles };
+        let store = store.of(identity);
         let mut acts: Vec<Act> = Vec::new();
         let mut create = false;
         ui.push_id(("framework-styles", para, identity), |ui| {
             Stack::new().id_salt("styles").fill_width().show(ui, |ui, _| {
                 Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-                for n in names.iter().filter(|n| !n.contains('/')) {
-                    if para && n == designcraft_doc::NO_PARA_STYLE {
-                        continue;
-                    }
-                    text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
-                }
-                for g in &groups {
-                    Section::new(g.clone()).id_salt(("style_group", para, g)).show(ui, |ui, _| {
-                        for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                            text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
+                let ctx = ui.ctx().clone();
+                let list_id = ui.make_persistent_id(("style-list", para));
+                let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
+                let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
+                let before = store.bound().clone();
+                let current_row = current.clone().filter(|c| !hidden(c)).map(StyleRow::Style);
+                let mut out = multi(List::<StyleRow>::new(list_label.clone()), &names_sel)
+                    .id(list_id)
+                    .activate(ActivateOn::Click)
+                    .tree(true)
+                    .natural_height(true)
+                    .sizing(Sizing::FillWidth)
+                    .current(current_row)
+                    .selection(Bind::bound(store.bound()))
+                    .show_items(ui, &lines, &mut |_, icx| {
+                        let Some(line) = lines.0.get(icx.at) else { return ListRow::spacer() };
+                        match &line.key {
+                            StyleRow::Group(_) => ListRow::new(line.text.clone())
+                                .depth(0)
+                                .state(icx.row.clone())
+                                .group(line.open == Some(true))
+                                .icon(IconSpec::glyph(&FOLDER)),
+                            StyleRow::Style(n) => {
+                                let plus = state.0 == Some(n.as_str()) && state.1;
+                                let row =
+                                    ListRow::new(format!("{}{}", line.text, if plus { "+" } else { "" })).depth(line.depth()).state(icx.row.clone());
+                                match shortcuts.get(n) {
+                                    Some((shown, spoken)) => row.trailing(shown.clone()).description(format!("{} {spoken}", tr("Shortcut"))),
+                                    None => row,
+                                }
+                            }
                         }
                     });
+                keep_rect(ui, list_id, out.response.rect);
+                let mut events = std::mem::take(&mut out.events);
+                names_sel.after(ui, held, before, store.bound(), &mut events);
+                store.settle(&exists);
+                let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
+                let mods = craft_ui_widgets::runtime::pointer::mods(&ctx);
+                let mut empty_asked = false;
+                for event in &events {
+                    match event {
+                        CollectionEvent::Activate(StyleRow::Group(g)) => {
+                            // A plain click folds or opens the group; a double click's second click leaves it.
+                            if out.activation_clicks < 2 && applies(&ctx) {
+                                let id = group_open_id(para, identity, g);
+                                let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
+                                ui.data_mut(|d| d.insert_temp(id, !open));
+                            }
+                        }
+                        CollectionEvent::Activate(StyleRow::Style(n)) if applies(&ctx) => {
+                            let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
+                            if out.activation_clicks >= 2 {
+                                // A double click: the options (its first click applied the style).
+                                if editable {
+                                    acts.push(Act::Options(para, n.clone()));
+                                }
+                            } else if out.activation_clicks == 0 && store.len() > 1 {
+                                acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
+                            } else {
+                                acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
+                            }
+                        }
+                        CollectionEvent::Open(change) => {
+                            if let StyleRow::Group(g) = &change.key {
+                                ui.data_mut(|d| d.insert_temp(group_open_id(para, identity, g), change.open));
+                            }
+                            if change.all {
+                                for g in &groups {
+                                    ui.data_mut(|d| d.insert_temp(group_open_id(para, identity, g), change.open));
+                                }
+                            }
+                        }
+                        CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
+                        _ => {}
+                    }
                 }
+                let mut arm = false;
+                if let Some(row) = out.menu.as_ref().map(|request| request.key.clone()) {
+                    let menu_id = list_id.with("row-menu");
+                    match &row {
+                        StyleRow::Style(n) => {
+                            let menu = StyleMenu {
+                                lang: &lang,
+                                para,
+                                current: state,
+                                groups: &groups,
+                                targets: store.targets(&row, |k| k.style().filter(|n| !n.starts_with('[')).map(str::to_owned)),
+                                several: store.keys().iter().filter(|k| k.style().is_some()).count() > 1,
+                            };
+                            arm |= style_menu(ui, (&out.response, menu_id), n, &menu, &mut acts);
+                        }
+                        StyleRow::Group(g) => {
+                            let shown = Menu::context(g.clone(), &out.response)
+                                .id(menu_id)
+                                .show(ui, |ui, _| item(ui, "select_by_name", tr(SELECT_BY_NAME), true));
+                            arm |= shown.inner.unwrap_or(false);
+                        }
+                    }
+                }
+                arm |= empty_menu(ui, &lang, (list_id, &list_label), &out.response, empty_asked, out.menu.is_some());
+                if arm {
+                    names_sel.arm(&ctx, list_id);
+                }
+                names_sel.keep(&ctx);
                 Row::new().id_salt("styles_footer").fill_width().show(ui, |ui, _| {
                     let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
                     Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
@@ -219,57 +440,34 @@ mod framework {
             .clicked()
     }
 
-    /// One text style: a click applies it (⌥ clears overrides), a double click edits it, and the context menu holds
-    /// edit, apply, redefine, break link, move to group and delete. Its shortcut, as (shown, spoken), is dimmed at the
-    /// row's end, as a menu row shows one.
-    fn text_row(
-        lang: &str,
-        ui: &mut egui::Ui,
+    /// What a text style row's menu acts on besides its row.
+    struct StyleMenu<'a> {
+        lang: &'a str,
         para: bool,
-        (n, shortcut): (&str, Option<&(String, String)>),
-        (current, overridden): (Option<&str>, bool),
-        groups: &[String],
-        acts: &mut Vec<Act>,
-    ) {
+        /// The text's style, and whether the text overrides it.
+        current: (Option<&'a str>, bool),
+        groups: &'a [String],
+        /// The styles Move to Group moves: every selected style when the menu's row is selected, else the row's.
+        targets: Vec<String>,
+        /// More than one style row is selected: Delete takes one style.
+        several: bool,
+    }
+
+    /// The menu of the text style `n`, hung from the list's response: Edit, Apply, Redefine, Apply and Clear Overrides
+    /// and Break Link act on `n`, Move to Group on the menu's targets, Delete on `n` alone. True when Select by Name ran.
+    fn style_menu(ui: &mut egui::Ui, (opener, menu_id): (&egui::Response, egui::Id), n: &str, m: &StyleMenu<'_>, acts: &mut Vec<Act>) -> bool {
+        let (lang, para) = (m.lang, m.para);
         let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
         let shown = n.rsplit('/').next().unwrap_or(n);
         let label = if n.contains('/') { shown } else { crate::i18n::style_name(lang, shown) };
+        let (current, overridden) = m.current;
         let is_current = current == Some(n);
         let row_label = format!("{label}{}", if is_current && overridden { "+" } else { "" });
         let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
         let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
         let kind = if para { "paragraph" } else { "character" };
-        let button = || {
-            let b = Button::new(row_label.clone())
-                .id_salt(("style_row", para, n.to_owned()))
-                .variant(if is_current { CURRENT } else { Variant::GHOST })
-                .align(HAlign::Start)
-                .sizing(Sizing::FillWidth);
-            match shortcut {
-                Some((_, spoken)) => b.description(format!("{} {spoken}", tr("Shortcut"))),
-                None => b,
-            }
-        };
-        let out = match shortcut {
-            Some((shown, _)) => {
-                let line = Row::new().id_salt(("style_row_line", para, n.to_owned())).fill_width().show(ui, |ui, _| {
-                    let out = button().show(ui);
-                    Text::new(shown.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                    out
-                });
-                match line.inner {
-                    Some(out) => out,
-                    None => return,
-                }
-            }
-            None => button().show(ui),
-        };
-        if out.clicks >= 2 && editable {
-            acts.push(Act::Options(para, n.to_owned()));
-        } else if out.clicked() {
-            acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": out.mods.alt})));
-        }
-        let _ = Menu::context(row_label, &out.response).id_salt(("style_menu", para, n.to_owned())).show(ui, |ui, _| {
+        let targets = &m.targets;
+        let menu = Menu::context(row_label, opener).id(menu_id).show(ui, |ui, _| {
             if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", label), true) {
                 acts.push(Act::Options(para, n.to_owned()));
             }
@@ -287,39 +485,47 @@ mod framework {
                 acts.push(Act::Run("style.breakLink", json!({"kind": kind})));
             }
             if !n.starts_with('[') {
-                let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
-                    if n.contains('/') && item(ui, "no_group", tr("[No Group]"), true) {
-                        acts.push(Act::Run("style.group", json!({"kind": kind, "names": [n], "group": ""})));
-                    }
-                    for g in groups {
-                        if n.rsplit_once('/').map(|(x, _)| x) != Some(g.as_str()) && item(ui, &format!("group:{g}"), g.clone(), true) {
-                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": [n], "group": g})));
+                if !targets.is_empty() {
+                    let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
+                        if targets.iter().any(|t| t.contains('/')) && item(ui, "no_group", tr("[No Group]"), true) {
+                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": ""})));
                         }
-                    }
-                    Divider::horizontal().show(ui);
-                    let id = ui.make_persistent_id(("new_style_group", para));
-                    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                    let hint = tr("New group…");
-                    let out = TextField::new(hint.clone(), Bind::bound(&mut name))
-                        .id_salt(("new_style_group", para))
-                        .placeholder(hint)
-                        .limit(None)
-                        .submits()
-                        .show(ui);
-                    if out.events.committed().is_some() && !name.trim().is_empty() {
-                        acts.push(Act::Run("style.group", json!({"kind": kind, "names": [n], "group": name.trim()})));
-                        name.clear();
-                    }
-                    ui.data_mut(|d| d.insert_temp(id, name));
-                });
+                        for g in m.groups {
+                            let all_in = targets.iter().all(|t| t.rsplit_once('/').map(|(x, _)| x) == Some(g.as_str()));
+                            if !all_in && item(ui, &format!("group:{g}"), g.clone(), true) {
+                                acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": g})));
+                            }
+                        }
+                        Divider::horizontal().show(ui);
+                        let id = ui.make_persistent_id(("new_style_group", para));
+                        let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                        let hint = tr("New group…");
+                        let out = TextField::new(hint.clone(), Bind::bound(&mut name))
+                            .id_salt(("new_style_group", para))
+                            .placeholder(hint)
+                            .limit(None)
+                            .submits()
+                            .show(ui);
+                        if out.events.committed().is_some() && !name.trim().is_empty() {
+                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": name.trim()})));
+                            name.clear();
+                        }
+                        ui.data_mut(|d| d.insert_temp(id, name));
+                    });
+                }
                 Divider::horizontal().show(ui);
                 let (dialog, label) =
                     if para { ("deleteParagraphStyle", "Delete Paragraph Style…") } else { ("deleteCharacterStyle", "Delete Character Style…") };
-                if item(ui, "delete", tr(label), true) {
+                if m.several {
+                    let _ = MenuItem::new(tr(label)).id_salt("delete".to_owned()).disabled_reason(tr(SELECT_ONE_TO_DELETE)).show(ui);
+                } else if item(ui, "delete", tr(label), true) {
                     acts.push(Act::Delete(dialog, n.to_owned()));
                 }
             }
+            Divider::horizontal().show(ui);
+            item(ui, "select_by_name", tr(SELECT_BY_NAME), true)
         });
+        menu.inner.unwrap_or(false)
     }
 
     pub(super) fn object(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -340,25 +546,32 @@ mod framework {
         let (mut create, mut clear, mut trash) = (None, false, None::<String>);
         // The style Delete and Duplicate act on: the selection's, unless it is a built-in one.
         let deletable = current.as_ref().map(|(n, _)| n.clone()).filter(|n| !designcraft_doc::is_builtin_object_style(n));
+        let list_label = tr("Object Styles");
+        let store = app.ui.lists.object_styles.of(identity);
         ui.push_id(("framework-object-styles", identity), |ui| {
             Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
                 if !summary.is_empty() {
                     Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 }
-                for n in &names {
-                    let is_current = current.as_ref().is_some_and(|(c, _)| c == n);
-                    let label = shown(n, is_current && current.as_ref().is_some_and(|c| c.1));
-                    let editable = n != designcraft_doc::NO_OBJECT_STYLE;
-                    let (graphic, text) = (*n == default_graphic, *n == default_text);
-                    Row::new().id_salt(("object_style_row", n.clone())).fill_width().show(ui, |ui, _| {
-                        let out = Button::new(label.clone())
-                            .id_salt(("object_style", n.clone()))
-                            .variant(if is_current { CURRENT } else { Variant::GHOST })
-                            .align(HAlign::Start)
-                            .sizing(Sizing::FillWidth)
-                            .show(ui);
+                let ctx = ui.ctx().clone();
+                let list_id = ui.make_persistent_id("object-style-list");
+                let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
+                let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
+                let before = store.bound().clone();
+                let rows = keyed(&names, String::clone).with_text(|n| Cow::Borrowed(crate::i18n::style_name(&lang, n)));
+                let mut out = multi(List::<String>::new(list_label.clone()), &names_sel)
+                    .id(list_id)
+                    .activate(ActivateOn::Click)
+                    .natural_height(true)
+                    .sizing(Sizing::FillWidth)
+                    .current(current.as_ref().map(|(n, _)| n.clone()))
+                    .selection(Bind::bound(store.bound()))
+                    .show_items(ui, &rows, &mut |n, icx| {
+                        let is_current = current.as_ref().is_some_and(|(c, _)| c == n);
+                        let label = shown(n, is_current && current.as_ref().is_some_and(|c| c.1));
+                        let (graphic, text) = (*n == default_graphic, *n == default_text);
                         // The default styles of new graphic and text frames, as InDesign marks them.
-                        Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
+                        ListRow::new(label).state(icx.row.clone()).lead_painter(move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
                             if graphic || text {
                                 let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
                                 cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
@@ -367,30 +580,68 @@ mod framework {
                                 }
                             }
                         })
-                        .id_salt(("object_style_mark", n.clone()))
-                        .show(ui);
-                        if out.clicks >= 2 && editable {
-                            acts.push(Act::ObjectOptions(n.clone()));
-                        } else if out.clicked() && selected {
-                            acts.push(Act::Run("style.object.apply", json!({"name": n})));
-                        }
-                        let name = crate::i18n::style_name(&lang, n);
-                        let _ = Menu::context(label.clone(), &out.response).id_salt(("object_style_menu", n.clone())).show(ui, |ui, _| {
-                            if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", name), true) {
-                                acts.push(Act::ObjectOptions(n.clone()));
-                            }
-                            if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), name), selected) {
+                    });
+                keep_rect(ui, list_id, out.response.rect);
+                let mut events = std::mem::take(&mut out.events);
+                names_sel.after(ui, held, before, store.bound(), &mut events);
+                store.settle(|n| names.contains(n));
+                let mut empty_asked = false;
+                for event in &events {
+                    match event {
+                        CollectionEvent::Activate(n) if applies(&ctx) => {
+                            if out.activation_clicks >= 2 {
+                                if n != designcraft_doc::NO_OBJECT_STYLE {
+                                    acts.push(Act::ObjectOptions(n.clone()));
+                                }
+                            } else if out.activation_clicks == 0 && store.len() > 1 {
+                                acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
+                            } else if selected {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }
+                        }
+                        CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
+                        _ => {}
+                    }
+                }
+                let mut arm = false;
+                if let Some(row) = out.menu.as_ref().map(|request| request.key.clone()) {
+                    let n = &row;
+                    let editable = n != designcraft_doc::NO_OBJECT_STYLE;
+                    let several = store.len() > 1;
+                    let name = crate::i18n::style_name(&lang, n);
+                    let label = shown(n, current.as_ref().is_some_and(|(c, over)| c == n && *over));
+                    let menu = Menu::context(label, &out.response).id(list_id.with("row-menu")).show(ui, |ui, _| {
+                        if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", name), true) {
+                            acts.push(Act::ObjectOptions(n.clone()));
+                        }
+                        if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), name), selected) {
+                            acts.push(Act::Run("style.object.apply", json!({"name": n})));
+                        }
+                        if several {
+                            let _ = MenuItem::new(tr("Duplicate Style"))
+                                .id_salt("duplicate".to_owned())
+                                .disabled_reason(tr(SELECT_ONE_TO_DUPLICATE))
+                                .show(ui);
+                            let _ =
+                                MenuItem::new(tr("Delete Style…")).id_salt("delete".to_owned()).disabled_reason(tr(SELECT_ONE_TO_DELETE)).show(ui);
+                        } else {
                             if item(ui, "duplicate", tr("Duplicate Style"), editable) {
                                 acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
                             }
                             if item(ui, "delete", tr("Delete Style…"), !designcraft_doc::is_builtin_object_style(n)) {
                                 acts.push(Act::Delete("deleteObjectStyle", n.clone()));
                             }
-                        });
+                        }
+                        Divider::horizontal().show(ui);
+                        item(ui, "select_by_name", tr(SELECT_BY_NAME), true)
                     });
+                    arm |= menu.inner.unwrap_or(false);
                 }
+                arm |= empty_menu(ui, &lang, (list_id, &list_label), &out.response, empty_asked, out.menu.is_some());
+                if arm {
+                    names_sel.arm(&ctx, list_id);
+                }
+                names_sel.keep(&ctx);
                 Row::new().id_salt("object_styles_footer").fill_width().show(ui, |ui, _| {
                     let opener = glyph_button(ui, "object_styles_menu_opener", "menu", &tr("Object Styles"), true, true);
                     let _ =
@@ -510,15 +761,7 @@ mod tests {
         app.run("style.paragraph.apply", json!({"name":"Header"})).unwrap();
         app.run("type.char", json!({"size":24})).unwrap();
         let mut h = text_style_harness(app, true, true);
-        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Header+").rect().center();
-        text_style_event(&mut h, egui::Event::PointerMoved(at));
-        for pressed in [true, false] {
-            text_style_event(
-                &mut h,
-                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() },
-            );
-            text_style_steps(&mut h, 2);
-        }
+        text_style_row_press(&mut h, "Header+", egui::PointerButton::Secondary, egui::Modifiers::NONE);
         let at = h.get_by_label("Redefine Style").rect().center();
         text_style_event(&mut h, egui::Event::PointerMoved(at));
         text_style_pointer(&mut h, at, true);
@@ -538,7 +781,7 @@ mod tests {
         app.run("style.object.create", json!({"name": "Framed", "fromSelection": false, "stroke": {"swatch": "[Paper]", "weight": 3}})).unwrap();
         let mut h = panel_harness(app, vec2(320.0, 260.0), true, object);
         text_style_steps(&mut h, 4);
-        text_style_click(&mut h, "Framed");
+        text_style_row_click(&mut h, "Framed");
         text_style_steps(&mut h, 3);
         // The style on top and its row.
         assert_eq!(h.get_all_by_label("Framed").count(), 2);
@@ -645,15 +888,7 @@ mod tests {
         app.run("type.char", json!({"fill": "[Paper]"})).unwrap();
         let mut h = panel_harness(app, vec2(460.0, 300.0), true, paragraph);
         text_style_steps(&mut h, 3);
-        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Header+").rect().center();
-        text_style_event(&mut h, egui::Event::PointerMoved(at));
-        for pressed in [true, false] {
-            text_style_event(
-                &mut h,
-                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() },
-            );
-            text_style_steps(&mut h, 2);
-        }
+        text_style_row_press(&mut h, "Header+", egui::PointerButton::Secondary, egui::Modifiers::NONE);
         text_style_click_item(&mut h, "Apply \"Header\", Clear Overrides");
         text_style_steps(&mut h, 3);
         let app = h.state_mut();
@@ -723,15 +958,7 @@ mod tests {
         app.run("type.char", json!({"fontStyle": "Regular", "size": 18})).unwrap();
         app.run("style.character.apply", json!({"name": "Italic"})).unwrap();
         let mut h = panel_harness(app, vec2(460.0, 300.0), true, character);
-        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Italic+").rect().center();
-        text_style_event(&mut h, egui::Event::PointerMoved(at));
-        for pressed in [true, false] {
-            text_style_event(
-                &mut h,
-                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() },
-            );
-            text_style_steps(&mut h, 2);
-        }
+        text_style_row_press(&mut h, "Italic+", egui::PointerButton::Secondary, egui::Modifiers::NONE);
         text_style_click_item(&mut h, "Apply \"Italic\", Clear Overrides");
         text_style_steps(&mut h, 3);
         assert!(h.query_by_label("Italic+").is_none());
@@ -758,21 +985,12 @@ mod tests {
         app.run("style.character.create", json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
         app.run("type.char", json!({"fontStyle": "Regular", "underline": true})).unwrap();
         let mut h = panel_harness(app, vec2(460.0, 300.0), true, character);
-        text_style_click(&mut h, "Italic");
+        text_style_row_click(&mut h, "Italic");
         let kept = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
         assert_eq!(kept["characterStyle"], "Italic");
         assert_eq!(kept["chars"]["fontStyle"], "Regular");
         assert_eq!(kept["chars"]["underline"], true);
-        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Italic+").rect().center();
-        text_style_event(&mut h, egui::Event::ModifiersChanged(egui::Modifiers::ALT));
-        text_style_event(&mut h, egui::Event::PointerMoved(at));
-        for pressed in [true, false] {
-            text_style_event(
-                &mut h,
-                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT },
-            );
-            text_style_steps(&mut h, 2);
-        }
+        text_style_row_press(&mut h, "Italic+", egui::PointerButton::Primary, egui::Modifiers::ALT);
         text_style_steps(&mut h, 2);
         assert!(h.query_by_label("Italic+").is_none());
         let a = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
@@ -803,6 +1021,64 @@ mod tests {
         h.input_mut().max_texture_side = Some(8192);
         text_style_steps(&mut h, 3);
         h
+    }
+
+    /// Whether the accessible name `label` names the list row `name`: the visible label, then any trailing text after ", ".
+    fn names_row(label: &str, name: &str) -> bool {
+        label.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(", "))
+    }
+
+    /// Where the style list's row `name` is.
+    fn style_row(h: &Harness<'_, DesignApp>, name: &str) -> egui::Rect {
+        use egui::accesskit::Role;
+        h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|label| names_row(&label, name))).rect()
+    }
+
+    /// `event` in a pass with `mods` held.
+    fn text_style_event_mods(h: &mut Harness<'_, DesignApp>, event: egui::Event, mods: egui::Modifiers) {
+        let mut raw = std::mem::take(h.input_mut());
+        raw.modifiers = mods;
+        raw.events.push(event);
+        let ctx = h.ctx.clone();
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+
+    /// A press and release of `button` on the style list's row `name` with `mods` held.
+    fn text_style_row_press(h: &mut Harness<'_, DesignApp>, name: &str, button: egui::PointerButton, mods: egui::Modifiers) {
+        let at = style_row(h, name).center();
+        text_style_event_mods(h, egui::Event::ModifiersChanged(mods), mods);
+        text_style_event_mods(h, egui::Event::PointerMoved(at), mods);
+        for pressed in [true, false] {
+            text_style_event_mods(h, egui::Event::PointerButton { pos: at, button, pressed, modifiers: mods }, mods);
+            text_style_steps(h, 2);
+        }
+        text_style_event_mods(h, egui::Event::ModifiersChanged(egui::Modifiers::NONE), egui::Modifiers::NONE);
+        text_style_steps(h, 2);
+    }
+
+    fn text_style_row_click(h: &mut Harness<'_, DesignApp>, name: &str) {
+        text_style_row_press(h, name, egui::PointerButton::Primary, egui::Modifiers::NONE);
+    }
+
+    /// A key typed as a keyboard sends it: the key, the text it types, the release.
+    fn text_style_type(h: &mut Harness<'_, DesignApp>, key: egui::Key, text: Option<&str>) {
+        let none = egui::Modifiers::NONE;
+        text_style_event(h, egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: none });
+        if let Some(text) = text {
+            text_style_event(h, egui::Event::Text(text.to_owned()));
+        }
+        text_style_event(h, egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: none });
+        text_style_steps(h, 2);
+    }
+
+    /// The paragraph style rows the panel has selected in the active document, in pick order.
+    fn picked_paragraph_styles(h: &Harness<'_, DesignApp>) -> Vec<String> {
+        let app = h.state();
+        let st = app.session.active().unwrap();
+        let report = app.ui.lists.report(Some((st.uid, st.identity_epoch)));
+        report["paragraphStyles"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     }
 
     fn text_style_harness(app: DesignApp, para: bool, enabled: bool) -> Harness<'static, DesignApp> {
@@ -915,8 +1191,8 @@ mod tests {
         let selection = h.state().session.doc().unwrap().selection.clone();
         let target_attrs = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
         text_style_steps(&mut h, 3);
-        // This is the existing production style_row, not a replacement apply button or direct apply setter.
-        text_style_click(&mut h, name);
+        // The panel's own list row, not a replacement apply button or direct apply setter.
+        text_style_row_click(&mut h, name);
         assert_eq!(text_style_commands(&h).last().unwrap(), &(apply.into(), json!({"name": name, "clearOverrides": false})));
         assert_eq!(text_style_undo_len(&h), before + 2, "create and apply are independent Undo steps");
         assert_eq!(h.state().session.doc().unwrap().selection, selection);
@@ -1020,8 +1296,8 @@ mod tests {
                 !h.get_by_label("Create New Style from Selection").is_focused(),
                 "the pointer click alone must not be mistaken for keyboard focus"
             );
-            // The style rows are keyboard stops of their own now (they are framework buttons), so natural Tab
-            // passes through them before it reaches the create control: press it until the control is focused.
+            // The style list is a keyboard stop of its own, so natural Tab passes through it before it reaches the
+            // create control: press it until the control is focused.
             let create_focused =
                 |h: &Harness<'_, DesignApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Create New Style from Selection").is_focused();
             for _ in 0..24 {
@@ -1145,5 +1421,85 @@ mod tests {
             let styles = &h.state().session.doc().unwrap().doc.styles;
             assert!(if para { styles.para("Paragraph Style 1").is_none() } else { styles.char_style("Character Style 1").is_none() });
         }
+    }
+
+    /// The window's key dispatch, then the Paragraph Styles panel, in the order the app runs them.
+    fn keys_then_paragraph(app: &mut DesignApp, ui: &mut egui::Ui) {
+        crate::menus::shortcuts(app, &ui.ctx().clone());
+        paragraph(app, ui);
+    }
+
+    /// Select-by-name: unarmed, a tool letter reaches the tools and leaves the list's selection; armed by an Alt+Cmd
+    /// press, typed letters select the style whose name starts with them, reach no tool and apply nothing, and Escape
+    /// stops without changing the selection.
+    #[test]
+    fn paragraph_styles_select_by_name_takes_letters_only_while_armed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Body"})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Heading"})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Words"})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let story = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        let paragraph_styles = |h: &Harness<'_, DesignApp>| {
+            h.state().session.active().unwrap().doc.story(story).unwrap().paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>()
+        };
+        let caption = crate::list_select::TYPE_A_NAME;
+        let mut h = panel_harness(app, vec2(380.0, 520.0), true, keys_then_paragraph);
+        let styled = paragraph_styles(&h);
+        text_style_row_press(&mut h, "Body", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        let picked = picked_paragraph_styles(&h);
+        assert!(picked.contains(&"Body".to_owned()), "a Cmd-click selects the row: {picked:?}");
+
+        let tool = h.state().session.tool_id().to_owned();
+        text_style_type(&mut h, egui::Key::P, Some("p"));
+        assert_ne!(h.state().session.tool_id(), tool, "an unarmed list leaves tool letters to the tools");
+        assert_eq!(picked_paragraph_styles(&h), picked, "and its selection as it was");
+        assert!(h.query_by_label(caption).is_none());
+
+        text_style_row_press(&mut h, "Body", egui::PointerButton::Primary, egui::Modifiers::ALT | egui::Modifiers::COMMAND);
+        assert!(h.query_by_label(caption).is_some(), "an Alt+Cmd press arms the list");
+        assert_eq!(picked_paragraph_styles(&h), picked, "the arming press selects nothing");
+        let tool = h.state().session.tool_id().to_owned();
+        text_style_type(&mut h, egui::Key::H, Some("h"));
+        text_style_type(&mut h, egui::Key::E, Some("e"));
+        assert_eq!(picked_paragraph_styles(&h), vec!["Heading".to_owned()], "typed letters select the style they start");
+        assert_eq!(h.state().session.tool_id(), tool, "an armed list keeps the letters from the tools");
+        assert_eq!(paragraph_styles(&h), styled, "selecting by name applies nothing");
+
+        text_style_type(&mut h, egui::Key::Escape, None);
+        assert!(h.query_by_label(caption).is_none(), "Escape stops");
+        assert_eq!(picked_paragraph_styles(&h), vec!["Heading".to_owned()], "and leaves the selection");
+    }
+
+    /// Move to Group on one of several selected style rows moves all of them, in one `style.group` run.
+    #[test]
+    fn paragraph_styles_move_every_selected_style_to_a_group_at_once() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["One", "Two", "Kit/Three"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let mut h = text_style_harness(app, true, true);
+        text_style_row_press(&mut h, "One", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_row_press(&mut h, "Two", egui::PointerButton::Primary, egui::Modifiers::SHIFT);
+        let picked = picked_paragraph_styles(&h);
+        assert!(picked.contains(&"One".to_owned()) && picked.contains(&"Two".to_owned()), "{picked:?}");
+        let groupings = |h: &Harness<'_, DesignApp>| text_style_commands(h).iter().filter(|(id, _)| id == "style.group").count();
+        let (runs, undo) = (groupings(&h), text_style_undo_len(&h));
+
+        text_style_row_press(&mut h, "Two", egui::PointerButton::Secondary, egui::Modifiers::NONE);
+        text_style_click_item(&mut h, "Move to Group");
+        let at = h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Kit").rect().center();
+        text_style_event(&mut h, egui::Event::PointerMoved(at));
+        text_style_pointer(&mut h, at, true);
+        text_style_pointer(&mut h, at, false);
+        text_style_steps(&mut h, 3);
+
+        let styles = &h.state().session.active().unwrap().doc.styles;
+        assert!(styles.para("Kit/One").is_some() && styles.para("Kit/Two").is_some(), "both selected styles land in the group");
+        assert!(styles.para("One").is_none() && styles.para("Two").is_none());
+        assert_eq!(groupings(&h), runs + 1, "one command moves them");
+        assert_eq!(text_style_undo_len(&h), undo + 1);
     }
 }
