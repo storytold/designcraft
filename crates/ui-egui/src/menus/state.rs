@@ -137,6 +137,25 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.storyEditorDepthRuler" => app.ui.story_editor_depth_ruler,
         "view.storyEditorParagraphMarks" => app.ui.story_editor_paragraph_marks,
         "changes.track" => app.session.active().is_some_and(|d| d.doc.settings.track_changes),
+        // Start Row: checked when every body row the command targets starts where the item says.
+        "table.setKeepOptions" => {
+            let start: designcraft_doc::StartParagraph = serde_json::from_value(params.get("start")?.clone()).ok()?;
+            let st = app.session.active()?;
+            let (story, table, rows) = match (st.selection.cells, st.selection.text) {
+                (Some(c), _) => (c.story, c.table, Some((c.range.r0, c.range.r1))),
+                // Footnote text is addressed as a cell too, but isn't in a table.
+                (None, Some(t)) => match t.cell {
+                    Some(c) if c.footnote_id().is_none() => (t.story, c.table, Some((c.row, c.row))),
+                    Some(_) => return None,
+                    None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?, None),
+                },
+                (None, None) => return None,
+            };
+            let t = st.doc.story(story)?.tables.get(&table)?;
+            let (r0, r1) = rows.unwrap_or((0, t.rows.len().saturating_sub(1)));
+            let mut body = t.rows.get(r0..=r1)?.iter().filter(|r| r.kind == designcraft_doc::RowKind::Body).peekable();
+            body.peek().is_some() && body.all(|r| r.start == start)
+        }
         // Pressed, as the Bulleted and Numbered List buttons: every paragraph the command applies
         // to (selected text, cells or text frames) has it.
         "list.bullets" | "list.numbers" => {
