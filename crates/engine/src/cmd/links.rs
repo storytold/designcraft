@@ -260,7 +260,8 @@ impl serde::Serialize for HashCell<'_> {
         let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
         // Cell options at their defaults leave the hash of older documents unchanged.
         let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
-        let default_options = (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
+        let default_options =
+            (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
         match gradient_angle {
             Some(angle) => (head, tail, options, angle).serialize(s),
             None if default_options => (head, tail).serialize(s),

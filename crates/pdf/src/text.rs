@@ -400,7 +400,8 @@ impl Exporter<'_> {
         for t in &ft.tables {
             for c in &t.cells {
                 if let Some((sw, tint)) = &c.fill {
-                    let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, gradient_angle: c.fill_angle, ..designcraft_doc::Fill::none() };
+                    let fill =
+                        designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, gradient_angle: c.fill_angle, ..designcraft_doc::Fill::none() };
                     if let Some(paint) = self.fill_paint(&fill, t.rect)
                         && let Some(path) = to_path(&c.rect.to_path(0.1))
                     {

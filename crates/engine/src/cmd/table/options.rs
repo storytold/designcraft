@@ -151,8 +151,8 @@ fn release_local(t: &mut Table, what: &Release) {
     let cells = owner_cells(t);
     let o = t.options.clone();
     for &(r, c, last_row, last_col) in &cells {
-        let row_fill = what.row_fills
-            && o.alt_rows.as_ref().is_some_and(|a| body.contains(&r) && unskipped(r - body.start, nb, a.skip_first, a.skip_last));
+        let row_fill =
+            what.row_fills && o.alt_rows.as_ref().is_some_and(|a| body.contains(&r) && unskipped(r - body.start, nb, a.skip_first, a.skip_last));
         let column_fill = what.column_fills && o.alt_cols.as_ref().is_some_and(|a| unskipped(c, nc, a.skip_first, a.skip_last));
         if row_fill || column_fill {
             clear_fill(t, r, c);

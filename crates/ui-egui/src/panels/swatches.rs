@@ -2053,7 +2053,9 @@ mod framework {
         let has_item = if cells { cell.is_some() && !cell_stroke } else { item.is_some() };
         // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
         let fill = match cell {
-            Some(c) => designcraft_doc::Fill { swatch: c.fill.clone(), tint: c.fill_tint, gradient_angle: c.gradient_angle, ..designcraft_doc::Fill::none() },
+            Some(c) => {
+                designcraft_doc::Fill { swatch: c.fill.clone(), tint: c.fill_tint, gradient_angle: c.gradient_angle, ..designcraft_doc::Fill::none() }
+            }
             None => item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default(),
         };
         // Each control's accessible name says why it is disabled for a cell stroke.
