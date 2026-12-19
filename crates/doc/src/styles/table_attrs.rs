@@ -228,10 +228,12 @@ impl AltFillsAttrs {
         // The table's look as a style holds it (a first count of 0 with a second run becomes the same look with the
         // first run set).
         let v = AltFillsAttrs::from_table_fills(fills);
+        // When the first run was set to keep the look, its colour and tint go with its count.
+        let promoted = self.first.is_some() && fills.first == 0 && fills.next > 0;
         Self {
             first: self.first.and(v.first),
-            first_color: self.first_color.as_ref().and(v.first_color),
-            first_tint: self.first_tint.and(v.first_tint),
+            first_color: if promoted { v.first_color } else { self.first_color.as_ref().and(v.first_color) },
+            first_tint: if promoted { v.first_tint } else { self.first_tint.and(v.first_tint) },
             next: self.next.and(v.next),
             next_color: self.next_color.as_ref().and(v.next_color),
             next_tint: self.next_tint.and(v.next_tint),
