@@ -30,6 +30,8 @@ const SELECT: &str = "select";
 const RETURN_TO: &str = "returnTo";
 const STATUS: &str = "status";
 const OPENING: &str = "_opening";
+/// User presets waiting for the delete confirmation: `{kind, names}`. Deleting them can't be undone.
+const PENDING_DELETE: &str = "_pendingDelete";
 
 /// Counts the openings: each one gets fresh list state (selection, scroll) under its own id.
 static OPENINGS: AtomicU64 = AtomicU64::new(0);
@@ -329,11 +331,11 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
                 steps.push(Step::Edit(key));
             }
             PresetEvent::Rename { key, text, .. } => steps.push(Step::Rename(key, text)),
-            PresetEvent::Delete(key) => steps.push(Step::Delete(key)),
+            PresetEvent::Delete(key) => ask_delete(&mut d, kind, key, &mut steps),
             PresetEvent::Footer(PresetFooterEvent::New) => steps.push(Step::Action(Action::New)),
             PresetEvent::Footer(PresetFooterEvent::Delete) => {
                 if let Some(key) = selected_key(&d, kind.id()) {
-                    steps.push(Step::Delete(key));
+                    ask_delete(&mut d, kind, key, &mut steps);
                 } else {
                     steps.push(Step::Say("Choose a preset to delete."));
                 }
@@ -344,6 +346,21 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     }
     steps.extend(out.taken.actions.into_iter().filter_map(|at| actions.get(at).copied()).map(Step::Action));
     let close = out.closed.is_some();
+    if let Some(names) = pending_delete(&d, kind.id()) {
+        match confirm_delete(ctx, &lang, opening, &names) {
+            Some(true) => {
+                d.fields.remove(PENDING_DELETE);
+                steps.push(Step::DeleteUser(names));
+            }
+            Some(false) => {
+                d.fields.remove(PENDING_DELETE);
+            }
+            None => {}
+        }
+    } else {
+        // Asked for under another kind, which the user has left.
+        d.fields.remove(PENDING_DELETE);
+    }
     app.ui.dialog = Some(d);
     for step in steps {
         // An editor hook replaces the manager: what follows it has nothing left to act on.
@@ -363,6 +380,7 @@ enum Step {
     Edit(String),
     Rename(String, String),
     Delete(String),
+    DeleteUser(Vec<String>),
     Say(&'static str),
 }
 
@@ -373,6 +391,7 @@ fn run_step(app: &mut DesignApp, kind: &'static dyn KindOps, step: Step) {
         Step::Edit(key) => run_action(app, kind, Action::Edit, Some(key)),
         Step::Rename(key, text) => rename(app, kind, &key, &text),
         Step::Delete(key) => delete(app, kind, &key),
+        Step::DeleteUser(names) => delete_user(app, kind, &names),
         Step::Say(message) => say(app, message),
     }
 }
@@ -460,6 +479,76 @@ fn rename(app: &mut DesignApp, kind: &'static dyn KindOps, key: &str, text: &str
                 set_selected(d, kind.id(), None);
             }
             let message = tr(app, "Renamed {name} to {newName}.").replace("{name}", name).replace("{newName}", renamed);
+            report(app, message);
+        }
+        Err(e) => report(app, e),
+    }
+}
+
+/// The pattern's Delete on the row `key`: a document's preset goes at once (its delete can be undone), a user preset
+/// waits for the confirmation, a built-in is refused.
+fn ask_delete(d: &mut Dialog, kind: &'static dyn KindOps, key: String, steps: &mut Vec<Step>) {
+    match parse_key(&key) {
+        Some((Source::User, name)) => {
+            let mut names = pending_delete(d, kind.id()).unwrap_or_default();
+            if !names.iter().any(|held| held == name) {
+                names.push(name.to_owned());
+            }
+            d.fields.insert(PENDING_DELETE.into(), json!({"kind": kind.id(), "names": names}));
+        }
+        Some((Source::BuiltIn, _)) => steps.push(Step::Say("Built-in presets can't be deleted.")),
+        Some((Source::Document, _)) => steps.push(Step::Delete(key)),
+        None => {}
+    }
+}
+
+/// The user presets of `kind` waiting for the delete confirmation.
+fn pending_delete(d: &Dialog, kind: &str) -> Option<Vec<String>> {
+    let pending = d.fields.get(PENDING_DELETE).filter(|p| p["kind"].as_str() == Some(kind))?;
+    let names: Vec<String> = pending["names"].as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// Asks before user presets are deleted, over the manager: `Some(true)` for Delete, `Some(false)` for Cancel or
+/// Escape (the framework gives the focus back to the list), `None` while it stays open.
+fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String]) -> Option<bool> {
+    use craft_ui_panels::dialog::Dialog as FrameworkDialog;
+    use craft_ui_panels::sections::{DialogRole, FooterButton};
+    use craft_ui_widgets::contract::{Show as _, ShowContainer as _};
+    use craft_ui_widgets::display::Text;
+
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let question = match names {
+        [name] => tr("Delete {name}? This can't be undone. Export it first to keep a copy.").replace("{name}", name),
+        _ => tr("Delete {n} presets? This can't be undone. Export them first to keep a copy.").replace("{n}", &names.len().to_string()),
+    };
+    let shown = egui::Area::new(egui::Id::new(("designcraft_presets_delete", opening))).order(egui::Order::Foreground).show(ctx, |ui| {
+        FrameworkDialog::new(tr("Delete Presets"))
+            .buttons([FooterButton::new(tr("Delete"), DialogRole::Destructive), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                Text::new(question.clone()).show(ui);
+            })
+            .output
+    });
+    let out = shown.inner;
+    match (out.picked, out.closed) {
+        (Some(0), _) => Some(true),
+        (Some(_), _) | (None, Some(_)) => Some(false),
+        (None, None) => None,
+    }
+}
+
+/// Deletes the user presets `names` of `kind`, which the user confirmed.
+fn delete_user(app: &mut DesignApp, kind: &'static dyn KindOps, names: &[String]) {
+    match app.run("preset.delete", json!({"kind": kind.id(), "names": names, "source": "user"})) {
+        Ok(_) => {
+            if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
+                set_selected(d, kind.id(), None);
+            }
+            let message = match names {
+                [name] => tr(app, "Deleted {name}.").replace("{name}", name),
+                _ => tr(app, "Deleted {n} presets.").replace("{n}", &names.len().to_string()),
+            };
             report(app, message);
         }
         Err(e) => report(app, e),
