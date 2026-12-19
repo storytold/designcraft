@@ -45,7 +45,7 @@ pub const MAX_TRACK: f64 = 10000.0;
 /// Each row's height as `cs` lays out table `t`, its stored height where `cs` lays out none.
 pub(crate) fn composed_row_heights(cs: &compose::ComposedStory, t: &Table) -> Vec<f64> {
     let mut heights: Vec<f64> = t.rows.iter().map(|r| r.height).collect();
-    let frags = cs.frames.iter().flat_map(|f| &f.tables).filter(|f| f.table == t.id);
+    let frags = cs.frames.iter().flat_map(|ft| compose::table_frags(ft, t.id)).map(|(f, _, _)| f);
     for &(r, top, bottom) in frags.flat_map(|f| &f.rows) {
         if let Some(h) = heights.get_mut(r)
             && (bottom - top).is_finite()
@@ -128,7 +128,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let st = s.doc()?;
     check_border_frame(st, p, g.story)?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width).collect()
     } else {
@@ -180,7 +180,7 @@ pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let g = target(s, p, ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     if t.cells.iter().any(|c| c.row_span > 1) {
         return Err(bad(ID, "unmerge cells that span rows first"));
     }
@@ -190,9 +190,8 @@ pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
         let height = cs
             .frames
             .iter()
-            .flat_map(|f| &f.tables)
-            .filter(|f| f.table == g.table)
-            .flat_map(|f| &f.cells)
+            .flat_map(|ft| compose::table_frags(ft, g.table))
+            .flat_map(|(f, _, _)| &f.cells)
             .filter(|c| c.row == row)
             .map(|c| c.rect.height())
             .reduce(f64::max)

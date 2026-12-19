@@ -127,9 +127,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             text.clone()
         };
-        // Typing next to a table anchor starts a paragraph of its own.
+        // Typing next to a table anchor (in story text or a cell) starts a paragraph of its own.
         let mut trail = 0;
-        if t.cell.is_none() && !text.is_empty() && st.table_at(r.start).is_some() {
+        if !text.is_empty() && st.table_at(r.start).is_some() {
             let pi = st.para_at(r.start);
             let pr = st.para_ranges()[pi].clone();
             let anchor_at = pr.start + st.text[pr.clone()].find(designcraft_doc::TABLE_ANCHOR).unwrap_or(0);

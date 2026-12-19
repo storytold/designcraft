@@ -17,7 +17,7 @@ fn table_control_identity(app: &DesignApp, ui: &egui::Ui, info: &Value, key: &st
         let (Some(story), Some(table), [Some(r0), Some(r1), Some(c0), Some(c1)]) = (story, table, range) else { return false };
         st.doc
             .story(designcraft_doc::StoryId(story))
-            .and_then(|story| story.tables.get(&table))
+            .and_then(|story| story.find_table(table))
             .is_some_and(|table| r0 <= r1 && c0 <= c1 && r1 < table.rows.len() as u64 && c1 < table.columns.len() as u64)
     });
     (ui.make_persistent_id(("table-style-control", owner, story, table, range, key, choices, current)), valid)

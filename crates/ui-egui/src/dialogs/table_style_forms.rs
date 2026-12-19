@@ -375,8 +375,13 @@ fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool) ->
     let question = crate::i18n::tr(&lang, if cell { "Delete the cell style \"{name}\"?" } else { "Delete the table style \"{name}\"?" })
         .replace("{name}", crate::i18n::style_name(&lang, &name));
     let st = app.session.active()?;
-    let in_use =
-        st.doc.stories.values().any(|s| s.tables.values().any(|t| if cell { t.cells.iter().any(|c| c.style == name) } else { t.style == name }));
+    fn uses(tables: &std::collections::BTreeMap<u64, std::sync::Arc<designcraft_doc::Table>>, name: &str, cell: bool, depth: usize) -> bool {
+        tables.values().any(|t| {
+            (if cell { t.cells.iter().any(|c| c.style == name) } else { t.style == name })
+                || (depth < designcraft_doc::TABLE_LOOKUP_DEPTH && t.cells.iter().any(|c| uses(&c.text.tables, name, cell, depth + 1)))
+        })
+    }
+    let in_use = st.doc.stories.values().any(|s| uses(&s.tables, &name, cell, 0));
     let names: Vec<String> = if cell { cell_style_names(app) } else { table_style_names(app) }.into_iter().filter(|n| *n != name).collect();
     let default = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
     if !d.fields.contains_key("replaceWith") {

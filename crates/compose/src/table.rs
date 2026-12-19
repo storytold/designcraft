@@ -399,7 +399,7 @@ pub(crate) fn place_table(
     let (nr, nc) = (table.nrows(), table.ncols());
     let owners = table.owners();
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
-    let cell_opts = ComposeOptions { cell: true, ..opts.clone() };
+    let cell_opts = ComposeOptions { cell: true, table_depth: opts.table_depth + 1, ..opts.clone() };
     let cell_w = |r: usize, c: usize| {
         let cell = &table.cells[r * nc + c];
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
@@ -1034,11 +1034,24 @@ pub fn hit_cell(cs: &ComposedStory, fi: usize, p: Point) -> Option<(u64, usize, 
 
 /// [`hit_cell`] with the hit test for the cell's text: [`crate::hit`] (caret position) or
 /// [`crate::hit_char`] (character under the point).
+///
+/// The innermost cell under `p` wins, and a nested table counts only where it shows: the part
+/// outside its container cell is clipped, so a point there hits the cell drawn there instead.
 pub fn hit_cell_with(
     cs: &ComposedStory,
     fi: usize,
     p: Point,
     hit: fn(&ComposedStory, usize, Point) -> Option<usize>,
+) -> Option<(u64, usize, usize, usize)> {
+    hit_in_frame(cs, fi, p, hit, 0)
+}
+
+fn hit_in_frame(
+    cs: &ComposedStory,
+    fi: usize,
+    p: Point,
+    hit: fn(&ComposedStory, usize, Point) -> Option<usize>,
+    depth: usize,
 ) -> Option<(u64, usize, usize, usize)> {
     let ft = cs.frames.get(fi)?;
     for t in &ft.tables {
@@ -1048,6 +1061,13 @@ pub fn hit_cell_with(
         for c in &t.cells {
             if c.rect.contains(p) {
                 let local = Point::new(p.x - c.origin.x, p.y - c.origin.y);
+                if depth < designcraft_doc::TABLE_LOOKUP_DEPTH
+                    && c.graphic.is_none()
+                    && c.text.frames.first().is_some_and(|f| !f.tables.is_empty())
+                    && let Some(inner) = hit_in_frame(&c.text, 0, local, hit, depth + 1)
+                {
+                    return Some(inner);
+                }
                 let b = hit(&c.text, 0, local).unwrap_or(0);
                 return Some((t.table, c.row, c.col, b));
             }
@@ -1232,29 +1252,144 @@ pub fn hit_table_edge(
     best.map(|(_, h)| h)
 }
 
-/// Frame index and placed cell for a cell address (the first, non-repeated occurrence).
-pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<(usize, &TableFrag, &PlacedCell)> {
+/// A placed cell found by address, with where it lies in its frame.
+#[derive(Clone, Copy, Debug)]
+pub struct FoundCell<'a> {
+    /// Index of the frame the cell's outermost table is in.
+    pub frame: usize,
+    pub frag: &'a TableFrag,
+    pub cell: &'a PlacedCell,
+    /// Moves the fragment's and the cell's own coordinates into frame inner space. Zero for a
+    /// cell of a table in the frame's text; for a cell of a nested table, where its container
+    /// cell's text sits in the frame.
+    pub offset: designcraft_geom::kurbo::Vec2,
+    /// The part of the frame where the cell shows: `None` for a cell of a table in the frame's
+    /// text, else the intersection of the container cells' rectangles (frame inner space).
+    pub clip: Option<Rect>,
+}
+
+impl FoundCell<'_> {
+    /// Where the cell's text sits in frame inner space.
+    pub fn origin(&self) -> Point {
+        self.cell.origin + self.offset
+    }
+
+    /// Does part of the cell lie outside the container cells that show it (a nested table wider
+    /// than its container cell)? A cell of a table in the frame's text is never clipped.
+    pub fn is_clipped(&self) -> bool {
+        const EPS: f64 = 1e-6;
+        self.clip.is_some_and(|k| {
+            let r = self.cell.rect + self.offset;
+            r.x0 < k.x0 - EPS || r.x1 > k.x1 + EPS || r.y0 < k.y0 - EPS || r.y1 > k.y1 + EPS
+        })
+    }
+}
+
+/// The cell at (`row`, `col`) of table `table`, anywhere in the frames' tables or in tables
+/// nested in their cells. The first non-repeated placement wins, else the first.
+pub fn find_cell_placed(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<FoundCell<'_>> {
     let mut found = None;
     for (fi, ft) in cs.frames.iter().enumerate() {
-        for t in ft.tables.iter().filter(|t| t.table == table) {
-            if let Some(c) = t.cell(row, col) {
-                if !c.repeated {
-                    return Some((fi, t, c));
-                }
-                found = found.or(Some((fi, t, c)));
-            }
+        if search_cell(
+            ft,
+            (table, row, col),
+            Within { frame: fi, offset: designcraft_geom::kurbo::Vec2::ZERO, clip: None, depth: 0, repeated: false },
+            &mut found,
+        ) {
+            break;
         }
     }
     found
 }
 
+/// Where a nested frame text sits during [`search_cell`].
+#[derive(Clone, Copy)]
+struct Within {
+    frame: usize,
+    offset: designcraft_geom::kurbo::Vec2,
+    clip: Option<Rect>,
+    depth: usize,
+    /// A container cell is a repeated header or footer cell, so every cell in it is too.
+    repeated: bool,
+}
+
+/// Depth-first search of `ft`'s tables for a cell; true once a non-repeated placement is found.
+fn search_cell<'a>(ft: &'a crate::FrameText, (table, row, col): (u64, usize, usize), at: Within, found: &mut Option<FoundCell<'a>>) -> bool {
+    let Within { frame, offset, clip, depth, repeated } = at;
+    for t in &ft.tables {
+        if t.table == table
+            && let Some(cell) = t.cell(row, col)
+        {
+            let hit = FoundCell { frame, frag: t, cell, offset, clip };
+            if !cell.repeated && !repeated {
+                *found = Some(hit);
+                return true;
+            }
+            found.get_or_insert(hit);
+        }
+        if depth >= designcraft_doc::TABLE_LOOKUP_DEPTH {
+            continue;
+        }
+        for c in &t.cells {
+            let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
+            let shown = c.rect + offset;
+            let clip = Some(clip.map_or(shown, |k| k.intersect(shown)));
+            let at = Within { frame, offset: offset + c.origin.to_vec2(), clip, depth: depth + 1, repeated: repeated || c.repeated };
+            if search_cell(inner, (table, row, col), at, found) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Every fragment of table `table` in `ft`, nested ones included, each with the offset into
+/// frame inner space and the part of the frame where it shows (see [`FoundCell`]).
+pub fn table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, designcraft_geom::kurbo::Vec2, Option<Rect>)> {
+    fn walk<'a>(
+        ft: &'a crate::FrameText,
+        table: u64,
+        offset: designcraft_geom::kurbo::Vec2,
+        clip: Option<Rect>,
+        depth: usize,
+        out: &mut Vec<(&'a TableFrag, designcraft_geom::kurbo::Vec2, Option<Rect>)>,
+    ) {
+        for t in &ft.tables {
+            if t.table == table {
+                out.push((t, offset, clip));
+            }
+            if depth >= designcraft_doc::TABLE_LOOKUP_DEPTH {
+                continue;
+            }
+            for c in &t.cells {
+                let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
+                let shown = c.rect + offset;
+                let clip = Some(clip.map_or(shown, |k| k.intersect(shown)));
+                walk(inner, table, offset + c.origin.to_vec2(), clip, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(ft, table, designcraft_geom::kurbo::Vec2::ZERO, None, 0, &mut out);
+    out
+}
+
+/// Frame index and placed cell for a cell address (the first, non-repeated occurrence), also
+/// in nested tables. The cell's own coordinates are those of its table's container; see
+/// [`find_cell_placed`] for where it lies in the frame.
+pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<(usize, &TableFrag, &PlacedCell)> {
+    find_cell_placed(cs, table, row, col).map(|f| (f.frame, f.frag, f.cell))
+}
+
 /// Caret geometry for byte `pos` of a cell's story, in frame inner space:
-/// (frame index, x, baseline, ascent, descent).
+/// (frame index, x, baseline, ascent, descent). For a cell of a nested table it lies in the
+/// container cell's rectangle only where the cell shows; see [`find_cell_placed`]'s `clip`.
 pub fn cell_caret(cs: &ComposedStory, table: u64, row: usize, col: usize, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    let (fi, _, c) = find_cell(cs, table, row, col)?;
-    match crate::caret(&c.text, pos) {
-        Some((_, x, bl, a, d)) => Some((fi, x + c.origin.x, bl + c.origin.y, a, d)),
-        None => Some((fi, c.origin.x, c.origin.y + 10.0, 9.0, 3.0)),
+    let f = find_cell_placed(cs, table, row, col)?;
+    let o = f.origin();
+    match crate::caret(&f.cell.text, pos) {
+        Some((_, x, bl, a, d)) => Some((f.frame, x + o.x, bl + o.y, a, d)),
+        None => Some((f.frame, o.x, o.y + 10.0, 9.0, 3.0)),
     }
 }
 
@@ -1991,6 +2126,46 @@ mod height_tests {
         let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
         assert!(placed.overset);
         assert!(placed.text.frames[0].notes.is_empty(), "overset cell footnote must not extend below the cell");
+    }
+
+    /// A table of two cells whose first holds a nested table wider than the cell: the nested
+    /// table's second column lies over the outer table's second cell.
+    fn nested_wider_than_its_cell() -> ComposedStory {
+        let mut inner = Table::new(78, 1, 2, 0, 0, 180.0);
+        inner.cells[0] = text_cell("a", 4.0);
+        inner.cells[1] = text_cell("b", 4.0);
+        let mut outer = Table::new(77, 1, 2, 0, 0, 200.0);
+        outer.cells[0] = text_cell("x", 4.0);
+        outer.cells[0].text.insert_table(0, inner);
+        outer.cells[1] = text_cell("y", 4.0);
+        compose_table(outer, 400.0)
+    }
+
+    #[test]
+    fn the_hidden_part_of_a_nested_table_is_not_hit() {
+        let cs = nested_wider_than_its_cell();
+        let outer = &cs.frames[0].tables[0];
+        let container = outer.cell(0, 0).unwrap();
+        let nested = &container.text.frames[0].tables[0];
+        let to_frame = |p: Point| p + container.origin.to_vec2();
+        let hidden = to_frame(nested.cell(0, 1).unwrap().rect.center());
+        let shown = to_frame(nested.cell(0, 0).unwrap().rect.center());
+        assert!(hidden.x > container.rect.x1, "the nested table must overflow its cell");
+        assert!(outer.cell(0, 1).unwrap().rect.contains(hidden));
+        let at = |p: Point| hit_cell(&cs, 0, p).map(|(t, r, c, _)| (t, r, c));
+        assert_eq!(at(hidden), Some((77, 0, 1)));
+        assert_eq!(at(shown), Some((78, 0, 0)));
+    }
+
+    #[test]
+    fn a_nested_cell_s_caret_lies_in_its_container() {
+        let cs = nested_wider_than_its_cell();
+        let container = cs.frames[0].tables[0].cell(0, 0).unwrap().rect;
+        assert!(find_cell(&cs, 78, 0, 1).is_some(), "the nested cell is found");
+        assert!(find_cell_placed(&cs, 78, 0, 1).unwrap().is_clipped());
+        assert!(!find_cell_placed(&cs, 78, 0, 0).unwrap().is_clipped());
+        let (_, x, baseline, ..) = cell_caret(&cs, 78, 0, 0, 0).unwrap();
+        assert!(container.contains(Point::new(x, baseline)), "caret ({x}, {baseline}) outside {container:?}");
     }
 }
 
