@@ -17235,3 +17235,23 @@ fn a_justified_line_ending_after_a_right_indent_tab_is_not_rated() {
     assert_eq!(with_tab[0], "alpha beta gamma delta epsilon zeta eta theta ", "{with_tab:?}");
     assert_eq!(with_tab[1], "iota kappa lambda mu nu xi omicron pi rho ", "{with_tab:?}");
 }
+
+#[test]
+fn a_right_indent_tab_on_an_earlier_line_does_not_unrate_a_later_justified_line() {
+    let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let width_of = |text: &str| {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        l.end_x - l.x0
+    };
+    // Just wide enough for the first nine words, so the tenth cannot join them.
+    let measure = width_of(&words[..words.rfind(' ').unwrap()]) * 1.01;
+    // The right-indent tab sits on an earlier wrapped line; the line before the forced break has
+    // no tab, so the layout justifies it and it must not be left a lone word.
+    let head = words.split(' ').take(8).collect::<Vec<_>>().join(" ");
+    let text = format!("{head}{}x {words}\u{2028}next line after break", story::RIGHT_INDENT_TAB);
+    let lines = justified_line_texts(&text, measure);
+    let line = lines.iter().find(|l| l.contains("kappa")).unwrap();
+    assert!(line.split_whitespace().count() > 1, "lone word: {lines:?}");
+}

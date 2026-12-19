@@ -329,9 +329,21 @@ fn is_empty_line(items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], from: 
     (from == 0 || items[from].kind == Kind::Penalty) && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
 }
 
-/// The ratio of the line from item `from` to the break at item `to`: 0 for an empty line ending in a forced break.
-fn empty_line_ratio(r: f64, forced: bool, items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], (from, to): (usize, usize)) -> f64 {
-    if forced && is_empty_line(items, glyphs, item_glyphs, from, to) { 0.0 } else { r }
+/// Does the line layout leave the line from item `from` to the forced break at item `to` unjustified:
+/// its last tab (as in `layout_line`) is a right-indent tab, which no justification stretches?
+fn ends_after_right_indent_tab(glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
+    let is_tab = |g: &&Glyph| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB;
+    glyphs[item_glyphs[from]..item_glyphs[to]].iter().rev().find(is_tab).is_some_and(|g| g.ch == designcraft_doc::story::RIGHT_INDENT_TAB)
+}
+
+/// The ratio of the line from item `from` to the break at item `to`: 0 for a line ending in a forced
+/// break that the layout does not stretch (an empty line, or one whose last tab is a right-indent tab).
+fn unjustified_line_ratio(r: f64, forced: bool, items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], (from, to): (usize, usize)) -> f64 {
+    if forced && (is_empty_line(items, glyphs, item_glyphs, from, to) || ends_after_right_indent_tab(glyphs, item_glyphs, from, to)) {
+        0.0
+    } else {
+        r
+    }
 }
 
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
@@ -557,15 +569,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
     let mut last_plain: Option<&Glyph> = None;
     // The last glyph with width that isn't a space: the tracking after it hangs at a line end.
     let mut last_visible: Option<&Glyph> = None;
-    // Whether the last tab since the previous forced break is a right-indent tab: the line layout
-    // does not justify a line whose last tab is not a left tab, so its end is never rated.
-    let mut right_tab = false;
     for (i, g) in glyphs.iter().enumerate() {
-        if g.ch == '\t' {
-            right_tab = false;
-        } else if g.ch == designcraft_doc::story::RIGHT_INDENT_TAB {
-            right_tab = true;
-        }
         // Set before the soft-hyphen case below reads it; a soft hyphen leaves it as it was.
         if g.ch != SOFT_HYPHEN {
             last_plain = Some(g);
@@ -580,8 +584,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         if is_forced(g.ch) {
             // The fill glue is a break opportunity of its own: it carries the hang of the break after
             // it, or a line that only fits by hanging its last glyph would be given up here.
-            let rated = line_end_is_justified(g.ch, sp) && !right_tab;
-            right_tab = false;
+            let rated = line_end_is_justified(g.ch, sp);
             let mut fill = Item::glue(0.0, if rated { 0.0 } else { INF }, 0.0);
             fill.hang = prev_hang;
             let mut p = Item::penalty(0.0, -INF, false);
@@ -694,7 +697,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
     let last = (0..n).rev().find(|&i| !hangs[i]);
     let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], track_hang(last_visible, sp, true), sp));
     let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
-    let end_rated = sp.justify_last && !right_tab;
+    let end_rated = sp.justify_last;
     let mut fill = Item::glue(0.0, if end_rated { 0.0 } else { INF }, 0.0);
     fill.hang = end_hang;
     fill.edge_elastic = end_elastic;
@@ -1129,9 +1132,10 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             } else {
                 last_removed = Some(a);
             }
-            // A line of only spaces and forced breaks has no stretch to rate: it is never pushed to a
-            // later pass for it, and costs nothing.
-            r = empty_line_ratio(r, forced, items, glyphs, item_glyphs, (n.pos, b));
+            // A line the layout does not stretch (only spaces and forced breaks, or ending after a
+            // right-indent tab) has no stretch to rate: it is never pushed to a later pass for it,
+            // and costs nothing.
+            r = unjustified_line_ratio(r, forced, items, glyphs, item_glyphs, (n.pos, b));
             if !feasible || (r > tol && (!forced || it.rated)) {
                 continue;
             }
