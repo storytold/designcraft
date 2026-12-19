@@ -1,13 +1,15 @@
 //! Insert Table, Convert Text to Table and Convert Table to Text on the framework's form components. Each form edits the
 //! same `Dialog` draft the native bodies (`insert_table_dialog`, `convert_table_dialog`) edit, so OK runs the same
 //! `table.insert`, `table.convertFromText` or `table.convertToText` with the same parameters. Also Table › Table
-//! Options › Alternating Fills, which sets the table's row and column fill patterns through `table.options`.
+//! Options › Alternating Fills, which sets the table's row and column fill patterns through `table.options`, and Table ›
+//! Insert › Rows… and Columns…, which run `table.insertRow` and `table.insertColumn` with a number and a side.
 
 use craft_ui_panels::sections::GroupBox;
-use craft_ui_widgets::choice::Checkbox;
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
-use craft_ui_widgets::layout_components::Stack;
+use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::{ComboBox, Select};
 use craft_ui_widgets::text::{NumberField, StepArrows};
 use designcraft_engine::cmd::table::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOTER_ROWS};
@@ -27,6 +29,14 @@ pub(crate) const CONVERT: Form = Form::new(convert_table);
 pub(crate) const ALTERNATING_FILLS: Form = Form::new(alternating_fills);
 /// The Alternating Fills dialog's id.
 pub(crate) const ALTERNATING_FILLS_ID: &str = "alternatingFills";
+/// Table › Insert › Rows… and Columns….
+pub(crate) const INSERT_TRACKS: Form = Form::new(insert_tracks).width(380.0);
+/// The Insert Rows dialog's id.
+pub(crate) const INSERT_ROWS_ID: &str = "insertRows";
+/// The Insert Columns dialog's id.
+pub(crate) const INSERT_COLUMNS_ID: &str = "insertColumns";
+/// The most rows or columns one insert adds (`table.insertRow`'s and `table.insertColumn`'s `count`).
+const MAX_INSERTED_TRACKS: f64 = 1000.0;
 
 /// The names of the document's table styles.
 fn table_styles(app: &DesignApp) -> Vec<String> {
@@ -59,6 +69,98 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         Field::new(style_label.clone()).id_salt("insert_table_style_field").show(ui, |ui, _| {
             style_select(ui, d, &styles, &style_label);
         });
+    });
+    None
+}
+
+/// Table › Insert › Rows… (`rows`) or Columns… for the table at the selection: one track, below or after the target
+/// tracks, or above or before them when they start the table. The draft names the document, the table and the target
+/// tracks as the dialog opened, so OK inserts beside those tracks.
+pub(crate) fn open_insert_tracks(app: &mut DesignApp, rows: bool) {
+    let Ok(t) = app.run("table.get", json!({"cells": false})) else { return };
+    let range = &t["range"];
+    let (first, last) = if rows { ("r0", "r1") } else { ("c0", "c1") };
+    let at_start = range[first].as_u64() == Some(0);
+    let side = if rows {
+        if at_start { "above" } else { "below" }
+    } else {
+        // Columns count in logical order: a right-to-left table's first column is at its right.
+        let rtl = t["options"]["direction"] == "rightToLeft";
+        if at_start != rtl { "left" } else { "right" }
+    };
+    app.ui.dialog = Some(Dialog::new(
+        if rows { INSERT_ROWS_ID } else { INSERT_COLUMNS_ID },
+        json!({
+            "uid": app.session.active().map(|doc| doc.uid),
+            "story": t["story"],
+            "table": t["table"],
+            "tracks": [range[first], range[last]],
+            "where": side,
+            "count": 1
+        }),
+    ));
+}
+
+/// Insert Rows' or Insert Columns' OK: `table.insertRow` or `table.insertColumn` beside the tracks the dialog opened on,
+/// in the document it opened in. A refusal keeps the dialog open with the reason as its status line, announced.
+pub(crate) fn confirm_insert_tracks(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let uid = d.fields.get("uid").and_then(Value::as_u64);
+    if uid.is_some() && uid != app.session.active().map(|doc| doc.uid) {
+        let Some(i) = app.session.documents().iter().position(|doc| Some(doc.uid) == uid) else {
+            return Err("the document the dialog opened in was closed".into());
+        };
+        app.run("file.activate", json!({"index": i}))?;
+    }
+    let (cmd, tracks) = if d.id == INSERT_ROWS_ID { ("table.insertRow", "rows") } else { ("table.insertColumn", "cols") };
+    let mut p = json!({"story": d.fields.get("story"), "table": d.fields.get("table"), "where": d.s("where")});
+    p[tracks] = d.fields.get("tracks").cloned().unwrap_or(Value::Null);
+    if let Some(count) = d.fields.get("count") {
+        p["count"] = count.clone();
+    }
+    let r = app.run(cmd, p);
+    if let Err(e) = &r {
+        let mut d = d;
+        d.fields.insert("status".into(), json!(e));
+        d.announce_status = true;
+        app.ui.dialog = Some(d);
+    }
+    r
+}
+
+/// Number, then Insert: Above or Below for rows, Left or Right for columns. A refusal shows under them.
+fn insert_tracks(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
+    let rows = d.id == INSERT_ROWS_ID;
+    let sides = if rows { [("above", tr("Above")), ("below", tr("Below"))] } else { [("left", tr("Left")), ("right", tr("Right"))] };
+    let (title, number, insert) = (super::dialog_title(app, d), tr("Number:"), tr("Insert:"));
+    let status = d.fields.get("status").and_then(Value::as_str).map(str::to_owned);
+    Stack::new().id_salt(("insert_tracks_form", rows)).fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).id_salt(("insert_tracks_fields", rows)).show(ui, |ui, _| {
+            Field::new(number.clone()).id_salt(("insert_tracks_count", rows)).show(ui, |ui, _| {
+                count_field(ui, d, "count", &number, 1.0, MAX_INSERTED_TRACKS);
+            });
+            Field::new(insert.clone()).id_salt(("insert_tracks_where", rows)).show(ui, |ui, _| {
+                let before = d.s("where");
+                let shown = RadioGroup::new(insert.clone(), Bind::given(before.clone())).id_salt(("insert_tracks_side", rows)).show(ui, |ui, _| {
+                    Row::new().id_salt(("insert_tracks_sides", rows)).show(ui, |ui, _| {
+                        for (value, caption) in &sides {
+                            Radio::new((*value).to_owned()).label(caption.clone()).show(ui);
+                        }
+                    });
+                });
+                let mut next = before.clone();
+                for event in shown.output.events {
+                    event.apply(&mut next);
+                }
+                if next != before {
+                    d.fields.insert("where".into(), json!(next));
+                }
+            });
+        });
+        if let Some(message) = status {
+            Text::new(message).shade(Shade::Muted).show(ui);
+        }
     });
     None
 }

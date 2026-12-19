@@ -305,7 +305,7 @@ mod framework {
                     let n = v.round().max(1.0) as usize;
                     if n > rows.len() {
                         let last = rows.len() - 1;
-                        run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}), false);
+                        run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}), true);
                     } else if n < rows.len() {
                         run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [n, rows.len() - 1]}), false);
                     }
@@ -319,7 +319,7 @@ mod framework {
                     let n = v.round().max(1.0) as usize;
                     if n > cols.len() {
                         let last = cols.len() - 1;
-                        run("table.insertColumn", json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}), false);
+                        run("table.insertColumn", json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}), true);
                     } else if n < cols.len() {
                         run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [n, cols.len() - 1]}), false);
                     }

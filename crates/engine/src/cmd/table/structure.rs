@@ -217,10 +217,12 @@ pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn insert_row(s: &mut Session, p: &Value, above: Option<bool>) -> Result<Value> {
     let g = target(s, p, "table.insertRow")?;
     let above = above.unwrap_or(str_param(p, "where") == Some("above"));
-    let n = count(p);
-    let at = if above { g.range.r0 } else { g.range.r1 + 1 };
+    let n = count(p, "table.insertRow")?;
+    // The new rows copy the target's first row above it, its last below it.
+    let (at, src) = if above { (g.range.r0, g.range.r0) } else { (g.range.r1 + 1, g.range.r1) };
     let r = edit_table(s, &g, "table.insertRow", |t| {
-        t.insert_rows(at, n);
+        t.check_growth(n, 0).map_err(|e| bad("table.insertRow", e))?;
+        t.insert_rows_from(at, n, src);
         Ok(json!({"rows": t.nrows()}))
     })?;
     shift_selection(s, g.table, at, n, true);
@@ -261,12 +263,14 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
         .story(g.story)
         .and_then(|st| st.tables.get(&g.table))
         .is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft);
-    let n = count(p);
-    let at = if left != rtl { g.range.c0 } else { g.range.c1 + 1 };
+    let n = count(p, "table.insertColumn")?;
+    // In logical order: the new columns copy the target's first column before it, its last after it.
+    let (at, src) = if left != rtl { (g.range.c0, g.range.c0) } else { (g.range.c1 + 1, g.range.c1) };
     let width = p.get("width").and_then(Value::as_f64);
     let r = edit_table(s, &g, "table.insertColumn", |t| {
-        let w = width.unwrap_or_else(|| t.columns[g.range.c0.min(t.ncols() - 1)].width);
-        t.insert_cols(at, n, w);
+        t.check_growth(0, n).map_err(|e| bad("table.insertColumn", e))?;
+        let w = width.unwrap_or_else(|| t.columns[src.min(t.ncols() - 1)].width);
+        t.insert_cols_from(at, n, w, src);
         Ok(json!({"columns": t.ncols()}))
     })?;
     shift_selection(s, g.table, at, n, false);
