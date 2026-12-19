@@ -551,6 +551,16 @@ pub(crate) fn discard_document(s: &mut Session, index: usize, default_dir: Optio
     }
 }
 
+/// A document that a command returned to its saved state has no unsaved work to recover: drop
+/// the checkpoints written while it was dirty, and stop background writes of them.
+pub(crate) fn discard_clean_checkpoints(s: &mut Session) {
+    let Some(index) = s.active_index() else { return };
+    if s.doc().is_ok_and(|st| !st.is_dirty()) {
+        let recovery_dir = s.recovery_dir.clone();
+        discard_document(s, index, recovery_dir.as_deref());
+    }
+}
+
 const MAX_RECOVERY_ENTRIES: usize = 16;
 
 fn same_directory(a: &Path, b: &Path) -> bool {

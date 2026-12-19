@@ -60,9 +60,19 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         let st = s.doc_mut()?;
         let last = st.history.undo.last().ok_or_else(|| bad("edit.undo", "nothing to undo"))?;
         let mut doc = last.doc.clone();
+        let saved_zero_point = (st.saved_doc.settings.zero_point, st.saved_doc.settings.zero_point_locked);
+        let was_saved = Arc::ptr_eq(&doc, &st.saved_doc);
         super::rulers::keep_zero_point(&st.doc, &mut doc);
         super::file::keep_font_scope(&st.doc, &mut doc);
         super::file::keep_title(&st.doc, &mut doc);
+        // Carrying the current fonts, title or guides over may have cloned the snapshot; the saved
+        // document stays the state it names, so undoing back to it leaves the document saved. The
+        // ruler zero point and its lock are saved settings: a carried change to them is not in
+        // the saved file and keeps the document dirty.
+        let zero_point_saved = (doc.settings.zero_point, doc.settings.zero_point_locked) == saved_zero_point;
+        if was_saved && zero_point_saved && !Arc::ptr_eq(&doc, &st.saved_doc) {
+            st.saved_doc = doc.clone();
+        }
         let Some(e) = st.history.undo.pop() else {
             return Err(bad("edit.undo", "nothing to undo"));
         };
@@ -91,9 +101,19 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         let st = s.doc_mut()?;
         let last = st.history.redo.last().ok_or_else(|| bad("edit.redo", "nothing to redo"))?;
         let mut doc = last.doc.clone();
+        let saved_zero_point = (st.saved_doc.settings.zero_point, st.saved_doc.settings.zero_point_locked);
+        let was_saved = Arc::ptr_eq(&doc, &st.saved_doc);
         super::rulers::keep_zero_point(&st.doc, &mut doc);
         super::file::keep_font_scope(&st.doc, &mut doc);
         super::file::keep_title(&st.doc, &mut doc);
+        // Carrying the current fonts, title or guides over may have cloned the snapshot; the saved
+        // document stays the state it names, so redoing back to it leaves the document saved. The
+        // ruler zero point and its lock are saved settings: a carried change to them is not in
+        // the saved file and keeps the document dirty.
+        let zero_point_saved = (doc.settings.zero_point, doc.settings.zero_point_locked) == saved_zero_point;
+        if was_saved && zero_point_saved && !Arc::ptr_eq(&doc, &st.saved_doc) {
+            st.saved_doc = doc.clone();
+        }
         let Some(e) = st.history.redo.pop() else {
             return Err(bad("edit.redo", "nothing to redo"));
         };
@@ -586,6 +606,43 @@ mod tests {
         assert_eq!(labels(&v), ["New", "Create Frame"]);
         assert_eq!(v["current"], 1);
         assert_eq!(items(&s), 1);
+    }
+
+    /// A saved document stays dirty when undo or redo restores the saved snapshot but carries a
+    /// ruler zero point or lock that is not in the saved file.
+    #[test]
+    fn carried_zero_point_change_keeps_the_document_dirty_after_undo_and_redo() {
+        let dir = std::env::temp_dir().join(format!("dc-history-zero-point-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.designcraft");
+
+        // Undo back to the saved snapshot with a moved zero point.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        frame(&mut s);
+        s.execute("view.zeroPoint", &json!({"at": [72, 36]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(items(&s), 0, "the frame is undone");
+        assert_eq!(s.doc().unwrap().doc.settings.zero_point, [72.0, 36.0], "the zero point stays");
+        assert!(s.doc().unwrap().is_dirty(), "the carried zero point is not in the saved file");
+
+        // Redo back to the saved snapshot with the zero point locked.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        frame(&mut s);
+        frame(&mut s);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("view.lockZeroPoint", &json!({"on": true})).unwrap();
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(items(&s), 1, "one frame is redone");
+        assert!(s.doc().unwrap().doc.settings.zero_point_locked, "the zero point stays locked");
+        assert!(s.doc().unwrap().is_dirty(), "the carried lock is not in the saved file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

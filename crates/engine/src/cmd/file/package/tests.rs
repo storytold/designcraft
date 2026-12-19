@@ -205,10 +205,13 @@ fn document_fonts_stay_through_undo_and_redo() {
     s.execute("file.openBytes", &json!({"name": "Issue.designcraft", "base64": base64_encode(&document_bytes(FAMILY))})).unwrap();
     s.execute("frame.create", &json!({"rect": [10, 10, 50, 50]})).unwrap();
     s.execute("font.loadDocumentFonts", &json!({"files": files(&[("Document Fonts/f.ttf", &font(FAMILY))])})).unwrap();
+    assert!(s.doc().unwrap().is_dirty(), "the frame is still an edit");
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(font_entry(&mut s, FAMILY)["missing"], false, "after undo");
+    assert!(!s.doc().unwrap().is_dirty(), "undoing back to the saved state leaves the document saved");
     s.execute("edit.redo", &json!({})).unwrap();
     assert_eq!(font_entry(&mut s, FAMILY)["missing"], false, "after redo");
+    assert!(s.doc().unwrap().is_dirty(), "the edit is back");
 }
 
 /// A folder none of whose fonts loads leaves the document as it was: the fonts it had still set
