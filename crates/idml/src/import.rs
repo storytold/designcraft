@@ -287,6 +287,8 @@ struct Importer<'r> {
     /// Self ids of page items of a kind the importer does not read (buttons, EPS text, ...), so
     /// an `OverrideList` slot naming one is told apart from an id that names nothing.
     unread_item_ids: HashSet<String>,
+    /// Names of page items that were in endnote text left out of the document, so a link from one is reported as such.
+    dropped_items: HashSet<String>,
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
@@ -423,6 +425,7 @@ impl<'r> Importer<'r> {
             page_index: HashMap::new(),
             item_ids: HashMap::new(),
             unread_item_ids: HashSet::new(),
+            dropped_items: HashSet::new(),
             assets: BTreeMap::new(),
             asset_index: designcraft_doc::AssetIndex::new(),
             linked_assets: HashMap::new(),
@@ -893,7 +896,8 @@ impl<'r> Importer<'r> {
             let source = if let Some(item) = self.link_item_srcs.get(&src) {
                 let Some(&id) = self.item_ids.get(item) else {
                     let item = item.clone();
-                    self.warnings.push(format!("hyperlink {label}: its page item {item} is not in the package, so the link was dropped"));
+                    let why = if self.dropped_items.contains(&item) { "was in endnote text that was left out" } else { "is not in the package" };
+                    self.warnings.push(format!("hyperlink {label}: its page item {item} {why}, so the link was dropped"));
                     continue;
                 };
                 S::Item { id }

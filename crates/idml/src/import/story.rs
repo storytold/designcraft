@@ -324,6 +324,12 @@ impl<'r> Importer<'r> {
             note.delete(0..sep.len());
         }
         let me = container_el.get("Self").unwrap_or("").to_string();
+        // A second range of the same name: the first one read stays, and this one goes with what it holds.
+        if self.endnote_ranges.contains_key(&me) {
+            self.forget_items_in(&note);
+            self.warnings.push(format!("endnote text {me} appears more than once, so the later one was dropped"));
+            return;
+        }
         // The endnote's own cross-references, read after those of any story inside it: they are named by the range
         // until its text is attached, so their destinations can still be joined.
         let own = self.xref_order.len().saturating_sub(note.xrefs.len()).max(read);
@@ -346,7 +352,7 @@ impl<'r> Importer<'r> {
         for (me, range) in std::mem::take(&mut self.endnotes_left_out) {
             let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
             if let Some((_, text)) = key.and_then(|r| self.endnote_ranges.remove(&r)) {
-                self.forget_threads_in(&text);
+                self.forget_items_in(&text);
             }
             self.warnings
                 .push(format!("endnote {me} is in a table cell or a footnote, where DesignCraft has no endnotes, so it was left out with its text"));
@@ -367,22 +373,25 @@ impl<'r> Importer<'r> {
         let mut left: Vec<(String, Story)> = std::mem::take(&mut self.endnote_ranges).into_iter().map(|(me, (_, text))| (me, text)).collect();
         left.sort_by(|a, b| a.0.cmp(&b.0));
         for (me, text) in left {
-            self.forget_threads_in(&text);
+            self.forget_items_in(&text);
             self.warnings.push(format!("endnote text {me}: no reference in the text points to it, so it was dropped"));
         }
     }
 
-    /// Endnote text that is dropped takes its inline text frames with it: their places in their stories' threads go
-    /// too, so no story keeps a frame that isn't in the document.
-    fn forget_threads_in(&mut self, text: &Story) {
+    /// Endnote text that is dropped takes its items with it, those in its footnotes and table cells included: their
+    /// places in their stories' threads go, so no story keeps a frame that isn't in the document, and so do their
+    /// names, so no hyperlink starts from one (it is reported as dropped with the text).
+    fn forget_items_in(&mut self, text: &Story) {
         let mut gone = HashSet::new();
-        for o in &text.objects {
-            o.item.walk(&mut |i| {
-                gone.insert(i.id);
-            });
+        items_in(text, &mut gone);
+        if gone.is_empty() {
+            return;
         }
-        if !gone.is_empty() {
-            self.ctx.threads.retain(|(id, ..)| !gone.contains(id));
+        self.ctx.threads.retain(|(id, ..)| !gone.contains(id));
+        let names: Vec<String> = self.item_ids.iter().filter(|(_, id)| gone.contains(id)).map(|(name, _)| name.clone()).collect();
+        for name in names {
+            self.item_ids.remove(&name);
+            self.dropped_items.insert(name);
         }
     }
 
@@ -740,3 +749,21 @@ impl StoryBuilder {
 
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
+
+/// The ids of the items in `text`: its anchored objects and everything inside them, and those in its footnotes and
+/// table cells.
+fn items_in(text: &Story, ids: &mut HashSet<ItemId>) {
+    for o in &text.objects {
+        o.item.walk(&mut |i| {
+            ids.insert(i.id);
+        });
+    }
+    for note in &text.notes {
+        items_in(&note.text, ids);
+    }
+    for table in text.tables.values() {
+        for cell in &table.cells {
+            items_in(&cell.text, ids);
+        }
+    }
+}

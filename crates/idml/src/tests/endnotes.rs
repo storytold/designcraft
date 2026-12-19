@@ -504,30 +504,71 @@ fn body_of(d: &Document, sid: designcraft_doc::StoryId) -> &designcraft_doc::Sto
     &d.stories[&sid]
 }
 
-/// Endnote text dropped for having no reference takes its inline text frame with it: the frame's place in its story's
-/// thread goes too, so the import reports the dropped text rather than failing on a frame that isn't there.
-#[test]
-fn dropped_endnote_text_takes_its_inline_text_frame_with_it() {
-    const CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
-    let frame = r#"<TextFrame Self="a1" ParentStory="s9" PreviousTextFrame="n" NextTextFrame="n" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 20"/><PathPointType Anchor="60 20"/><PathPointType Anchor="60 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties><AnchoredObjectSetting AnchoredPosition="InlinePosition"/></TextFrame>"#;
-    let orphan = format!(
-        r#"<EndnoteRange Self="r9" SourceEndnote="gone">{CSR}<Content><?ACE 4?>	Boxed </Content>{frame}<Content>.</Content></CharacterStyleRange></EndnoteRange>"#
-    );
+const FRAME_CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
+
+/// An inline text frame `a1` showing story `s9`.
+const INLINE_FRAME: &str = r#"<TextFrame Self="a1" ParentStory="s9" PreviousTextFrame="n" NextTextFrame="n" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 20"/><PathPointType Anchor="60 20"/><PathPointType Anchor="60 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties><AnchoredObjectSetting AnchoredPosition="InlinePosition"/></TextFrame>"#;
+
+/// A package with endnote `n1` ("Kept.", range `r1`), the endnote texts `more`, story `s9` for [`INLINE_FRAME`], and
+/// `links` in `designmap.xml`, imported; it must import.
+fn with_frame_story(more: &[&str], links: &str) -> crate::Imported {
     let inner = r#"<?xml version="1.0" encoding="UTF-8"?><idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0"><Story Self="s9"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Inner.</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#;
-    let mut files =
-        package_files(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Kept."), &orphan], "", |name, s| match name {
-            "designmap.xml" => s.replace(
-                r#"<idPkg:Story src="Stories/Story_e1.xml"/>"#,
-                r#"<idPkg:Story src="Stories/Story_e1.xml"/><idPkg:Story src="Stories/Story_s9.xml"/>"#,
-            ),
-            _ => s,
-        });
+    let ranges: Vec<String> = std::iter::once(range("r1", "n1", "Kept.")).chain(more.iter().map(|m| m.to_string())).collect();
+    let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
+    let mut files = package_files(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &ranges, links, |name, s| match name {
+        "designmap.xml" => s.replace(
+            r#"<idPkg:Story src="Stories/Story_e1.xml"/>"#,
+            r#"<idPkg:Story src="Stories/Story_e1.xml"/><idPkg:Story src="Stories/Story_s9.xml"/>"#,
+        ),
+        _ => s,
+    });
     files.push(("Stories/Story_s9.xml", inner.to_string()));
     let bytes = zip_files(&files.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
-    let r = crate::import_idml_report(&bytes, &|_| None).expect("the import reports the dropped text, not fail");
+    let r = crate::import_idml_report(&bytes, &|_| None).expect("the import reports what it dropped, not fail");
     r.document.check().unwrap();
-    assert!(r.warnings.iter().any(|w| w.contains("r9") && w.contains("dropped")), "{:?}", r.warnings);
     assert_eq!(body(&r.document).endnotes[0].text.text, "Kept.");
+    r
+}
+
+/// Endnote text dropped for having no reference takes its inline text frame with it: the frame's place in its story's
+/// thread goes too, so the import reports the dropped text rather than failing on a frame that isn't there. So does a
+/// frame in a footnote of that text.
+#[test]
+fn dropped_endnote_text_takes_its_inline_text_frame_with_it() {
+    let direct = format!(
+        r#"<EndnoteRange Self="r9" SourceEndnote="gone">{FRAME_CSR}<Content><?ACE 4?>	Boxed </Content>{INLINE_FRAME}<Content>.</Content></CharacterStyleRange></EndnoteRange>"#
+    );
+    let in_footnote = format!(
+        r#"<EndnoteRange Self="r9" SourceEndnote="gone">{FRAME_CSR}<Content><?ACE 4?>	Noted</Content><Footnote><ParagraphStyleRange>{FRAME_CSR}<Content><?ACE 4?>Boxed </Content>{INLINE_FRAME}</CharacterStyleRange></ParagraphStyleRange></Footnote><Content>.</Content></CharacterStyleRange></EndnoteRange>"#
+    );
+    for orphan in [direct, in_footnote] {
+        let r = with_frame_story(&[&orphan], "");
+        assert!(r.warnings.iter().any(|w| w.contains("r9") && w.contains("dropped")), "{:?}", r.warnings);
+    }
+}
+
+/// A hyperlink from a frame in endnote text that was dropped is dropped too, and reported as such, not made with a
+/// source that isn't in the document.
+#[test]
+fn a_hyperlink_from_a_frame_in_dropped_endnote_text_is_dropped() {
+    let orphan = format!(
+        r#"<EndnoteRange Self="r9" SourceEndnote="gone">{FRAME_CSR}<Content><?ACE 4?>	Boxed </Content>{INLINE_FRAME}</CharacterStyleRange></EndnoteRange>"#
+    );
+    let link = r#"<HyperlinkURLDestination Self="u1" Name="Site" DestinationURL="https://example.com/" Hidden="false"/><HyperlinkPageItemSource Self="hs1" Name="box" SourcePageItem="a1" Hidden="false"/><Hyperlink Self="h1" Name="Box link" Source="hs1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">u1</Destination></Properties></Hyperlink>"#;
+    let r = with_frame_story(&[&orphan], link);
+    assert!(r.document.hyperlinks.is_empty(), "{:?}", r.document.hyperlinks);
+    assert!(r.warnings.iter().any(|w| w.contains("Box link") && w.contains("endnote text that was left out")), "{:?}", r.warnings);
+}
+
+/// A range name used twice: the first range read stays, the later one is dropped with what it holds (its inline frame
+/// too) and reported.
+#[test]
+fn a_repeated_endnote_range_name_keeps_the_first() {
+    let again = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{FRAME_CSR}<Content><?ACE 4?>	Boxed </Content>{INLINE_FRAME}</CharacterStyleRange></EndnoteRange>"#
+    );
+    let r = with_frame_story(&[&again], "");
+    assert!(r.warnings.iter().any(|w| w.contains("r1") && w.contains("more than once")), "{:?}", r.warnings);
 }
 
 /// An index topic's See cross-reference doesn't go into the endnote story, even when that story comes first: the

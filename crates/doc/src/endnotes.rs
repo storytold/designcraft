@@ -324,6 +324,35 @@ impl crate::Document {
         }
     }
 
+    /// A cross-reference changed in the endnote frame since `before` (its format set) goes into its endnote, so
+    /// rebuilding the frame keeps the change. Only while the frame's text is unchanged and its old cross-references were
+    /// the endnotes' as they are.
+    pub fn keep_endnote_frame_xrefs(&mut self, before: &crate::Document) {
+        let Some(sid) = self.endnote_story else { return };
+        let (Some(cur), Some(old)) = (self.stories.get(&sid).cloned(), before.stories.get(&sid)) else { return };
+        if Arc::ptr_eq(&cur, old) || cur.text != old.text || cur.xrefs.len() != old.xrefs.len() || cur.xrefs == old.xrefs {
+            return;
+        }
+        // Each frame cross-reference's endnote one, in the frame's order: (story, endnote id, index in the endnote).
+        let homes: Vec<(StoryId, u64, usize)> = self
+            .stories_in_page_order()
+            .iter()
+            .flat_map(|st| st.endnotes.iter().flat_map(move |n| (0..n.text.xrefs.len()).map(move |k| (st.id, n.id, k))))
+            .collect();
+        if homes.len() != cur.xrefs.len() {
+            return;
+        }
+        for (k, (owner, id, at)) in homes.into_iter().enumerate() {
+            if cur.xrefs[k] == old.xrefs[k] {
+                continue;
+            }
+            let Some(source) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)).and_then(|n| n.text.xrefs.get_mut(at)) else { continue };
+            if *source == old.xrefs[k] {
+                *source = cur.xrefs[k].clone();
+            }
+        }
+    }
+
     /// Bring the endnote frame's story up to date with the endnotes (after any edit).
     pub fn sync_endnote_story(&mut self) {
         let Some(sid) = self.endnote_story else { return };
