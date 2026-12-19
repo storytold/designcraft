@@ -249,8 +249,10 @@ enum Step {
     Redefine,
     /// Clear the target's overrides; announced.
     ClearOverrides,
-    /// Break the target's link to the named style; announced.
-    BreakLink(String),
+    /// Clear the attributes the target cells' styles leave open; announced.
+    ClearUndefined,
+    /// Break the target's link to the named style (none for Mixed cells); announced.
+    BreakLink(Option<String>),
 }
 
 fn announce(ctx: &egui::Context, text: String) {
@@ -282,10 +284,18 @@ fn finish_steps(app: &mut DesignApp, ctx: &egui::Context, kind: Kind, steps: Vec
                     announce(ctx, crate::i18n::tr(&app.ui.language, "Cleared overrides").to_owned());
                 }
             }
+            Step::ClearUndefined => {
+                if app.run("style.cell.clearUndefined", json!({})).is_ok() {
+                    announce(ctx, crate::i18n::tr(&app.ui.language, "Cleared attributes not defined by style").to_owned());
+                }
+            }
             Step::BreakLink(name) => {
                 if app.run(kind.break_link(), json!({})).is_ok() {
                     let lang = app.ui.language.clone();
-                    let text = crate::i18n::tr(&lang, "Broke link to {name}").replace("{name}", crate::i18n::style_name(&lang, &name));
+                    let text = match name {
+                        Some(name) => crate::i18n::tr(&lang, "Broke link to {name}").replace("{name}", crate::i18n::style_name(&lang, &name)),
+                        None => crate::i18n::tr(&lang, "Broke link to style").to_owned(),
+                    };
                     announce(ctx, text);
                 }
             }
@@ -355,14 +365,15 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let editable_current = current_name.clone().filter(|n| n != designcraft_doc::NO_CELL_STYLE && n != designcraft_doc::NO_TABLE_STYLE);
     let can_redefine = designcraft_engine::cmd::find_command(kind.redefine()).is_some_and(|c| (c.enabled)(&app.session).is_ok())
         && current_name.as_deref().is_some_and(|n| n != designcraft_doc::NO_TABLE_STYLE);
-    // The style whose link Break Link to Style breaks: a table style other than the built-in ones, or the cells' cell
-    // style, their own or their region's. Mixed cells have one at least.
-    let linked: Option<String> = match &current {
+    // Whether Break Link to Style applies, and the style it breaks from: any table style but [No table style]
+    // ([Basic Table] too, so its edits stop reaching the table), or the cells' cell style, their own or their
+    // region's. Mixed cells have one at least, with no single name.
+    let linked: Option<Option<String>> = match &current {
         Some(Current::Style { name, .. }) if kind.is_cell() => {
-            (name != designcraft_doc::NO_CELL_STYLE).then(|| name.clone()).or_else(|| found.region.clone())
+            (name != designcraft_doc::NO_CELL_STYLE).then(|| name.clone()).or_else(|| found.region.clone()).map(Some)
         }
-        Some(Current::Style { name, .. }) => (name != designcraft_doc::BASIC_TABLE && name != designcraft_doc::NO_TABLE_STYLE).then(|| name.clone()),
-        Some(Current::Mixed) => Some(tr("(Mixed)")),
+        Some(Current::Style { name, .. }) => (name != designcraft_doc::NO_TABLE_STYLE).then(|| Some(name.clone())),
+        Some(Current::Mixed) => Some(None),
         None => None,
     };
     let panel = Panel {
@@ -438,7 +449,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                         steps.push(Step::ClearOverrides);
                     }
                     if kind.is_cell() && item(ui, "clear_undefined", tr("Clear Attributes Not Defined By Style"), target) {
-                        steps.push(run("style.cell.clearUndefined", json!({})));
+                        steps.push(Step::ClearUndefined);
                     }
                     if item(ui, "break_link", tr("Break Link to Style"), linked.is_some())
                         && let Some(n) = &linked
