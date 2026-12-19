@@ -1972,3 +1972,30 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+#[test]
+fn tables_are_not_set_on_a_path() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.cell_mut(0, 0).unwrap().text.insert(0, "Alpha");
+        t.cell_mut(0, 1).unwrap().text.insert(0, "Beta");
+        Ok(())
+    })
+    .unwrap();
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    let path = doc::StoryId(s.execute("type.onPath", &json!({"id": line, "text": "On the line"})).unwrap()["story"].as_u64().unwrap());
+    let text = |s: &Session| s.doc().unwrap().doc.story(path).unwrap().text.clone();
+    let before = text(&s);
+    assert!(s.execute("table.insert", &json!({"rows": 2, "cols": 2})).is_err());
+    assert_eq!(text(&s), before);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(path).unwrap();
+    assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
+    assert!(st.text.contains("Alpha") && st.text.contains("Beta"), "{:?}", st.text);
+}
