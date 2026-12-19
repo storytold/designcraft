@@ -448,6 +448,22 @@ fn selected_merged_owners_convert_graphics_back_to_text() {
 }
 
 #[test]
+fn a_placed_graphic_grows_its_at_least_row() {
+    let (mut s, sid, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+    let row_height = |s: &Session| {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames[0].tables[0].cell(0, 0).unwrap().rect.height()
+    };
+    let before = row_height(&s);
+    let png = designcraft_render::Rendered { width: 40, height: 40, pixels: vec![255; 40 * 40 * 4] }.to_png();
+    s.execute("table.placeGraphic", &json!({"row": 0, "col": 0, "base64": crate::cmd::base64_encode(&png), "name": "square.png"})).unwrap();
+    assert!(row_height(&s) > before, "the At Least row grows to the graphic");
+    check(&s);
+}
+
+#[test]
 fn covered_selected_owner_drag_keeps_merged_move_restrictions_atomic() {
     for column in [true, false] {
         let (mut s, sid, _, fid) = selected_merged_table(column);
