@@ -533,7 +533,7 @@ impl Renderer {
                 for c in fills {
                     let Some((sw, tint)) = &c.fill else { continue };
                     ctx.set_transform(f.view * xf);
-                    let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, ..designcraft_doc::Fill::none() };
+                    let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, gradient_angle: c.fill_angle, ..designcraft_doc::Fill::none() };
                     // Overlap neighbours by half a device pixel so adjacent fills show no seams.
                     let h = 0.5 * f.px;
                     // All cells share the table's gradient space; it must not restart at a cell edge.

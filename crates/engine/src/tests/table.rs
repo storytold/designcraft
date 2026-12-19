@@ -266,6 +266,28 @@ fn escape_toggles_text_and_cell_selection() {
     assert!(s.execute("table.toggleSelection", &json!({})).is_err());
 }
 
+#[test]
+fn a_cell_gradient_goes_to_the_selected_cells_only() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let cells = |s: &mut Session| s.execute("table.get", &json!({})).unwrap()["cells"].as_array().unwrap().clone();
+    let before = cells(&mut s);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 0]})).unwrap();
+    s.execute("object.gradient", &json!({"cells": true, "angle": 90})).unwrap();
+    let after = cells(&mut s);
+    let swatches = s.doc().unwrap().doc.swatches.clone();
+    for (old, new) in before.iter().zip(&after) {
+        if new["col"] == 0 {
+            let fill = new["fill"].as_str().unwrap();
+            assert!(designcraft_color::swatch::resolve_gradient(&swatches, fill).is_some(), "selected cell gets a gradient: {new}");
+            assert_eq!(new["gradientAngle"], json!(90.0), "selected cell gets the angle");
+        } else {
+            assert_eq!(new, old, "a cell outside the selection is unchanged");
+        }
+    }
+    check(&s);
+}
+
 fn selected_merged_table(column: bool) -> (Session, u64, u64, u64) {
     let (mut s, sid, fid) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();

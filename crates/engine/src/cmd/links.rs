@@ -238,6 +238,7 @@ impl serde::Serialize for HashCell<'_> {
             fill,
             fill_tint,
             fill_overprint,
+            gradient_angle,
             insets,
             vj,
             paragraph_spacing_limit,
@@ -259,10 +260,11 @@ impl serde::Serialize for HashCell<'_> {
         let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
         // Cell options at their defaults leave the hash of older documents unchanged.
         let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
-        if (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None) {
-            (head, tail).serialize(s)
-        } else {
-            (head, tail, options).serialize(s)
+        let default_options = (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
+        match gradient_angle {
+            Some(angle) => (head, tail, options, angle).serialize(s),
+            None if default_options => (head, tail).serialize(s),
+            None => (head, tail, options).serialize(s),
         }
     }
 }
