@@ -2964,7 +2964,7 @@ fn selection_tool_selects_an_inline_object_and_resizes_it_by_a_handle() {
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x + 30.0, c0.y)).is_empty());
     // Selected, its left handle drags an outline (the object stays as it is while dragging, as in
     // InDesign); on release it resizes in its own space and the text places it again.
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     let left = Point::new(r.x0, r.center().y);
@@ -3040,7 +3040,7 @@ fn an_item_above_the_text_frame_keeps_a_click_on_an_anchored_object() {
 fn keys_act_on_a_selected_anchored_object() {
     let (d, sid) = inline_box_doc();
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     for key in [ToolKey::Delete, ToolKey::Backspace] {
@@ -3077,7 +3077,7 @@ fn shift_on_an_anchored_handle_resizes_proportionally() {
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
     let r = crate::anchored::placed(&d, &c, &l, None)[0].canvas_rect;
     let shift = Mods { shift: true, ..Default::default() };
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     // The bottom-right corner, dragged 12 to the right with Shift: 24 × 40 becomes 36 × 60.

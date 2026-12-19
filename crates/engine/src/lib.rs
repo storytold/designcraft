@@ -1497,7 +1497,7 @@ impl Session {
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
         let anchored = sel.anchored;
-        let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
+        let anchored_id = anchored.and_then(|a| a.object(&doc)).map(|o| o.item.id);
         let r = f(&mut doc, &mut sel)?;
         // An anchored selection names its object by place in the story: an edit that inserts or
         // removes objects before it would leave it naming another. Follow the object instead (a
@@ -1534,11 +1534,11 @@ impl Session {
     }
 }
 
-/// Where the anchored object `a` named before an edit is now: the object of its story with item
-/// `id`, the one nearest its old place when copies share the id (pasted text); `None` when it is
-/// gone.
+/// Where the anchored object `a` named before an edit is now: the object of its story (or cell
+/// story) with item `id`, the one nearest its old place when copies share the id (pasted text);
+/// `None` when it is gone.
 fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcraft_doc::ItemId) -> Option<designcraft_doc::AnchoredSel> {
-    let objects = &doc.story(a.story)?.objects;
+    let objects = &doc.text_story(a.story, a.cell)?.objects;
     if objects.get(a.index).is_some_and(|o| o.item.id == id) {
         return Some(a);
     }

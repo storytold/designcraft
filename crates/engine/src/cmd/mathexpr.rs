@@ -94,7 +94,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
                 st.delete(del.clone());
             }
             d.adjust_text_ranges(t.story, del, 0);
-            let end = super::anchored::anchor_items(d, t.story, r.start, vec![it], &Default::default())?;
+            let end = super::anchored::anchor_items(d, t.story, None, r.start, vec![it], &Default::default())?;
             sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
             return Ok(json!({"inline": true, "pos": end}));
         }
