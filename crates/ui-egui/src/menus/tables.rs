@@ -459,6 +459,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
         "Table",
         &[
             "ui:app.insertTableDialog",
+            "ui:app.createTableDialog",
             "ui:app.convertTextToTableDialog",
             "ui:app.convertTableToTextDialog",
             "-",

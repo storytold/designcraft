@@ -29,6 +29,7 @@ mod render;
 mod rulers;
 mod scroll;
 mod swatch_drop;
+pub(crate) mod table_cursor;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -440,6 +441,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_loaded_thumbnail(app, &painter, p);
         }
     }
+    table_cursor::draw(app, ui, &painter, &xf, resp.hover_pos().is_some_and(|p| screen.contains(p) && !elsewhere));
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
     // once, as the end of its pass. The root viewport observes at the end of `DesignApp::ui`.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {

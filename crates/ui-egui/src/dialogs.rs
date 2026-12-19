@@ -39,7 +39,7 @@ mod successor_pending_tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_tests;
-mod table_forms;
+pub(crate) mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
