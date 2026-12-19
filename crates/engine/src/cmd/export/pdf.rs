@@ -1275,8 +1275,10 @@ mod overset_tests {
                 }
             }
             let want_on = |pages: &[usize]| {
-                let visible = |p: &usize| mask.as_bytes()[*p - 1] == b'.';
-                pages.iter().copied().find(|p| *p == n && visible(p)).or_else(|| pages.iter().copied().find(visible)).map(|p| format!("page {p}"))
+                // All frames fit lines. Only the last drawn one carries the overflow,
+                // even when a selection ends earlier in the thread.
+                let last = mask.rfind('.')? + 1;
+                pages.contains(&last).then(|| format!("page {last}"))
             };
             let mut cases = vec![(json!({}), json!({"dryRun": true}), want_on(&(1..=n).collect::<Vec<_>>()))];
             assert_eq!(cases[0].2.is_some(), drawn, "{mask}");

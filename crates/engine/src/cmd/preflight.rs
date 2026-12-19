@@ -354,16 +354,19 @@ fn page_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Option<usi
 /// warning for a frame whose centre is on a page the export leaves out while the part on an
 /// exported page went into the file (noted in review). Empty when the frame is on no document
 /// spread, which is the same answer `page_of` gives.
-fn pages_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Vec<usize> {
-    let SpreadRef::Doc(si) = sr else { return vec![] };
-    let Some(sp) = d.spreads.get(si) else { return vec![] };
+fn pages_of(locs: &Locator, sr: SpreadRef, it: &Item, parent: Affine) -> (Option<usize>, Vec<usize>) {
+    let SpreadRef::Doc(si) = sr else { return (None, vec![]) };
+    let Some(sp) = locs.d.spreads.get(si) else { return (None, vec![]) };
     let bounds = parent.transform_rect_bbox(it.bounds());
-    let first = d.first_page_of_spread(si);
+    // Use the same prefix table as document_text_pages. Counting all earlier
+    // spreads per overset story is quadratic for one thread per spread.
+    let first = locs.spread_starts()[si];
+    let centre = first + sp.page_at_x(bounds.center().x).unwrap_or(0);
     let touched: Vec<usize> =
         sp.pages.iter().enumerate().filter(|(_, pg)| bounds.x1 > pg.x && bounds.x0 < pg.x + pg.width).map(|(i, _)| first + i).collect();
     // A frame wholly on the pasteboard touches no page's span; it still belongs to the page
     // `page_at_x` nominates, so the two functions agree about where it is.
-    if touched.is_empty() { page_of(d, sr, it, parent).into_iter().collect() } else { touched }
+    (Some(centre), if touched.is_empty() { vec![centre] } else { touched })
 }
 
 /// Characters a missing-glyph report names before "and N more".
@@ -498,7 +501,8 @@ fn text_reaches(cs: &ComposedStory, frame: &designcraft_compose::FrameText, xf: 
     frame.lines.iter().any(|line| {
         line.glyphs.iter().filter(|g| g.visible && g.sx > 0.0 && g.sy > 0.0).any(|g| {
             let outline = fonts.outline(&g.face, g.gid);
-            if outline.elements().is_empty() || (g.gid == 0 && fonts.missing_box(&g.face).is_some()) {
+            // An empty .notdef still needs a warning where its fallback box would be.
+            if outline.elements().is_empty() {
                 return false;
             }
             let style = &cs.styles[g.style as usize];
@@ -577,10 +581,14 @@ fn document_text_pages(locs: &Locator, host: ItemId, relative: Affine, text: &Sh
     let Some(it) = d.item_at(loc) else { return vec![] };
     let parent = d.parent_xf(loc);
     let xf = parent * d.text_xf(it) * relative;
-    let bounds = parent.transform_rect_bbox(it.bounds()).inflate(2.0 + it.stroke.extent(), 2.0 + it.stroke.extent());
+    // A custom anchor can place the text on a different sheet from its host.
+    let bounds =
+        (host == text.frame.frame).then(|| parent.transform_rect_bbox(it.bounds()).inflate(2.0 + it.stroke.extent(), 2.0 + it.stroke.extent()));
     let starts = locs.spread_starts();
     (starts[si]..starts[si + 1])
-        .filter(|page| locs.reach.get(page).is_some_and(|sheet| bounds.intersect(*sheet).area() > 0.0 && text.reaches(locs.d, xf, *sheet)))
+        .filter(|page| {
+            locs.reach.get(page).is_some_and(|sheet| bounds.is_none_or(|b| b.intersect(*sheet).area() > 0.0) && text.reaches(locs.d, xf, *sheet))
+        })
         .collect()
 }
 
@@ -726,18 +734,21 @@ impl MissingGlyphs {
         // number or a section marker there is that page's text, which can have characters the
         // font lacks where the parent's has none.
         let mut showing = Vec::new();
-        let mut on_parent = false;
-        for ps in story.frames.iter().filter_map(|f| item_pages(locs, *f)) {
-            on_parent = true;
+        let mut on_document = false;
+        for &item in &story.frames {
+            let Some(ps) = item_pages(locs, item) else {
+                on_document = true;
+                continue;
+            };
             showing.extend(ps.iter().filter(|(_, on)| exported(on)).map(|(host, _)| *host));
         }
-        if !on_parent {
+        if on_document {
             let mut missing = Vec::new();
             let cs = own();
             missing_glyphs(&cs, None, 0, &mut missing);
             let frames: HashMap<_, _> = cs.frames.iter().map(|frame| (frame.frame, frame)).collect();
             for (face, chars, item) in missing {
-                if locs.widget_frames.contains(&item) {
+                if locs.widget_frames.contains(&item) || item_pages(locs, item).is_some() {
                     continue;
                 }
                 let on = match text_host(locs, cache, item, None) {
@@ -754,6 +765,8 @@ impl MissingGlyphs {
                     self.seen.push((face, chars, item, on));
                 }
             }
+        }
+        if showing.is_empty() {
             return;
         }
         showing.sort_unstable();
@@ -768,6 +781,9 @@ impl MissingGlyphs {
             }
             let frames: HashMap<_, _> = cs.frames.iter().map(|f| (f.frame, f)).collect();
             for (face, chars, item) in missing {
+                if on_document && item_pages(locs, item).is_none() {
+                    continue;
+                }
                 let Some(frame) = frames.get(&item) else { continue };
                 let text = SheetText { story: cs, frame, item: locs.text_item(item), overset: false };
                 let mut on: Vec<usize> = copies.iter().flat_map(|page| shown_at(locs, cache, &text, *page)).filter(exported).collect();
@@ -887,9 +903,8 @@ type Located = (designcraft_doc::ItemId, Option<usize>, Vec<usize>);
 fn overset_location(locs: &Locator, cache: &Cache, target: designcraft_doc::ItemId) -> Option<Located> {
     let d = locs.d;
     let at = |id: designcraft_doc::ItemId, loc: &designcraft_doc::ItemLoc| {
-        let it = d.item_at(loc);
-        let xf = d.parent_xf(loc);
-        (id, it.and_then(|it| page_of(d, loc.spread, it, xf)), it.map(|it| pages_of(d, loc.spread, it, xf)).unwrap_or_default())
+        let (centre, pages) = d.item_at(loc).map(|it| pages_of(locs, loc.spread, it, d.parent_xf(loc))).unwrap_or_default();
+        (id, centre, pages)
     };
     if let Some(loc) = locs.find(target) {
         return Some(at(target, loc));
@@ -922,8 +937,9 @@ thread_local! {
 /// report nothing, so whole sentences left an imported document without a hint anywhere (#1465).
 ///
 /// One line per story, naming the page and the frame as the preflight issue does. `pages` are the
-/// 0-based pages being exported; a story whose overset is on a page that is not being exported is
-/// not reported, and one with no page of its own always is. A reflowable export (EPUB, HTML) or a
+/// 0-based pages being exported. For document threads, count the last drawn frame with a
+/// composed line and any following frames. If no line fits, count every drawn frame.
+/// A story with no frame always warns. A reflowable export (EPUB, HTML) or a
 /// text export carries the whole story, so neither calls this.
 /// Pages a single warning names before "and N more".
 const MAX_WARNED_PAGES: usize = 10;
@@ -1050,9 +1066,14 @@ fn overset_story(
     if last.is_some_and(|f| locs.find(f).is_none()) && !page_dependent(story) && !own().is_overset() {
         return;
     }
-    if let Some(last) = last.filter(|f| item_pages(locs, *f).is_some()) {
+    let parent_last = last.filter(|f| item_pages(locs, *f).is_some());
+    if let Some(last) = parent_last {
+        let before = out.len();
         parent_overset(cache, locs, story, pages, last, out);
-        return;
+        // A hidden parent can leave a mixed thread with only its document frames drawn.
+        if out.len() != before || story.frames.iter().all(|&f| item_pages(locs, f).is_some()) {
+            return;
+        }
     }
     let cs = own();
     if !cs.is_overset() {
@@ -1066,11 +1087,12 @@ fn overset_story(
         out.push(format!("a story with no text frame: {n} character(s) of it are not in the export"));
         return;
     }
-    let location = last.and_then(|f| overset_location(locs, cache, f));
+    // A parent host that drew no copy is not the document thread's location.
+    let location = last.filter(|_| parent_last.is_none()).and_then(|f| overset_location(locs, cache, f));
     let centre = location.as_ref().and_then(|(_, page, _)| *page);
     let mut page = None;
     let mut eligible = false;
-    for frame in &cs.frames {
+    for frame in cs.frames.iter().rev() {
         if locs.widget_frames.contains(&frame.frame) {
             continue;
         }
@@ -1078,10 +1100,10 @@ fn overset_story(
             // Unplaced anchored frames carry none of the story onto a sheet.
             continue;
         };
-        if !doc_frame_drawn(locs, host) {
+        if !doc_frame_drawn(locs, host) || locs.find(host).is_some_and(|loc| matches!(loc.spread, SpreadRef::Parent(_))) {
             continue;
         }
-        let on = if !locs.reach.is_empty() && locs.find(host).is_some_and(|loc| matches!(loc.spread, SpreadRef::Doc(_))) {
+        let on = if !locs.reach.is_empty() {
             let text = SheetText { story: &cs, frame, item: locs.text_item(frame.frame), overset: true };
             document_text_pages(locs, host, relative, &text)
         } else {
@@ -1096,6 +1118,11 @@ fn overset_story(
             if page.is_none_or(|current| Some(candidate) == centre || (Some(current) != centre && candidate < current)) {
                 page = Some(candidate);
             }
+        }
+        // Earlier frames only hold text that fitted before the overflow, even
+        // when the page containing this line was left out of the selection.
+        if !frame.lines.is_empty() {
+            break;
         }
     }
     if !eligible {

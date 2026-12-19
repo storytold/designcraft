@@ -130,3 +130,104 @@ fn overset_thread_must_cross_the_sheet_even_when_its_box_overlaps() {
         assert_overset_output(&mut s, text, &last["id"], if warn { &["page 1"] } else { &[] });
     }
 }
+
+fn sheet_warnings(s: &mut Session, page: Option<u32>) -> Vec<String> {
+    let (pdf, dry) = page.map_or((json!({}), json!({"dryRun":true})), |p| (json!({"pages":[p]}), json!({"dryRun":true,"pages":p.to_string()})));
+    let export = run(s, "file.exportPdf", pdf);
+    let print = run(s, "file.print", dry);
+    assert_eq!(export["warnings"], print["warnings"]);
+    export["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|w| w.contains("missing-glyph") || w.contains("do not fit"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn empty_notdef_alone_still_warns_on_its_sheet() {
+    use designcraft_fonts::{FontDb, testing};
+    let family = "DC Test Sheet Empty Notdef";
+    let font = testing::font_with(family, &['a']).unwrap();
+    FontDb::global().add_font(testing::with_empty_notdef(font).unwrap());
+    let mut s = two_pages();
+    let f = run(&mut s, "frame.create", json!({"rect":[20,20,260,100],"content":"text","text":"Z"}));
+    run(&mut s, "text.select", json!({"story":f["story"],"anchor":0,"focus":1}));
+    run(&mut s, "type.char", json!({"fontFamily":family,"fontStyle":"Regular"}));
+    let warnings = sheet_warnings(&mut s, Some(1));
+    assert!(warnings.iter().any(|w| w.contains(family) && w.contains("missing-glyph")), "{warnings:?}");
+    assert!(sheet_warnings(&mut s, Some(2)).is_empty());
+}
+
+#[test]
+fn custom_anchor_warns_on_the_facing_sheet_only() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"pages":3,"facingPages":true,"width":300,"height":240,"margins":0}));
+    let gutter = s.doc().unwrap().doc.spreads[1].pages[1].x;
+    let host = run(&mut s, "frame.create", json!({"spread":1,"rect":[gutter-250.0,40,gutter-40.0,160],"content":"text","text":"Before after."}));
+    let f = run(&mut s, "frame.create", json!({"rect":[0,0,120,40],"content":"text","text":"Hi न world. ".repeat(30)}));
+    run(
+        &mut s,
+        "anchored.insert",
+        json!({"ids":[f["id"]],"story":host["story"],"pos":7,"position":"custom",
+        "xRelative":"textFrame","yRelative":"anchor","xOffset":300,"keepWithinColumn":false,"spineRelative":false,"objectPoint":0,"refPoint":0}),
+    );
+    assert!(sheet_warnings(&mut s, Some(2)).is_empty());
+    for page in [None, Some(3)] {
+        let warnings = sheet_warnings(&mut s, page);
+        for kind in ["missing-glyph", "do not fit"] {
+            assert!(warnings.iter().any(|w| w.starts_with("page 3:") && w.contains(kind)), "{kind}: {warnings:?}");
+        }
+    }
+}
+
+fn mixed_thread(hidden: bool) -> Session {
+    let mut s = two_pages();
+    let host =
+        run(&mut s, "frame.create", json!({"spread":{"kind":"parent","index":0},"rect":[20,100,280,220],"content":"text","text":"Before after."}));
+    let first = run(&mut s, "frame.create", json!({"rect":[20,20,260,60],"content":"text","text":format!("Hi न. {}", "More text. ".repeat(50))}));
+    let last = run(&mut s, "frame.create", json!({"rect":[0,0,120,40],"content":"text"}));
+    run(&mut s, "text.thread", json!({"from":first["id"],"to":last["id"]}));
+    run(&mut s, "anchored.insert", json!({"ids":[last["id"]],"story":host["story"],"pos":7,"position":"inline"}));
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    d.item_mut(designcraft_doc::ItemId(host["id"].as_u64().unwrap())).unwrap().hidden = hidden;
+    s
+}
+
+#[test]
+fn mixed_thread_keeps_document_glyphs_with_or_without_parent() {
+    for hidden in [false, true] {
+        let mut s = mixed_thread(hidden);
+        for page in [None, Some(1), Some(2)] {
+            let warnings = sheet_warnings(&mut s, page);
+            let glyphs: Vec<_> = warnings.iter().filter(|w| w.contains("missing-glyph")).collect();
+            assert_eq!(glyphs.len(), usize::from(page != Some(2)), "{hidden} {page:?} {warnings:?}");
+            assert!(glyphs.iter().all(|w| w.starts_with("page 1:")));
+        }
+    }
+}
+
+#[test]
+fn mixed_thread_keeps_overset_when_parent_is_hidden() {
+    let mut s = mixed_thread(true);
+    for page in [None, Some(1), Some(2)] {
+        let warnings = sheet_warnings(&mut s, page);
+        assert_eq!(warnings.iter().any(|w| w.starts_with("page 1:") && w.contains("do not fit")), page != Some(2), "{page:?} {warnings:?}");
+    }
+}
+
+#[test]
+fn partly_overset_thread_warns_from_the_last_composed_line() {
+    for height in [4, 50] {
+        let mut s = two_pages();
+        let first = run(&mut s, "frame.create", json!({"rect":[20,20,260,70],"content":"text","text":"Sentence. ".repeat(100)}));
+        let last = run(&mut s, "frame.create", json!({"spread":1,"rect":[20,20,260,20+height],"content":"text"}));
+        run(&mut s, "text.thread", json!({"from":first["id"],"to":last["id"]}));
+        for page in [2, 1] {
+            let warnings = sheet_warnings(&mut s, Some(page));
+            assert_eq!(warnings.iter().any(|w| w.contains("do not fit")), page == 2 || height == 4, "{page} {height} {warnings:?}");
+        }
+    }
+}
