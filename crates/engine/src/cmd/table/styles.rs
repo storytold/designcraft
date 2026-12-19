@@ -587,10 +587,10 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: 
             *attrs = pattern.as_ref().map(alt_strokes_attrs).unwrap_or_default();
         }
     }
-    if let Some(v) = number_attr(p, "spaceBefore", 0.0, MAX_STYLE_POINTS, cmd)? {
+    if let Some(v) = number_attr(p, "spaceBefore", -MAX_STYLE_POINTS, MAX_STYLE_POINTS, cmd)? {
         ts.space_before = v;
     }
-    if let Some(v) = number_attr(p, "spaceAfter", 0.0, MAX_STYLE_POINTS, cmd)? {
+    if let Some(v) = number_attr(p, "spaceAfter", -MAX_STYLE_POINTS, MAX_STYLE_POINTS, cmd)? {
         ts.space_after = v;
     }
     Ok(())
