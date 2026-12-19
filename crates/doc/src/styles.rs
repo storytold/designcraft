@@ -357,7 +357,7 @@ impl CellStrokeAttrs {
         }
     }
 
-    fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
+    pub fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
         Self {
             weight: Some(stroke.weight),
             color: Some(stroke.color.clone()),

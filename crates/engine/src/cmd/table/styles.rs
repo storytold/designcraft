@@ -18,6 +18,68 @@ fn stroke_param(s: &Session, v: Option<&Value>, cmd: &str) -> Result<Option<Cell
     }
 }
 
+/// The edges of a style, in the order of `CellStyle::strokes` and `TableStyle::borders`.
+const EDGES: [&str; 4] = ["top", "left", "bottom", "right"];
+
+/// One style edge from `strokes`/`borders`: `None` when absent, `Some(None)` for `null` (the style drops the
+/// edge), else the stroke as `stroke_param` reads it.
+type EdgeParam = Option<Option<CellStroke>>;
+
+/// The per-edge strokes `p[key]` (`strokes` or `borders`): `{top?, left?, bottom?, right?}`, each a stroke
+/// object or `null`.
+fn edge_strokes_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<[EdgeParam; 4]> {
+    let mut out: [EdgeParam; 4] = Default::default();
+    let o = match p.get(key) {
+        None => return Ok(out),
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err(bad(cmd, format!("{key}: {{top?, left?, bottom?, right?}}, each a stroke or null"))),
+    };
+    if let Some(edge) = o.keys().find(|k| !EDGES.contains(&k.as_str())) {
+        return Err(bad(cmd, format!("{key}: unknown edge `{edge}` (top, left, bottom, right)")));
+    }
+    for (slot, edge) in out.iter_mut().zip(EDGES) {
+        *slot = match o.get(edge) {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => Some(stroke_param(s, Some(v), cmd).map_err(|e| match e {
+                crate::EngineError::BadParams { cmd, msg } => crate::EngineError::BadParams { cmd, msg: format!("{key}.{edge}: {msg}") },
+                e => e,
+            })?),
+        };
+    }
+    Ok(out)
+}
+
+/// Set or drop the style edges given in `edges`. Dropping an edge of a uniform stroke keeps the uniform
+/// values on the other edges as their own.
+fn set_edges(uniform: &mut Option<CellStroke>, attrs: &mut [designcraft_doc::CellStrokeAttrs; 4], edges: [EdgeParam; 4]) {
+    if edges.iter().any(|e| matches!(e, Some(None)))
+        && let Some(all) = uniform.take()
+    {
+        for slot in attrs.iter_mut() {
+            let own = std::mem::replace(slot, stroke_attrs(&all));
+            overlay(slot, own);
+        }
+    }
+    for (slot, edge) in attrs.iter_mut().zip(edges) {
+        match edge {
+            None => {}
+            Some(None) => *slot = Default::default(),
+            Some(Some(st)) => *slot = stroke_attrs(&st),
+        }
+    }
+}
+
+/// Lay the attributes `o` sets over `slot`.
+fn overlay(slot: &mut designcraft_doc::CellStrokeAttrs, o: designcraft_doc::CellStrokeAttrs) {
+    slot.weight = o.weight.or(slot.weight);
+    slot.color = o.color.or(slot.color.take());
+    slot.tint = o.tint.or(slot.tint);
+    slot.kind = o.kind.or(slot.kind.take());
+    slot.gap_color = o.gap_color.or(slot.gap_color.take());
+    slot.gap_tint = o.gap_tint.or(slot.gap_tint);
+}
+
 /// The largest cell inset and table space before or after a style takes, in points.
 const MAX_STYLE_POINTS: f64 = 1000.0;
 
@@ -50,7 +112,7 @@ fn inset(v: &Value, what: &str, cmd: &str) -> Result<f64> {
 }
 
 /// Fill in the cell style fields given in `p`; `null` removes an attribute from the style.
-fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Option<CellStroke>, cmd: &str) -> Result<()> {
+fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Option<CellStroke>, edges: [EdgeParam; 4], cmd: &str) -> Result<()> {
     const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
     if let Some(v) = name_attr(p, "basedOn", cmd)? {
         cs.based_on = v;
@@ -125,6 +187,7 @@ fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Opt
         cs.stroke = Some(st);
         cs.strokes = Default::default();
     }
+    set_edges(&mut cs.stroke, &mut cs.strokes, edges);
     if let Some(v) = name_attr(p, "paragraphStyle", cmd)? {
         cs.paragraph_style = v;
     }
@@ -169,7 +232,8 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
         cs.paragraph_style = cell.text.paras.first().map(|p| p.style.clone());
     }
     let stroke = stroke_param(s, p.get("stroke"), ID)?;
-    cell_style_fields(&mut cs, p, stroke, ID)?;
+    let edges = edge_strokes_param(s, p, "strokes", ID)?;
+    cell_style_fields(&mut cs, p, stroke, edges, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
         crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
@@ -447,6 +511,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "[None] can't be edited; duplicate it to make a style of your own"));
     }
     let stroke = stroke_param(s, p.get("stroke"), ID)?;
+    let edges = edge_strokes_param(s, p, "strokes", ID)?;
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
@@ -457,7 +522,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
             crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
         }
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
-        cell_style_fields(cs, &p, stroke, ID)?;
+        cell_style_fields(cs, &p, stroke, edges, ID)?;
         if let Some(sc) = shortcut {
             cs.shortcut = sc;
         }
@@ -566,6 +631,7 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: 
         ts.border = Some(b);
         ts.borders = Default::default();
     }
+    set_edges(&mut ts.border, &mut ts.borders, strokes.borders);
     // `altRows` and `altCols` are whole fill patterns: each replaces what the style had, partial settings
     // included.
     match p.get("altRows") {
@@ -638,6 +704,7 @@ fn alt_strokes_attrs(s: &designcraft_doc::AltStrokes) -> designcraft_doc::AltStr
 #[derive(Default)]
 struct TableStyleStrokes {
     border: Option<CellStroke>,
+    borders: [EdgeParam; 4],
     rows: Option<Option<designcraft_doc::AltStrokes>>,
     columns: Option<Option<designcraft_doc::AltStrokes>>,
 }
@@ -646,6 +713,7 @@ impl TableStyleStrokes {
     fn parse(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
         Ok(Self {
             border: stroke_param(s, p.get("border"), cmd)?,
+            borders: edge_strokes_param(s, p, "borders", cmd)?,
             rows: alt_strokes_param(s, p, "rowStrokes", cmd)?,
             columns: alt_strokes_param(s, p, "columnStrokes", cmd)?,
         })
