@@ -439,14 +439,15 @@ fn diagonal_lines_form_applies_its_values_but_not_a_mixed_one() {
     // Diagonal In Front is the entry the Draw picker shows: its value, not a name.
     assert!(kit::picker_shows(&h, "Draw", "Diagonal In Front"), "Diagonal In Front is shown");
     let d = kit::draft(&h);
-    assert_eq!(d.id, "diagonalLines");
-    assert_eq!((&d.fields["lines"], &d.fields["color"], &d.fields["inFront"]), (&json!("none"), &Value::Null, &json!(true)));
+    assert_eq!((d.id.as_str(), d.s("tab")), ("cellOptions", "diagonalLines".to_owned()));
+    let diagonal = &d.fields["diagonal"];
+    assert_eq!((&diagonal["lines"], &diagonal["color"], &diagonal["inFront"]), (&json!("none"), &Value::Null, &json!(true)));
     kit::click_first(&mut h, "Crossed Diagonal Lines");
-    assert_eq!(kit::draft(&h).fields["lines"], json!("crossed"));
+    assert_eq!(kit::draft(&h).fields["diagonal"]["lines"], json!("crossed"));
     kit::pick_named_like(&mut h, "Draw", 0, "Content In Front");
-    assert_eq!(kit::draft(&h).fields["inFront"], json!(false));
+    assert_eq!(kit::draft(&h).fields["diagonal"]["inFront"], json!(false));
     kit::type_and_commit_named_like(&mut h, "Weight", 0, "0.5");
-    assert_eq!(kit::draft(&h).fields["weight"], json!(0.5));
+    assert_eq!(kit::draft(&h).fields["diagonal"]["weight"], json!(0.5));
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
     let t = table_of(&h, table);
@@ -471,7 +472,7 @@ fn diagonal_lines_form_enter_on_a_line_button_picks_it_and_leaves_the_dialog_ope
     kit::steps(&mut h, 2);
     kit::key(&mut h, Key::Enter, Modifiers::NONE);
     let d = h.state().ui.dialog.as_ref().expect("Enter on a line button leaves the dialog open");
-    assert_eq!(d.fields["lines"], json!("topLeft"));
+    assert_eq!(d.fields["diagonal"]["lines"], json!("topLeft"));
     assert!(table_of(&h, table).cells.iter().all(|c| c.diagonal.lines == designcraft_doc::DiagonalLines::None), "nothing is applied yet");
     // Enter with no line button focused still confirms.
     let ctx = h.ctx.clone();
