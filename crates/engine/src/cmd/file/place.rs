@@ -13,7 +13,11 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     // The file's size and time before it is read (a linked text file remembers them).
     let mut before = None;
     let (bytes, name, link) = if let Some(b) = str_param(p, "base64") {
-        (base64_decode(b), str_param(p, "name").unwrap_or("image").to_string(), None)
+        let path = str_param(p, "path");
+        let name = str_param(p, "name")
+            .map(str::to_string)
+            .or_else(|| path.and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())));
+        (base64_decode(b), name.unwrap_or_else(|| "image".into()), path.map(str::to_string))
     } else if let Some(path) = str_param(p, "path") {
         before = crate::cmd::datamerge::fingerprint_from_path(path);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1086,6 +1090,22 @@ pub(super) mod image_place_tests {
         let expected = crate::cmd::datamerge::fingerprint_from(&std::fs::metadata(image.path()).unwrap());
         session.execute("file.new", &json!({})).unwrap();
         assert_eq!(load(&mut session).link_fingerprint, Some(expected));
+    }
+
+    /// With both `path` and `base64`, the base64 bytes are placed and still link to the path.
+    #[test]
+    fn path_with_base64_places_the_given_bytes_and_links_to_the_path() {
+        let image = image_file_with_color(30).unwrap();
+        let snapshot = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![90; 4 * 4 * 4] }.to_png();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let placed =
+            s.execute("file.place", &json!({"path": image.path(), "base64": crate::cmd::base64_encode(&snapshot), "x": 10.0, "y": 20.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let asset = &d.assets[&AssetId(placed["asset"].as_u64().unwrap())];
+        assert_eq!(asset.link.as_deref(), image.path().to_str());
+        assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
+        assert_eq!(asset.data.load().unwrap().as_slice(), snapshot.as_slice());
     }
 
     #[test]
