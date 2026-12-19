@@ -447,6 +447,7 @@ fn word_text(c: char) -> char {
 pub(crate) enum Source {
     Word,
     Markdown,
+    Html,
 }
 
 struct ImportContext<'a> {
@@ -767,6 +768,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         let message = match ctx.source {
             Source::Word => "Images, drawings and endnotes in the Word file were not imported (place them separately).",
             Source::Markdown => "Embedded images in the Markdown file were not imported (place them separately).",
+            Source::Html => "Images in the copied HTML were not imported (place them separately).",
         };
         add_warning(&mut ctx.warnings, message.into());
     }
