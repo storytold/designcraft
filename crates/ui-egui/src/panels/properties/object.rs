@@ -177,12 +177,15 @@ pub(crate) fn transform_anchors(app: &mut DesignApp, set: &Value) -> Result<Valu
     let shift = (num("x").map_or(0.0, |v| v - (r.x0 + r.width() * fx)), num("y").map_or(0.0, |v| v - (r.y0 + r.height() * fy)));
     let moved: Vec<Value> = points
         .iter()
-        .map(|&((id, s, a), p)| {
-            let nx = reference.0 + (p.x - reference.0) * kx + shift.0;
-            let ny = reference.1 + (p.y - reference.1) * ky + shift.1;
-            json!([id.0, s, a, nx - p.x, ny - p.y])
+        .filter_map(|&((id, s, a), p)| {
+            let dx = reference.0 + (p.x - reference.0) * kx + shift.0 - p.x;
+            let dy = reference.1 + (p.y - reference.1) * ky + shift.1 - p.y;
+            (dx.abs() > 1e-9 || dy.abs() > 1e-9).then(|| json!([id.0, s, a, dx, dy]))
         })
         .collect();
+    if moved.is_empty() {
+        return Ok(Value::Null);
+    }
     app.run("path.moveAnchors", json!({"points": moved}))
 }
 
