@@ -583,7 +583,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Into",
             ["Edit"],
             Some("Cmd+Alt+V"),
-            "{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it",
+            "{id?, text?: the system clipboard's text (at an insertion point; as edit.paste)} — the copied objects become the content of the selected frame (or `id`), clipped by it",
             has_paste_into_target,
             paste_into
         ),
@@ -777,6 +777,9 @@ mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
+    if p.get("id").is_some_and(|v| v.as_u64().is_none()) {
+        return Err(super::bad("edit.pasteInto", "`id` must be a non-negative integer"));
+    }
     if s.doc()?.selection.text.is_some() && super::id_param(p, "id").is_none() {
         return s.execute("edit.paste", p);
     }
@@ -845,6 +848,25 @@ mod paste_into_tests {
         s.execute("edit.pasteInto", &json!({"id": frame})).unwrap();
         let d = s.doc().unwrap().doc.clone();
         assert!(d.item(ItemId(frame)).unwrap().has_nested_items(), "the named frame takes the paste");
+        assert_eq!(d.story(designcraft_doc::StoryId(story)).unwrap().text, "target", "the text is untouched");
+        d.check().unwrap();
+    }
+
+    #[test]
+    fn paste_into_with_a_malformed_id_at_a_caret_is_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let story =
+            s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "target"})).unwrap()["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        for id in [json!("12"), json!(12.5), json!(null)] {
+            let e = s.execute("edit.pasteInto", &json!({"id": id})).unwrap_err().to_string();
+            assert!(e.contains("`id` must be a non-negative integer"), "{id}: {e}");
+        }
+        let d = s.doc().unwrap().doc.clone();
         assert_eq!(d.story(designcraft_doc::StoryId(story)).unwrap().text, "target", "the text is untouched");
         d.check().unwrap();
     }
