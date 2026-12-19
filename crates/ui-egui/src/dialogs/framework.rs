@@ -293,7 +293,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::effects_dialog::ID => Some(crate::effects_dialog::FORM),
         crate::object_style_dialog::ID => Some(crate::object_style_dialog::FORM),
         "cellOptions" | "diagonalLines" => Some(super::cell_options_form::FORM),
-        super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
+        super::table_forms::TABLE_OPTIONS_ID => Some(super::table_forms::TABLE_OPTIONS),
         super::table_forms::INSERT_ROWS_ID | super::table_forms::INSERT_COLUMNS_ID => Some(super::table_forms::INSERT_TRACKS),
         super::table_sort_form::ID => Some(super::table_sort_form::FORM),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),

@@ -1,13 +1,14 @@
 //! Insert Table, Convert Text to Table and Convert Table to Text on the framework's form components. Each form edits the
 //! same `Dialog` draft the native bodies (`insert_table_dialog`, `convert_table_dialog`) edit, so OK runs the same
 //! `table.insert`, `table.convertFromText` or `table.convertToText` with the same parameters. Also Table › Table
-//! Options › Alternating Fills, which sets the table's row and column fill patterns through `table.options`, and Table ›
-//! Insert › Rows… and Columns…, which run `table.insertRow` and `table.insertColumn` with a number and a side.
+//! Options, whose pages (Table Setup, Headers and Footers, Fills, Caption) set the table's options through one
+//! `table.options`, and Table › Insert › Rows… and Columns…, which run `table.insertRow` and `table.insertColumn` with a
+//! number and a side.
 
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
-use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::{ComboBox, Select};
@@ -16,19 +17,20 @@ use designcraft_engine::cmd::table::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOT
 use egui::Ui;
 use serde_json::{Map, Value, json};
 
+use super::frame_forms as fields;
 use super::framework::Form;
 use super::{Dialog, SEPARATORS, same_separators, table_style_field};
 use crate::DesignApp;
 use crate::panels::cell_stroke::framework as stroke;
 
-/// Table › Insert Table.
+/// Table › Insert Table and Table › Create Table.
 pub(crate) const INSERT: Form = Form::new(insert_table);
 /// Table › Convert Text to Table and Convert Table to Text.
 pub(crate) const CONVERT: Form = Form::new(convert_table);
-/// Table › Table Options › Alternating Fills.
-pub(crate) const ALTERNATING_FILLS: Form = Form::new(alternating_fills);
-/// The Alternating Fills dialog's id.
-pub(crate) const ALTERNATING_FILLS_ID: &str = "alternatingFills";
+/// Table › Table Options.
+pub(crate) const TABLE_OPTIONS: Form = Form::new(table_options);
+/// The Table Options dialog's id.
+pub(crate) const TABLE_OPTIONS_ID: &str = "tableOptions";
 /// Table › Insert › Rows… and Columns….
 pub(crate) const INSERT_TRACKS: Form = Form::new(insert_tracks).width(380.0);
 /// The Insert Rows dialog's id.
@@ -43,8 +45,9 @@ fn table_styles(app: &DesignApp) -> Vec<String> {
     app.session.active().map(|st| st.doc.styles.table.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
 }
 
-/// Table Dimensions (body rows and columns, then header and footer rows, within `table.insert`'s limits) and the Table
-/// Style to apply.
+/// Table Dimensions (body rows and columns, then header and footer rows, within `table.insert`'s limits, then header
+/// columns and their side) and the Table Style to apply. The same form is Insert Table at a text caret and Create Table
+/// without one (the draft's `create` flag), where OK arms the table cursor instead of inserting.
 fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
@@ -56,6 +59,9 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         ("footerRows", format!("{}:", tr("Footer Rows")), 0.0, MAX_HEADER_FOOTER_ROWS),
     ];
     let style_label = format!("{}:", tr("Table Style"));
+    let header_cols_label = format!("{}:", tr("Header Columns"));
+    let side_label = format!("{}:", tr("Position"));
+    let sides = super::frame_forms::captioned(&lang, &[("left", "Left"), ("right", "Right")]);
     Stack::new().id_salt("insert_table_form").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("Table Dimensions"), None).id_salt("insert_table_dimensions").show(ui, |ui, _| {
             FieldGroup::new(tr("Table Dimensions")).id_salt("insert_table_fields").show(ui, |ui, _| {
@@ -64,6 +70,16 @@ fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                         count_field(ui, d, key, label, *min, *max as f64);
                     });
                 }
+                // Up to one fewer than the columns: one column always stays a body column. Read after the
+                // Columns field above, so the limit follows an edit made in this pass.
+                let most = (d.n("columns").unwrap_or(1.0) - 1.0).max(0.0);
+                Field::new(header_cols_label.clone()).id_salt(("insert_table_field", "headerColumns")).enabled(most > 0.0).show(ui, |ui, _| {
+                    count_field(ui, d, "headerColumns", &header_cols_label, 0.0, most);
+                });
+                let any = d.n("headerColumns").is_some_and(|n| n >= 1.0) && most > 0.0;
+                Field::new(side_label.clone()).id_salt(("insert_table_field", "headerColumnsSide")).enabled(any).show(ui, |ui, _| {
+                    super::frame_forms::select(ui, d, "headerColumnsSide", &side_label, &sides, any);
+                });
             });
         });
         Field::new(style_label.clone()).id_salt("insert_table_style_field").show(ui, |ui, _| {
@@ -140,6 +156,72 @@ pub(crate) fn confirm_insert_tracks(app: &mut DesignApp, d: Dialog) -> Result<Va
         let mut d = d;
         d.fields.insert("status".into(), json!(e));
         d.announce_status = true;
+
+/// Whether Table › Insert Table is available: there is a text caret to insert at.
+pub(crate) fn insert_table_enabled(app: &DesignApp) -> bool {
+    app.session.active().is_some_and(|d| d.selection.text.is_some())
+}
+
+/// Whether Table › Create Table is available: a document is open and there is no text caret (with one, Insert Table
+/// is the command).
+pub(crate) fn create_table_enabled(app: &DesignApp) -> bool {
+    app.session.active().is_some_and(|d| d.selection.text.is_none())
+}
+
+/// `app.insertTableDialog`: the Insert Table dialog at a text caret. Without one (its shortcut pressed with nothing to
+/// insert at) it is Create Table.
+pub(crate) fn open_insert_table(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if !insert_table_enabled(app) {
+        return open_create_table(app, p);
+    }
+    app.ui.dialog = Some(Dialog::new("insertTable", p.clone()));
+    Ok(Value::Null)
+}
+
+/// `app.createTableDialog`: the same dialog titled Create Table, whose OK arms the table cursor. A second Create Table
+/// while the cursor is armed disarms it.
+pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if app.ui.table_cursor.is_some() {
+        crate::canvas::table_cursor::disarm(app);
+        return Ok(Value::Null);
+    }
+    if !create_table_enabled(app) {
+        return Err(if app.session.active().is_none() { "no document open" } else { "the insertion point is in text: use Insert Table" }.into());
+    }
+    let mut d = Dialog::new("insertTable", p.clone());
+    d.fields.insert("create".into(), json!(true));
+    app.ui.dialog = Some(d);
+    Ok(Value::Null)
+}
+
+/// The `table.insert` parameters the Insert/Create Table draft gives: the counts as whole numbers within the dialog's
+/// limits, header columns kept below the column count.
+fn insert_params(d: &Dialog) -> Value {
+    let whole = |key: &str, default: f64, min: f64| d.n(key).unwrap_or(default).max(min) as u64;
+    let cols = whole("columns", 4.0, 1.0);
+    let side = if d.s("headerColumnsSide") == "right" { "right" } else { "left" };
+    json!({"rows": whole("bodyRows", 4.0, 1.0), "cols": cols,
+        "headerRows": whole("headerRows", 0.0, 0.0), "footerRows": whole("footerRows", 0.0, 0.0),
+        "headerColumns": whole("headerColumns", 0.0, 0.0).min(cols - 1), "headerColumnsSide": side,
+        "tableStyle": super::table_style_value(d)})
+}
+
+/// OK in Insert/Create Table. Insert Table runs `table.insert` at the caret: the table and its style in one step, and
+/// a style that is gone leaves the document alone with the dialog open to be corrected. Create Table arms the table
+/// cursor with the same parameters; the drag on the canvas runs the command.
+pub(crate) fn confirm_insert_table(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let params = insert_params(&d);
+    if d.b("create") {
+        if let Err(e) = crate::canvas::table_cursor::arm(app, params) {
+            app.status(e.clone());
+            app.ui.dialog = Some(d);
+            return Err(e);
+        }
+        return Ok(Value::Null);
+    }
+    let r = app.run("table.insert", params);
+    if let Err(e) = &r {
+        app.status(e.clone());
         app.ui.dialog = Some(d);
     }
     r
@@ -326,52 +408,214 @@ fn default_fill_pattern() -> Value {
     json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]", "nextTint": 1.0, "skipFirst": 0, "skipLast": 0})
 }
 
-/// Table › Table Options › Alternating Fills… for the table at the selection. The draft holds each direction's pattern
-/// (the table's own, or the default pattern while it has none) and whether it is on; `seed` holds the table's values,
-/// so OK changes only what was edited. The draft also names the table and keeps the document as it opened, so OK edits
-/// that table and refuses once the document has changed.
-pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, String> {
+/// The Table Options pages: the section id `app.tableOptionsDialog` takes and the caption in the section list.
+const SECTIONS: [(&str, &str); 4] = [("setup", "Table Setup"), ("headers", "Headers and Footers"), ("fills", "Fills"), ("caption", "Caption")];
+
+/// The stroke attributes of the Table Border fields, as `table.options border` takes them.
+const BORDER_KEYS: [&str; 6] = ["weight", "type", "color", "tint", "gapColor", "gapTint"];
+
+/// The Repeat Header and Repeat Footer choices: a `Break` by its serde name, or `none` for Don't Repeat.
+const REPEATS: [(&str, &str); 4] =
+    [("everyColumn", "Every Text Column"), ("oncePerFrame", "Once per Frame"), ("oncePerPage", "Once per Page"), ("none", "Don't Repeat")];
+
+/// The Stroke Drawing Order choices, by `StrokeOrder`'s serde names.
+const STROKE_ORDERS: [(&str, &str); 4] =
+    [("bestJoins", "Best Joins"), ("rowsInFront", "Row Strokes in Front"), ("columnsInFront", "Column Strokes in Front"), ("legacy", "Legacy Joins")];
+
+/// The most caption paragraphs `table.options` takes.
+const MAX_CAPTION_PARAGRAPHS: f64 = 20.0;
+
+/// Space Before and Space After, in points: `table.options`' limits.
+const SPACE_RANGE: (f64, f64) = (-1000.0, 1000.0);
+
+/// One value per border attribute over the table's four sides; null where the sides differ, so the field shows mixed.
+fn border_value(o: &designcraft_doc::TableOptions) -> Value {
+    let sides: Vec<Value> = (0..4)
+        .map(|i| {
+            let s = o.border_for(i);
+            json!({"weight": s.weight, "type": s.kind, "color": s.color, "tint": s.tint, "gapColor": s.gap_color, "gapTint": s.gap_tint})
+        })
+        .collect();
+    let mut out = Map::new();
+    for key in BORDER_KEYS {
+        let first = &sides[0][key];
+        out.insert(key.into(), if sides.iter().all(|side| &side[key] == first) { first.clone() } else { Value::Null });
+    }
+    Value::Object(out)
+}
+
+/// Table › Table Options… for the table at the selection, on `p["section"]` (Table Setup by default). `seed` holds the
+/// table's values as `table.options` parameters, so OK sends only what was edited. The draft also names the table and
+/// keeps the document as it opened, so OK edits that table and refuses once the document has changed.
+pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let section = match p.get("section").and_then(Value::as_str) {
+        None => "setup",
+        Some(s) if SECTIONS.iter().any(|(id, _)| *id == s) => s,
+        Some(s) => return Err(format!("unknown Table Options section `{s}`; use setup, headers, fills or caption")),
+    };
     // Read the table first: when there is none, the open dialog keeps its preview.
     let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
     // A previewing dialog's interaction would otherwise stay open, and OK's edit would get no undo step.
     super::end_open_dialog_preview(app);
+    let unit = super::doc_unit(app);
     let st = app.session.active().ok_or("no document open")?;
     let (document, contents) = (json!({"uid": st.uid, "epoch": st.identity_epoch}), st.doc.clone());
-    let mut fields = Map::new();
+    let story = designcraft_doc::StoryId(table["story"].as_u64().ok_or("no table")?);
+    let id = table["table"].as_u64().ok_or("no table")?;
+    let t = st.doc.story(story).and_then(|s| s.tables.get(&id)).ok_or("no table")?;
+    let o = &t.options;
+    let repeat = |on: bool, at: designcraft_doc::Break| if on { json!(at) } else { json!("none") };
+    let caption = json!({"paragraphs": table["caption"]["paragraphs"].as_array().map_or(0, Vec::len), "position": o.caption_position});
     let mut seed = Map::new();
+    for (key, value) in [
+        ("bodyRows", table["bodyRows"].clone()),
+        ("columns", json!(t.columns.len())),
+        ("headerRows", table["headerRows"].clone()),
+        ("footerRows", table["footerRows"].clone()),
+        ("border", border_value(o)),
+        ("spaceBefore", json!(o.space_before)),
+        ("spaceAfter", json!(o.space_after)),
+        ("strokeOrder", json!(o.stroke_order)),
+        ("repeatHeader", json!(o.repeat_header)),
+        ("headerBreak", json!(o.header_break)),
+        ("skipFirstHeader", json!(o.skip_first_header)),
+        ("repeatFooter", json!(o.repeat_footer)),
+        ("footerBreak", json!(o.footer_break)),
+        ("skipLastFooter", json!(o.skip_last_footer)),
+        ("headerColumns", json!(o.header_cols)),
+        ("headerColumnsSide", json!(o.header_cols_side)),
+        ("caption", caption.clone()),
+    ] {
+        seed.insert(key.into(), value);
+    }
+    let mut fields = Map::new();
+    for key in [
+        "bodyRows",
+        "columns",
+        "headerRows",
+        "footerRows",
+        "border",
+        "strokeOrder",
+        "skipFirstHeader",
+        "skipLastFooter",
+        "headerColumns",
+        "headerColumnsSide",
+    ] {
+        fields.insert(key.into(), seed.get(key).cloned().unwrap_or(Value::Null));
+    }
+    fields.insert("headerRepeat".into(), repeat(o.repeat_header, o.header_break));
+    fields.insert("footerRepeat".into(), repeat(o.repeat_footer, o.footer_break));
+    fields.insert("captionParagraphs".into(), caption["paragraphs"].clone());
+    fields.insert("captionPosition".into(), caption["position"].clone());
+    fields.insert("captionStyle".into(), json!(""));
     for axis in &FILL_AXES {
         let current = table["options"][axis.option].clone();
         fields.insert(axis.on.into(), json!(!current.is_null()));
         fields.insert(axis.pattern.into(), if current.is_null() { default_fill_pattern() } else { current.clone() });
         seed.insert(axis.option.into(), current);
     }
+    fields.insert("section".into(), json!(section));
     fields.insert("seed".into(), Value::Object(seed));
-    fields.insert("story".into(), table["story"].clone());
-    fields.insert("table".into(), table["table"].clone());
+    fields.insert("story".into(), json!(story.0));
+    fields.insert("table".into(), json!(id));
     fields.insert("document".into(), document);
-    let mut d = super::Dialog::new(ALTERNATING_FILLS_ID, Value::Object(fields));
+    let mut d = super::Dialog::new(TABLE_OPTIONS_ID, Value::Object(fields));
+    // The spacing fields show and read the document's unit from when the dialog opened.
+    d.unit = unit;
+    for key in ["spaceBefore", "spaceAfter"] {
+        let points = d.fields.get("seed").and_then(|seed| seed[key].as_f64()).unwrap_or(0.0);
+        d.set_measure(key, points);
+    }
     d.contents = Some(contents);
     app.ui.dialog = Some(d);
     Ok(Value::Null)
 }
 
-/// Apply the Alternating Fills directions that differ from the table's, as one `table.options`.
-pub(crate) fn confirm_alternating_fills(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+/// Table › Table Options › Alternating Fills…: Table Options on its Fills page.
+pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, String> {
+    open_table_options(app, &json!({"section": "fills"}))
+}
+
+/// Puts `key: value` in `out` when the table's value in `seed` is another.
+fn changed(out: &mut Map<String, Value>, seed: &Value, key: &str, value: Value) {
+    if seed[key] != value {
+        out.insert(key.into(), value);
+    }
+}
+
+/// The `table.options` parameters whose draft values differ from the table's, without `story` and `table`.
+fn table_options_params(d: &Dialog) -> Map<String, Value> {
+    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
+    let mut out = Map::new();
+    for key in ["bodyRows", "columns", "headerRows", "footerRows", "headerColumns"] {
+        if let Some(n) = d.n(key).filter(|n| n.is_finite()) {
+            changed(&mut out, &seed, key, json!(n.max(0.0).round() as u64));
+        }
+    }
+    for key in ["strokeOrder", "headerColumnsSide"] {
+        changed(&mut out, &seed, key, json!(d.s(key)));
+    }
+    for key in ["skipFirstHeader", "skipLastFooter"] {
+        changed(&mut out, &seed, key, json!(d.b(key)));
+    }
+    for (draft, repeat, at) in [("headerRepeat", "repeatHeader", "headerBreak"), ("footerRepeat", "repeatFooter", "footerBreak")] {
+        // Don't Repeat leaves the break mode as it was, for when repeating is turned back on.
+        let choice = d.s(draft);
+        changed(&mut out, &seed, repeat, json!(choice != "none"));
+        if choice != "none" {
+            changed(&mut out, &seed, at, json!(choice));
+        }
+    }
+    for key in ["spaceBefore", "spaceAfter"] {
+        if let Some(points) = d.m(key).filter(|v| v.is_finite())
+            && seed[key].as_f64().is_none_or(|before| (before - points).abs() > 1e-6)
+        {
+            out.insert(key.into(), json!(points));
+        }
+    }
+    // Only the border attributes edited, so each side keeps the others.
+    let border = d.fields.get("border").cloned().unwrap_or(Value::Null);
+    let mut edit = Map::new();
+    for key in BORDER_KEYS {
+        if !border[key].is_null() && border[key] != seed["border"][key] {
+            edit.insert(key.into(), border[key].clone());
+        }
+    }
+    if !edit.is_empty() {
+        out.insert("border".into(), Value::Object(edit));
+    }
+    for axis in &FILL_AXES {
+        let value = if d.b(axis.on) { d.fields.get(axis.pattern).cloned().unwrap_or(Value::Null) } else { Value::Null };
+        changed(&mut out, &seed, axis.option, value);
+    }
+    let mut caption = Map::new();
+    let had = seed["caption"]["paragraphs"].as_u64().unwrap_or(0);
+    if let Some(n) = d.n("captionParagraphs").filter(|n| n.is_finite()).map(|n| n.max(0.0).round() as u64)
+        && n != had
+    {
+        caption.insert("paragraphs".into(), json!(n));
+        let style = d.s("captionStyle");
+        if n > had && !style.is_empty() {
+            caption.insert("style".into(), json!(style));
+        }
+    }
+    changed(&mut caption, &seed["caption"], "position", json!(d.s("captionPosition")));
+    if !caption.is_empty() {
+        out.insert("caption".into(), Value::Object(caption));
+    }
+    out
+}
+
+/// Apply the Table Options that differ from the table's, as one `table.options` (one undo step).
+pub(crate) fn confirm_table_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     // The saved table id may name another table once the document has changed (undo restores the id counter).
     match super::dialog_document(app, d) {
         super::DialogDocument::Ready => {}
-        super::DialogDocument::Inactive => return Err("Alternating Fills: the document the dialog opened in is not the active document".into()),
-        super::DialogDocument::Changed => return Err("Alternating Fills: the document changed while the dialog was open".into()),
-        super::DialogDocument::Gone => return Err("Alternating Fills: the document the dialog opened in was closed or reverted".into()),
+        super::DialogDocument::Inactive => return Err("Table Options: the document the dialog opened in is not the active document".into()),
+        super::DialogDocument::Changed => return Err("Table Options: the document changed while the dialog was open".into()),
+        super::DialogDocument::Gone => return Err("Table Options: the document the dialog opened in was closed or reverted".into()),
     }
-    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
-    let mut params = Map::new();
-    for axis in &FILL_AXES {
-        let value = if d.b(axis.on) { d.fields.get(axis.pattern).cloned().unwrap_or(Value::Null) } else { Value::Null };
-        if seed[axis.option] != value {
-            params.insert(axis.option.into(), value);
-        }
-    }
+    let mut params = table_options_params(d);
     if params.is_empty() {
         return Ok(Value::Null);
     }
@@ -381,9 +625,167 @@ pub(crate) fn confirm_alternating_fills(app: &mut DesignApp, d: &Dialog) -> Resu
     app.run("table.options", Value::Object(params))
 }
 
-/// Rows, then Columns: each a switch and its pattern (the first run's count, colour and tint, the next run's, and the
-/// rows or columns skipped at the start and end), the pattern disabled while the switch is off.
-fn alternating_fills(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+/// The least height of the Table Options pages; they keep the tallest page's height on top of it.
+const PAGE_HEIGHT: f32 = 360.0;
+/// The most a page's measured height counts for: a run in a narrower room, where the text wraps, does not stretch the
+/// pages.
+const PAGE_MOST: f32 = 640.0;
+
+/// The section list beside the page shown, a divider between them, as Text Frame Options has them. The pages keep the
+/// height of the tallest page shown so far, so OK and Cancel under them stay where they are on every page.
+fn table_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let sections: Vec<(&str, String)> = SECTIONS.iter().map(|(id, caption)| (*id, tr(caption))).collect();
+    let tallest = egui::Id::unique("table_options_page_height");
+    let held: f32 = ui.data(|data| data.get_temp(tallest)).unwrap_or(0.0);
+    Row::new().id_salt("table_options_layout").fill_width().gap(Gap::Section).least_height(LeastHeight::Points(held.max(PAGE_HEIGHT))).show(
+        ui,
+        |ui, _| {
+            Stack::new().id_salt("table_options_sections").show(ui, |ui, _| {
+                if let Some(next) = super::framework::section_list(ui, "table_options_sections", tr("Table Options"), &sections, &d.s("section")) {
+                    d.fields.insert("section".into(), json!(next));
+                }
+            });
+            Divider::vertical().show(ui);
+            let page = Stack::new().id_salt("table_options_page").fill_width().show(ui, |ui, _| match d.s("section").as_str() {
+                "headers" => headers_page(app, ui, d),
+                "fills" => fills_page(app, ui, d),
+                "caption" => caption_page(app, ui, d),
+                _ => setup_page(app, ui, d),
+            });
+            // Only the run that is drawn tells how tall a page is: a measuring run's height would never shrink again.
+            let measuring = ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx());
+            let used = page.output.rect.height().min(PAGE_MOST);
+            if !measuring && used > held {
+                ui.data_mut(|data| data.insert_temp(tallest, used));
+            }
+        },
+    );
+    None
+}
+
+/// A whole-number field of a Table Options page under its label.
+fn count_row(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, (min, max): (f64, f64)) {
+    Field::new(label.to_owned()).id_salt(("table_options_field", key.to_owned())).show(ui, |ui, _| count_field(ui, d, key, label, min, max));
+}
+
+/// Header Rows and Footer Rows, on both Table Setup and Headers and Footers: the same draft keys, so the pages agree.
+fn header_footer_counts(ui: &mut Ui, d: &mut Dialog, tr: &dyn Fn(&str) -> String) {
+    count_row(ui, d, "headerRows", &tr("Header Rows"), (0.0, MAX_HEADER_FOOTER_ROWS as f64));
+    count_row(ui, d, "footerRows", &tr("Footer Rows"), (0.0, MAX_HEADER_FOOTER_ROWS as f64));
+}
+
+/// Table Setup: Table Dimensions, Table Border, Table Spacing and Stroke Drawing Order.
+fn setup_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let orders = fields::captioned(&lang, &STROKE_ORDERS);
+    Stack::new().id_salt("table_options_setup").fill_width().show(ui, |ui, _| {
+        GroupBox::new(tr("Table Dimensions"), None).id_salt("table_options_dimensions").show(ui, |ui, _| {
+            FieldGroup::new(tr("Table Dimensions")).id_salt("table_options_dimension_fields").show(ui, |ui, _| {
+                count_row(ui, d, "bodyRows", &tr("Body Rows"), (1.0, MAX_BODY_ROWS as f64));
+                let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_string();
+                count_row(ui, d, "columns", &columns, (1.0, MAX_COLUMNS as f64));
+                header_footer_counts(ui, d, &tr);
+            });
+        });
+        GroupBox::new(tr("Table Border"), None).id_salt("table_options_border").show(ui, |ui, _| {
+            let current = d.fields.get("border").cloned().unwrap_or(Value::Null);
+            // The dialog's table, for a Type pick with no cell selected (the caret at the table's marker).
+            let id = |key: &str| d.fields.get(key).and_then(Value::as_u64);
+            let whole = id("story").zip(id("table")).map(|(story, table)| (designcraft_doc::StoryId(story), table));
+            if let Some((key, value)) = stroke::stroke_fields(app, ui, "table_options_border", &current, true, whole) {
+                let mut border = current.as_object().cloned().unwrap_or_default();
+                border.insert(key.into(), value);
+                d.fields.insert("border".into(), Value::Object(border));
+            }
+        });
+        GroupBox::new(tr("Table Spacing"), None).id_salt("table_options_spacing").show(ui, |ui, _| {
+            FieldGroup::new(tr("Table Spacing")).id_salt("table_options_spacing_fields").show(ui, |ui, _| {
+                for (key, label) in [("spaceBefore", tr("Space Before")), ("spaceAfter", tr("Space After"))] {
+                    fields::field(ui, &label, key, |ui| {
+                        fields::resolved(ui, d, key, &label, true, Some(SPACE_RANGE));
+                    });
+                }
+            });
+        });
+        GroupBox::new(tr("Stroke Drawing Order"), None).id_salt("table_options_stroke_order").show(ui, |ui, _| {
+            FieldGroup::new(tr("Stroke Drawing Order")).id_salt("table_options_stroke_order_fields").show(ui, |ui, _| {
+                let draw = tr("Draw");
+                fields::field(ui, &draw, "strokeOrder", |ui| fields::select(ui, d, "strokeOrder", &draw, &orders, true));
+            });
+        });
+    });
+}
+
+/// Headers and Footers: the row counts, how header and footer rows repeat (disabled while there are none), and the
+/// header columns (Position disabled while there are none).
+fn headers_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let repeats = fields::captioned(&lang, &REPEATS);
+    let sides = fields::captioned(&lang, &[("left", "Left"), ("right", "Right")]);
+    Stack::new().id_salt("table_options_headers").fill_width().show(ui, |ui, _| {
+        GroupBox::new(tr("Table Dimensions"), None).id_salt("table_options_header_counts").show(ui, |ui, _| {
+            FieldGroup::new(tr("Table Dimensions")).id_salt("table_options_header_count_fields").show(ui, |ui, _| {
+                header_footer_counts(ui, d, &tr);
+            });
+        });
+        for (title, count, choice, repeat, skip, skip_label) in [
+            ("Header", "headerRows", "headerRepeat", "Repeat Header", "skipFirstHeader", "Skip First"),
+            ("Footer", "footerRows", "footerRepeat", "Repeat Footer", "skipLastFooter", "Skip Last"),
+        ] {
+            // Read after the counts above, so the controls follow a count edited in this pass.
+            let on = d.n(count).is_some_and(|n| n >= 1.0);
+            GroupBox::new(tr(title), None).id_salt(("table_options_repeat", title)).show(ui, |ui, _| {
+                FieldGroup::new(tr(title)).id_salt(("table_options_repeat_fields", title)).enabled(on).show(ui, |ui, _| {
+                    let label = tr(repeat);
+                    fields::field(ui, &label, choice, |ui| fields::select(ui, d, choice, &label, &repeats, on));
+                    fields::check(ui, d, skip, &tr(skip_label), on);
+                });
+            });
+        }
+        GroupBox::new(tr("Header Columns"), None).id_salt("table_options_header_columns").show(ui, |ui, _| {
+            FieldGroup::new(tr("Header Columns")).id_salt("table_options_header_column_fields").show(ui, |ui, _| {
+                // At least one column stays a body column.
+                let most = (d.n("columns").unwrap_or(1.0).round() - 1.0).max(0.0);
+                count_row(ui, d, "headerColumns", &tr("Header Columns"), (0.0, most));
+                let on = d.n("headerColumns").is_some_and(|n| n >= 1.0);
+                let label = tr("Position");
+                fields::field(ui, &label, "headerColumnsSide", |ui| fields::select(ui, d, "headerColumnsSide", &label, &sides, on));
+            });
+        });
+    });
+}
+
+/// Caption: how many caption paragraphs, before or after the table, and the paragraph style of the ones OK adds
+/// (enabled only while the count is above the table's).
+fn caption_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let positions = fields::captioned(&lang, &[("before", "Before Table"), ("after", "After Table")]);
+    let styles: Vec<(String, String)> = std::iter::once((String::new(), tr("Same as the Table's Paragraph")))
+        .chain(app.session.active().into_iter().flat_map(|st| st.doc.styles.paragraph.iter().map(|s| (s.name.clone(), s.name.clone()))))
+        .collect();
+    Stack::new().id_salt("table_options_caption").fill_width().show(ui, |ui, _| {
+        GroupBox::new(tr("Caption"), None).id_salt("table_options_caption_box").show(ui, |ui, _| {
+            FieldGroup::new(tr("Caption")).id_salt("table_options_caption_fields").show(ui, |ui, _| {
+                count_row(ui, d, "captionParagraphs", &tr("Caption Paragraphs"), (0.0, MAX_CAPTION_PARAGRAPHS));
+                let position = tr("Position");
+                fields::field(ui, &position, "captionPosition", |ui| fields::select(ui, d, "captionPosition", &position, &positions, true));
+                let had = d.fields.get("seed").and_then(|seed| seed["caption"]["paragraphs"].as_f64()).unwrap_or(0.0);
+                let adds = d.n("captionParagraphs").is_some_and(|n| n > had);
+                let style = tr("Paragraph Style");
+                fields::field(ui, &style, "captionStyle", |ui| fields::select(ui, d, "captionStyle", &style, &styles, adds));
+            });
+        });
+    });
+}
+
+/// Fills: Rows, then Columns, each a switch and its pattern (the first run's count, colour and tint, the next run's,
+/// and the rows or columns skipped at the start and end), the pattern disabled while the switch is off.
+fn fills_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
     Stack::new().id_salt("alternating_fills_form").fill_width().show(ui, |ui, _| {
@@ -432,7 +834,6 @@ fn alternating_fills(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option
             });
         }
     });
-    None
 }
 
 /// A whole number in the pattern's `key.1`, from `min` to [`MAX_FILL_COUNT`].
@@ -507,7 +908,10 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(
             kit::journal(&h, "table.insert"),
-            vec![("table.insert".to_owned(), json!({"rows": 6, "cols": 3, "headerRows": 1, "footerRows": 0, "tableStyle": "Grid"}))]
+            vec![(
+                "table.insert".to_owned(),
+                json!({"rows": 6, "cols": 3, "headerRows": 1, "footerRows": 0, "headerColumns": 0, "headerColumnsSide": "left", "tableStyle": "Grid"})
+            )]
         );
         assert_eq!(table_counts(&mut h), (7, 3), "six body rows and a header row");
         assert_eq!(kit::undo_steps(&h), undo + 1);

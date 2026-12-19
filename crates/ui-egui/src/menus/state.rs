@@ -252,7 +252,15 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
     }
-    if id == "app.alternatingFillsDialog" {
+    // With no insertion point it opens Create Table, so its shortcut works (a disabled macOS menu
+    // item would swallow the key).
+    if id == "app.insertTableDialog" {
+        return app.session.active().is_some();
+    }
+    if id == "app.createTableDialog" {
+        return crate::dialogs::table_forms::create_table_enabled(app) || app.ui.table_cursor.is_some();
+    }
+    if matches!(id, "app.alternatingFillsDialog" | "app.tableOptionsDialog") {
         return enabled(app, "table.options");
     }
     if id == "app.graphicCell" {

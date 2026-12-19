@@ -260,7 +260,7 @@ fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) 
 }
 
 /// Where the primary button was last released in `events` (after its last primary press, if any).
-fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
+pub(super) fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
     events
         .iter()
         .rev()
@@ -276,7 +276,7 @@ fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
 /// Where the primary button went down this pass, if egui no longer holds the press origin. A pointer that left (or whose
 /// last event was malformed, which the input hook turns into `PointerGone`) ends the gesture: an earlier press of the pass
 /// is not recovered past it, so a later release cannot complete it.
-fn recent_primary_press(ui: &egui::Ui) -> Option<Pos2> {
+pub(super) fn recent_primary_press(ui: &egui::Ui) -> Option<Pos2> {
     ui.input(|i| {
         i.events
             .iter()
@@ -419,6 +419,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         return;
     }
     if ruler_drags(app, ui, resp, rect, &xf, space, menu_open) {
+        return;
+    }
+    if super::table_cursor::handle(app, ui, resp, rect, &xf) {
         return;
     }
     let m = ui.input(|i| mods(i, space));

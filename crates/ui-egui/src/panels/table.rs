@@ -440,6 +440,10 @@ mod framework {
             if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat) {
                 run("table.options", json!({"repeatHeader": on}), false);
             }
+            let repeat = info["options"]["repeatFooter"].as_bool().unwrap_or(true);
+            if let Some(on) = check(ui, identity, "repeat-footer", tr("Repeat Footer Rows"), repeat) {
+                run("table.options", json!({"repeatFooter": on}), false);
+            }
             Row::new().id_salt("header-footer").wrap(true).show(ui, |ui, _| {
                 for (label, key, option) in [("Header Rows", "header-rows", "headerRows"), ("Footer Rows", "footer-rows", "footerRows")] {
                     let edited = Row::new().id_salt((key, "pair")).show(ui, |ui, _| {
@@ -451,6 +455,9 @@ mod framework {
                     }
                 }
             });
+            if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
+                run("app.tableOptionsDialog", json!({}), true);
+            }
         });
         for (id, params, report) in commands {
             if let Err(e) = app.run(&id, params)
@@ -626,7 +633,7 @@ mod installed_action_tests {
     }
 
     #[test]
-    fn installed_empty_table_panel_opens_create_without_editing_and_refuses_missing_text() {
+    fn installed_empty_table_panel_opens_create_without_editing_with_or_without_text() {
         let mut h = harness(text_app());
         let before = h.state().app.session.active().unwrap().doc.clone();
         let undo = undo_len(&h);
@@ -644,7 +651,8 @@ mod installed_action_tests {
         let before = h.state().app.session.active().unwrap().doc.clone();
         let undo = undo_len(&h);
         click(&mut h, "Button", "Create Table…");
-        assert!(h.state().app.ui.dialog.is_none(), "same command refuses an absent text insertion point");
+        let dialog = h.state().app.ui.dialog.as_ref().expect("without a text insertion point it opens Create Table");
+        assert_eq!(dialog.fields.get("create"), Some(&json!(true)));
         assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &before));
         assert_eq!(undo_len(&h), undo);
     }
