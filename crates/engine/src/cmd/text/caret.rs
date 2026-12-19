@@ -462,6 +462,14 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // In a cell, lines come from the cell's own composition.
     let cs = text_composition(s.cache.get(&st.doc, t.story, None), t.cell);
     let pos = t.focus.min(text.len());
+    // Cell grid directions are visual, so a table move takes the arrow as pressed, before the
+    // vertical-text remap below. Footnote text addressed as a cell is no table cell.
+    let arrow = t.cell.filter(|c| c.footnote_id().is_none()).and_then(|_| crate::cmd::table::Arrow::parse(&dir));
+    if extend && let Some(arrow) = arrow && st.selection.cells.is_some() {
+        // Shift+arrow with cells selected grows or shrinks the cell range; the text stays.
+        s.typing_format = None;
+        return crate::cmd::table::extend_cells(s, arrow);
+    }
     // End put the caret at a soft line break and nothing has changed since: the caret stays on the
     // line End was pressed on, not the next line it is drawn on.
     let held = last_end.is_some_and(|(sel, rev)| sel == t && rev == st.revision);
@@ -484,7 +492,11 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
             // Lines with right-to-left text move as drawn; at a line's edge, or by words, a
             // right-to-left line's "left" is forward in the text.
             let left = dir == "left";
-            let visual = if word { None } else { compose::visual_step(&cs, pos, left) };
+            // A table's line has no glyphs, so visual order cannot step over its anchor: beside
+            // one, step in text order, which passes the anchor as one character.
+            let beside_table = text.get(pos..).is_some_and(|r| r.starts_with(designcraft_doc::TABLE_ANCHOR))
+                || text.get(..pos).is_some_and(|r| r.ends_with(designcraft_doc::TABLE_ANCHOR));
+            let visual = if word || beside_table { None } else { compose::visual_step(&cs, pos, left) };
             match visual {
                 Some(p) => p,
                 None => {
@@ -512,6 +524,11 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
     };
     s.typing_format = None;
+    if let Some(arrow) = arrow && new == pos && (extend || t.is_caret()) {
+        // The caret could not move further in its cell: an arrow leaves the cell, a Shift+arrow
+        // starts a cell selection.
+        return if extend { crate::cmd::table::extend_cells(s, arrow) } else { leave_cell_result(s, arrow, new) };
+    }
     let stm = s.doc_mut()?;
     stm.selection.text = Some(if extend { TextSel { focus: new, ..t } } else { TextSel { anchor: new, focus: new, ..t } });
     // Moving the caret leaves the selected cells, so typing inserts at the caret.
@@ -521,6 +538,16 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = stm.selection.text.filter(|_| at_break);
     s.line_end_caret = caret.map(|c| (c, rev));
     Ok(json!({"pos": new}))
+}
+
+/// `{"pos"}` with the fields of [`crate::cmd::table::leave_cell`]'s result: the cell entered, or
+/// `"left": "before"` when the caret left the table.
+fn leave_cell_result(s: &mut Session, arrow: crate::cmd::table::Arrow, pos: usize) -> Result<Value> {
+    let mut out = json!({"pos": pos});
+    if let (Some(o), Value::Object(extra)) = (out.as_object_mut(), crate::cmd::table::leave_cell(s, arrow)?) {
+        o.extend(extra);
+    }
+    Ok(out)
 }
 
 /// The line the caret at `pos` is on. At a soft wrap, where one line ends and the next starts at

@@ -2057,4 +2057,89 @@ fn cell_moves_refuse_junk_directions() {
             assert_eq!(s.doc().unwrap().selection, before, "{id} {p} leaves the selection");
         }
     }
+
+// TBL-P05 arrows
+
+/// A table of `rows` x `cols` after "Intro", with cell (r, c) holding the text `texts[r * cols + c]`.
+fn arrow_table(rows: usize, cols: usize, texts: &[&str]) -> (Session, u64, u64) {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": rows, "cols": cols})).unwrap()["table"].as_u64().unwrap();
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 {
+            s.execute("table.nextCell", &json!({})).unwrap();
+        }
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+    (s, sid, tid)
+}
+
+/// Puts a caret at the end of cell (row, col)'s text.
+fn caret_at_cell_end(s: &mut Session, row: usize, col: usize) {
+    s.execute("table.select", &json!({"rows": [row, row], "cols": [col, col]})).unwrap();
+    s.execute("text.move", &json!({"dir": "storyEnd"})).unwrap();
+}
+
+fn caret_cell(s: &Session) -> Option<(usize, usize)> {
+    s.doc().unwrap().selection.text.unwrap().cell.map(|c| (c.row, c.col))
+}
+
+#[test]
+fn arrows_wrap_from_a_row_or_column_end_to_its_start() {
+    let (mut s, _, _) = arrow_table(2, 3, &["A", "B", "C", "D", "E", "F"]);
+    caret_at_cell_end(&mut s, 1, 2);
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((1, 0)), "Right past a row's last cell goes to that row's first cell");
+    caret_at_cell_end(&mut s, 1, 1);
+    s.execute("text.move", &json!({"dir": "down"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((0, 1)), "Down past a column's last cell goes to that column's first row");
+}
+
+#[test]
+fn left_arrow_at_the_first_cell_leaves_the_table_for_text_before_it() {
+    let (mut s, sid, tid) = arrow_table(2, 2, &["A"]);
+    let anchor = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    let before = anchor(&s);
+    s.execute("text.move", &json!({"dir": "storyStart"})).unwrap();
+    s.execute("text.move", &json!({"dir": "left"})).unwrap();
+    assert_eq!(caret_cell(&s), None, "the caret left the table");
+    s.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+    assert!(anchor(&s) > before, "the new text went before the table");
+    assert_eq!(s.execute("table.get", &json!({"table": tid})).unwrap()["cells"][0]["text"], "A");
+}
+
+#[test]
+fn arrows_step_over_a_merged_cell_once() {
+    let (mut s, _, _) = arrow_table(2, 4, &[]);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [1, 2]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    caret_at_cell_end(&mut s, 0, 0);
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((0, 1)), "Right enters the merged cell's owner");
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    let (_, col) = caret_cell(&s).unwrap();
+    assert!(col > 2, "the next Right goes past the merged cell, not into its covered columns");
+}
+
+#[test]
+fn left_arrow_in_a_right_to_left_table_moves_to_a_higher_column() {
+    let (mut s, _, _) = arrow_table(1, 3, &[]);
+    s.execute("table.options", &json!({"direction": "rightToLeft"})).unwrap();
+    caret_at_cell_end(&mut s, 0, 0);
+    s.execute("text.move", &json!({"dir": "left"})).unwrap();
+    let (_, col) = caret_cell(&s).expect("the caret stays in the table");
+    assert!(col > 0);
+}
+
+#[test]
+fn shift_right_before_a_table_selects_its_anchor() {
+    let (mut s, sid, tid) = arrow_table(2, 2, &["A"]);
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a})).unwrap();
+    s.execute("text.move", &json!({"dir": "right", "extend": true})).unwrap();
+    let t = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!((t.cell, t.range()), (None, a..a + designcraft_doc::TABLE_ANCHOR.len_utf8()));
+    s.execute("text.delete", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let story = st.doc.story(doc::StoryId(sid)).unwrap();
+    assert!(story.tables.is_empty() && !story.text.contains(designcraft_doc::TABLE_ANCHOR));
 }
