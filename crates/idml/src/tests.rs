@@ -1543,7 +1543,6 @@ fn cell_options_round_trip() {
         c.clip_text = true;
         c.clip_graphic = false;
         c.graphic_insets = Some([1.0, 2.0, 3.0, 4.0]);
-        c.paragraph_spacing_limit = 6.0;
         c.strokes[0] = designcraft_doc::CellStroke {
             weight: 2.0,
             kind: designcraft_doc::StrokeType::ThickThin,
@@ -1561,7 +1560,7 @@ fn cell_options_round_trip() {
     let (sent, got) = (get(&d), get(&back));
     let options = |c: &designcraft_doc::Cell| {
         let overprints = c.strokes.clone().map(|s| (s.overprint, s.gap_overprint));
-        (c.fill_overprint, c.clip_text, c.clip_graphic, c.graphic_insets, c.paragraph_spacing_limit, overprints)
+        (c.fill_overprint, c.clip_text, c.clip_graphic, c.graphic_insets, overprints)
     };
     for (r, c) in [(0, 0), (0, 1), (1, 1)] {
         assert_eq!(options(got.cell(r, c).unwrap()), options(sent.cell(r, c).unwrap()), "cell {r},{c}");

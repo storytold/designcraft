@@ -136,9 +136,8 @@ impl<'a> Ex<'a> {
                 if cell.fill_overprint {
                     ce.set("OverprintFill", "true");
                 }
-                if cell.paragraph_spacing_limit != 0.0 {
-                    ce.set("ParagraphSpacingLimit", num(cell.paragraph_spacing_limit));
-                }
+                // Paragraph Spacing Limit is read but not written: its IDML attribute name is not yet
+                // confirmed from a file the reference application wrote.
                 // A text cell keeps its graphic options for when it becomes a graphic cell.
                 let graphic = cell.graphic.is_some();
                 if graphic || cell.graphic_insets.is_some() {
