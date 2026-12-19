@@ -54,9 +54,16 @@ fn settled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// One undo step, shared with Edit › Undo and the History panel.
+/// One undo step, shared with Edit › Undo and the History panel. A multi-step jump calls this
+/// directly, so checkpoint cleanup waits until the jump ends.
 pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
-    let (uid, label, undo_entry, clean) = {
+    let label = undo_step(s)?;
+    discard_clean_checkpoints(s);
+    Ok(label)
+}
+
+fn undo_step(s: &mut Session) -> Result<String> {
+    let (uid, label, undo_entry) = {
         let st = s.doc_mut()?;
         let last = st.history.undo.last().ok_or_else(|| bad("edit.undo", "nothing to undo"))?;
         let mut doc = last.doc.clone();
@@ -83,12 +90,9 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         st.record_removed_pages(&prev_doc);
         st.selection = e.selection.clone();
         st.bump_revision();
-        (st.uid, label, e, !st.is_dirty())
+        (st.uid, label, e)
     };
     s.guard_record_undo(uid, undo_entry);
-    if clean {
-        discard_clean_checkpoints(s);
-    }
     // The restored selection may hold a graphic the Free Transform tool can't work on.
     if s.tool_id() == "freeTransform" {
         s.free_transform_frame();
@@ -98,9 +102,16 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
     Ok(label)
 }
 
-/// One redo step, shared with Edit › Redo and the History panel.
+/// One redo step, shared with Edit › Redo and the History panel. A multi-step jump calls this
+/// directly, so checkpoint cleanup waits until the jump ends.
 pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
-    let (uid, label, redo_entry, clean) = {
+    let label = redo_step(s)?;
+    discard_clean_checkpoints(s);
+    Ok(label)
+}
+
+fn redo_step(s: &mut Session) -> Result<String> {
+    let (uid, label, redo_entry) = {
         let st = s.doc_mut()?;
         let last = st.history.redo.last().ok_or_else(|| bad("edit.redo", "nothing to redo"))?;
         let mut doc = last.doc.clone();
@@ -127,12 +138,9 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         st.record_removed_pages(&prev_doc);
         st.selection = e.selection.clone();
         st.bump_revision();
-        (st.uid, label, e, !st.is_dirty())
+        (st.uid, label, e)
     };
     s.guard_record_redo(uid, redo_entry);
-    if clean {
-        discard_clean_checkpoints(s);
-    }
     if s.tool_id() == "freeTransform" {
         s.free_transform_frame();
     }
@@ -157,13 +165,16 @@ fn go(s: &mut Session, p: &Value) -> Result<Value> {
     let current = s.doc()?.history.undo.len();
     if index < current {
         for _ in index..current {
-            undo_once(s)?;
+            undo_step(s)?;
         }
     } else if index > current {
         for _ in current..index {
-            redo_once(s)?;
+            redo_step(s)?;
         }
     }
+    // Only the state the jump ends at decides whether the checkpoints are stale: a jump that
+    // passes through the saved state and ends dirty keeps its checkpoint.
+    discard_clean_checkpoints(s);
     Ok(json!({"index": index}))
 }
 
@@ -176,9 +187,10 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     s.guard_save_doc_history(uid);
     if current > target {
         for _ in target..current {
-            undo_once(s)?;
+            undo_step(s)?;
         }
         s.doc_mut()?.history.redo.clear();
+        discard_clean_checkpoints(s);
     } else if current == target {
         s.doc_mut()?.history.redo.clear();
     } else {

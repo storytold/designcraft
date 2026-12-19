@@ -1313,6 +1313,32 @@ fn undo_and_redo_to_the_saved_state_remove_the_checkpoint() {
     assert!(list(dir.path()).is_empty());
 }
 
+/// A history jump that passes through the saved state and ends dirty keeps its checkpoint.
+#[test]
+fn a_history_jump_that_passes_the_saved_state_keeps_its_checkpoint() {
+    let saved = tempfile::tempdir().unwrap();
+    let path = saved.path().join("saved.designcraft");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.recovery_dir = Some(dir.path().to_path_buf());
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("frame.create", &json!({"rect": [20, 20, 60, 60]})).unwrap();
+    s.execute("frame.create", &json!({"rect": [30, 30, 50, 50]})).unwrap();
+    assert_eq!(s.execute("file.recovery.save", &json!({})).unwrap()["saved"], 1);
+    let uid = s.doc().unwrap().uid;
+    assert_eq!(list(dir.path()).len(), 1);
+    s.execute("edit.history.go", &json!({"index": 0})).unwrap();
+    assert!(s.doc().unwrap().is_dirty());
+    assert!(files(dir.path(), uid).0.exists() && files(dir.path(), uid).1.exists(), "a jump that ends dirty keeps the checkpoint");
+    assert_eq!(list(dir.path()).len(), 1);
+    s.execute("edit.history.go", &json!({"index": 1})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(!files(dir.path(), uid).0.exists() && !files(dir.path(), uid).1.exists(), "a jump to the saved state drops the checkpoint");
+    assert!(list(dir.path()).is_empty());
+}
+
 /// The recovery folder was cleared while the app runs: the next save makes the run's folder
 /// again, and its lock with it.
 #[cfg(unix)]
