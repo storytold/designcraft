@@ -809,6 +809,40 @@ fn renders_tables() {
     assert!(dark > 30, "cell text pixels: {dark}");
 }
 
+#[test]
+fn a_nested_table_is_clipped_to_its_cell() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+    // A nested table twice as wide as its cell, filled cyan; its right half lies over the
+    // empty, white neighbour of the outer table.
+    let mut inner = designcraft_doc::Table::new(78, 1, 2, 0, 0, 180.0);
+    for c in 0..2 {
+        let cell = inner.cell_mut(0, c).unwrap();
+        cell.fill = "C=100 M=0 Y=0 K=0".into();
+        cell.text.insert(0, "a");
+    }
+    let mut outer = designcraft_doc::Table::new(77, 1, 2, 0, 0, 200.0);
+    outer.cell_mut(0, 0).unwrap().text.insert_table(0, inner);
+    d.story_mut(sid).unwrap().insert_table(0, outer);
+    let cache = Cache::new();
+    let cs = cache.get(&d, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    let container = frag.cell(0, 0).unwrap();
+    let nested = &container.text.frames[0].tables[0];
+    let centre = |c: usize| nested.cell(0, c).unwrap().rect.center() + container.origin.to_vec2();
+    let (shown, hidden) = (centre(0), centre(1));
+    assert!(hidden.x > container.rect.x1, "the nested table must overflow its cell");
+    assert!(frag.cell(0, 1).unwrap().rect.contains(hidden));
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let cyan = |p: [u8; 4]| p[0] < 80 && p[2] > 150;
+    assert!(cyan(img.pixel(shown.x as u32, shown.y as u32)), "the part inside the cell is drawn");
+    let beyond = img.pixel(hidden.x as u32, hidden.y as u32);
+    assert!(!cyan(beyond) && beyond[0] > 200, "nothing paints right of the container cell: {beyond:?}");
+}
+
 /// A one-page PDF (612 x 792 pt) that draws `content`.
 fn one_page_pdf(content: &str) -> Vec<u8> {
     let objects = [

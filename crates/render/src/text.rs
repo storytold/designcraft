@@ -405,6 +405,22 @@ fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, 
 
 impl Renderer {
     pub(crate) fn draw_text(&mut self, ctx: &mut RenderContext, f: &Frame, cs: &Arc<ComposedStory>, ft: &FrameText, xf: Affine) {
+        self.draw_text_clipped(ctx, f, cs, ft, xf, None);
+    }
+
+    /// [`Self::draw_text`] with the frame's tables clipped to `table_clip`: a rectangle in the
+    /// space of the given transform. A cell holding nested tables passes its own rectangle, so a
+    /// nested table wider than the cell shows only the part inside it. The cell's text and
+    /// objects keep their own clipping.
+    fn draw_text_clipped(
+        &mut self,
+        ctx: &mut RenderContext,
+        f: &Frame,
+        cs: &Arc<ComposedStory>,
+        ft: &FrameText,
+        xf: Affine,
+        table_clip: Option<(Affine, Rect)>,
+    ) {
         let doc = f.doc;
         let m = f.view * xf;
         // Visible area in frame space.
@@ -427,7 +443,14 @@ impl Renderer {
             }
         }
         if !ft.tables.is_empty() {
+            if let Some((cxf, r)) = table_clip {
+                ctx.set_transform(f.view * cxf);
+                ctx.push_clip_layer(&r.to_path(0.1));
+            }
             self.draw_tables(ctx, f, ft, xf);
+            if table_clip.is_some() {
+                ctx.pop_layer();
+            }
         }
         // Anchored objects ride on their lines, under the frame's text (as InDesign draws them):
         // a picture whose frame reaches into the next line doesn't hide that line.
@@ -540,7 +563,7 @@ impl Renderer {
                     ctx.set_transform(f.view * xf);
                     ctx.pop_layer();
                 } else if let Some(cft) = c.text.frames.first() {
-                    self.draw_text(ctx, f, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()));
+                    self.draw_text_clipped(ctx, f, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()), Some((xf, c.rect)));
                 }
                 if c.diagonals_in_front {
                     draw_cell_diagonals(ctx, f, xf, c);
