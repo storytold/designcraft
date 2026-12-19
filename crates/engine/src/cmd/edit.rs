@@ -792,10 +792,14 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
     it
 }
 
+mod cells;
+mod cells_copy;
 mod copy_formats;
 pub(crate) use copy_formats::spread_png;
 pub use copy_formats::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 
+#[cfg(test)]
+mod cells_paste_tests;
 #[cfg(test)]
 mod object_cut_clipboard_tests;
 #[cfg(test)]

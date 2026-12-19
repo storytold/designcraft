@@ -75,9 +75,13 @@ pub(super) fn check_fit(table: &Table, r0: usize, c0: usize, rows: usize, cols: 
     if rows <= a && cols <= b {
         return Ok(());
     }
-    Err(bad(format!(
+    Err(fit_refusal(&rows.to_string(), &cols.to_string(), a, b))
+}
+
+fn fit_refusal(rows: &str, cols: &str, a: usize, b: usize) -> crate::EngineError {
+    bad(format!(
         "the copied data needs {rows} rows and {cols} columns from the selected cell; the table has {a} rows and {b} columns there. Insert rows or columns first."
-    )))
+    ))
 }
 
 fn target_table<'a>(s: &'a Session, target: &CellTarget) -> Result<&'a Table> {
@@ -176,6 +180,11 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     // One past the room left, so a grid too big is still seen as too big.
     let grid = grid_from_text(&text, free_rows.saturating_add(1), free_cols.saturating_add(1))?;
     let (rows, cols) = (grid.len(), grid.first().map_or(0, Vec::len));
+    // The grid was read only to one past the room left, so its true size may be larger.
+    if rows > free_rows || cols > free_cols {
+        let shown = |n: usize, room: usize| if n > room { format!("more than {room}") } else { n.to_string() };
+        return Err(fit_refusal(&shown(rows, free_rows), &shown(cols, free_cols), free_rows, free_cols));
+    }
     if rows == 1 && cols == 1 && anchor_graphic {
         return Err(bad(super::super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
     }
