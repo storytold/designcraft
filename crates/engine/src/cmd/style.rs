@@ -8,6 +8,8 @@ use super::{CommandSpec, bad, cmd, has_doc, has_text_or_frames, has_text_or_sele
 use crate::{Result, Session};
 
 mod color;
+mod groups;
+pub(crate) mod kinds;
 mod object;
 mod paragraph;
 pub(crate) mod shortcut;
@@ -17,7 +19,7 @@ mod swatches;
 use color::{apply_color, apply_gradient, sample_color};
 use object::{apply_object, clear_object_overrides, create_object, delete_object, duplicate_object, edit_object};
 use paragraph::{
-    apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, group_styles, redefine,
+    apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, redefine,
 };
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
 pub(crate) use shortcut::drop_adopted_taken as drop_adopted_taken_shortcuts;
@@ -170,29 +172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             edit_char
         ),
         cmd!("style.character.delete", "Delete Character Style", [], None, "{name, replaceWith?}", has_doc, delete_char),
-        cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character, cell, table: {style name: chord}}, defaultTable: the table style new tables take}", has_doc, |s, _| {
-            let st = s.doc()?;
-            let shortcuts = |styles: Vec<(&String, &String)>| -> serde_json::Map<String, Value> {
-                styles.into_iter().filter(|(_, sc)| !sc.is_empty()).map(|(n, sc)| (n.clone(), json!(sc))).collect()
-            };
-            Ok(json!({
-                "shortcuts": {
-                    "paragraph": shortcuts(st.doc.styles.paragraph.iter().map(|p| (&p.name, &p.shortcut)).collect()),
-                    "character": shortcuts(st.doc.styles.character.iter().map(|c| (&c.name, &c.shortcut)).collect()),
-                    "cell": shortcuts(st.doc.styles.cell.iter().map(|c| (&c.name, &c.shortcut)).collect()),
-                    "table": shortcuts(st.doc.styles.table.iter().map(|t| (&t.name, &t.shortcut)).collect()),
-                },
-                "paragraph": st.doc.styles.paragraph.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "character": st.doc.styles.character.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "object": st.doc.styles.object.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "cell": st.doc.styles.cell.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "table": st.doc.styles.table.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                // The style `table.insert` without `tableStyle` applies: [Basic Table] when the default names none.
-                "defaultTable": Some(&st.doc.styles.default_table)
-                    .filter(|n| !n.is_empty() && st.doc.styles.table.iter().any(|t| t.name == **n))
-                    .map_or(designcraft_doc::BASIC_TABLE, |n| n.as_str()),
-            }))
-        }),
+        cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character, cell, table: {style name: chord}}, defaultTable: the table style new tables take; groups: {paragraph, character, object, cell, table: [group paths in tree order]}; defaults: {paragraph, character}: the styles new text takes}", has_doc, groups::list),
         cmd!(
             "style.sort",
             "Sort By Name",
@@ -288,12 +268,36 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move to Group",
             [],
             None,
-            "{kind: paragraph|character|cell|table, names: [style names], group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group)} — styles are named Group/Name; every use is renamed (for cell and table styles: the table styles naming a cell style, the cells and tables using it); built-in styles ([…]) can't be grouped → {renamed: {old: new}}",
+            "{kind: paragraph|character|object|cell|table, names?: [style names], groups?: [group paths] (each moves with its styles and subgroups), group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group), before?: a style in the target group (the moved styles go just before it in the list)} — styles are named Group/Name; every use is renamed; a leaf name taken in the target gets \" 2\"; a group the styles leave stays, empty; built-in styles can't be grouped; one bad name refuses the whole call → {renamed: {old: new}}",
             has_doc,
-            |s, p| match str_param(p, "kind") {
-                Some("cell" | "table") => sort::group_table_styles(s, p),
-                _ => group_styles(s, p),
-            }
+            groups::group
+        ),
+        cmd!(
+            "style.group.create",
+            "New Style Group",
+            [],
+            None,
+            "{kind: paragraph|character|object|cell|table, name?: group name (default the first free \"Style Group N\"), parent?: group path (\"\" the root), names?: [style names] (moved into the new group)} → {group, renamed: {old: new}}",
+            has_doc,
+            groups::create
+        ),
+        cmd!(
+            "style.group.rename",
+            "Rename Style Group",
+            [],
+            None,
+            "{kind: paragraph|character|object|cell|table, group: path, to: the new last level} — every style and stored group under it is renamed → {group: new path, renamed: {old: new}}",
+            has_doc,
+            groups::rename
+        ),
+        cmd!(
+            "style.setDefault",
+            "Set Default Style",
+            [],
+            None,
+            "{kind: paragraph|character, name} — the style new text takes; [No Paragraph Style] is refused → {name}",
+            has_doc,
+            groups::set_default
         ),
         cmd!(
             "swatch.load",
