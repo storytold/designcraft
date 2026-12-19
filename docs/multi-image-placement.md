@@ -44,3 +44,11 @@ All placement behavior is available through the engine, CLI, control channel and
 `place.cancel` clears every loaded image at once.
 
 Each source can instead supply `base64` and `name`, including on the web. `append` queues the images after those already loaded instead of replacing them. `place.grid` consumes only the images that fit; `place.contactSheet` consumes the entire queue. Undo removes placed frames/pages together, while the cursor remains at its current position in the queue: Undo does not put a placed image back on the cursor. The UI command `app.placeDialog` takes `paths` for a File > Place of several files without the dialog.
+
+## Placing text files with the place cursor
+
+Text files (`.txt`, `.docx`, `.rtf`, `.md`) and spreadsheets (`.xlsx`, `.xls`, `.ods`) placed via **File > Place** or **File > Place with Import Options…** when no text insertion point is active and no target text or unassigned enclosed frame is selected—or when placed in a multi-file or mixed image-and-text batch—also load into the place cursor:
+
+- The cursor displays a preview card with a text badge, the opening snippet of the text, and the remaining item count `(N)` when multiple items are queued.
+- Clicking empty canvas places a column-width text frame (or Shift-clicks to autoflow); dragging draws a sized text frame with live `W:` / `H:` dimensions and snaps; clicking an existing text or unassigned enclosed frame places the text inside it (clicking an incompatible or locked frame leaves the cursor loaded).
+- Arrow keys (`place.cycle`), `place.skip` (including `Escape`), `place.grid`, `place.contactSheet`, and `place.cancel` handle queued text and mixed image/text items in order.

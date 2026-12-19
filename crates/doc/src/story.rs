@@ -248,9 +248,14 @@ pub struct TextFileLink {
     /// source: while size and time are unchanged, the Links panel doesn't read the file.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub mtime: i64,
-    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose.
+    /// Imported paragraph style name → document paragraph style (`styleMap`), including Auto Rename choices.
+    /// Legacy files without `char_style_map` may also contain character style mappings here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub style_map: BTreeMap<String, String>,
+    /// Imported character style name → document character style, including Auto Rename choices.
+    /// `None` in legacy files (reimport falls back to `style_map` for character styles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_style_map: Option<BTreeMap<String, String>>,
     /// `styleConflicts`: useExisting, redefine or autoRename.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style_conflicts: String,
