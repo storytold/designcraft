@@ -932,7 +932,7 @@ pub(crate) fn place_table(
         col = col_rect(cur);
         // A row its start option moved aligns in the column it moved to, as a table kept whole
         // does (no `if`: `place_table` is at its complexity limit).
-        (x_off, pinned_to_start) = Some(col).filter(|_| started == Some(r)).map_or((x_off, pinned_to_start), offset_in);
+        (x_off, pinned_to_start) = (started == Some(r)).then_some(col).map_or((x_off, pinned_to_start), offset_in);
         reserve = column_reserve(notes, cur, col);
         y = col.y0;
         top = y;
@@ -2576,7 +2576,7 @@ mod height_tests {
         assert!(jb.y0 > last.baseline, "below it");
 
         let border = deco(jf, DecoRole::Box);
-        let outline = border.path.as_ref().expect("a rounded border is drawn as a path").bounding_box();
+        let outline = designcraft_geom::kurbo::Shape::bounding_box(border.path.as_ref().expect("a rounded border is drawn as a path"));
         for r in [border.rect, outline] {
             assert!(
                 r.y0 < first.baseline - first.ascent && r.y1 > last.baseline + last.descent,
