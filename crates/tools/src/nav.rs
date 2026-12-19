@@ -107,11 +107,13 @@ impl Tool for ZoomTool {
 }
 
 /// The loaded place cursor: click places at actual size, drag draws the frame, click on an empty
-/// frame places into it.
+/// frame places into it, click on a table cell places into the cell.
 #[derive(Default)]
 pub struct PlaceGun {
     start: Option<Point>,
     cur: Point,
+    /// Where the pointer last moved with no button down (the cell under it is outlined).
+    hover: Option<Point>,
     columns: usize,
     rows: usize,
     column_gutter: f64,
@@ -137,11 +139,24 @@ impl Tool for PlaceGun {
                 self.cur = ev.pos;
                 vec![]
             }
+            PointerKind::Move => {
+                self.hover = Some(ev.pos);
+                vec![]
+            }
             PointerKind::Up => {
+                self.hover = Some(ev.pos);
                 let Some(a) = self.start.take() else { return vec![] };
+                let click = (ev.pos - a).hypot() < cx.tol(3.0);
+                // A click on a table cell places into the cell; a drag from one draws a frame on
+                // the page as anywhere else.
+                if click && let Some(cell) = cell_drop_at(cx, a) {
+                    return vec![Action::Exec(
+                        "place.drop".into(),
+                        json!({"story": cell.story.0, "table": cell.table, "row": cell.row, "col": cell.col, "pos": cell.pos}),
+                    )];
+                }
                 let Some((sr, sa)) = cx.layout.spread_at(a) else { return vec![] };
                 let b = cx.layout.to_spread(sr, ev.pos);
-                let click = (ev.pos - a).hypot() < cx.tol(3.0);
                 if click
                     && let Some((_, id)) = cx.hit(a)
                     && cx.doc.item(id).is_some_and(|i| i.path.encloses_area() && i.takes_graphic())
@@ -230,7 +245,14 @@ impl Tool for PlaceGun {
         vec![Action::Exec("place.cycle".into(), json!({"dir": dir}))]
     }
     fn overlays(&self, cx: &ToolContext) -> Vec<crate::Overlay> {
-        let Some(a) = self.start else { return vec![] };
+        let Some(a) = self.start else {
+            // Hovering with an image loaded: the dashed outline of the cell a click places into,
+            // so the target shows by its outline as well as its colour.
+            let (Some(_), Some(h)) = (cx.loaded, self.hover) else { return vec![] };
+            return cell_drop_at(cx, h)
+                .map(|cell| vec![crate::Overlay::Path { path: cell.outline, role: crate::OverlayRole::PlaceTarget, dashed: true }])
+                .unwrap_or_default();
+        };
         // Under the drag threshold the release is a click (actual size where it was pressed):
         // no frame is drawn yet, the loaded cursor shows what lands.
         let click = (self.cur - a).hypot() < cx.tol(3.0);
@@ -281,6 +303,70 @@ Y: {pct}"
         let drawing = cx.loaded.is_none() || self.start.is_some_and(|a| (self.cur - a).hypot() >= cx.tol(3.0));
         if drawing { Cursor::Crosshair } else { Cursor::LoadedGraphic }
     }
+}
+
+/// A table cell the loaded place cursor places into.
+struct CellDrop {
+    story: designcraft_doc::StoryId,
+    table: u64,
+    row: usize,
+    col: usize,
+    /// Byte of the cell's text under the point, where an inline graphic goes.
+    pos: usize,
+    /// The part of the cell that shows, on the canvas.
+    outline: designcraft_geom::BezPath,
+}
+
+/// The table cell under canvas point `p` (the innermost one that shows) in a text frame that is
+/// visible and unlocked, on a visible unlocked layer.
+fn cell_drop_at(cx: &ToolContext, p: Point) -> Option<CellDrop> {
+    let (_, top) = cx.hit(p)?;
+    let (_, id) = cx.hit_text_frame(p)?;
+    let unavailable = |it: &designcraft_doc::Item| it.hidden || it.locked || cx.doc.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
+    if [top, id].iter().any(|i| cx.doc.item(*i).is_none_or(unavailable)) {
+        return None;
+    }
+    let it = cx.doc.item(id)?;
+    let sid = it.text_frame()?.story;
+    if cx.doc.story(sid)?.tables.is_empty() {
+        return None;
+    }
+    let xf = cx.item_canvas_xf(id)? * cx.doc.text_xf(it);
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return None;
+    }
+    let local = xf.inverse() * p;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    let fi = cs.frames.iter().position(|f| f.frame == id)?;
+    let (table, row, col, pos) = designcraft_compose::hit_cell(&cs, fi, local)?;
+    let r = shown_cell_rect(&cs.frames.get(fi)?.tables, (table, row, col), local, 0)?;
+    let mut outline = designcraft_geom::BezPath::new();
+    outline.move_to(xf * Point::new(r.x0, r.y0));
+    outline.line_to(xf * Point::new(r.x1, r.y0));
+    outline.line_to(xf * Point::new(r.x1, r.y1));
+    outline.line_to(xf * Point::new(r.x0, r.y1));
+    outline.close_path();
+    Some(CellDrop { story: sid, table, row, col, pos, outline })
+}
+
+/// The rectangle of cell `at` (table, row, col) under `p` among `tables`, looking into tables
+/// nested in the cells under `p`; a nested cell's is clipped to its container cells, as drawn.
+fn shown_cell_rect(tables: &[designcraft_compose::TableFrag], at: (u64, usize, usize), p: Point, depth: usize) -> Option<Rect> {
+    for t in tables.iter().filter(|t| t.rect.contains(p)) {
+        for c in t.cells.iter().filter(|c| c.rect.contains(p)) {
+            if (t.table, c.row, c.col) == at {
+                return Some(c.rect);
+            }
+            if depth < designcraft_doc::TABLE_LOOKUP_DEPTH
+                && let Some(f) = c.text.frames.first()
+                && let Some(r) = shown_cell_rect(&f.tables, at, p - c.origin.to_vec2(), depth + 1)
+            {
+                return Some((r + c.origin.to_vec2()).intersect(c.rect));
+            }
+        }
+    }
+    None
 }
 
 /// The default gutter between place-grid cells, in points. The tool sends its gutters with
