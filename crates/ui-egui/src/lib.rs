@@ -228,6 +228,8 @@ pub struct DesignApp {
     /// (#2712): filled where the document was opened or saved, because resolving a path can block
     /// on an unreachable share and the export-name proposal must not do that on the UI thread.
     pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
+    /// The preset manager's rows, kept until what they show changes.
+    pub(crate) preset_rows: presets_dialog::RowCache,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an

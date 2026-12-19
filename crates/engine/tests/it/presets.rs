@@ -2,7 +2,8 @@
 //! take, preset files, import conflicts, and presets kept in documents.
 use std::sync::Arc;
 
-use craft_host::MemorySections;
+use craft_host::{MemorySections, SectionStore};
+use craft_settings::presets::PRESETS_SECTION;
 use designcraft_doc::build::NewDocument;
 use designcraft_engine::cmd::export_batch::ExportJob;
 use designcraft_engine::presets::testing::Travelling;
@@ -23,18 +24,24 @@ fn user_presets(s: &Session) -> usize {
     presets::saved::<NewDocument>(s).len() + presets::saved::<ExportJob>(s).len()
 }
 
-/// Presets an older build kept in prefs.json move into the store and work by name; the old lists
-/// are written back as they were, so the older build still has its presets. Moving them happens
-/// once: a later start brings back no preset deleted since and replaces no preset edited since,
-/// also when an older build rewrote prefs.json without the keys it doesn't know.
+/// Presets an older build kept in prefs.json move into the store and work by name, a name the
+/// store refuses under a name it allows; the old lists are written back as they were, so the older
+/// build still has its presets. Moving them happens once: a later start brings back no preset
+/// deleted since and replaces no preset edited since, also when an older build rewrote prefs.json
+/// without the keys it doesn't know.
 #[test]
 fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     let legacy = json!({
-        "documentPresets": [{"title": "Flyer", "width": 400, "height": 600, "pages": 3, "facingPages": false}],
+        "documentPresets": [
+            {"title": "Flyer", "width": 400, "height": 600, "pages": 3, "facingPages": false},
+            {"title": "[Poster]", "width": 400, "height": 600, "pages": 1, "facingPages": false},
+        ],
         "exportPresets": [{"name": "Client", "job": {"versions": [{"name": "Web", "format": "png"}]}}],
     });
     let store = Arc::new(MemorySections::default());
     let mut s = start(&store, &legacy);
+    let entries = |key: &str| legacy[key].as_array().map_or(0, Vec::len);
+    assert_eq!(user_presets(&s), entries("documentPresets") + entries("exportPresets"), "every legacy preset moves");
 
     s.execute("file.new", &json!({"preset": "flyer"})).unwrap();
     let flyer = &s.prefs.document_presets[0];
@@ -153,11 +160,18 @@ fn every_kind_comes_back_from_its_preset_file() {
 }
 
 /// An imported preset whose name is taken: a second preset by default, the old one replaced with
-/// `replace`, left with `skip`; the same settings change nothing; a built-in is never replaced.
+/// `replace`, left with `skip`; the same settings change nothing. A built-in, a name in square
+/// brackets and a preset this build can't read are never taken or replaced.
 #[test]
 fn imports_resolve_taken_names_by_on_conflict() {
-    let mut s = Session::new();
     let kind = "exportJob";
+    // A preset a newer build saved, which this build can't read.
+    let newer = r#"{"format":"exportJob","version":2,"versions":[]}"#;
+    let store = Arc::new(MemorySections::default());
+    store.write(PRESETS_SECTION, serde_json::from_value(json!({"exportJob": {"Newer": newer}})).unwrap());
+    let newer_text = || serde_json::to_value(store.read(PRESETS_SECTION)).unwrap()[kind]["Newer"].clone();
+    let mut s = Session::new();
+    s.set_preset_place(Place::Sections(store.clone()));
     let (builtin, a) = first_builtin(&mut s, kind);
     let mut b = a.clone();
     b["combine"] = json!(!a["combine"].as_bool().unwrap_or(false));
@@ -197,12 +211,18 @@ fn imports_resolve_taken_names_by_on_conflict() {
     assert_ne!(user_settings(&mut s, kind, "Mine"), a, "replace changes it");
 
     let builtin_before = run(&mut s, "preset.get", json!({"kind": kind, "name": builtin, "source": "builtIn"}));
-    let builtin_file = file(&mut s, &builtin, &b);
-    let r = run(&mut s, "preset.import", with(&builtin_file, "replace"));
-    assert_eq!(r["renamed"].as_array().map(Vec::len), Some(1), "{r}");
-    assert_eq!(count(&mut s, kind), before + 1);
+    for name in [builtin.as_str(), "[Mine]", "Newer"] {
+        let before = count(&mut s, kind);
+        let incoming = with(&file(&mut s, name, &b), "replace");
+        let r = run(&mut s, "preset.import", incoming);
+        assert_eq!(r["renamed"].as_array().map(Vec::len), Some(1), "{name}: {r}");
+        assert_eq!(count(&mut s, kind), before + 1, "{name}");
+    }
     assert_eq!(run(&mut s, "preset.get", json!({"kind": kind, "name": builtin, "source": "builtIn"})), builtin_before);
     assert_eq!(run(&mut s, "preset.get", json!({"kind": kind, "name": builtin}))["source"], "builtIn", "no user preset shadows it");
+    assert!(s.execute("preset.get", &json!({"kind": kind, "name": "[Mine]", "source": "user"})).is_err());
+    assert!(s.execute("preset.save", &json!({"kind": kind, "name": "newer", "settings": b})).is_err(), "a save doesn't replace it either");
+    assert_eq!(newer_text(), json!(newer), "the newer build's preset is as it was");
 }
 
 /// A preset of a travelling kind kept in a document goes with the saved file and comes out of it
@@ -239,8 +259,7 @@ fn presets_kept_in_a_document_travel_with_it() {
     assert_eq!(found["settings"], kept);
 }
 
-/// Damaged, foreign and oversized preset files are refused, or their entries reported, and leave
-/// every preset as it was.
+/// Damaged, foreign and oversized preset files are refused and leave every preset as it was.
 #[test]
 fn hostile_preset_files_change_nothing() {
     let mut s = Session::new();
@@ -272,9 +291,7 @@ fn hostile_preset_files_change_nothing() {
         if let Some(kind) = kind {
             p["kind"] = json!(kind);
         }
-        if let Ok(r) = s.execute("preset.import", &p) {
-            assert!(r["added"].as_array().is_none_or(Vec::is_empty) && !r["errors"].as_array().is_none_or(Vec::is_empty), "{name}: {r}");
-        }
+        assert!(s.execute("preset.import", &p).is_err(), "{name}");
         assert_eq!(every_preset(&mut s), before, "{name}");
     }
 }

@@ -723,7 +723,7 @@ pub struct Session {
     pub(crate) script_steps: usize,
     pub prefs: Prefs,
     /// Where user presets are kept ([`Session::set_preset_place`]).
-    pub preset_place: presets::Place,
+    pub(crate) preset_place: presets::Place,
     /// Bumped by every change to presets, so callers rebuild what they show from the store only
     /// when it changes.
     pub presets_revision: u64,

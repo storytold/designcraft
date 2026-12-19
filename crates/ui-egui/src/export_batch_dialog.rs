@@ -31,10 +31,9 @@ enum Note {
 /// Open the dialog: the export preset `preset` when given (its name filled in as the name to save under, so Save Preset
 /// replaces it), else the last job used (or the Print + Screen preset), on `layouts` when given.
 pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>, preset: Option<&str>) {
-    let names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
     let chosen = preset.and_then(|name| presets(app).into_iter().find(|p| p.name == name));
     let editing = chosen.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-    let (mut job, preset) = match (chosen, app.ui.export_batch.clone()) {
+    let (job, preset) = match (chosen, app.ui.export_batch.clone()) {
         (Some(p), _) => (p.job, p.name),
         (None, Some(j)) => (j, String::new()),
         (None, None) => {
@@ -42,6 +41,17 @@ pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>, preset: Option<&s
             (p.job, p.name)
         }
     };
+    open_on(app, job, layouts, &preset, &editing);
+}
+
+/// Open the dialog on `job`, a copy of a preset's settings, with `name` filled in as the name to save under, so Save
+/// Preset makes the copy.
+pub(crate) fn open_copy(app: &mut DesignApp, job: ExportJob, name: &str) {
+    open_on(app, job, None, "", name);
+}
+
+fn open_on(app: &mut DesignApp, mut job: ExportJob, layouts: Option<Vec<String>>, preset: &str, preset_name: &str) {
+    let names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
     if let Some(l) = layouts {
         job.layouts = l;
     }
@@ -49,7 +59,7 @@ pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>, preset: Option<&s
     if job.layouts.len() == names.len() {
         job.layouts.clear();
     }
-    app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset, "presetName": editing})));
+    app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset, "presetName": preset_name})));
 }
 
 fn job_of(d: &Dialog) -> ExportJob {

@@ -9,8 +9,8 @@ use designcraft_doc::presets::{PresetEntry, same_name};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, not_found, noun, stored,
-    stored_name, user_exists,
+    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, not_found, not_in_document, noun,
+    partly_done, same_settings, stored, stored_name, user_exists, user_name,
 };
 use crate::cmd::bad;
 use crate::{Result, Session};
@@ -69,10 +69,6 @@ fn cant_travel<T: PresetKind>() -> String {
     format!("{} can't be kept in a document", T::LABEL)
 }
 
-fn not_in_document<T: PresetKind>(name: &str) -> String {
-    format!("the document has no {} preset `{}`", noun::<T>(), name.trim())
-}
-
 // ---------- export ----------
 
 pub(super) fn export<T: PresetKind>(s: &Session, cmd: &str, name: &str, source: Source) -> Result<(String, Vec<u8>)> {
@@ -112,7 +108,7 @@ pub(super) fn import<T: PresetKind>(s: &mut Session, cmd: &str, incoming: Incomi
         Incoming::File { name, bytes } => vec![read_file::<T>(s, cmd, name, bytes)?],
         Incoming::Entries(list) => list
             .iter()
-            .filter_map(|e| match entry::<T>(e, into) {
+            .filter_map(|e| match entry::<T>(e) {
                 Ok(x) => Some(x),
                 Err(message) => {
                     report.errors.push(EntryError { name: e.name.clone(), message });
@@ -149,76 +145,60 @@ fn file_error<T: PresetKind>(file_name: &str, e: PresetFolderError) -> String {
 }
 
 /// A document's entry as a name and checked settings, or why it can't be imported.
-fn entry<T: PresetKind>(e: &PresetEntry, into: Source) -> std::result::Result<(String, T), String> {
+fn entry<T: PresetKind>(e: &PresetEntry) -> std::result::Result<(String, T), String> {
     let name = checked_name(&e.name)?;
-    if into == Source::User && name.starts_with('[') && name.ends_with(']') {
-        return Err(format!("`{name}`: names in square brackets are kept for built-in presets"));
-    }
     let mut value: T = serde_json::from_value(e.settings.clone()).map_err(|err| format!("bad settings: {err}"))?;
     value.check()?;
     Ok((name, value))
 }
 
-/// Whether `a` and `b` are the same settings under `name`.
-fn same_settings<T: PresetKind>(a: &T, b: &T, name: &str) -> bool {
-    let (mut a, mut b) = (a.clone(), b.clone());
-    a.set_name(name);
-    b.set_name(name);
-    a == b
-}
-
 /// The writes an import makes, in order, by the conflict rules; `report` records each entry.
 ///
 /// `current(name)` is the target's preset of that name: `None` when there is none, `Some(None)`
-/// when it can't be read as the kind. `avoid_builtins`: an incoming built-in's name is always
-/// renamed. Two entries with one name: the second meets the first as a conflict.
+/// when it can't be read as the kind. `reserved(name)`: the target refuses the name (a built-in's,
+/// one in square brackets). An entry meeting a reserved name or a preset that can't be read (it
+/// may come from a newer DesignCraft) always takes another name. Two entries with one name: the
+/// second meets the first as a conflict.
 fn plan<T: PresetKind>(
     entries: Vec<(String, T)>,
     on_conflict: OnConflict,
     report: &mut Imported,
     current: &dyn Fn(&str) -> Option<Option<T>>,
-    avoid_builtins: bool,
+    reserved: &dyn Fn(&str) -> bool,
 ) -> Vec<(String, T)> {
     let mut writes: Vec<(String, T)> = Vec::new();
-    let taken = |n: &str, writes: &[(String, T)]| {
-        (avoid_builtins && builtin::<T>(n).is_some()) || writes.iter().any(|(w, _)| same_name(w, n)) || current(n).is_some()
-    };
     for (name, value) in entries {
         let planned = writes.iter().position(|(n, _)| same_name(n, &name));
-        let existing = if avoid_builtins && builtin::<T>(&name).is_some() {
-            Some(None)
-        } else {
-            match planned {
-                Some(i) => writes.get(i).map(|(_, v)| Some(v.clone())),
-                None => current(&name),
-            }
+        let existing = match planned {
+            _ if reserved(&name) => Some(None),
+            Some(i) => writes.get(i).map(|(_, v)| Some(v.clone())),
+            None => current(&name),
         };
         let Some(existing) = existing else {
             report.added.push(name.clone());
             writes.push((name, value));
             continue;
         };
-        if existing.as_ref().is_some_and(|v| same_settings(v, &value, &name)) {
-            report.unchanged.push(name);
-            continue;
-        }
-        let builtin_name = avoid_builtins && builtin::<T>(&name).is_some();
-        match (on_conflict, builtin_name) {
-            (OnConflict::Skip, false) => report.skipped.push(name),
-            (OnConflict::Replace, false) => {
+        match (existing, on_conflict) {
+            (Some(v), _) if same_settings(&v, &value, &name) => report.unchanged.push(name),
+            (Some(_), OnConflict::Skip) => report.skipped.push(name),
+            (Some(_), OnConflict::Replace) => {
                 report.replaced.push(name.clone());
                 match planned.and_then(|i| writes.get_mut(i)) {
                     Some(slot) => *slot = (name, value),
                     None => writes.push((name, value)),
                 }
             }
-            _ => match free_name(&name, "", |n| taken(n, &writes)) {
-                Some(to) => {
-                    report.renamed.push(Renamed { from: name, to: to.clone() });
-                    writes.push((to, value));
+            _ => {
+                let taken = |n: &str| reserved(n) || writes.iter().any(|(w, _)| same_name(w, n)) || current(n).is_some();
+                match free_name(&name, "", taken) {
+                    Some(to) => {
+                        report.renamed.push(Renamed { from: name, to: to.clone() });
+                        writes.push((to, value));
+                    }
+                    None => report.errors.push(EntryError { message: format!("no free name for `{name}`"), name }),
                 }
-                None => report.errors.push(EntryError { message: format!("no free name for `{name}`"), name }),
-            },
+            }
         }
     }
     writes
@@ -237,24 +217,26 @@ fn import_into_user<T: PresetKind>(
         Some(e) => Some(e.usable.then(|| e.value.clone())),
         None => user_exists(&folder, n).then_some(None),
     };
-    let writes = plan::<T>(entries, on_conflict, &mut report, &current, !T::BUILTIN_OVERRIDE);
+    let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|n: &str| user_name::<T>(n).is_err());
     let added = report.added.len() + report.renamed.len();
     if added > 0 && existing.len() + added > T::MAX_USER {
         return Err(bad(cmd, format!("at most {} saved {} presets: the import would add {added}", T::MAX_USER, noun::<T>())));
     }
+    let mut written = Vec::with_capacity(writes.len());
     let mut failed = None;
-    for (name, mut value) in writes.iter().cloned() {
+    for (name, mut value) in writes {
         value.set_name(&name);
         if let Err(e) = folder.save(&name, &value) {
-            failed = Some(bad(cmd, folder_error::<T>(&name, e)));
+            failed = Some(folder_error::<T>(&name, e));
             break;
         }
+        written.push(name);
     }
-    if !writes.is_empty() {
+    if !written.is_empty() {
         s.presets_changed();
     }
     match failed {
-        Some(e) => Err(e),
+        Some(why) => Err(bad(cmd, partly_done(why, "imported", &written))),
         None => Ok(report),
     }
 }
@@ -268,7 +250,7 @@ fn import_into_document<T: PresetKind>(
 ) -> Result<Imported> {
     let list = doc_entries(s, T::ID).to_vec();
     let current = |n: &str| list.iter().find(|e| same_name(&e.name, n)).map(|e| super::decode::<T>(&e.settings));
-    let writes = plan::<T>(entries, on_conflict, &mut report, &current, false);
+    let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|_: &str| false);
     if writes.is_empty() {
         return Ok(report);
     }

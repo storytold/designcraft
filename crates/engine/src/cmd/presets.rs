@@ -138,14 +138,9 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn unknown_kind(id: &str) -> String {
-    let ids: Vec<&str> = presets::kinds().iter().map(|k| k.id()).collect();
-    format!("unknown preset kind `{id}` ({})", ids.join(", "))
-}
-
 fn kind_param(p: &Value, cmd: &str) -> Result<&'static dyn KindOps> {
     let id = str_param(p, "kind").ok_or_else(|| bad(cmd, "missing `kind`"))?;
-    presets::kind(id).ok_or_else(|| bad(cmd, unknown_kind(id)))
+    presets::kind(id).ok_or_else(|| bad(cmd, presets::unknown_kind(id)))
 }
 
 fn name_param<'a>(p: &'a Value, cmd: &str, key: &str) -> Result<&'a str> {
@@ -219,7 +214,7 @@ fn file_kind(cmd: &str, file_name: &str, bytes: &[u8]) -> Result<&'static dyn Ki
         format: String,
     }
     let envelope: Envelope = serde_json::from_slice(bytes).map_err(|e| bad(cmd, format!("`{file_name}` is not a preset file: {e}")))?;
-    presets::kind(&envelope.format).ok_or_else(|| bad(cmd, format!("`{file_name}`: {}", unknown_kind(&envelope.format))))
+    presets::kind(&envelope.format).ok_or_else(|| bad(cmd, format!("`{file_name}`: {}", presets::unknown_kind(&envelope.format))))
 }
 
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
@@ -235,7 +230,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (file_name, bytes) = import_source(p, CMD)?;
     let given = match str_param(p, "kind") {
-        Some(id) => Some(presets::kind(id).ok_or_else(|| bad(CMD, unknown_kind(id)))?),
+        Some(id) => Some(presets::kind(id).ok_or_else(|| bad(CMD, presets::unknown_kind(id)))?),
         None => None,
     };
     if is_native(&bytes) {

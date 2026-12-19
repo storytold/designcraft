@@ -10,7 +10,7 @@ use wasm_bindgen::JsCast as _;
 /// What Open… offers: the documents, and a zipped package (a document with its Document Fonts).
 const DOC_EXTS: &[&str] = &["designcraft", "idml", "indd", "indt", "zip"];
 /// What Import… in the preset manager offers: a preset file, or a document whose embedded presets it takes.
-const PRESET_EXTS: &[&str] = &["json", "designcraft"];
+const PRESET_EXTS: &[&str] = &["json", "designcraft", "dcdoc"];
 const IMAGE_EXTS: &[&str] = &[
     "png",
     "jpg",
@@ -91,7 +91,9 @@ pub fn start() {
                     }
                     let prefs_sync = PrefsSync::new(stored);
                     // Named presets in local storage; the legacy lists in the stored preferences move there once.
-                    app.session.set_preset_place(designcraft_engine::presets::Place::Sections(std::sync::Arc::new(crate::sections::LocalSections)));
+                    app.session.set_preset_place(designcraft_engine::presets::Place::Sections(std::sync::Arc::new(
+                        crate::sections::LocalSections::default(),
+                    )));
                     designcraft_engine::presets::migrate_legacy(&mut app.session);
                     // The interface theme chosen in an earlier visit; a browser never kept the old `brightness`.
                     let theme_stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());

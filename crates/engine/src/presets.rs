@@ -3,8 +3,8 @@
 //!
 //! A kind is a settings type that implements [`PresetKind`]. Its presets come from three lists:
 //! the built-ins ([`PresetKind::builtins`]), the user presets (a `PresetFolder` of the kind's id in
-//! [`Session::preset_place`]), and, for kinds that travel, the active document's entries
-//! (`Document::presets`). Commands reach a kind by id through the object-safe [`KindOps`]
+//! the place [`Session::set_preset_place`] set), and, for kinds that travel, the active document's
+//! entries (`Document::presets`). Commands reach a kind by id through the object-safe [`KindOps`]
 //! ([`kinds`], [`kind`]); Rust callers use the typed functions ([`get`], [`save`], [`names`],
 //! [`saved`], [`default`], [`matches`]).
 
@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use crate::cmd::bad;
 use crate::cmd::export_batch::ExportJob;
-use crate::{EngineError, Result, Session};
+use crate::{Result, Session};
 
 pub use transfer::{EntryError, Imported, Incoming, OnConflict, Renamed};
 
@@ -129,8 +129,11 @@ pub trait KindOps: Sync {
     fn normalise(&self, cmd: &str, settings: &Value) -> Result<Value>;
     /// Saves a user preset; `replace: false` refuses a name a user preset has. Returns the name.
     fn save(&self, s: &mut Session, cmd: &str, name: &str, settings: &Value, replace: bool) -> Result<String>;
-    /// Copies a preset to a user preset named `new_name`, or `<name> copy`, `<name> copy 2`, …
-    /// within the name limit. Returns the new name.
+    /// The name a copy of preset `name` takes unless the user names it: the first free one of
+    /// `<name> copy`, `<name> copy 2`, … within the name limit.
+    fn copy_name(&self, s: &Session, name: &str) -> Option<String>;
+    /// Copies a preset to a user preset named `new_name`, or [`KindOps::copy_name`]. Returns the
+    /// new name.
     fn duplicate(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String>;
     /// Renames a user preset or a document entry; a default naming it follows. Returns the name.
     fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String>;
@@ -175,6 +178,12 @@ pub fn kind(id: &str) -> Option<&'static dyn KindOps> {
     kinds().iter().copied().find(|k| k.id() == id)
 }
 
+/// The message for a kind id that no registered kind has.
+pub fn unknown_kind(id: &str) -> String {
+    let ids: Vec<&str> = kinds().iter().map(|k| k.id()).collect();
+    format!("unknown preset kind `{id}` ({})", ids.join(", "))
+}
+
 impl Session {
     /// Keeps user presets in `place` from now on (the shells call it at start, before
     /// [`migrate_legacy`]).
@@ -190,33 +199,17 @@ impl Session {
 
 // ---------- cache ----------
 
-/// The user presets read from the place, per kind, for one presets revision of one place:
-/// `PresetFolder::list` reads every file, and lists are read every frame.
+/// The user presets read from the place, per kind, for one presets revision: `PresetFolder::list`
+/// reads every file, and lists are read every frame. The place changes only through
+/// [`Session::set_preset_place`], which moves the revision on.
 #[derive(Default)]
 pub struct Cache(Mutex<CacheState>);
 
 #[derive(Default)]
 struct CacheState {
-    key: Option<(u64, PlaceKey)>,
+    revision: Option<u64>,
     /// Kind id to `Arc<Vec<Stored<T>>>` of that kind.
     kinds: HashMap<&'static str, Box<dyn Any + Send>>,
-}
-
-/// Which place a cache was filled from: `preset_place` is a public field, so a place set without
-/// [`Session::set_preset_place`] must drop the cache too.
-#[derive(PartialEq)]
-enum PlaceKey {
-    #[cfg(not(target_arch = "wasm32"))]
-    Folder(Option<PathBuf>),
-    Sections(usize),
-}
-
-fn place_key(place: &Place) -> PlaceKey {
-    match place {
-        #[cfg(not(target_arch = "wasm32"))]
-        Place::Folder(dir) => PlaceKey::Folder(dir.clone()),
-        Place::Sections(store) => PlaceKey::Sections(Arc::as_ptr(store).cast::<()>() as usize),
-    }
 }
 
 /// A readable user preset: its name as stored and its settings, checked when `usable` (a preset
@@ -227,13 +220,14 @@ struct Stored<T> {
     usable: bool,
 }
 
-/// The readable user presets of `T`, sorted ignoring case, from the cache.
+/// The readable user presets of `T`, sorted ignoring case, from the cache. The crate gives the
+/// names only through `list`, which reads every entry, and a value only through `load`, which
+/// finds its entry again; a refill happens once per presets revision.
 fn stored<T: PresetKind>(s: &Session) -> Arc<Vec<Stored<T>>> {
-    let key = (s.presets_revision, place_key(&s.preset_place));
     let mut state = s.preset_cache.0.lock().unwrap_or_else(PoisonError::into_inner);
-    if state.key.as_ref() != Some(&key) {
+    if state.revision != Some(s.presets_revision) {
         state.kinds.clear();
-        state.key = Some(key);
+        state.revision = Some(s.presets_revision);
     }
     if let Some(hit) = state.kinds.get(T::ID).and_then(|b| b.downcast_ref::<Arc<Vec<Stored<T>>>>()) {
         return Arc::clone(hit);
@@ -291,7 +285,7 @@ fn mark_migrated(place: &Place) {
     }
 }
 
-// ---------- names ----------
+// ---------- names and messages ----------
 
 /// `name` trimmed when it can be a preset name. craft-settings keeps its name check private, so
 /// the name is checked by a save into a throwaway in-memory folder.
@@ -337,6 +331,10 @@ fn not_found<T: PresetKind>(name: &str) -> String {
     format!("no {} preset `{}`", noun::<T>(), name.trim())
 }
 
+fn not_in_document<T: PresetKind>(name: &str) -> String {
+    format!("the document has no {} preset `{}`", noun::<T>(), name.trim())
+}
+
 fn folder_error<T: PresetKind>(name: &str, e: PresetFolderError) -> String {
     match e {
         PresetFolderError::BadName => bad_name(name),
@@ -344,6 +342,11 @@ fn folder_error<T: PresetKind>(name: &str, e: PresetFolderError) -> String {
         PresetFolderError::TooLarge => format!("`{}` is larger than a preset may be ({} MB)", name.trim(), MAX_FILE_BYTES >> 20),
         e => format!("`{}`: {e}", name.trim()),
     }
+}
+
+/// `message` of a step that failed partway, naming the presets it had already `done` ("deleted").
+fn partly_done(message: String, done_word: &str, done: &[String]) -> String {
+    if done.is_empty() { message } else { format!("{message} ({done_word} before it failed: {})", done.join(", ")) }
 }
 
 // ---------- the three lists ----------
@@ -420,14 +423,18 @@ pub fn get<T: PresetKind>(s: &Session, name: &str) -> Option<T> {
 }
 
 /// Saves `value` as user preset `name`, checked, replacing a user preset of that name (ignoring
-/// case) unless `replace` is false. Returns the name as stored. The error is a message for the
-/// caller to prefix with its command id.
+/// case) unless `replace` is false. A user preset of that name that can't be read is never
+/// replaced: it may come from a newer DesignCraft. Returns the name as stored. The error is a
+/// message for the caller to prefix with its command id.
 pub fn save<T: PresetKind>(s: &mut Session, name: &str, mut value: T, replace: bool) -> std::result::Result<String, String> {
     let name = user_name::<T>(name)?;
     value.check()?;
     value.set_name(&name);
     let folder = folder::<T>(s);
     let exists = user_exists(&folder, &name);
+    if exists && !stored::<T>(s).iter().any(|e| same_name(&e.name, &name)) {
+        return Err(format!("a preset named `{name}` exists but can't be read; it may come from a newer DesignCraft"));
+    }
     if exists && !replace {
         return Err(format!("a preset named `{name}` exists"));
     }
@@ -441,7 +448,7 @@ pub fn save<T: PresetKind>(s: &mut Session, name: &str, mut value: T, replace: b
 
 /// The kind's list without settings (as [`KindOps::list`]).
 pub fn names<T: PresetKind>(s: &Session) -> Vec<Listed> {
-    list::<T>(s, false)
+    Kind::<T>::NEW.list(s, false)
 }
 
 /// The readable user presets, sorted ignoring case. Read from the place once per
@@ -458,48 +465,19 @@ pub fn default<T: PresetKind>(s: &Session) -> Option<(String, T)> {
 
 /// Whether `value` is what preset `name` holds: false once it is edited (a "modified" mark).
 pub fn matches<T: PresetKind>(s: &Session, name: &str, value: &T) -> bool {
-    let Some(mut stored) = get::<T>(s, name) else { return false };
     let mut value = value.clone();
-    if value.check().is_err() {
-        return false;
-    }
-    stored.set_name(name);
-    value.set_name(name);
-    stored == value
+    value.check().is_ok() && get::<T>(s, name).is_some_and(|stored| same_settings(&stored, &value, name))
+}
+
+/// Whether `a` and `b` are the same settings once both carry the name `name`.
+fn same_settings<T: PresetKind>(a: &T, b: &T, name: &str) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.set_name(name);
+    b.set_name(name);
+    a == b
 }
 
 // ---------- operations ----------
-
-fn list<T: PresetKind>(s: &Session, with_settings: bool) -> Vec<Listed> {
-    let user = stored::<T>(s);
-    let default = s.prefs.preset_defaults.get(T::ID);
-    let is_default = |n: &str| default.is_some_and(|d| same_name(d, n));
-    let encode = |v: &T| if with_settings { serde_json::to_value(v).ok() } else { None };
-    let mut out = Vec::new();
-    for (name, v) in T::builtins() {
-        let overridden = user.iter().any(|u| same_name(&u.name, &name));
-        out.push(Listed { is_default: !overridden && is_default(&name), overridden, settings: encode(&v), source: Source::BuiltIn, name });
-    }
-    if T::TRAVELS {
-        out.extend(doc_entries(s, T::ID).iter().map(|e| Listed {
-            name: e.name.clone(),
-            source: Source::Document,
-            overridden: false,
-            is_default: false,
-            settings: with_settings.then(|| e.settings.clone()),
-        }));
-    }
-    for u in user.iter() {
-        out.push(Listed {
-            is_default: is_default(&u.name),
-            name: u.name.clone(),
-            source: Source::User,
-            overridden: false,
-            settings: encode(&u.value),
-        });
-    }
-    out
-}
 
 /// The first name `taken` doesn't hold of `<name> <word>`, `<name> <word> 2`, `<name> <word> 3`…
 /// (without a word: `<name> 2`, `<name> 3`…), the base cut at a character boundary so the whole
@@ -519,32 +497,162 @@ fn free_name(name: &str, word: &str, taken: impl Fn(&str) -> bool) -> Option<Str
         .find(|candidate| !taken(candidate))
 }
 
-fn duplicate<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String> {
-    let (from, from_source, value) = find::<T>(s, name, source).ok_or_else(|| bad(cmd, not_found::<T>(name)))?;
-    let folder = folder::<T>(s);
-    let from = if from_source == Source::User { stored_name::<T>(s, &from) } else { from };
-    let taken = |n: &str| builtin::<T>(n).is_some() || user_exists(&folder, n);
-    let to = match new_name {
-        Some(n) => {
-            let n = user_name::<T>(n).map_err(|e| bad(cmd, e))?;
-            if taken(&n) {
-                return Err(bad(cmd, format!("a preset named `{n}` exists")));
-            }
-            n
-        }
-        None => free_name(&from, "copy", taken).ok_or_else(|| bad(cmd, format!("no free name for a copy of `{from}`")))?,
-    };
-    save::<T>(s, &to, value, false).map_err(|e| bad(cmd, e))
-}
+impl<T: PresetKind> KindOps for Kind<T> {
+    fn id(&self) -> &'static str {
+        T::ID
+    }
 
-fn rename<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String> {
-    let to = match source {
-        Source::BuiltIn => return Err(bad(cmd, "built-in presets can't be renamed")),
-        Source::User => rename_user::<T>(s, cmd, name, new_name)?,
-        Source::Document => rename_in_document::<T>(s, cmd, name, new_name)?,
-    };
-    s.presets_changed();
-    Ok(to)
+    fn label(&self) -> &'static str {
+        T::LABEL
+    }
+
+    fn travels(&self) -> bool {
+        T::TRAVELS
+    }
+
+    fn max_user(&self) -> usize {
+        T::MAX_USER
+    }
+
+    fn summary(&self, settings: &Value) -> Option<Vec<(&'static str, String)>> {
+        decode::<T>(settings).map(|v| v.summary())
+    }
+
+    fn list(&self, s: &Session, with_settings: bool) -> Vec<Listed> {
+        let user = stored::<T>(s);
+        let default = s.prefs.preset_defaults.get(T::ID);
+        let is_default = |n: &str| default.is_some_and(|d| same_name(d, n));
+        let encode = |v: &T| if with_settings { serde_json::to_value(v).ok() } else { None };
+        let mut out = Vec::new();
+        for (name, v) in T::builtins() {
+            let overridden = user.iter().any(|u| same_name(&u.name, &name));
+            out.push(Listed { is_default: !overridden && is_default(&name), overridden, settings: encode(&v), source: Source::BuiltIn, name });
+        }
+        if T::TRAVELS {
+            out.extend(doc_entries(s, T::ID).iter().map(|e| Listed {
+                name: e.name.clone(),
+                source: Source::Document,
+                overridden: false,
+                is_default: false,
+                settings: with_settings.then(|| e.settings.clone()),
+            }));
+        }
+        for u in user.iter() {
+            out.push(Listed {
+                is_default: is_default(&u.name),
+                name: u.name.clone(),
+                source: Source::User,
+                overridden: false,
+                settings: encode(&u.value),
+            });
+        }
+        out
+    }
+
+    fn get(&self, s: &Session, cmd: &str, name: &str, source: Option<Source>) -> Result<Listed> {
+        let (name, source, v) = find::<T>(s, name, source).ok_or_else(|| bad(cmd, not_found::<T>(name)))?;
+        let name = if source == Source::User { stored_name::<T>(s, &name) } else { name };
+        let settings = serde_json::to_value(&v).map_err(|e| bad(cmd, e.to_string()))?;
+        let is_default = source != Source::Document && s.prefs.preset_defaults.get(T::ID).is_some_and(|d| same_name(d, &name));
+        Ok(Listed { name, source, overridden: false, is_default, settings: Some(settings) })
+    }
+
+    fn normalise(&self, cmd: &str, settings: &Value) -> Result<Value> {
+        let mut v: T = serde_json::from_value(settings.clone()).map_err(|e| bad(cmd, format!("bad `settings`: {e}")))?;
+        v.check().map_err(|e| bad(cmd, e))?;
+        serde_json::to_value(&v).map_err(|e| bad(cmd, e.to_string()))
+    }
+
+    fn save(&self, s: &mut Session, cmd: &str, name: &str, settings: &Value, replace: bool) -> Result<String> {
+        let v: T = serde_json::from_value(settings.clone()).map_err(|e| bad(cmd, format!("bad `settings`: {e}")))?;
+        save::<T>(s, name, v, replace).map_err(|e| bad(cmd, e))
+    }
+
+    fn copy_name(&self, s: &Session, name: &str) -> Option<String> {
+        let folder = folder::<T>(s);
+        free_name(name, "copy", |n| builtin::<T>(n).is_some() || user_exists(&folder, n))
+    }
+
+    fn duplicate(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String> {
+        let (from, from_source, value) = find::<T>(s, name, source).ok_or_else(|| bad(cmd, not_found::<T>(name)))?;
+        let from = if from_source == Source::User { stored_name::<T>(s, &from) } else { from };
+        // `save` refuses a name a user preset has; a built-in's name is refused here too for kinds
+        // whose user presets may shadow built-ins.
+        let to = match new_name {
+            Some(n) if builtin::<T>(n).is_some() => return Err(bad(cmd, format!("`{}` is a built-in preset", n.trim()))),
+            Some(n) => n.to_owned(),
+            None => self.copy_name(s, &from).ok_or_else(|| bad(cmd, format!("no free name for a copy of `{from}`")))?,
+        };
+        save::<T>(s, &to, value, false).map_err(|e| bad(cmd, e))
+    }
+
+    fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String> {
+        let to = match source {
+            Source::BuiltIn => return Err(bad(cmd, "built-in presets can't be renamed")),
+            Source::User => rename_user::<T>(s, cmd, name, new_name)?,
+            Source::Document => rename_in_document::<T>(s, cmd, name, new_name)?,
+        };
+        s.presets_changed();
+        Ok(to)
+    }
+
+    fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>> {
+        let mut unique: Vec<String> = Vec::new();
+        for n in names {
+            let n = n.trim();
+            if !unique.iter().any(|u| same_name(u, n)) {
+                unique.push(n.to_owned());
+            }
+        }
+        match source {
+            Source::BuiltIn => Err(bad(cmd, "built-in presets can't be deleted")),
+            Source::User => delete_user::<T>(s, cmd, &unique),
+            Source::Document => {
+                let deleted = s.edit(|d, _| {
+                    if let Some(n) = unique.iter().find(|n| !d.presets.get(T::ID).iter().any(|e| same_name(&e.name, n))) {
+                        return Err(bad(cmd, not_in_document::<T>(n)));
+                    }
+                    Ok(unique.iter().filter_map(|n| d.presets.remove(T::ID, n).map(|e| e.name)).collect::<Vec<_>>())
+                })?;
+                s.presets_changed();
+                Ok(deleted)
+            }
+        }
+    }
+
+    fn set_default(&self, s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()> {
+        match name {
+            None => {
+                s.prefs.preset_defaults.remove(T::ID);
+            }
+            Some(name) => {
+                let stored = if load_user::<T>(s, name).is_some() {
+                    stored_name::<T>(s, name)
+                } else {
+                    builtin::<T>(name).map(|(n, _)| n).ok_or_else(|| bad(cmd, not_found::<T>(name)))?
+                };
+                s.prefs.preset_defaults.insert(T::ID.to_owned(), stored);
+            }
+        }
+        s.presets_changed();
+        Ok(())
+    }
+
+    fn export(&self, s: &Session, cmd: &str, name: &str, source: Source) -> Result<(String, Vec<u8>)> {
+        transfer::export::<T>(s, cmd, name, source)
+    }
+
+    fn import(&self, s: &mut Session, cmd: &str, incoming: Incoming<'_>, on_conflict: OnConflict, into: Source) -> Result<Imported> {
+        transfer::import::<T>(s, cmd, incoming, on_conflict, into)
+    }
+
+    fn embed(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>) -> Result<String> {
+        transfer::embed::<T>(s, cmd, name, source)
+    }
+
+    fn unembed(&self, s: &mut Session, cmd: &str, name: &str) -> Result<()> {
+        transfer::unembed::<T>(s, cmd, name)
+    }
 }
 
 fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str) -> Result<String> {
@@ -559,6 +667,8 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
     }
     let from = stored_name::<T>(s, name);
     folder.rename(&from, &to).map_err(|e| bad(cmd, folder_error::<T>(&to, e)))?;
+    // The store holds the new name now, also when the rewrite below fails.
+    s.presets_changed();
     if let Ok(mut v) = folder.load(&to) {
         let before = v.clone();
         v.set_name(&to);
@@ -592,30 +702,6 @@ fn rename_in_document<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new
     })
 }
 
-fn delete<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>> {
-    let mut unique: Vec<String> = Vec::new();
-    for n in names {
-        let n = n.trim();
-        if !unique.iter().any(|u| same_name(u, n)) {
-            unique.push(n.to_owned());
-        }
-    }
-    match source {
-        Source::BuiltIn => Err(bad(cmd, "built-in presets can't be deleted")),
-        Source::User => delete_user::<T>(s, cmd, &unique),
-        Source::Document => {
-            let deleted = s.edit(|d, _| {
-                if let Some(n) = unique.iter().find(|n| !d.presets.get(T::ID).iter().any(|e| same_name(&e.name, n))) {
-                    return Err(bad(cmd, format!("the document has no {} preset `{n}`", noun::<T>())));
-                }
-                Ok(unique.iter().filter_map(|n| d.presets.remove(T::ID, n).map(|e| e.name)).collect::<Vec<_>>())
-            })?;
-            s.presets_changed();
-            Ok(deleted)
-        }
-    }
-}
-
 /// Deletes user presets `names` (no two alike), after checking every one exists.
 fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> Result<Vec<String>> {
     let folder = folder::<T>(s);
@@ -624,124 +710,23 @@ fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> R
         return Err(bad(cmd, why));
     }
     let mut deleted = Vec::with_capacity(names.len());
-    let mut failed: Option<EngineError> = None;
+    let mut failed = None;
     for n in names {
-        match folder.delete(n) {
-            Ok(()) => deleted.push(n.clone()),
-            Err(e) => {
-                failed = Some(bad(cmd, folder_error::<T>(n, e)));
-                break;
-            }
+        if let Err(e) = folder.delete(n) {
+            failed = Some(folder_error::<T>(n, e));
+            break;
         }
+        deleted.push(n.clone());
     }
-    clear_default::<T>(s, &deleted);
+    if s.prefs.preset_defaults.get(T::ID).is_some_and(|d| deleted.iter().any(|n| same_name(n, d))) {
+        s.prefs.preset_defaults.remove(T::ID);
+    }
     if !deleted.is_empty() {
         s.presets_changed();
     }
     match failed {
-        Some(e) => Err(e),
+        Some(why) => Err(bad(cmd, partly_done(why, "deleted", &deleted))),
         None => Ok(deleted),
-    }
-}
-
-fn clear_default<T: PresetKind>(s: &mut Session, deleted: &[String]) {
-    if s.prefs.preset_defaults.get(T::ID).is_some_and(|d| deleted.iter().any(|n| same_name(n, d))) {
-        s.prefs.preset_defaults.remove(T::ID);
-    }
-}
-
-fn set_default<T: PresetKind>(s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()> {
-    match name {
-        None => {
-            s.prefs.preset_defaults.remove(T::ID);
-        }
-        Some(name) => {
-            let stored = if load_user::<T>(s, name).is_some() {
-                stored_name::<T>(s, name)
-            } else {
-                builtin::<T>(name).map(|(n, _)| n).ok_or_else(|| bad(cmd, not_found::<T>(name)))?
-            };
-            s.prefs.preset_defaults.insert(T::ID.to_owned(), stored);
-        }
-    }
-    s.presets_changed();
-    Ok(())
-}
-
-impl<T: PresetKind> KindOps for Kind<T> {
-    fn id(&self) -> &'static str {
-        T::ID
-    }
-
-    fn label(&self) -> &'static str {
-        T::LABEL
-    }
-
-    fn travels(&self) -> bool {
-        T::TRAVELS
-    }
-
-    fn max_user(&self) -> usize {
-        T::MAX_USER
-    }
-
-    fn summary(&self, settings: &Value) -> Option<Vec<(&'static str, String)>> {
-        decode::<T>(settings).map(|v| v.summary())
-    }
-
-    fn list(&self, s: &Session, with_settings: bool) -> Vec<Listed> {
-        list::<T>(s, with_settings)
-    }
-
-    fn get(&self, s: &Session, cmd: &str, name: &str, source: Option<Source>) -> Result<Listed> {
-        let (name, source, v) = find::<T>(s, name, source).ok_or_else(|| bad(cmd, not_found::<T>(name)))?;
-        let name = if source == Source::User { stored_name::<T>(s, &name) } else { name };
-        let settings = serde_json::to_value(&v).map_err(|e| bad(cmd, e.to_string()))?;
-        let is_default = source != Source::Document && s.prefs.preset_defaults.get(T::ID).is_some_and(|d| same_name(d, &name));
-        Ok(Listed { name, source, overridden: false, is_default, settings: Some(settings) })
-    }
-
-    fn normalise(&self, cmd: &str, settings: &Value) -> Result<Value> {
-        let mut v: T = serde_json::from_value(settings.clone()).map_err(|e| bad(cmd, format!("bad `settings`: {e}")))?;
-        v.check().map_err(|e| bad(cmd, e))?;
-        serde_json::to_value(&v).map_err(|e| bad(cmd, e.to_string()))
-    }
-
-    fn save(&self, s: &mut Session, cmd: &str, name: &str, settings: &Value, replace: bool) -> Result<String> {
-        let v: T = serde_json::from_value(settings.clone()).map_err(|e| bad(cmd, format!("bad `settings`: {e}")))?;
-        save::<T>(s, name, v, replace).map_err(|e| bad(cmd, e))
-    }
-
-    fn duplicate(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String> {
-        duplicate::<T>(s, cmd, name, source, new_name)
-    }
-
-    fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String> {
-        rename::<T>(s, cmd, name, new_name, source)
-    }
-
-    fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>> {
-        delete::<T>(s, cmd, names, source)
-    }
-
-    fn set_default(&self, s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()> {
-        set_default::<T>(s, cmd, name)
-    }
-
-    fn export(&self, s: &Session, cmd: &str, name: &str, source: Source) -> Result<(String, Vec<u8>)> {
-        transfer::export::<T>(s, cmd, name, source)
-    }
-
-    fn import(&self, s: &mut Session, cmd: &str, incoming: Incoming<'_>, on_conflict: OnConflict, into: Source) -> Result<Imported> {
-        transfer::import::<T>(s, cmd, incoming, on_conflict, into)
-    }
-
-    fn embed(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>) -> Result<String> {
-        transfer::embed::<T>(s, cmd, name, source)
-    }
-
-    fn unembed(&self, s: &mut Session, cmd: &str, name: &str) -> Result<()> {
-        transfer::unembed::<T>(s, cmd, name)
     }
 }
 
@@ -766,15 +751,23 @@ pub fn migrate_legacy(s: &mut Session) {
     s.presets_changed();
 }
 
-/// Whether every entry is in the folder or can never be (its name or settings are refused).
+/// Whether every entry is in the folder or can never be (its settings are refused). Each entry
+/// gets a name the rules allow ([`legacy_name`]); names are given out the same way on every
+/// start, so a migration that runs again finds what it wrote.
 fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
     let folder = folder::<T>(s);
     let mut done = true;
+    let mut taken: Vec<String> = Vec::new();
     for v in legacy {
-        let Some((name, mut value)) = T::from_legacy(v) else { continue };
-        // Older builds allowed characters a file name can't hold.
-        let name: String = name.chars().filter(|c| !c.is_control()).map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c }).collect();
-        let Ok(name) = user_name::<T>(name.trim().trim_matches('.')) else { continue };
+        let Some((old, mut value)) = T::from_legacy(v) else { continue };
+        let Some(name) = legacy_name::<T>(&old, &taken) else {
+            log::warn!("presets: `{old}` ({}) has no usable name and stays in the old list only", T::ID);
+            continue;
+        };
+        if name != old {
+            log::info!("presets: `{old}` ({}) moves into the preset store as `{name}`", T::ID);
+        }
+        taken.push(name.clone());
         if user_exists(&folder, &name) || value.check().is_err() {
             continue;
         }
@@ -785,4 +778,26 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
         }
     }
     done
+}
+
+/// A user preset name for the legacy name `old` that `taken` doesn't hold: older builds allowed
+/// names the store refuses, so characters a file name can't hold become `-`, square brackets
+/// around it go, it is cut to the name limit, and a name still refused or taken is numbered
+/// (`<name> 2`, …). `None` when nothing is left of it.
+fn legacy_name<T: PresetKind>(old: &str, taken: &[String]) -> Option<String> {
+    let mapped: String = old.chars().filter(|c| !c.is_control()).map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c }).collect();
+    let mut base = mapped.trim().trim_matches('.').trim();
+    if let Some(inner) = base.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
+        base = inner.trim().trim_matches('.').trim();
+    }
+    let base: String = base.chars().take(MAX_NAME_CHARS).collect();
+    let base = base.trim_end();
+    if base.is_empty() {
+        return None;
+    }
+    let refused = |n: &str| user_name::<T>(n).is_err() || taken.iter().any(|t| same_name(t, n));
+    if !refused(base) {
+        return Some(base.to_owned());
+    }
+    free_name(base, "", refused)
 }

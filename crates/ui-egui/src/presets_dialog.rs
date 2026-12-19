@@ -13,7 +13,9 @@ use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetFooterEvent, Pre
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui_widgets::contract::Entry;
-use designcraft_engine::presets::{self, KindOps, Listed, Source};
+use designcraft_doc::build::NewDocument;
+use designcraft_engine::cmd::export_batch::ExportJob;
+use designcraft_engine::presets::{self, KindOps, Listed, Source, unknown_kind};
 use serde_json::{Map, Value, json};
 
 use crate::DesignApp;
@@ -37,24 +39,21 @@ const PENDING_DELETE: &str = "_pendingDelete";
 static OPENINGS: AtomicU64 = AtomicU64::new(0);
 
 /// How a dialog changes a preset of a kind in its own dialog: `new` with nothing chosen, `edit` on the named user
-/// preset so its Save Preset replaces it. A kind without one shows no New… or Edit….
-pub(crate) struct Editor {
-    pub(crate) new: fn(&mut DesignApp),
-    pub(crate) edit: fn(&mut DesignApp, &str),
+/// preset so its Save Preset replaces it, `copy` on the settings of a built-in's or a document's preset with a free
+/// name, so the copy exists only once the user saves it. A kind without one shows no New… or Edit….
+struct Editor {
+    new: fn(&mut DesignApp),
+    edit: fn(&mut DesignApp, &str),
+    copy: fn(&mut DesignApp, &Value, &str),
 }
 
 const EDITORS: &[(&str, Editor)] = &[
-    ("document", Editor { new: new_document_preset, edit: edit_document_preset }),
-    ("exportJob", Editor { new: new_export_preset, edit: edit_export_preset }),
+    ("document", Editor { new: new_document_preset, edit: edit_document_preset, copy: copy_document_preset }),
+    ("exportJob", Editor { new: new_export_preset, edit: edit_export_preset, copy: copy_export_preset }),
 ];
 
-/// The editor of each kind that has one.
-pub(crate) fn editors() -> &'static [(&'static str, Editor)] {
-    EDITORS
-}
-
 fn editor(kind: &str) -> Option<&'static Editor> {
-    editors().iter().find(|(id, _)| *id == kind).map(|(_, editor)| editor)
+    EDITORS.iter().find(|(id, _)| *id == kind).map(|(_, editor)| editor)
 }
 
 fn new_document_preset(app: &mut DesignApp) {
@@ -65,20 +64,42 @@ fn edit_document_preset(app: &mut DesignApp, name: &str) {
     crate::new_document::open_for_preset(app, Some(name));
 }
 
-fn new_export_preset(app: &mut DesignApp) {
-    if app.session.active().is_none() {
-        say(app, "Open a document to set up an export preset.");
-        return;
+fn copy_document_preset(app: &mut DesignApp, settings: &Value, name: &str) {
+    match serde_json::from_value::<NewDocument>(settings.clone()) {
+        Ok(nd) => crate::new_document::open_copy_for_preset(app, &nd, name),
+        Err(e) => report(app, e.to_string()),
     }
-    crate::export_batch_dialog::open(app, None, None);
+}
+
+/// Export presets are set up on the open document's layouts.
+fn no_document_for_export(app: &mut DesignApp) -> bool {
+    let missing = app.session.active().is_none();
+    if missing {
+        say(app, "Open a document to set up an export preset.");
+    }
+    missing
+}
+
+fn new_export_preset(app: &mut DesignApp) {
+    if !no_document_for_export(app) {
+        crate::export_batch_dialog::open(app, None, None);
+    }
 }
 
 fn edit_export_preset(app: &mut DesignApp, name: &str) {
-    if app.session.active().is_none() {
-        say(app, "Open a document to edit an export preset.");
+    if !no_document_for_export(app) {
+        crate::export_batch_dialog::open(app, None, Some(name));
+    }
+}
+
+fn copy_export_preset(app: &mut DesignApp, settings: &Value, name: &str) {
+    if no_document_for_export(app) {
         return;
     }
-    crate::export_batch_dialog::open(app, None, Some(name));
+    match serde_json::from_value::<ExportJob>(settings.clone()) {
+        Ok(job) => crate::export_batch_dialog::open_copy(app, job, name),
+        Err(e) => report(app, e.to_string()),
+    }
 }
 
 fn tr<'a>(app: &DesignApp, s: &'a str) -> &'a str {
@@ -110,11 +131,6 @@ pub(crate) fn open(app: &mut DesignApp, kind: &str, select: Option<&str>, return
     fields.insert(OPENING.into(), json!(OPENINGS.fetch_add(1, Ordering::Relaxed)));
     app.ui.dialog = Some(Dialog::new(ID, Value::Object(fields)));
     Ok(Value::Null)
-}
-
-fn unknown_kind(kind: &str) -> String {
-    let ids: Vec<&str> = presets::kinds().iter().map(|k| k.id()).collect();
-    format!("unknown preset kind `{kind}` ({})", ids.join(", "))
 }
 
 /// Done, Escape or the close button: the manager closes, and Export Layouts opens again when it came from there.
@@ -170,6 +186,23 @@ fn changeable(key: &str) -> bool {
 
 fn rows_of(rows: &&Vec<PresetRow<String>>, _: &Env) -> Vec<PresetRow<String>> {
     rows.to_vec()
+}
+
+/// The manager's rows of one kind and what they were built from, so a pass rebuilds them only when that changed.
+#[derive(Default)]
+pub(crate) struct RowCache {
+    key: Option<RowsKey>,
+    rows: Vec<PresetRow<String>>,
+}
+
+#[derive(PartialEq)]
+struct RowsKey {
+    kind: &'static str,
+    presets: u64,
+    /// The active document's uid, identity and revision: its entries are rows, and undo changes them without a
+    /// presets change.
+    document: Option<(u64, u64, u64)>,
+    language: String,
 }
 
 /// The rows of `kind`: the name, its summary as the detail line and tooltip, and the words that set it apart
@@ -276,6 +309,9 @@ fn set_selected(d: &mut Dialog, kind: &str, key: Option<String>) {
     }
 }
 
+/// What the user asked for in a pass, run once the dialog is written back.
+type Steps = Vec<Box<dyn FnOnce(&mut DesignApp)>>;
+
 /// Draws the manager and runs what the user did in it.
 pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     let Some(mut d) = app.ui.dialog.clone().filter(|d| d.id == ID) else { return };
@@ -295,28 +331,40 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     let actions = actions(app, kind, chosen);
     let labels: Vec<(Label, Option<Label>)> = actions.iter().map(|action| (Label::from(tr(action_label(*action, chosen))), None)).collect();
     let kinds: Vec<Entry<String>> = presets::kinds().iter().map(|k| Entry::new(k.id().to_owned(), tr(k.label()))).collect();
-    let rows = rows(app, kind);
-    let source = PresetSource::new(&rows, PresetFns::new(rows_of).can_rename(|_, key| changeable(key)).can_delete(|_, key| changeable(key)));
+    let key = RowsKey {
+        kind: kind.id(),
+        presets: app.session.presets_revision,
+        document: app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision)),
+        language: lang.clone(),
+    };
+    if app.preset_rows.key.as_ref() != Some(&key) {
+        app.preset_rows = RowCache { rows: rows(app, kind), key: Some(key) };
+    }
     let mut picked_kind = kind.id().to_owned();
     let opening = d.fields.get(OPENING).and_then(Value::as_u64).unwrap_or(0);
-    // The area only gives the dialog a parent: the pattern mounts its own modal layer. Its id names the opening, so
-    // each opening starts with a fresh list.
-    let shown = egui::Area::new(egui::Id::unique("designcraft_presets_host").with(opening)).order(egui::Order::Foreground).show(ctx, |ui| {
-        if !enabled {
-            ui.disable();
-        }
-        PresetManager::new(tr(kind.label()), &kinds, Bind::bound(&mut picked_kind), &source)
-            .actions(labels)
-            .empty(tr("No presets of this kind yet."))
-            .show(ui)
-    });
-    let out = shown.inner;
+    let out = {
+        let rows = &app.preset_rows.rows;
+        let source = PresetSource::new(rows, PresetFns::new(rows_of).can_rename(|_, key| changeable(key)).can_delete(|_, key| changeable(key)));
+        // The area only gives the dialog a parent: the pattern mounts its own modal layer. Its id names the opening,
+        // so each opening starts with a fresh list.
+        let area = egui::Area::new(egui::Id::unique("designcraft_presets_host").with(opening)).order(egui::Order::Foreground);
+        area.show(ctx, |ui| {
+            if !enabled {
+                ui.disable();
+            }
+            PresetManager::new(tr(kind.label()), &kinds, Bind::bound(&mut picked_kind), &source)
+                .actions(labels)
+                .empty(tr("No presets of this kind yet."))
+                .show(ui)
+        })
+        .inner
+    };
     let mut kind = kind;
     if let Some(next) = out.taken.kind.as_deref().and_then(presets::kind).filter(|next| next.id() != kind.id()) {
         kind = next;
         d.fields.insert(KIND.into(), json!(kind.id()));
     }
-    let mut steps = Vec::new();
+    let mut steps: Steps = Vec::new();
     for event in out.taken.events {
         match event {
             PresetEvent::Selection(SelectionChange::Set(keys)) => set_selected(&mut d, kind.id(), keys.last().cloned()),
@@ -328,29 +376,30 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
             PresetEvent::Select { key, .. } => set_selected(&mut d, kind.id(), Some(key)),
             PresetEvent::Activate { key, .. } => {
                 set_selected(&mut d, kind.id(), Some(key.clone()));
-                steps.push(Step::Edit(key));
+                steps.push(Box::new(move |app: &mut DesignApp| run_action(app, kind, Action::Edit, Some(key))));
             }
-            PresetEvent::Rename { key, text, .. } => steps.push(Step::Rename(key, text)),
+            PresetEvent::Rename { key, text, .. } => steps.push(Box::new(move |app: &mut DesignApp| rename(app, kind, &key, &text))),
             PresetEvent::Delete(key) => ask_delete(&mut d, kind, key, &mut steps),
-            PresetEvent::Footer(PresetFooterEvent::New) => steps.push(Step::Action(Action::New)),
-            PresetEvent::Footer(PresetFooterEvent::Delete) => {
-                if let Some(key) = selected_key(&d, kind.id()) {
-                    ask_delete(&mut d, kind, key, &mut steps);
-                } else {
-                    steps.push(Step::Say("Choose a preset to delete."));
-                }
+            PresetEvent::Footer(PresetFooterEvent::New) => steps.push(Box::new(move |app: &mut DesignApp| run_action(app, kind, Action::New, None))),
+            PresetEvent::Footer(PresetFooterEvent::Delete) => match selected_key(&d, kind.id()) {
+                Some(key) => ask_delete(&mut d, kind, key, &mut steps),
+                None => steps.push(Box::new(|app: &mut DesignApp| say(app, "Choose a preset to delete."))),
+            },
+            PresetEvent::Footer(PresetFooterEvent::NewGroup) => {
+                steps.push(Box::new(|app: &mut DesignApp| say(app, "Presets aren't kept in groups.")))
             }
-            PresetEvent::Footer(PresetFooterEvent::NewGroup) => steps.push(Step::Say("Presets aren't kept in groups.")),
             _ => {}
         }
     }
-    steps.extend(out.taken.actions.into_iter().filter_map(|at| actions.get(at).copied()).map(Step::Action));
+    for action in out.taken.actions.into_iter().filter_map(|at| actions.get(at).copied()) {
+        steps.push(Box::new(move |app: &mut DesignApp| run_action(app, kind, action, None)));
+    }
     let close = out.closed.is_some();
     if let Some(names) = pending_delete(&d, kind.id()) {
         match confirm_delete(ctx, &lang, opening, &names) {
             Some(true) => {
                 d.fields.remove(PENDING_DELETE);
-                steps.push(Step::DeleteUser(names));
+                steps.push(Box::new(move |app: &mut DesignApp| delete(app, kind, Source::User, &names)));
             }
             Some(false) => {
                 d.fields.remove(PENDING_DELETE);
@@ -367,37 +416,17 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         if app.ui.dialog.as_ref().is_none_or(|d| d.id != ID) {
             break;
         }
-        run_step(app, kind, step);
+        step(app);
     }
     if close && let Some(d) = app.ui.dialog.take_if(|d| d.id == ID) {
         closed(app, &d);
     }
 }
 
-/// What the user asked for in a pass, run once the dialog is written back.
-enum Step {
-    Action(Action),
-    Edit(String),
-    Rename(String, String),
-    Delete(String),
-    DeleteUser(Vec<String>),
-    Say(&'static str),
-}
-
-fn run_step(app: &mut DesignApp, kind: &'static dyn KindOps, step: Step) {
-    let selected = app.ui.dialog.as_ref().and_then(|d| selected_key(d, kind.id()));
-    match step {
-        Step::Action(action) => run_action(app, kind, action, selected),
-        Step::Edit(key) => run_action(app, kind, Action::Edit, Some(key)),
-        Step::Rename(key, text) => rename(app, kind, &key, &text),
-        Step::Delete(key) => delete(app, kind, &key),
-        Step::DeleteUser(names) => delete_user(app, kind, &names),
-        Step::Say(message) => say(app, message),
-    }
-}
-
-fn run_action(app: &mut DesignApp, kind: &'static dyn KindOps, action: Action, selected: Option<String>) {
-    let chosen = selected.as_deref().and_then(parse_key).map(|(source, name)| (source, name.to_owned()));
+/// Runs `action` on the row `key`, or on the selected row.
+fn run_action(app: &mut DesignApp, kind: &'static dyn KindOps, action: Action, key: Option<String>) {
+    let key = key.or_else(|| app.ui.dialog.as_ref().and_then(|d| selected_key(d, kind.id())));
+    let chosen = key.as_deref().and_then(parse_key).map(|(source, name)| (source, name.to_owned()));
     let id = kind.id();
     match (action, chosen) {
         (Action::New, _) => match editor(id) {
@@ -415,18 +444,24 @@ fn run_action(app: &mut DesignApp, kind: &'static dyn KindOps, action: Action, s
                 say(app, "These presets have no editor.");
                 return;
             };
-            let name = if source == Source::User {
-                name
-            } else {
-                match app.run("preset.duplicate", json!({"kind": id, "name": name, "source": source_word(source)})) {
-                    Ok(r) => r["name"].as_str().unwrap_or(&name).to_owned(),
-                    Err(e) => {
-                        report(app, e);
-                        return;
-                    }
+            if source == Source::User {
+                (editor.edit)(app, &name);
+                return;
+            }
+            let settings = match app.run("preset.get", json!({"kind": id, "name": name, "source": source_word(source)})) {
+                Ok(r) => r["settings"].clone(),
+                Err(e) => {
+                    report(app, e);
+                    return;
                 }
             };
-            (editor.edit)(app, &name);
+            match kind.copy_name(&app.session, &name) {
+                Some(copy) => (editor.copy)(app, &settings, &copy),
+                None => {
+                    let message = tr(app, "No free name for a copy of {name}.").replace("{name}", &name);
+                    report(app, message);
+                }
+            }
         }
         (Action::Duplicate, Some((source, name))) => {
             match app.run("preset.duplicate", json!({"kind": id, "name": name, "source": source_word(source)})) {
@@ -487,7 +522,7 @@ fn rename(app: &mut DesignApp, kind: &'static dyn KindOps, key: &str, text: &str
 
 /// The pattern's Delete on the row `key`: a document's preset goes at once (its delete can be undone), a user preset
 /// waits for the confirmation, a built-in is refused.
-fn ask_delete(d: &mut Dialog, kind: &'static dyn KindOps, key: String, steps: &mut Vec<Step>) {
+fn ask_delete(d: &mut Dialog, kind: &'static dyn KindOps, key: String, steps: &mut Steps) {
     match parse_key(&key) {
         Some((Source::User, name)) => {
             let mut names = pending_delete(d, kind.id()).unwrap_or_default();
@@ -496,8 +531,11 @@ fn ask_delete(d: &mut Dialog, kind: &'static dyn KindOps, key: String, steps: &m
             }
             d.fields.insert(PENDING_DELETE.into(), json!({"kind": kind.id(), "names": names}));
         }
-        Some((Source::BuiltIn, _)) => steps.push(Step::Say("Built-in presets can't be deleted.")),
-        Some((Source::Document, _)) => steps.push(Step::Delete(key)),
+        Some((Source::BuiltIn, _)) => steps.push(Box::new(|app: &mut DesignApp| say(app, "Built-in presets can't be deleted."))),
+        Some((Source::Document, name)) => {
+            let names = vec![name.to_owned()];
+            steps.push(Box::new(move |app: &mut DesignApp| delete(app, kind, Source::Document, &names)));
+        }
         None => {}
     }
 }
@@ -538,39 +576,19 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
     }
 }
 
-/// Deletes the user presets `names` of `kind`, which the user confirmed.
-fn delete_user(app: &mut DesignApp, kind: &'static dyn KindOps, names: &[String]) {
-    match app.run("preset.delete", json!({"kind": kind.id(), "names": names, "source": "user"})) {
+/// Deletes the presets `names` of `kind` in `source`: user presets the user confirmed, or a document's preset.
+fn delete(app: &mut DesignApp, kind: &'static dyn KindOps, source: Source, names: &[String]) {
+    match app.run("preset.delete", json!({"kind": kind.id(), "names": names, "source": source_word(source)})) {
         Ok(_) => {
             if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
                 set_selected(d, kind.id(), None);
             }
-            let message = match names {
-                [name] => tr(app, "Deleted {name}.").replace("{name}", name),
+            let message = match (names, source) {
+                ([name], Source::Document) => tr(app, "Deleted {name} from the document.").replace("{name}", name),
+                ([name], _) => tr(app, "Deleted {name}.").replace("{name}", name),
                 _ => tr(app, "Deleted {n} presets.").replace("{n}", &names.len().to_string()),
             };
             report(app, message);
-        }
-        Err(e) => report(app, e),
-    }
-}
-
-fn delete(app: &mut DesignApp, kind: &'static dyn KindOps, key: &str) {
-    let Some((source, name)) = parse_key(key) else { return };
-    if source == Source::BuiltIn {
-        say(app, "Built-in presets can't be deleted.");
-        return;
-    }
-    match app.run("preset.delete", json!({"kind": kind.id(), "names": [name], "source": source_word(source)})) {
-        Ok(_) => {
-            if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
-                set_selected(d, kind.id(), None);
-            }
-            let message = match source {
-                Source::Document => tr(app, "Deleted {name} from the document."),
-                _ => tr(app, "Deleted {name}."),
-            };
-            report(app, message.replace("{name}", name));
         }
         Err(e) => report(app, e),
     }
@@ -671,41 +689,36 @@ fn export(app: &mut DesignApp, kind: &str, name: &str, source: Option<&str>, pat
     }
     if let Some(path) = path {
         params["path"] = json!(path);
-        return export_with(app, params, path.to_owned());
     }
-    let file_name = format!("{name}.json");
-    if app.services.download.is_some() {
-        let r = match app.run("preset.export", params) {
-            Ok(r) => r,
-            Err(e) => {
-                report(app, e.clone());
-                return Err(e);
-            }
-        };
-        let file_name = r["fileName"].as_str().map_or(file_name, str::to_owned);
-        let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-        let download = app.services.download.as_mut().ok_or("no download service")?;
-        if let Err(e) = download(&file_name, &bytes) {
-            let e = format!("could not download {file_name}: {e}");
-            report(app, e.clone());
-            return Err(e);
-        }
-        let message = tr(app, "Exported {name} to {file}.").replace("{name}", name).replace("{file}", &file_name);
-        report(app, message);
-        return Ok(r);
+    if path.is_some() || app.services.download.is_some() {
+        return export_with(app, params);
     }
-    app.ask_save(&file_name, Bound::App, move |app, path| {
+    app.ask_save(&format!("{name}.json"), Bound::App, move |app, path| {
         let mut params = params;
         params["path"] = json!(path);
-        export_with(app, params, path)
+        export_with(app, params)
     })
 }
 
-fn export_with(app: &mut DesignApp, params: Value, path: String) -> Result<Value, String> {
+/// Runs `preset.export` and says where the file went: the `path` in `params`, else a download.
+fn export_with(app: &mut DesignApp, params: Value) -> Result<Value, String> {
     let name = params["name"].as_str().unwrap_or_default().to_owned();
-    match app.run("preset.export", params) {
-        Ok(r) => {
-            let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
+    let path = params["path"].as_str().map(str::to_owned);
+    let done = app.run("preset.export", params).and_then(|r| {
+        let file = match path {
+            Some(path) => std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned()),
+            None => {
+                let file = r["fileName"].as_str().unwrap_or_default().to_owned();
+                let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+                let download = app.services.download.as_mut().ok_or("no download service")?;
+                download(&file, &bytes).map_err(|e| format!("could not download {file}: {e}"))?;
+                file
+            }
+        };
+        Ok((r, file))
+    });
+    match done {
+        Ok((r, file)) => {
             let message = tr(app, "Exported {name} to {file}.").replace("{name}", &name).replace("{file}", &file);
             report(app, message);
             Ok(r)

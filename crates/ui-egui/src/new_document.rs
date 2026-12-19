@@ -330,6 +330,17 @@ pub(crate) fn open_for_preset(app: &mut DesignApp, edit: Option<&str>) {
     app.ui.dialog = Some(Dialog::new("newDocument", fields));
 }
 
+/// New Document on its Saved tab with the settings `nd` of a built-in's or a document's preset, and the Save Document
+/// Preset popover open on `name`, a free name: Save Preset makes the copy. No saved preset has the name, so none is
+/// picked.
+pub(crate) fn open_copy_for_preset(app: &mut DesignApp, nd: &NewDocument, name: &str) {
+    open_for_preset(app, Some(name));
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.fields.extend(fields_for(nd));
+        d.fields.insert("preset".into(), json!(""));
+    }
+}
+
 struct Card {
     key: String,
     label: String,
