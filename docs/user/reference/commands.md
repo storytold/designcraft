@@ -1,0 +1,5109 @@
+---
+title: Command reference
+description: Every command DesignCraft scripts, the command line and AI assistants can run, with its parameters.
+order: 10
+---
+
+<!-- Generated from the command registry by `cargo xtask commands`. Edit the command's `params` text in crates/engine/src/cmd, not this page. -->
+
+Every command that a script, `designcraft-cli` or an AI assistant can run on a document, grouped by the first part of its id. [Automate DesignCraft with scripts](../guides/scripting.md) shows how to run them. The open DesignCraft window has more commands of its own, with ids that start with `app.`, `view.` or `window.`. A script run in the window can use those too, but this page doesn't list them.
+
+This page is generated from DesignCraft's source code and can list commands that are newer than your installed version. To see the commands your version has, run `designcraft-cli commands`, or `designcraft-cli describe COMMAND` for one command.
+
+How to read an entry:
+
+- The heading is the command id, the name a script uses.
+- Next come the label the app shows, the menu it is in and its shortcut, when it has them.
+- The code block lists the parameters, written as `{name: type, ...}`. A `?` after a name means the parameter is optional, and `a | b` means one or the other.
+- Lengths and positions are in points (72 pt = 1 in).
+
+## Contents
+
+- [anchor](#anchor)
+- [anchored](#anchored)
+- [app](#app)
+- [article](#article)
+- [book](#book)
+- [bookmark](#bookmark)
+- [button](#button)
+- [changes](#changes)
+- [color](#color)
+- [condition](#condition)
+- [conveyor](#conveyor)
+- [data](#data)
+- [document](#document)
+- [edit](#edit)
+- [endnote](#endnote)
+- [file](#file)
+- [find](#find)
+- [flex](#flex)
+- [font](#font)
+- [footnote](#footnote)
+- [form](#form)
+- [frame](#frame)
+- [gap](#gap)
+- [guide](#guide)
+- [hyperlink](#hyperlink)
+- [hyphenation](#hyphenation)
+- [index](#index)
+- [ink](#ink)
+- [layer](#layer)
+- [layout](#layout)
+- [library](#library)
+- [line](#line)
+- [links](#links)
+- [liquid](#liquid)
+- [list](#list)
+- [math](#math)
+- [media](#media)
+- [note](#note)
+- [object](#object)
+- [page](#page)
+- [path](#path)
+- [place](#place)
+- [preflight](#preflight)
+- [prefs](#prefs)
+- [script](#script)
+- [select](#select)
+- [selection](#selection)
+- [snippet](#snippet)
+- [spelling](#spelling)
+- [states](#states)
+- [story](#story)
+- [strokeStyle](#strokestyle)
+- [style](#style)
+- [swatch](#swatch)
+- [table](#table)
+- [text](#text)
+- [toc](#toc)
+- [tool](#tool)
+- [transform](#transform)
+- [type](#type)
+- [variables](#variables)
+- [view](#view)
+- [xml](#xml)
+- [xref](#xref)
+
+## anchor
+
+### `anchor.create`
+
+**New Hyperlink Destination…** · menu: Type › Hyperlinks & Cross-References
+
+```text
+{name} — a text anchor at the insertion point; the name is the document's, so it must not be one another anchor already has
+```
+
+### `anchor.list`
+
+**Text Anchors**
+
+```text
+{} → [{id, name, story, pos, page}]
+```
+
+## anchored
+
+### `anchored.contentTransform`
+
+**Transform Anchored Image Content**
+
+```text
+{story?, index? (default: selected anchored object), dx?, dy?, scale?} — move or scale graphic content while keeping its anchored frame unchanged
+```
+
+### `anchored.insert`
+
+**Insert Anchored Object…** · menu: Object › Anchored Object
+
+```text
+{ids, story?, pos? (default: the text insertion point), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)} — moves the items into the text
+```
+
+### `anchored.linkCaption`
+
+**Link Anchored Caption**
+
+```text
+{image: item id, caption?: item id|null} — explicitly link or unlink a graphic and a text-frame caption in the same text scope
+```
+
+### `anchored.list`
+
+**Anchored Objects**
+
+```text
+{story?} → [{story, index, pos, position, size}]
+```
+
+### `anchored.options`
+
+**Anchored Object Options…** · menu: Object › Anchored Object
+
+```text
+{story?, index? (default: the selected anchored object, else the one at the insertion point), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)}
+```
+
+### `anchored.release`
+
+**Release** · menu: Object › Anchored Object
+
+```text
+{story?, index? (default: the selected anchored object, else the one at the insertion point)} — puts the object back on the page where it is now and removes it from the text
+```
+
+### `anchored.resize`
+
+**Resize Anchored Object**
+
+```text
+{story?, index? (default: the selected anchored object), from: rect, to: rect (the object's bounds before and after, in its own space: [x0, y0, x1, y1]), content?: bool (scale its content with it; default: the frame alone resizes and crops it from the sides that moved)} — the text then places it again and reflows around it
+```
+
+### `anchored.select`
+
+**Select Anchored Object**
+
+```text
+{story, index} — selects the anchored object as an object (the Selection tool clicking it); Delete removes it from the text, anchored.resize / options / release act on it
+```
+
+## app
+
+### `app.links`
+
+**Community & Project Links**
+
+```text
+{} → {discord, website, appPage, github, issues} (ArtCraft Discord, website, DesignCraft page and repository)
+```
+
+## article
+
+### `article.add`
+
+**Add Selection to Article**
+
+```text
+{name, ids? (default: the selection)} — appended in order
+```
+
+### `article.delete`
+
+**Delete Article**
+
+```text
+{name}
+```
+
+### `article.list`
+
+**Articles**
+
+```text
+{} → [{name, items, export}]
+```
+
+### `article.new`
+
+**New Article** · menu: Window › Articles
+
+```text
+{name?, ids? (default: the selection)} → {name}
+```
+
+### `article.options`
+
+**Article Options**
+
+```text
+{name, to?: new name, export?: bool, order?: [ids] (reorder)}
+```
+
+### `article.remove`
+
+**Remove from Article**
+
+```text
+{name, ids}
+```
+
+## book
+
+### `book.add`
+
+**Add Document**
+
+```text
+{path, at?: index}
+```
+
+### `book.close`
+
+**Close Book**
+
+```text
+{}
+```
+
+### `book.exportPdf`
+
+**Export Book to PDF…**
+
+```text
+{path?, pages?: "1-3,5" or [n] (counted through the book, in book order), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages, warnings} (no path: {base64, …})
+```
+
+### `book.list`
+
+**Book**
+
+```text
+{} → {path, styleSource, numberingNeedsUpdate, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), pages, firstPage}]}
+```
+
+### `book.move`
+
+**Move Book Document**
+
+```text
+{from, to} — zero-based indices; to is the final index after removal (0..document count). Saves only the manifest; then Update Numbering and TOC
+```
+
+### `book.new`
+
+**New Book** · menu: File › New
+
+```text
+{path} — an empty book file (.dcbook)
+```
+
+### `book.open`
+
+**Open Book**
+
+```text
+{path} → {documents}
+```
+
+### `book.openDocument`
+
+**Open Book Document**
+
+```text
+{index} — open the chapter at this zero-based Book index, resolving its path relative to the Book file
+```
+
+### `book.outsideFolder`
+
+**Chapters Outside the Book's Folder**
+
+```text
+{command?: "book.paginate"|"book.syncStyles"|"book.refreshToc"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}
+```
+
+### `book.paginate`
+
+**Update Numbering**
+
+```text
+{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
+```
+
+### `book.refreshToc`
+
+**Refresh Table of Contents**
+
+```text
+{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}
+```
+
+### `book.remove`
+
+**Remove Document**
+
+```text
+{index}
+```
+
+### `book.styleSource`
+
+**Style Source**
+
+```text
+{index}
+```
+
+### `book.syncStyles`
+
+**Synchronize Book**
+
+```text
+{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}
+```
+
+### `book.tocFreshness`
+
+**Book Table of Contents Freshness**
+
+```text
+{check?: bool} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit). With check false it only looks for an Entire Book table and returns {configured} without fresh when there is one
+```
+
+## bookmark
+
+### `bookmark.add`
+
+**New Bookmark**
+
+```text
+{name?, page? (1-based; default: current selection's page or 1)}
+```
+
+### `bookmark.delete`
+
+**Delete Bookmark**
+
+```text
+{index}
+```
+
+### `bookmark.list`
+
+**Bookmarks**
+
+```text
+{}
+```
+
+### `bookmark.rename`
+
+**Rename Bookmark**
+
+```text
+{index, name}
+```
+
+## button
+
+### `button.clear`
+
+**Convert to Object** · menu: Object › Interactive
+
+```text
+{ids?}
+```
+
+### `button.list`
+
+**Buttons**
+
+```text
+{} → [{id, name, action}]
+```
+
+### `button.set`
+
+**Convert to Button** · menu: Object › Interactive
+
+```text
+{ids?, action: page|firstPage|lastPage|nextPage|previousPage|url|none, page?, url?} — the selected objects act on release in interactive PDF
+```
+
+## changes
+
+### `changes.accept`
+
+**Accept Change**
+
+```text
+{story, start} — the change at that position
+```
+
+### `changes.acceptAll`
+
+**Accept All Changes** · menu: Type › Track Changes
+
+```text
+{story?} — deleted text goes, added text stays
+```
+
+### `changes.list`
+
+**Changes**
+
+```text
+{} → [{story, start, end, kind: inserted|deleted, text}]
+```
+
+### `changes.reject`
+
+**Reject Change**
+
+```text
+{story, start} — the change at that position
+```
+
+### `changes.rejectAll`
+
+**Reject All Changes** · menu: Type › Track Changes
+
+```text
+{story?} — added text goes, deleted text comes back
+```
+
+### `changes.track`
+
+**Track Changes** · menu: Type › Track Changes
+
+```text
+{on?: bool (default: toggle)}
+```
+
+## color
+
+### `color.convert`
+
+**Convert Color**
+
+```text
+{color: {model: rgb, r, g, b} | {model: cmyk, c, m, y, k} | {model: gray, k}, to: rgb|cmyk|gray|lab} — through the working spaces
+```
+
+### `color.extractTheme`
+
+**Extract Color Theme**
+
+```text
+{id?: selected image frame} → {from, colors: [up to five RGB hex colours]} — samples the source raster, ignoring transparent pixels; at most 16 million pixels
+```
+
+### `color.loadProfile`
+
+**Load Profile…**
+
+```text
+{path} — an ICC profile (.icc/.icm) to use as a working space or proof target
+```
+
+### `color.sample`
+
+**Sample Color (Eyedropper)**
+
+```text
+{at: [x,y] (spread coords), spread?, target?: fill|stroke, ids?, matchFrom?: id} → {color: "#rrggbb", swatch, from: image id} — the Eyedropper on a placed image: the colour the page shows at the point as the canvas draws it in Normal view (an unnamed colour; Preview mode and Proof Colors are not followed, so non-printing objects over the image are sampled too) fills the selected text, else the selected objects. With no opaque image pixel there, `matchFrom` gives the object whose attributes apply instead (object.matchAttributes)
+```
+
+### `color.settings`
+
+**Color Settings**
+
+```text
+{rgb?: working RGB profile, cmyk?: working CMYK profile, intent?: perceptual|relative|saturation|absolute, bpc?: bool} → {rgb, cmyk, intent, bpc, profiles}
+```
+
+## condition
+
+### `condition.apply`
+
+**Apply Condition**
+
+```text
+{name, on?: bool (default true), only?: bool (remove the others)} — to the selected text; `name: null` with `only` removes all
+```
+
+### `condition.delete`
+
+**Delete Condition**
+
+```text
+{name} — the text it was applied to stays (shown)
+```
+
+### `condition.list`
+
+**Conditions**
+
+```text
+{} → [{name, color, visible}]
+```
+
+### `condition.new`
+
+**New Condition…** · menu: Window › Type & Tables › Conditional Text
+
+```text
+{name, color?: [r, g, b], visible?} → {name}
+```
+
+### `condition.options`
+
+**Condition Options…**
+
+```text
+{name, to?: new name, color?: [r, g, b], visible?: bool}
+```
+
+## conveyor
+
+### `conveyor.clear`
+
+**Clear Conveyor**
+
+```text
+{}
+```
+
+### `conveyor.collect`
+
+**Collect**
+
+```text
+{ids? (default: the selection)} — each object onto the Content Collector conveyor → {count}
+```
+
+### `conveyor.list`
+
+**Conveyor**
+
+```text
+{} → [name]
+```
+
+### `conveyor.place`
+
+**Place**
+
+```text
+{index? (0), spread?, x?, y?, keep?: bool (stay on the conveyor)} — the Content Placer: the collected object at x/y (top-left)
+```
+
+## data
+
+### `data.fields`
+
+**Data Fields**
+
+```text
+{csv? | rows? | path? | bytes? | base64?, name?, delimiter?, sheet?} → [{name, kind, uses}]; no params reads the linked source and does not attach one
+```
+
+### `data.merge`
+
+**Create Merged Document…**
+
+```text
+{csv? | rows? | path? | bytes? | base64?, name?, delimiter?, sheet?, records?, one?, range?, perPage?, arrange?, insets?, columnSpacing?, rowSpacing?, fitting?, center?, linkImages?, limit?, spread?: removed (passing it is an error)} → {records, pages, missingImages, oversetStories, warnings}
+```
+
+### `data.options`
+
+**Data Merge Options**
+
+```text
+{records?, one?, range?, perPage?, arrange?, insets?, columnSpacing?, rowSpacing?, fitting?, center?, linkImages?, limit?}
+```
+
+### `data.placeholder.add`
+
+**Insert Field**
+
+```text
+{field, role?: text|image|qr|hyperlink, story?, at?, end?, item?} → {id}; an image field at a text insertion point merges as an inline image; with the insertion point in a table cell or a note → {cell: true, marker} (a typed marker, not an anchored placeholder; an image field there is an error unless role is text)
+```
+
+### `data.placeholder.remove`
+
+**Remove Field**
+
+```text
+{id}
+```
+
+### `data.preview`
+
+**Preview Record**
+
+```text
+{record?: n} → fill the template with that record (session only)
+```
+
+### `data.preview.stop`
+
+**Stop Preview**
+
+```text
+{} → restore the unfilled template
+```
+
+### `data.source.remove`
+
+**Remove Data Source**
+
+```text
+{} → drop the source; placeholders stay
+```
+
+### `data.source.select`
+
+**Select Data Source…**
+
+```text
+{path | bytes|base64, name, delimiter?: comma|tab|semicolon, sheet?} → {fields, records, warnings}
+```
+
+### `data.source.update`
+
+**Update Data Source**
+
+```text
+{} → re-read the linked file
+```
+
+## document
+
+### `document.epubSplit`
+
+**EPUB Split Document**
+
+```text
+{split?: "off"|"exportTags"|{style: name}} — EPUB Export Options › Split Document, stored with the document: one content file (off, the default), a file before each paragraph whose style has Export Tagging › Split Document on (exportTags), or before each paragraph of one style → {split}
+```
+
+### `document.history`
+
+**History**
+
+```text
+{}
+```
+
+### `document.history.states`
+
+**History States**
+
+```text
+{}
+```
+
+### `document.inspect`
+
+**Inspect Document**
+
+```text
+{} → pages, spreads, items, stories (with overset), styles, swatches, selection
+```
+
+### `document.list`
+
+**List Documents**
+
+```text
+{}
+```
+
+### `document.preferences`
+
+**Document Preferences**
+
+```text
+{horizontalUnits?, verticalUnits?: points|picas|inches|millimeters|…, keyboardIncrement? (pt), kerningIncrement? (1/1000 em: Alt+Left/Right in text), baselineGrid?: {start, increment, relativeTo, color, viewThreshold}, grid?: {horizontal, vertical, subdivisions, color, inBack}, pasteboard?: [h, v], marginColor?, columnColor?, bleedColor?, slugColor?: [r, g, b], advancedType?: {superscriptSize, superscriptPosition, subscriptSize, subscriptPosition} (%), overprintBlack?, glyphFallback? (draw characters the font lacks from fallback fonts; off: as the font's missing-glyph box), rulerOrigin?: spread|page|spine (what rulers and X/Y measure from, with the zero point)} → those settings
+```
+
+## edit
+
+### `edit.cancelPreview`
+
+**Cancel Preview**
+
+```text
+{} — the document goes back to how it was before the preview
+```
+
+### `edit.clear`
+
+**Clear** · menu: Edit · shortcut: `Delete`
+
+```text
+{ids?} — delete selected items (or the selected text, points or ruler guides)
+```
+
+### `edit.commitPreview`
+
+**Commit Preview**
+
+```text
+{} — the open preview becomes one undo step
+```
+
+### `edit.copy`
+
+**Copy** · menu: Edit · shortcut: `Cmd+C`
+
+```text
+{} → {text} when text is selected (with formatting, footnotes, markers)
+```
+
+### `edit.cut`
+
+**Cut** · menu: Edit · shortcut: `Cmd+X`
+
+```text
+{}
+```
+
+### `edit.deselectAll`
+
+**Deselect All** · menu: Edit · shortcut: `Cmd+Shift+A`
+
+```text
+{}
+```
+
+### `edit.duplicate`
+
+**Duplicate** · menu: Edit · shortcut: `Cmd+Alt+Shift+D`
+
+```text
+{}
+```
+
+### `edit.history.clear`
+
+**Clear History**
+
+```text
+{}
+```
+
+### `edit.history.delete`
+
+**Delete History State**
+
+```text
+{index: integer from 1 (the state to delete; it and every later state go; the starting state 0 can't be deleted)}
+```
+
+### `edit.history.go`
+
+**Go to History State**
+
+```text
+{index: integer}
+```
+
+### `edit.history.newDocument`
+
+**New Document from History State**
+
+```text
+{index?: integer (default: the current state)}
+```
+
+### `edit.paste`
+
+**Paste** · menu: Edit · shortcut: `Cmd+V`
+
+```text
+{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}
+```
+
+### `edit.pasteImage`
+
+**Paste Image**
+
+```text
+{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP) or a PDF or EPS as base64, name?: its name in the Links panel ending in an image extension (.pdf or .eps for a PDF or EPS; default "Pasted image.png"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width
+```
+
+### `edit.pasteInPlace`
+
+**Paste in Place** · menu: Edit · shortcut: `Cmd+Alt+Shift+V`
+
+```text
+{spread?: index (0)}
+```
+
+### `edit.pasteInto`
+
+**Paste Into** · menu: Edit · shortcut: `Cmd+Alt+V`
+
+```text
+{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it
+```
+
+### `edit.pasteSvg`
+
+**Paste Vector Art**
+
+```text
+{svg: markup (what Illustrator, VectorCraft or Figma put on the clipboard), spread?, at?: [x, y] (spread coords of the art's centre; default the first page's centre)} → {ids, warnings} — paths with their fills and strokes, groups as groups, text as outlines
+```
+
+### `edit.pasteWithoutFormatting`
+
+**Paste without Formatting** · menu: Edit · shortcut: `Cmd+Shift+V`
+
+```text
+{text?} — plain text at the insertion point, in the format there
+```
+
+### `edit.preview`
+
+**Preview Change**
+
+```text
+{label, command, params?} — run `command` on the document as it was before the preview began, replacing the last preview; the first call opens a preview named `label` (the undo step's name)
+```
+
+### `edit.redo`
+
+**Redo** · menu: Edit · shortcut: `Cmd+Shift+Z`
+
+```text
+{}
+```
+
+### `edit.selectAll`
+
+**Select All** · menu: Edit · shortcut: `Cmd+A`
+
+```text
+{} — all items on the active spreads, or all text in the story
+```
+
+### `edit.stepAndRepeat`
+
+**Step and Repeat…** · menu: Edit · shortcut: `Cmd+Alt+U`
+
+```text
+{count?: 1..1000, dx?, dy?, rows?, columns?, ids?} — copies of the selection (or ids) offset by (dx, dy); a selected ruler guide is copied by `dx` when vertical and by `dy` when horizontal (the other offset is ignored, each distance once so a grid never stacks two copies on one spot, copies stay within 1000000 pt of the spread origin) → {created, guides: [{spread: {kind, index}, page, index}]}; with rows/columns, a grid of at most 1000 cells, and at most 1000 item copies including group contents → {created, ids: the copies}
+```
+
+### `edit.transparencyBlendSpace`
+
+**Transparency Blend Space** · menu: Edit › Transparency Blend Space
+
+```text
+{space: cmyk|rgb} — the colour space transparency is composited in for output
+```
+
+### `edit.undo`
+
+**Undo** · menu: Edit · shortcut: `Cmd+Z`
+
+```text
+{}
+```
+
+## endnote
+
+### `endnote.delete`
+
+**Delete Endnote**
+
+```text
+{story, id} — removes the reference and its text
+```
+
+### `endnote.edit`
+
+**Edit Endnote**
+
+```text
+{story, id, text}
+```
+
+### `endnote.insert`
+
+**Insert Endnote** · menu: Type
+
+```text
+{text?} — a reference at the insertion point; the first one makes the endnote frame on a new last page → {story, id, frame}
+```
+
+### `endnote.list`
+
+**Endnotes**
+
+```text
+{} → [{story, id, number, text}] in numbering order
+```
+
+### `endnote.options`
+
+**Document Endnote Options…** · menu: Type
+
+```text
+{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|kanji, startAt?, prefix?, suffix?, heading?, headingStyle?, paraStyle?, separator?} → the options
+```
+
+## file
+
+### `file.activate`
+
+**Activate Document**
+
+```text
+{index}
+```
+
+### `file.clearRecent`
+
+**Clear Recent Files** · menu: File › Open Recent
+
+```text
+{} — empty File › Open Recent
+```
+
+### `file.close`
+
+**Close** · menu: File · shortcut: `Cmd+W`
+
+```text
+{index?}
+```
+
+### `file.deleteExportPreset`
+
+**Delete Export Preset**
+
+```text
+{name} — a saved export preset
+```
+
+### `file.deletePreset`
+
+**Delete Document Preset**
+
+```text
+{name} — a saved document preset
+```
+
+### `file.exportBatch`
+
+**Export Layouts and Versions…** · menu: File
+
+```text
+{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: "{document} - {layout}" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: "YYYY-MM-DD" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}
+```
+
+### `file.exportEpub`
+
+**Export EPUB (Reflowable)…** · menu: File
+
+```text
+{path?, title?, author?, language?: "en", identifier?: str (dc:identifier; a stable urn:uuid by default), coverImage?: path (a PNG or JPEG as the cover), tocTitle?: str (the table of contents' title; from the language by default), cover?: bool (the first page as the cover image), embedFonts?: bool (package the stylesheet's fonts whose licence allows it, whole files), split?: "off"|"exportTags"|{style: name} (Split Document for this export, not stored; the document's `document.epubSplit` by default), fixedLayout?: bool (pre-paginated: each page as an image with its text)} → {path, bytes, warnings} (no path: {base64, bytes, warnings}); warnings name images without alt text, exported as decorative, and fonts that could not be embedded
+```
+
+### `file.exportFixedEpub`
+
+**Export EPUB (Fixed Layout)…** · menu: File
+
+```text
+{path?, title?, author?, language?} — pre-paginated EPUB → {path, bytes} (no path: {base64, bytes})
+```
+
+### `file.exportHtml`
+
+**Export HTML…** · menu: File
+
+```text
+{path?, title?, language?} — one self-contained page (styles inline, images embedded), stories and graphics in reading order → {path, bytes, warnings} (no path: {text, bytes, warnings})
+```
+
+### `file.exportIdml`
+
+**Export IDML…**
+
+```text
+{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits
+```
+
+### `file.exportJpeg`
+
+**Export JPEG…** · menu: File
+
+```text
+{path?: "page.jpg" (several images become page-1.jpg, page-2.jpg, …; a spread, page-2-3.jpg), pages?: "1-3,5" | [1,3] (1-based positions; default all), spreads?: bool (one image per spread the pages are on, rather than one per page), ppi?: number (72..=1200; default 300), quality?: int (1..=100; default 85), colorSpace?: rgb|cmyk|gray (default rgb; cmyk converts to the working CMYK space of the colour settings and embeds its profile when it has one; converted from the RGB rendering, so a 100% K black comes out as a rich black), bleed?: bool (include the document bleed)} → {files: [{path, page, pages, bytes, width, height}], pages, warnings} (no path: {images: [{page, pages, base64, …}], pages, warnings}); the file records the ppi as its print resolution
+```
+
+### `file.exportPdf`
+
+**Export PDF…** · menu: File
+
+```text
+{path?, pages?: "1-3,5" | [1,3] (1-based positions: "1" is the first page, which ui.render and app.export take as page 0; default all), flatten?: high|medium|low|ppi (Transparency Flattener: spreads with transparency are rasterised; with standard x1a, the resolution complex transparent regions are rasterized at: high 300, medium 150, low 72, default 300), spreads?: bool, fullScreen?: bool, bookmarksPanel?: bool, pageLayout?: single|continuous|twoUp|twoUpCover|twoUpContinuous, view?: fitPage|fitWidth|actual, advanceSeconds?: number (interactive PDF), bleed?: bool (document bleed), marks?: bool | {crop?, bleed?, pageInfo?, weight?, offset?}, standard?: "none"|"x4"|"x1a"|"a2b" (x1a: PDF/X-1a:2003, the PDF/X-4 file flattened in its inks by craft-prepress: no transparency, only CMYK, gray and spot color), compressImages?: bool (legacy: colour and grey classes whose compression is auto are JPEG, at their quality when they name one, else 90; never a CMYK raster), compression?: {color?, gray?: {downsample?: none|bicubic|average|subsample, ppi?: 9–2400 (target), abovePpi?: 9–2400 (images above it are downsampled; default 1.5× ppi), compression?: auto|zip|jpeg (auto: a JPEG stays JPEG, other images lossless), quality?: maximum|high|medium|low|minimum (JPEG 95|80|60|40|20)}, mono?: {downsample?, ppi?, abovePpi?, compression?: zip (monochrome images are always written lossless, including a black-and-white JPEG the class downsamples)}, compressText?: bool (default true)} (Compression, craft-pdf's settings model; default no downsampling, auto; jpeg2000, none and the CCITT and run-length codecs are refused; the effective resolution is pixels over the widest width the image is drawn at; a JPEG is re-encoded only when downsampled or converted into the Output destination; a CMYK raster (a placed CMYK TIFF, Photoshop file or JPEG, or an image converted into the destination) is written as CMYK JPEG when it is opaque and the colour class's compression is jpeg, or auto with a JPEG source, else lossless, and a CMYK JPEG neither downsampled nor converted into another profile is passed through; transparent and monochrome images stay lossless), output?: {conversion?: none|destination|preserveNumbers (destination: RGB becomes the destination CMYK, and working-space CMYK is converted when the destination is another profile, and a CMYK JPEG with its own CMYK profile is converted from it unless it is the destination; preserveNumbers keeps CMYK numbers; rendering intent and black point compensation from color.settings), destination?: a CMYK profile name from color.settings (default, or "Document CMYK": the working CMYK; load a file with color.loadProfile first), or "sRGB IEC61966-2.1" (either conversion: colours, spot colours, CMYK images, gradients and blending in sRGB, with no CMYK and no CMYK profile in the file, except what placed PDF and SVG content brings, which keeps its own colours; left out with a warning in PDF/X)} (Output, craft-pdf's settings model; a converting export blends in the destination and, in PDF/X, names it as the output intent; PDF/A stays RGB; profiles, outputIntent, outputCondition, outputConditionId, registry and trapped are refused unless left at their defaults), tagged?: bool (structure tree: stories as paragraphs, figures with alt text), media?: bool (interactive: embed placed video and sound), title?, author?, created?: int (creation date in Unix seconds; default now, for reproducible files)} → {path, bytes, pages, warnings} (no path: {base64, …})
+```
+
+### `file.exportPng`
+
+**Export PNG…** · menu: File
+
+```text
+{path?: "page.png" (several images become page-1.png, page-2.png, …; a spread, page-2-3.png), pages?: "1-3,5" | [1,3] (1-based positions; default all), spreads?: bool (one image per spread the pages are on, rather than one per page), ppi?: number (72..=1200; default 300), colorSpace?: rgb|gray (default rgb), transparent?: bool (no canvas or paper fill, so the PNG's alpha is the artwork's), bleed?: bool (include the document bleed)} → {files: [{path, page, pages, bytes, width, height}], pages, warnings} (no path: {images: [{page, pages, base64, …}], pages, warnings}); the file records the ppi as its print resolution
+```
+
+### `file.exportPptx`
+
+**Export PowerPoint…** · menu: File
+
+```text
+{path?, pages?: "1-3,5" | [1,3] (1-based positions; default all), lineBreaks?: keep|reflow (keep: DesignCraft's lines, spacing and leading; reflow: one box per frame, PowerPoint sets the lines), rasterize?: bool (default true: objects PowerPoint can't show — placed PDF/EPS, type on a path, some effects — go in as 300 ppi images), embedFonts?: bool (default false, as PowerPoint's own save does; true embeds the TrueType fonts whose licences allow it), title?, author?} — every page as a slide of editable shapes, pictures, text boxes and tables → {path, bytes, slides, warnings} (no path: {base64, …})
+```
+
+### `file.exportPresets`
+
+**Export Presets**
+
+```text
+{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]}
+```
+
+### `file.exportText`
+
+**Export Text…** · menu: File
+
+```text
+{path?, format?: "txt"|"rtf"|"tagged" (Tagged Text; default from the path, else txt), story?, frame?} — the story being edited or of the selected frame → {path, bytes} (no path: {text, bytes})
+```
+
+### `file.exportXml`
+
+**Export XML…** · menu: File
+
+```text
+{path?} — the tagged content in reading order → {path, bytes} (no path: {text})
+```
+
+### `file.flattenerPreview`
+
+**Flattener Preview**
+
+```text
+{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it
+```
+
+### `file.idmlLosses`
+
+**IDML Losses**
+
+```text
+{} → {editorialNotes, endnotes, hyphenationExceptions}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes become plain text in the endnote frame). A `.idml` save refuses while any is non-zero, unless allowLoss
+```
+
+### `file.importXml`
+
+**Import XML…** · menu: File
+
+```text
+{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style) → {placed, unmatched}
+```
+
+### `file.info`
+
+**File Info…** · menu: File
+
+```text
+{documentTitle?, author?, description?, keywords?: ["a", "b"] | "a; b", copyrightNotice?, copyrightInfoUrl?}: each field given replaces the stored one ("" or null clears it) → the file info
+```
+
+### `file.info.get`
+
+**File Info**
+
+```text
+{} → the file info, without changing the document
+```
+
+### `file.new`
+
+**Document…** · menu: File › New · shortcut: `Cmd+N`
+
+```text
+{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
+```
+
+### `file.newSample`
+
+**Sample Document** · menu: Help
+
+```text
+{} — a multi-page magazine sample
+```
+
+### `file.open`
+
+**Open…** · menu: File · shortcut: `Cmd+O`
+
+```text
+{path} — a DesignCraft or IDML file (recognised by its content, so the extension may be missing), or an InDesign .indd/.indt (recognised by its signature or extension, converted to IDML; its conversion warnings join `warnings`); the fonts in a `Document Fonts` folder beside it load first → {index, documentFonts: faces loaded, warnings: font files skipped, GREP styles whose pattern can't compile, Based on Parent links cleared and, for IDML and InDesign files, package parts missing; warningItems (IDML and InDesign files): per warning, the id of the frame it is about, or null}
+```
+
+### `file.openBytes`
+
+**Open Bytes**
+
+```text
+{name, base64} — DesignCraft JSON, an IDML package or an InDesign .indd/.indt → {index, warnings}
+```
+
+### `file.openIdml`
+
+**Open IDML**
+
+```text
+{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}
+```
+
+### `file.openPackage`
+
+**Open Package**
+
+```text
+{files: [{path, base64}]} — a package folder handed over as files (the web build can't look beside a file): opens its document (DesignCraft, IDML or InDesign; the one nearest the top) with the fonts of the `Document Fonts` folder beside it, for that document alone (as file.open loads them beside a file). A zip of a package given to file.openBytes opens the same way → {index, document: its path, documentFonts: faces loaded, warnings}
+```
+
+### `file.openRecent`
+
+**Open Recent File**
+
+```text
+{index} — reopen entry `index` of File › Open Recent (as file.open); a file that is gone is an error and stays listed
+```
+
+### `file.package`
+
+**Package…** · menu: File
+
+```text
+{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings, and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}
+```
+
+### `file.place`
+
+**Place…** · menu: File · shortcut: `Cmd+D`
+
+```text
+{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style}, styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and spreadsheets (.xlsx, .xls, .ods, as a table) go into the insertion point, the selected frame or a new frame on `page`/`rect`
+```
+
+### `file.presets`
+
+**Document Presets**
+
+```text
+{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft)
+```
+
+### `file.print`
+
+**Print…** · menu: File · shortcut: `Cmd+P`
+
+```text
+{printer?, copies?: 1, collate?: true, duplex?: "default"|"off"|"longEdge"|"shortEdge", scaling?: "shrinkToFit"|"exact", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: "all"|"odd"|"even" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: "1-3,5", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}
+```
+
+### `file.printBooklet`
+
+**Print Booklet…** · menu: File
+
+```text
+{path?, type?: saddleStitch|twoUpConsecutive, spaceBetween? (pt), paper?: preset name (layout.pageSize presets) or [w, h] (pt), orientation?: portrait|landscape, print?: bool (send it to a printer instead of returning or writing it; not with `path`), printer?, copies?, collate?, duplex?: "auto"|"default"|"off"|"longEdge"|"shortEdge" (auto, the default: two-sided, flipping on the short edge of a landscape sheet and the long edge of a portrait one), scaling?, grayscale?, driverOptions? (as file.print), dryRun?: bool (build and preview the print job, submit nothing)} — printer spreads as PDF (pages imposed in booklet order); with `paper`, each sheet is that size (orientation default: the spread's), spreads scaled down to fit and centred → {path, bytes, sheets} (no path: {base64, …}); with `print`: {printer, copies, sheets, bytes, command, warnings}
+```
+
+### `file.printerMedia`
+
+**Printer Paper Sizes**
+
+```text
+{printer} → {sizes: [{key, label}], default}
+```
+
+### `file.printerOptions`
+
+**Printer Options**
+
+```text
+{printer: name} → {printer, options: [{key, label, group, default, choices: [{value, label}]}]} (CUPS PPD job options; empty on other platforms)
+```
+
+### `file.printers`
+
+**Printers**
+
+```text
+{} → {printers: [names], default}
+```
+
+### `file.recentFiles`
+
+**Recent Files**
+
+```text
+{} → [{path, name, exists}] File › Open Recent, most recent first
+```
+
+### `file.recovery.list`
+
+**Recovery Data**
+
+```text
+{dir?} → [{uid, path, title, saved}] unsaved documents left by a crash (default: the session's recovery folder)
+```
+
+### `file.recovery.open`
+
+**Recover Documents**
+
+```text
+{dir?} — reopen documents left in the recovery folder (unsaved)
+```
+
+### `file.recovery.progress`
+
+**Recovery Progress**
+
+```text
+{} → {written, busy, errors} recovery data queued in the background has been written
+```
+
+### `file.recovery.save`
+
+**Save Recovery Data**
+
+```text
+{dir?, background?} — write the unsaved documents that changed since their last checkpoint to the recovery folder (the app does this on a timer; `background` queues the writes and returns at once) → {saved} or {queued}; each counts the documents written or queued by this call, so it is 0 when every unsaved document's checkpoint is already current
+```
+
+### `file.revert`
+
+**Revert** · menu: File
+
+```text
+{} — back to the last saved version (not undoable)
+```
+
+### `file.save`
+
+**Save** · menu: File · shortcut: `Cmd+S`
+
+```text
+{path?, allowLoss?} — a `.idml` path is written as IDML (images embedded; refused when IDML can't keep some of the document, see file.idmlLosses, unless allowLoss); any other `path` without the .designcraft extension gets it → {path: the file written, bytes, warnings}; own-file writes refuse with onDiskChanged if disk contents changed, or diskVersionUnavailable when verification is unavailable. Save As to a different path keeps the edits
+```
+
+### `file.saveACopy`
+
+**Save a Copy…** · menu: File
+
+```text
+{path, embedLinks?: copy every linked file in (fails when one is missing or changed), allowLoss?} — writes the document without changing which file it is or its unsaved state; a `.idml` path is written as IDML (refused when IDML can't keep some of the document, unless allowLoss), any other without the .designcraft extension gets it → {path: the file written, bytes, warnings}; own-file writes refuse with onDiskChanged if disk contents changed, or diskVersionUnavailable when verification is unavailable. Save As to a different path keeps the edits
+```
+
+### `file.saveAs`
+
+**Save As…** · menu: File · shortcut: `Cmd+Shift+S`
+
+```text
+{path, allowLoss?} — a `.idml` path is written as IDML (images embedded; refused when IDML can't keep some of the document, see file.idmlLosses, unless allowLoss); any other path without the .designcraft extension gets it → {path: the file written, bytes, warnings}; own-file writes refuse with onDiskChanged if disk contents changed, or diskVersionUnavailable when verification is unavailable. Save As to a different path keeps the edits
+```
+
+### `file.saveExportPreset`
+
+**Save Export Preset**
+
+```text
+{name, job} — kept with the preferences; a saved preset of that name is replaced, built-in names are refused
+```
+
+### `file.savePreset`
+
+**Save Document Preset**
+
+```text
+{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the preferences; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused
+```
+
+### `file.serialize`
+
+**Serialize**
+
+```text
+{} → {base64, bytes, warnings} the .designcraft file (on the web, linked files stay links, with a warning)
+```
+
+## find
+
+### `find.change`
+
+**Change All** · menu: Edit › Find/Change
+
+```text
+{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \r, \n, \t, ~ codes), change (text metacharacters or GREP \r, \n, \t, ~ codes, $0–$9), grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text
+```
+
+### `find.changeObjects`
+
+**Change All (Object)**
+
+```text
+{…the criteria of find.objects, change: {fill?, stroke?, strokeWeight?, opacity?}} → {changed}
+```
+
+### `find.find`
+
+**Find** · menu: Edit › Find/Change
+
+```text
+{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \r, \n, \t, ~ codes), grep?: bool, caseSensitive?: bool (default: true with grep, else false), wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})
+```
+
+### `find.next`
+
+**Find Next** · menu: Edit · shortcut: `Cmd+Alt+F`
+
+```text
+{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \r, \n, \t, ~ codes), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope
+```
+
+### `find.objects`
+
+**Find Object**
+
+```text
+{fill?, stroke?: swatch, strokeWeight?, opacity? (0–1), kind?: text|graphic|shape|line|group, layer?, label?, select?: bool (default true)} → {ids} — Find/Change › Object, through the document
+```
+
+## flex
+
+### `flex.add`
+
+**Add to Flex Layout** · menu: Object › Flex Layout
+
+```text
+{ids?} — the selected objects (top level, one spread) in a new Flex Layout container where they are; aligned objects get that direction, Auto size and Space Between, others a wrapping row of their width. One group or empty rectangle frame is converted instead (flex.convert) → {id}
+```
+
+### `flex.convert`
+
+**Convert to Flex Layout** · menu: Object › Flex Layout
+
+```text
+{ids?} — a group (its objects) or a rectangle frame (with what is pasted into it) becomes a Flex Layout container → {id}
+```
+
+### `flex.remove`
+
+**Remove Flex Layout** · menu: Object › Flex Layout
+
+```text
+{ids?} — the container goes; its objects stay where they are, grouped when there are several (a container with its own fill or stroke stays as a frame holding them) → {ids}
+```
+
+### `flex.reorder`
+
+**Reorder in Flex Layout**
+
+```text
+{id (an object in a container), to?: index | by?: ±n} — its place in the container's order → {index}
+```
+
+### `flex.set`
+
+**Flex Layout Options**
+
+```text
+{ids?, direction?: row|rowReverse|column|columnReverse, wrap?: bool, justify?: flexStart|center|flexEnd|spaceBetween|spaceAround|spaceEvenly, align?: start|center|end (across), cell?: 0..8 (the alignment grid, row by row from the top left: sets justification and alignment by direction), width?: auto|fixed|number, height?: auto|fixed|number, padding?: number|[top, left, bottom, right], gapH?, gapV?} → {changed}
+```
+
+## font
+
+### `font.list`
+
+**Fonts in Document**
+
+```text
+{} → [{family, style, characters, inStylesOnly (true when only paragraph, character or composite styles no text uses name it; characters 0), missing, styleMissing, source: bundled|installed|document|added (null when missing), matchStatus: exact|styleSubstitute|missing, resolvedFamily, resolvedStyle, replacementFamily, replacementStyle, fsType, restrictedLicence, bitmapOnly, noSubsetting, editable, previewPrint (the OS/2 fsType embedding bits of the face that sets the text and what they mean; null when missing or the face has no OS/2 table)}] (missing first)
+```
+
+### `font.loadDocumentFonts`
+
+**Load Document Fonts**
+
+```text
+{files: [{path, base64}], index?} — the font files (.ttf, .otf, .ttc, .otc) of a folder handed over become the own fonts of document `index` (default: the active one; it stays active), in place of any it had: those in a `Document Fonts` folder among the files, else all of them. For a document opened by itself in a browser, which can't look beside it. Not an edit. When no font among them loads, an error naming why each was skipped, and the document keeps the fonts it had → {documentFonts: faces loaded, warnings: files skipped}
+```
+
+### `font.reload`
+
+**Reload Fonts** · menu: Type
+
+```text
+{} — scans the font folders again and reads again the installed font files changed or removed since they were read, then recomposes the open documents → {cataloged, changed: [path]}
+```
+
+### `font.replace`
+
+**Find/Replace Font…** · menu: Type
+
+```text
+{family, style?, toFamily, toStyle?, redefineStyles?: true} — replaces the font in text and (by default) in paragraph and character styles
+```
+
+## footnote
+
+### `footnote.delete`
+
+**Delete Footnote**
+
+```text
+{story, id} — deletes the reference (and so the footnote)
+```
+
+### `footnote.goToReference`
+
+**Go to Footnote Reference** · menu: Type
+
+```text
+{} — from footnote text, puts the caret after the footnote's reference
+```
+
+### `footnote.insert`
+
+**Insert Footnote** · menu: Type
+
+```text
+{text?} — a footnote reference at the insertion point; the caret moves into the new footnote's text
+```
+
+### `footnote.list`
+
+**Footnotes**
+
+```text
+{story?} → [{story, id, index, anchor, text, page, bounds}] in story order. page is the 0-based absolute page the footnote is laid out on and bounds its area [x0, y0, x1, y1] in spread coordinates, as the PDF export draws it; both are null while the footnote isn't laid out (its reference is overset, or its frame is anchored in text), and page is null on a parent page or the pasteboard
+```
+
+### `footnote.options`
+
+**Document Footnote Options…** · menu: Type
+
+```text
+{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|symbols|kanji, startAt?, restart?: never|page|spread|section, prefix?, suffix?, affixIn?: none|reference|text|both, refPosition?: superscript|subscript|normal|otSuperscript, refCharStyle?, paraStyle?, separator?, spaceBefore?, spaceBetween?, firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin?, spanColumns?, rule?: {on, weight, color, tint, width, offset, leftIndent}, customMarks?: {marks: [{text, charStyle?}] (at most 64, each at most 32 characters; the character style goes on top of the reference's), after?: double|repeat|counter|numbers (what follows the last mark)} | null (the marks the user defines, used instead of `style`; null: back to `style`)} → the options (no params: just read them)
+```
+
+### `footnote.setText`
+
+**Set Footnote Text**
+
+```text
+{story, id, text} — replaces the footnote's text
+```
+
+## form
+
+### `form.clear`
+
+**Convert to Object**
+
+```text
+{ids?} — no longer a form field
+```
+
+### `form.list`
+
+**Form Fields**
+
+```text
+{} → [{id, kind, name, value, options}]
+```
+
+### `form.set`
+
+**Convert to Form Field** · menu: Object › Interactive
+
+```text
+{ids?, kind: textField|checkBox|comboBox|listBox|signature, name?, value?, options?: [string], multiline?, required?, fontSize?} — interactive PDF form fields
+```
+
+## frame
+
+### `frame.create`
+
+**Create Frame**
+
+```text
+{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style
+```
+
+### `frame.grid`
+
+**Gridify**
+
+```text
+{rect, cols, rows, gutter? (pt, 12), shape?, content?, spread?} — a grid of frames filling `rect` (frame tools: arrow keys while dragging)
+```
+
+## gap
+
+### `gap.move`
+
+**Move Gap**
+
+```text
+{at: [x, y] (spread), delta?: pt | dx? | dy?: a drag (the part along the gap's axis counts), spread?} — Gap tool: the gap at `at` between objects (or an object and the page edge) moves by `delta`; the objects on both sides resize → {axis, changed}
+```
+
+## guide
+
+### `guide.add`
+
+**New Guide**
+
+```text
+{orientation: horizontal|vertical, position (spread coordinate, at most 1000000 pt either way), spread?, page? (index in the spread; default: the page under `at` or the position), at? (the other coordinate), spreadGuide?: bool, liquid?: bool (a liquid guide, as the Page tool draws from the rulers)} or {orientation: both, point: [x, y], spread?, page?, spreadGuide?: bool, liquid?: bool} → {page, index}; `both` adds a horizontal guide through y and a vertical guide through x as one undo step → {guides: [{page, index}, {page, index}]}. The new guides become the selection; objects are deselected
+```
+
+### `guide.delete`
+
+**Delete Guide**
+
+```text
+{spread?, page, index}, or {} for the selected guides; an address without page or index is an error
+```
+
+### `guide.deleteAll`
+
+**Delete All Guides on Spread** · menu: View › Grids & Guides
+
+```text
+{spread?} — a locked guide, and the guides of a layer that is locked, hidden or locks its guides, stay → {deleted}
+```
+
+### `guide.deselect`
+
+**Deselect Guides**
+
+```text
+{}
+```
+
+### `guide.liquid`
+
+**Convert to Liquid Guide**
+
+```text
+{spread?, page, index, on?: bool (default true)}
+```
+
+### `guide.list`
+
+**Guides**
+
+```text
+{spread?} → [{page, index, orientation, position, spread, selected}]
+```
+
+### `guide.move`
+
+**Move Guide**
+
+```text
+{spread?, page, index, position (at most 1000000 pt either way)}
+```
+
+### `guide.moveBy`
+
+**Move Guides**
+
+```text
+{dx?, dy?, guides?: [{spread?, page, index}] (default: the selected guides)} — vertical guides move by dx, horizontal ones by dy, as one undo step
+```
+
+### `guide.select`
+
+**Select Guide**
+
+```text
+{spread?, page, index, guides?: [{spread?, page, index}] (several, in place of page and index), add?: bool (keep the guides already selected), toggle?: bool (deselect a selected guide instead: Shift-click)} — selects ruler guides and deselects objects → {selected: n}
+```
+
+### `guide.selectAll`
+
+**Select All Guides** · menu: Edit · shortcut: `Cmd+Alt+G`
+
+```text
+{spread?} — every guide on the spread that is not locked or on a layer that is locked, hidden or locks its guides → {selected: n}
+```
+
+## hyperlink
+
+### `hyperlink.create`
+
+**New Hyperlink…** · menu: Type › Hyperlinks & Cross-References
+
+```text
+{url? | email? | page? (1-based) | anchor? (a text anchor's id or name; the link follows it as the text reflows), name?, ids?} — from the selected text, or the selected frames
+```
+
+### `hyperlink.delete`
+
+**Delete Hyperlink**
+
+```text
+{id}
+```
+
+### `hyperlink.edit`
+
+**Hyperlink Options…**
+
+```text
+{id, name?, url? | email? | page? (1-based) | anchor?}
+```
+
+### `hyperlink.goToSource`
+
+**Go To Source**
+
+```text
+{id} — selects the hyperlink's text or frame
+```
+
+### `hyperlink.list`
+
+**Hyperlinks**
+
+```text
+{}
+```
+
+## hyphenation
+
+### `hyphenation.addException`
+
+**Add Hyphenation Exception** · menu: Edit › Spelling › User Dictionary
+
+```text
+{word: "ex~am~ple" (breaks only at ~) or a word with no ~ (never hyphenated)}
+```
+
+### `hyphenation.list`
+
+**Hyphenation Exceptions**
+
+```text
+{} → [word]
+```
+
+### `hyphenation.removeException`
+
+**Remove Hyphenation Exception**
+
+```text
+{word} (with or without ~)
+```
+
+## index
+
+### `index.addReference`
+
+**New Page Reference…** · menu: Layout › Index
+
+```text
+{topic?: "Level 1 > Level 2" (default: the selected text), topics?: [level 1..4] (takes precedence over topic when supplied as an array), sort?: "key 1 > key 2" or [keys] (sort each level as this instead of its text), range?: currentPage|toEndOfStory|suppressPageRange|nextParagraphs|see|seeAlso, paragraphs?: n, target?: topic for see/seeAlso} — a marker at the insertion point
+```
+
+### `index.generate`
+
+**Generate Index…** · menu: Layout › Index
+
+```text
+{title?: "Index", sectionHeadings?: true, runIn?: false, page?: 1-based page for a new frame, rect?: [x0,y0,x1,y1]} — replaces the existing index → {story, entries}
+```
+
+### `index.list`
+
+**Index Page References**
+
+```text
+{} → [{story, pos, topics, sort, range, page}]
+```
+
+### `index.update`
+
+**Update Index** · menu: Layout › Index
+
+```text
+{} — regenerate the existing index
+```
+
+## ink
+
+### `ink.list`
+
+**Ink Manager**
+
+```text
+{} → {allToProcess, inks: [{name, process: bool (printed as process), alias?}]} — the spot inks
+```
+
+### `ink.options`
+
+**Ink Manager**
+
+```text
+{allToProcess?: bool, ink?: spot swatch, toProcess?: bool, alias?: spot swatch | null} — output: spots to process, ink aliases
+```
+
+### `ink.separations`
+
+**Separations Preview**
+
+```text
+{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent, standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, max, mean, area} (percent)], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, regions: [{x, y, width, height}] (pt, spread)}, warnings}
+```
+
+## layer
+
+### `layer.activate`
+
+**Set Active Layer**
+
+```text
+{id}
+```
+
+### `layer.delete`
+
+**Delete Layer**
+
+```text
+{id}
+```
+
+### `layer.deleteUnused`
+
+**Delete Unused Layers**
+
+```text
+{} — layers without objects (one layer always stays)
+```
+
+### `layer.duplicate`
+
+**Duplicate Layer**
+
+```text
+{id} → {id}. Adds a copy of the layer's settings and objects (document and parent spreads) above it, named "<name> copy"
+```
+
+### `layer.merge`
+
+**Merge Layers**
+
+```text
+{ids: [layer ids], into?: layer id (default: the first)} — their objects move to `into`, the other layers are deleted
+```
+
+### `layer.move`
+
+**Move Layer**
+
+```text
+{id, to: index (0 = top/frontmost)}
+```
+
+### `layer.new`
+
+**New Layer…**
+
+```text
+{name?}
+```
+
+### `layer.others`
+
+**Hide/Lock Others**
+
+```text
+{id, hide?: bool, lock?: bool, show?: true (Show All Layers), unlock?: true (Unlock All Layers)} — Hide Others / Lock Others act on every layer but `id`
+```
+
+### `layer.selectItems`
+
+**Select All on Layer**
+
+```text
+{id}
+```
+
+### `layer.set`
+
+**Layer Options…**
+
+```text
+{id, name?, color?: [r,g,b] | layer colour name ("Light Blue", "Red", …), visible?, locked?, printable?, showGuides?, lockGuides?, suppressWrapWhenHidden?} — names are unique and not empty
+```
+
+## layout
+
+### `layout.adjust`
+
+**Adjust Layout…** · menu: File · shortcut: `Alt+Shift+P`
+
+```text
+{width?: pt, height?: pt, autoAdjustMargins?: bool, margins?: n | {top, bottom, inside, outside}, bleed?: n | [top, bottom, inside, outside] (each edge 0–720 pt), adjustFontSize?: bool, fontSizeLimits?: bool (default: on when minFontSize or maxFontSize is sent), minFontSize?: pt (default 6 when limits are on), maxFontSize?: pt (default 324 when limits are on), adjustLockedContent?: bool} — the flags take true or false → the document setup
+```
+
+### `layout.alternate.delete`
+
+**Delete Alternate Layout** · menu: Layout
+
+```text
+{layout: name|index} — delete the layout's pages and their objects; the last layout cannot be deleted
+```
+
+### `layout.alternate.duplicate`
+
+**Duplicate Alternate Layout** · menu: Layout
+
+```text
+{layout: name|index, name?: (default "<layout> copy")} → {layout, firstPage, pages} — the layout's pages and objects copied at the same size
+```
+
+### `layout.alternate.options`
+
+**Alternate Layout Options…** · menu: Layout
+
+```text
+{layout: name|index, name?, width?, height?} → {layout} — rename the layout, or resize its pages (objects follow the liquid rules)
+```
+
+### `layout.chapterNumbering`
+
+**Document Chapter Numbering**
+
+```text
+{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|arabicLeadingZero|arabicThreeDigits|arabicFourDigits, start?: n (Start Chapter Numbering at), source?: automatic|userDefined|sameAsPrevious} → {chapterNumber, label, style, source, book: the open book holding the document, or null}; no parameters reports the setting
+```
+
+### `layout.createAlternate`
+
+**Create Alternate Layout…** · menu: Layout
+
+```text
+{name, width, height, from?: source layout name|index (default: the first), fromName?: names the source layout, rule?: page rule for the copies (default: keep each page's)} → {layout, firstPage, pages} — the source layout's pages copied after the last page at the new size (a layout of their own, its own column in the Pages panel), objects following the liquid rules
+```
+
+### `layout.createGuides`
+
+**Create Guides…** · menu: Layout
+
+```text
+{rows?: 0..1000, columns?: 0..1000, rowGutter?: 12, columnGutter?: 12, fitTo?: margins|page, removeExisting?: false, spread?, page? (index in the spread; default all pages)} — at most 10000 guides per command
+```
+
+### `layout.detachAll`
+
+**Detach All Objects from Parent** · menu: Layout › Pages
+
+```text
+{page (0-based)} — the page's overridden copies become ordinary items
+```
+
+### `layout.documentSetup`
+
+**Document Setup…** · menu: File · shortcut: `Cmd+Alt+P`
+
+```text
+{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides keep their size and their place on the page)} → the document setup (margins: the first page's)
+```
+
+### `layout.marginsAndColumns`
+
+**Margins and Columns…** · menu: Layout
+
+```text
+{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (unlocked objects and ruler guides follow the margins; locked items, items on locked layers and locked guides keep their size and their place on the page), parent? (a parent's prefix, label or index)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own
+```
+
+### `layout.moveColumnGuide`
+
+**Move Column Guide**
+
+```text
+{spread?, parent? (a parent's prefix, label or index: its spread instead of `spread`), page (index in the spread), gutter (0 = between the first two columns), position (the gutter's new left edge, spread x)} → {positions (each column's left and right edge from the margin box's left edge), left (where the gutter's left edge went, spread x)} — both guides of the gutter move, keeping its width, and stop at the neighbouring guides and the margins; a document page takes the result as its own columns, a parent page passes it to the pages that follow it; refused while column guides are locked
+```
+
+### `layout.numberingOptions`
+
+**Apply Numbering & Section Options**
+
+```text
+{page, …the settings as layout.section, chapter?: {…the settings as layout.chapterNumbering}} — the section and the document's chapter numbering in one undo step; if either is refused nothing changes
+```
+
+### `layout.overrideParentItems`
+
+**Override All Parent Page Items** · menu: Layout › Pages · shortcut: `Cmd+Alt+Shift+L`
+
+```text
+{page (0-based), ids?: parent items (default: all that show on the page)} → {ids} the page's editable copies
+```
+
+### `layout.pageOptions`
+
+**Page Options**
+
+```text
+{pages: [1-based], showParentOverlay?: bool} — Page tool options (Show Parent Page Overlay: the parent page's size drawn over the page)
+```
+
+### `layout.pageSize`
+
+**Page Size**
+
+```text
+{pages: [1-based page numbers], width?, height?, preset?: "A4"|"Letter"|…, anchor?: 0–8 (reference point that stays put, row-major from the top-left; default 0)} — pages of their own size (Page tool); objects keep their place relative to the anchor, or follow the page's liquid rule
+```
+
+### `layout.pages.applyParent`
+
+**Apply Parent to Pages…** · menu: Layout › Pages
+
+```text
+{pages: [0-based page indices] | 1-based range string ("1-5, 8", "8-", "all"), parent: id|"A-Parent"|"A"|null (null or "[None]" clears)} → {applied: how many pages took the parent}
+```
+
+### `layout.pages.copyFromDocument`
+
+**Copy Pages from Document**
+
+```text
+{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many} — as `layout.pages.moveToDocument` brings them
+```
+
+### `layout.pages.delete`
+
+**Delete Pages** · menu: Layout › Pages
+
+```text
+{pages: [0-based page indices]} → {deleted: how many pages were removed}
+```
+
+### `layout.pages.duplicateSpread`
+
+**Duplicate Spread** · menu: Layout › Pages
+
+```text
+{spread, atEnd?: bool (Duplicate Spread at End of Document; the Pages panel's New Page button takes a dropped page there), to?: page index the copied pages move to in the same undo step (the Pages panel's Alt-drag)} or {spreads: [0-based spread indices], atEnd?: bool (Duplicate Spreads at End of Document)} → {page: the copy's first page (0-based)} — the spread's pages (size, margins, columns, guides, liquid rule) and items
+```
+
+### `layout.pages.insert`
+
+**Insert Pages…** · menu: Layout › Pages · shortcut: `Cmd+Shift+P`
+
+```text
+{count?: 1 (1 to 9999), after?: 0-based page index (default: the last page; past it: at the end), before?: 0-based page index (instead of `after`; 0: at the start), parent?: id|"A-Parent"|"A"|null (default: the parent of the page they follow, or of the first page)}
+```
+
+### `layout.pages.move`
+
+**Move Pages…** · menu: Layout › Pages
+
+```text
+{from, to} or {pages: [0-based page indices], before?: 0..=pageCount, after?: 0-based page index, to?: final start index}
+```
+
+### `layout.pages.moveToDocument`
+
+**Move Pages to Document…** · menu: Layout › Pages
+
+```text
+{pages: [0-based page indices] | 1-based range string ("1-3, 5", "all"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is); an undo step in each document
+```
+
+### `layout.pages.splitSpread`
+
+**Split Spread into Single Pages** · menu: Layout › Pages
+
+```text
+{spread?: 0-based, page?: 1-based page (its spread, instead of `spread`)} → {spreads} — every page of the spread becomes a spread of its own, keeping its side, margins, objects and ruler guides; facing pages stay on, and the new spreads stop shuffling. PDF export of pages then has the bleed on all four sides
+```
+
+### `layout.pages.toSpread`
+
+**Add Page to Spread** · menu: Layout › Pages
+
+```text
+{page (1-based), spread (0-based)} — the page joins that spread (up to 10 pages; the spread stops shuffling)
+```
+
+### `layout.parentPageSize`
+
+**Parent Page Size**
+
+```text
+{parent: spread id, page: 0-based parent page index, width?, height?, anchor?: 0–8} — resize only this parent page, keeping document page sizes independent
+```
+
+### `layout.parents.delete`
+
+**Delete Parent**
+
+```text
+{id: parent spread id} — unapply the parent and keep local overrides as ordinary items
+```
+
+### `layout.parents.duplicate`
+
+**Duplicate Parent Spread** · menu: Layout › Pages
+
+```text
+{parent: id|"A-Parent"|"A"} — a copy with the next free prefix, its pages and items → {id, prefix}
+```
+
+### `layout.parents.edit`
+
+**Edit Parents**
+
+```text
+{on?: bool, parent?: id|"A-Parent"|"A"} — show parent spreads on the canvas; `parent` shows that parent (and implies on). Turning on without `parent` shows the first parent
+```
+
+### `layout.parents.new`
+
+**New Parent…** · menu: Layout › Pages
+
+```text
+{prefix?: 1–4 characters without `-` (default: the next free letter), name?: "Parent", basedOn?: id|"A-Parent"|"A"|null, pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} → {id, prefix}
+```
+
+### `layout.parents.options`
+
+**Parent Options…**
+
+```text
+{parent: id|"B-Parent"|"B", prefix?: 1–4 characters without `-`, name?, basedOn?: id|"A-Parent"|"A"|null (= [None]), pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} — edit a parent spread's name, base, page count, size and orientation → {parent, prefix, name, basedOn}
+```
+
+### `layout.removeOverrides`
+
+**Remove All Local Overrides** · menu: Layout › Pages
+
+```text
+{page (0-based)} — deletes the page's overridden copies; the parent items show again
+```
+
+### `layout.rotateSpreadView`
+
+**Rotate Spread**
+
+```text
+{spread?: index (0), angle: 90 (clockwise) | -90 | 180 | 0 (clear)} — turn one spread on screen (output is unaffected)
+```
+
+### `layout.section`
+
+**Numbering & Section Options…** · menu: Layout
+
+```text
+{page (1-based; starts a section there), startNumber?: n (1–99999)|null (continue), style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|arabicLeadingZero|arabicThreeDigits|arabicFourDigits|kanji, prefix? (up to 8 characters; no + or comma), includePrefix?, marker?, remove?: bool}
+```
+
+### `layout.selectPage`
+
+**Select Page**
+
+```text
+{page: 1-based | null, ids?: [item ids] (objects selected with it: the Page tool on an object-based page)} — the page the Page tool selects (its handles, the Control panel)
+```
+
+### `layout.selectParentPage`
+
+**Select Parent Page**
+
+```text
+{parent: spread id|null, page?: 0-based parent page index} — select a parent page with the Page tool; null clears the selection
+```
+
+### `layout.spreadShuffle`
+
+**Allow Selected Spread to Shuffle** · menu: Layout › Pages
+
+```text
+{spread (0-based), allow: bool} — off keeps the spread's pages together when pages are added or removed
+```
+
+## library
+
+### `library.add`
+
+**Add Item**
+
+```text
+{name?, description?} — the selection → {index}
+```
+
+### `library.close`
+
+**Close Library**
+
+```text
+{}
+```
+
+### `library.json`
+
+**Library Contents**
+
+```text
+{} → the library as JSON text (to save where there's no file system)
+```
+
+### `library.list`
+
+**Library Items**
+
+```text
+{} → [{index, name, description}]
+```
+
+### `library.new`
+
+**New Library** · menu: File › New
+
+```text
+{path?} — an empty Object Library (saved to `path` when given)
+```
+
+### `library.open`
+
+**Open Library**
+
+```text
+{path | json} → {items}
+```
+
+### `library.place`
+
+**Place Item**
+
+```text
+{index, spread?, x?, y?} — at its original position unless x/y (top-left) are given
+```
+
+### `library.remove`
+
+**Delete Item**
+
+```text
+{index}
+```
+
+## line
+
+### `line.create`
+
+**Create Line**
+
+```text
+{spread?, a: [x,y], b: [x,y]}
+```
+
+## links
+
+### `links.copyTo`
+
+**Copy Link(s) To…**
+
+```text
+{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}
+```
+
+### `links.embed`
+
+**Embed Link** · menu: Window › Links
+
+```text
+{asset | story} — copy a linked graphic's file into the document (its link is kept for Unembed); fails when the file is missing or has changed (update or relink it first). A text file: unlink the story
+```
+
+### `links.goTo`
+
+**Go To Link** · menu: Window › Links
+
+```text
+{asset | story} — selects the frames showing the graphic or the linked text
+```
+
+### `links.list`
+
+**Links**
+
+```text
+{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]
+```
+
+### `links.progress`
+
+**Link Checks**
+
+```text
+{} — apply what the background checks of opened documents' linked files found (the UI calls this while `checking`) → {checking: the active document's files are still being checked, remaining: how many of them, notice?: a message for the status line, given once}
+```
+
+### `links.relink`
+
+**Relink…** · menu: Window › Links
+
+```text
+{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing). A relink to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP, by the file's bytes) clears the placements' layer options, and fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. Or import another text file into the linked story
+```
+
+### `links.relinkFiles`
+
+**Relink to Files**
+
+```text
+{files: [{name, base64, path?: the file's path within a chosen folder}], asset?: id} — relink from files handed over by name (the web build's file and folder pickers, which give no path on disk): with `asset`, that graphic from the first file; otherwise each missing graphic from the file whose path ends most like its link (the same name at least, any case), all in one undo step; graphics relinked to a flat raster lose their placements' layer options (as in links.relink), and the relink fails, changing nothing, when a placement can't be reached — a graphic those can't tell apart (two equally likely files, or one file named only like graphics linking to different files) stays missing. A file named like the link keeps the link's path → {relinked, notFound: [names no file matched], ambiguous: [names left missing], failed: [{name, error}: matching files that couldn't be read, their graphics left missing], unused: [files that matched nothing]}
+```
+
+### `links.relinkFolder`
+
+**Relink to Folder…** · menu: Window › Links
+
+```text
+{dir?: folder to look in (default: each link's own folder), extension?: e.g. "tif" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names], failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached
+```
+
+### `links.unembed`
+
+**Unembed Link…** · menu: Window › Links
+
+```text
+{asset, dir?} — link an embedded graphic to a file instead of keeping it in the document: its original file when that still holds the same bytes, else a file written into `dir` (an existing one with the same bytes is reused) → {path}. Not on the web
+```
+
+### `links.update`
+
+**Update Link** · menu: Window › Links
+
+```text
+{asset? | story?} — reload modified links from their files (all when neither); a linked text file is imported again into its story with the import options it was placed with, replacing edits made in the layout → {updated, warnings}
+```
+
+## liquid
+
+### `liquid.object`
+
+**Object Liquid Settings**
+
+```text
+{ids?, resizeWidth?, resizeHeight?, pinTop?, pinBottom?, pinLeft?, pinRight?} — for object-based pages
+```
+
+### `liquid.pageRule`
+
+**Liquid Page Rule** · menu: Layout › Liquid Layout
+
+```text
+{rule: off|scale|reCenter|guideBased|objectBased|controlledByParent (the parent page's rule), pages?: [1-based] (default: all)}
+```
+
+## list
+
+### `list.bullets`
+
+**Apply Bullets** · menu: Type › Bulleted & Numbered Lists
+
+```text
+{on?: bool (default: off when every selected paragraph has bullets, else on)} — the Bulleted List button: paragraphs with no indents get the default hanging indent (left 18 pt, first line −18 pt); taking bullets off removes that indent if it is still as applied
+```
+
+### `list.define`
+
+**Define Lists…** · menu: Type › Bulleted & Numbered Lists
+
+```text
+{name, continueAcrossStories?: true, rename?} — paragraphs join it with type.para {listType: numbers, listName}
+```
+
+### `list.delete`
+
+**Delete List**
+
+```text
+{name}
+```
+
+### `list.numbers`
+
+**Apply Numbers** · menu: Type › Bulleted & Numbered Lists
+
+```text
+{on?: bool (default: off when every selected paragraph is numbered, else on)} — the Numbered List button, as list.bullets
+```
+
+## math
+
+### `math.insert`
+
+**Insert Math Expression…** · menu: Type
+
+```text
+{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation
+```
+
+### `math.svg`
+
+**Math Expression SVG**
+
+```text
+{latex, size?} → {svg, width, height} — typeset without placing
+```
+
+## media
+
+### `media.get`
+
+**Media**
+
+```text
+{id?} → {kind, name, playOnPageLoad, loop, controls, poster}
+```
+
+### `media.options`
+
+**Media Options**
+
+```text
+{ids?, playOnPageLoad?, loop?, controls?, poster?: {path | base64+name} | null (placeholder)} — for placed video and sound
+```
+
+## note
+
+### `note.convertFromText`
+
+**Convert to Note** · menu: Type › Notes
+
+```text
+{author?} → {story, id}. The selected text moves into a new note anchored where it was.
+```
+
+### `note.convertToText`
+
+**Convert Note to Text** · menu: Type › Notes
+
+```text
+{story, id} — the note's text replaces its anchor
+```
+
+### `note.delete`
+
+**Delete Note** · menu: Type › Notes
+
+```text
+{story, id}
+```
+
+### `note.edit`
+
+**Edit Note**
+
+```text
+{story, id, text?, author?}
+```
+
+### `note.list`
+
+**Notes**
+
+```text
+{} → [{story, id, at, author, text}] in story order
+```
+
+### `note.new`
+
+**New Note** · menu: Type › Notes
+
+```text
+{text, author?} — at the insertion point → {story, id}
+```
+
+### `note.next`
+
+**Next Note** · menu: Type › Notes
+
+```text
+{} → {story, id, pos}. The caret moves after the anchor of the story's next note.
+```
+
+### `note.previous`
+
+**Previous Note** · menu: Type › Notes
+
+```text
+{} → {story, id, pos}. The caret moves after the anchor of the story's previous note.
+```
+
+### `note.split`
+
+**Split Note** · menu: Type › Notes
+
+```text
+{story, id, at} → {story, id}. The note's text from byte `at` on moves into a new note anchored right after it.
+```
+
+## object
+
+### `object.align`
+
+**Align** · menu: Window › Object & Layout › Align
+
+```text
+{edge: left|hcenter|right|top|vcenter|bottom, to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?}
+```
+
+### `object.altText`
+
+**Object Export Options** · menu: Object
+
+```text
+{text, ids?} — alternative text for tagged PDF and EPUB
+```
+
+### `object.arrange`
+
+**Arrange** · menu: Object › Arrange
+
+```text
+{to: front|forward|backward|back, ids?}
+```
+
+### `object.attributes`
+
+**Attributes** · menu: Window › Output › Attributes
+
+```text
+{overprintFill?, overprintStroke?, overprintGap?, nonprinting?: bool, ids?} — Attributes panel
+```
+
+### `object.bevel`
+
+**Bevel and Emboss** · menu: Object › Effects
+
+```text
+{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, ids?}
+```
+
+### `object.bringForward`
+
+**Bring Forward** · menu: Object › Arrange · shortcut: `Cmd+]`
+
+```text
+{}
+```
+
+### `object.bringToFront`
+
+**Bring to Front** · menu: Object › Arrange · shortcut: `Cmd+Shift+]`
+
+```text
+{}
+```
+
+### `object.caption`
+
+**Generate Static Caption** · menu: Object › Captions
+
+```text
+{text?: template (default "{name}"; variables {name} {path} {altText} {label} {ppi} {dimensions} {format}), position?: below|above|left|right, offset? (pt, 0), height? (pt, 24), style?: paragraph style, live?: bool (kept current as the source changes), ids?} → {ids}
+```
+
+### `object.clearFittingOptions`
+
+**Clear Frame Fitting Options** · menu: Object › Fitting
+
+```text
+{ids?} — the frames' fitting options back to the defaults: no auto-fit, no crop amounts, the centre reference point; the content stays where it is
+```
+
+### `object.clippingPath`
+
+**Clipping Path…** · menu: Object › Clipping Path
+
+```text
+{type?: alpha|edges (default alpha), threshold?: 0–255 (alpha: opaque above; edges: darker than 255 − threshold counts; default 25), tolerance?: px (2), ids?} — traces the placed graphic and makes the outline the frame (Convert Clipping Path to Frame)
+```
+
+### `object.clippingPathOptions`
+
+**Clipping Path Options…** · menu: Object › Clipping Path
+
+```text
+{type?: none, invert?: bool, includeInsideEdges?: bool, ids?} — without type, invert or includeInsideEdges, reports each selected graphic's clipping path ({items: [{id, type: none|detectEdges|alphaChannel|photoshopPath|userModifiedPath, anchors, invert, includeInsideEdges, threshold, tolerance, inset, sourceName}]}); type none removes it, invert shows the graphic outside it instead of inside
+```
+
+### `object.color`
+
+**Apply Color**
+
+```text
+{color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, r,g,b|c,m,y,k|k}(0..1), target?: fill|stroke, text?: bool, ids?} — an unnamed colour (not in the Swatches panel until Add to Swatches) on the selection (with nothing selected, the colour of new shapes); `text`: on the selected text, or the text of the selected frames (Formatting Affects Text)
+```
+
+### `object.content`
+
+**Content** · menu: Object › Content
+
+```text
+{type: graphic|text|unassigned, ids?}
+```
+
+### `object.convertShape`
+
+**Convert Shape** · menu: Object › Convert Shape
+
+```text
+{to: rectangle|roundedRectangle|beveledRectangle|inverseRoundedRectangle|ellipse|triangle|polygon|line|orthogonalLine|openPath|closedPath, ids?}
+```
+
+### `object.cornerOptions`
+
+**Corner Options…** · menu: Object
+
+```text
+{shape: none|rounded|inverseRounded|inset|bevel|fancy, size, corners?: [{shape, size} | null] (4 entries in path order: top-left, top-right, bottom-right, bottom-left; replaces shape and size; null keeps that corner of each object), ids?}
+```
+
+### `object.defaultFillStroke`
+
+**Default Fill and Stroke**
+
+```text
+{ids?} — no fill and a black stroke; locked objects stay as they are. With nothing selected: for new shapes
+```
+
+### `object.directionalFeather`
+
+**Directional Feather** · menu: Object › Effects
+
+```text
+{on?: bool, widths?: [top, left, bottom, right] | number, ids?}
+```
+
+### `object.distribute`
+
+**Distribute** · menu: Window › Object & Layout › Align
+
+```text
+{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object; `axis` follows from it), spacing?: points (with edge, the lines this far apart; without edge, the gaps between objects), to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?} → without spacing, evenly between the outermost objects, which stay put (the key object moves like any other), or across the margins, page or spread (two objects are enough then); with spacing, from the key object (to: keyObject), which stays put, else from the first object (margins, page and spread then play no part). Locked objects count but stay put; an error when one would have to move to the margins, page or spread, or around the key object
+```
+
+### `object.dropShadow`
+
+**Drop Shadow** · menu: Object › Effects · shortcut: `Cmd+Alt+M`
+
+```text
+{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), ids?}
+```
+
+### `object.effects`
+
+**Effects**
+
+```text
+{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step
+```
+
+### `object.exportOptions`
+
+**Object Export Options…** · menu: Object
+
+```text
+{ids?, artifact?: bool (tagged PDF decoration), rasterize?: bool (EPUB/HTML image), align?: left|center|right|"", pageBreakBefore?: bool, altText?}
+```
+
+### `object.feather`
+
+**Basic Feather** · menu: Object › Effects
+
+```text
+{width (0 = off), ids?}
+```
+
+### `object.fill`
+
+**Fill**
+
+```text
+{swatch? (a swatch's name, e.g. [Paper]), tint?: 0..1, ids?} — at least one; a tint alone keeps each object's own swatch (the Swatches panel's Tint field). With nothing selected: the fill of new shapes
+```
+
+### `object.findByLabel`
+
+**Find by Script Label**
+
+```text
+{label} → ids of objects whose label is `label`
+```
+
+### `object.fit`
+
+**Fitting** · menu: Object › Fitting
+
+```text
+{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are
+```
+
+### `object.fittingOptions`
+
+**Frame Fitting Options…** · menu: Object › Fitting
+
+```text
+{autoFit?: bool, fitting?: none|fillProportionally|fitProportionally|fitContentToFrame|centerContent, align?: 0..8 (reference point, 4 = centre), crop?: n | [t, l, b, r] (negative adds space), ids?}
+```
+
+### `object.globalLight`
+
+**Global Light…** · menu: Object › Effects
+
+```text
+{angle} — the light angle shared by shadows that use Global Light
+```
+
+### `object.gradient`
+
+**Gradient**
+
+```text
+{kind?: linear|radial, stops?: [{location: 0–100, color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, …}(0..1) | swatch: a color swatch's name (as dropped on the Gradient panel: its color on screen, its inks in print), opacity?: 0–100, midpoint?: 13–87}], reverse?: bool, angle?: degrees, from?: [x,y], to?: [x,y] (spread coords: the Gradient Swatch tool's drag), target?: fill|stroke, ids?} → {swatch, kind, stops: [{location, color, swatch?, opacity, midpoint}]} — edits the fill's (or the stroke's) gradient (an unnamed gradient unless it equals a gradient swatch)
+```
+
+### `object.gradientFeather`
+
+**Gradient Feather** · menu: Object › Effects
+
+```text
+{on?: true, radial?, angle?, start?: opacity 0–100 (100), end?: (0), from?: [x,y], to?: [x,y] (spread coords: the Gradient Feather tool's drag), ids?}
+```
+
+### `object.group`
+
+**Group** · menu: Object · shortcut: `Cmd+G`
+
+```text
+{ids?}
+```
+
+### `object.hide`
+
+**Hide** · menu: Object · shortcut: `Cmd+3`
+
+```text
+{ids?}
+```
+
+### `object.innerGlow`
+
+**Inner Glow** · menu: Object › Effects
+
+```text
+{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, ids?}
+```
+
+### `object.innerShadow`
+
+**Inner Shadow** · menu: Object › Effects
+
+```text
+{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, ids?}
+```
+
+### `object.label`
+
+**Script Label** · menu: Window › Utilities › Script Label
+
+```text
+{label, ids?} — free text scripts and agents can find objects by
+```
+
+### `object.layerOptions`
+
+**Object Layer Options…** · menu: Object
+
+```text
+{ids?, hidden: [layer name], useDefaults?: bool} — hide layers; useDefaults:false makes [] explicitly all on; legacy [] restores file defaults
+```
+
+### `object.lock`
+
+**Lock** · menu: Object · shortcut: `Cmd+L`
+
+```text
+{ids?}
+```
+
+### `object.makeCompoundPath`
+
+**Make Compound Path** · menu: Object › Paths · shortcut: `Cmd+8`
+
+```text
+{ids?} — one path from the selected paths (the backmost object's look); paths inside others become holes → {id}
+```
+
+### `object.matchAttributes`
+
+**Apply Attributes (Eyedropper)**
+
+```text
+{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)
+```
+
+### `object.opacity`
+
+**Opacity**
+
+```text
+{opacity: 0..1, blend?: normal|multiply|…, ids?}
+```
+
+### `object.outerGlow`
+
+**Outer Glow** · menu: Object › Effects
+
+```text
+{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), ids?}
+```
+
+### `object.pathfinder`
+
+**Pathfinder** · menu: Object › Pathfinder
+
+```text
+{op: add|subtract|intersect|exclude|minusBack, ids?} — combine the selected shapes into one, which keeps the frontmost object's look and content (a placed graphic stays in it); Subtract keeps the backmost → {id}
+```
+
+### `object.pdfLayers`
+
+**Object Layers**
+
+```text
+{id?} → [{name, visible, default}] — the layers of the selected placed PDF
+```
+
+### `object.pdfPage`
+
+**Placed PDF Page…** · menu: Object
+
+```text
+{ids?, page: n (1-based), crop?: crop|art|trim|bleed|media|contentVisible|contentAll (default: keep the current one)} — show another page (or artboard) of the selected placed PDFs, in place of the one shown
+```
+
+### `object.pdfPageInfo`
+
+**Placed PDF Page**
+
+```text
+{id?} → {id, page (1-based), pages, crop, artboards (the file is an .ai)} — the page shown by the placed PDF
+```
+
+### `object.primaryTextFrame`
+
+**Primary Text Frame** · menu: Object
+
+```text
+{on?: bool (default: toggle), ids?} — the selected text frame's story becomes the primary story (Smart Text Reflow adds and removes pages for it)
+```
+
+### `object.qrCode`
+
+**Generate QR Code…** · menu: Object
+
+```text
+{type?: url|text|sms|email|vcard (default url), content (url/text), number?, message?, to?, subject?, body?, name?, phone?, email?, org?, url?, color? (swatch, [Black]), rect? (new object; else into the selected frame, or re-encode a selected code), spread?} → {id, content}
+```
+
+### `object.releaseCompoundPath`
+
+**Release Compound Path** · menu: Object › Paths · shortcut: `Cmd+Alt+Shift+8`
+
+```text
+{ids?} — each subpath becomes its own object → {ids}
+```
+
+### `object.rename`
+
+**Rename**
+
+```text
+{id | ids?, name}
+```
+
+### `object.reorder`
+
+**Reorder Objects**
+
+```text
+{ids?, above?: id | below?: id | index?: n (0 = top of the layer), layer?, extract?: bool} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` counted from the top (default: the first object's layer, index 0). Group members stay in their group unless `extract` explicitly moves them from ordinary groups to the spread, preserving spread-space transforms and text stories. Leaves the document (and undo history) alone when nothing would change.
+```
+
+### `object.satin`
+
+**Satin** · menu: Object › Effects
+
+```text
+{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, ids?}
+```
+
+### `object.sendBackward`
+
+**Send Backward** · menu: Object › Arrange · shortcut: `Cmd+[`
+
+```text
+{}
+```
+
+### `object.sendToBack`
+
+**Send to Back** · menu: Object › Arrange · shortcut: `Cmd+Shift+[`
+
+```text
+{}
+```
+
+### `object.setFlags`
+
+**Set Visibility / Lock**
+
+```text
+{ids: [id], hidden?: bool, locked?: bool} — Layers panel eye/lock per object
+```
+
+### `object.setLayer`
+
+**Move to Layer**
+
+```text
+{layer, ids?} — a group member moves its whole top-level group
+```
+
+### `object.showAll`
+
+**Show All on Spread** · menu: Object · shortcut: `Cmd+Alt+3`
+
+```text
+{}
+```
+
+### `object.stroke`
+
+**Stroke**
+
+```text
+{swatch?, tint?: 0–1, weight?: 0–1000 pt, align?: center|inside|outside, type?: {kind: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed|stripes|style, pattern?: [dash, gap, …] (dashed: required, 1 to 64 lengths in points, each 0 or 0.1 to 10000, not all 0), bands?: [[start, width], …] (stripes: required, 1 to 64 bands as fractions of stroke weight, width above 0, ending inside 0–1), name?: string (style: required, a stroke style of the document)} (other kinds take no extra fields; unknown type fields are errors), cap?: butt|round|projecting, join?: miter|round|bevel, miterLimit?: 1–500, start?, end?: none|simple|simpleWide|triangle|triangleWide|barbed|curved|circle|circleSolid|square|squareSolid|bar, gapSwatch?, gapTint?: 0–1, gapOverprint?: bool, ids?} (a value out of range or not listed is an error). With nothing selected: the stroke of new shapes
+```
+
+### `object.swapFillStroke`
+
+**Swap Fill and Stroke**
+
+```text
+{ids?} — each object's fill and stroke colours (and tints) trade places; locked objects stay as they are. With nothing selected: those of new shapes
+```
+
+### `object.textFrameOptions`
+
+**Text Frame Options…** · menu: Object · shortcut: `Cmd+B`
+
+```text
+{columns? (1..40), gutter? (pt, 0..15552), inset?: number|[t,l,b,r] (pt, each 0..15552; a list has four sides, null keeps that side), verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit? (pt: Justify adds at most this between paragraphs, the rest between lines), columnsKind?: fixedNumber|fixedWidth|flexibleWidth, columnWidth? (pt, Fixed Width), firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin? (pt), autoSize?: off|heightOnly|widthOnly|heightAndWidth|heightAndWidthProportionally, autoSizeReference?: topLeft|topCenter|topRight|leftCenter|center|rightCenter|bottomLeft|bottomCenter|bottomRight (the point that stays put), useMinimumHeight?: bool, minimumHeight? (pt), useMinimumWidth?: bool, minimumWidth? (pt), noLineBreaks?: bool, ignoreWrap?, balanceColumns?, columnRule?: bool, columnRuleWeight? (pt), columnRuleColor? (swatch name), columnRuleTint? (0..1), columnRuleOffset? (pt, horizontal), columnRuleTopInset? (pt), columnRuleBottomInset? (pt), baselineGrid?: {start? (pt), increment? (pt), relativeTo?: page|margin|frame|inset} (the frame's custom baseline grid; fields not given keep the frame's, or come from the document grid; null turns it off), vertical?: bool (sets the story direction of the frames' stories, as Type ▸ Story Direction), ids? (without ids or selected objects: the frame showing the text caret, or every frame holding part of the selected text)}
+```
+
+### `object.textWrap`
+
+**Text Wrap** · menu: Window · shortcut: `Cmd+Alt+W`
+
+```text
+{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, contourPath, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges|photoshopPath (Image Path: a path saved in a PSD, JPEG or TIFF image), contourPath?: string (photoshopPath: the saved path's name; empty: the image's clipping path, else its first path), insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops a custom wrap boundary (imported, or a user-modified path), and so does contourPath on an Image Path wrap (other wraps keep their boundary and path name); another mode drops a user-modified path; returns {changed, warnings}: warnings say why an Image Path contour follows the frame: the linked image isn't loaded, its paths can't be read, it has no saved paths or none of that name, or the path has no closed shape or is too complex to follow
+```
+
+### `object.textWrapPath`
+
+**Text Wrap Outline**
+
+```text
+{id, content?: bool (prefer the placed graphic's wrap; default the frame's, or the graphic's when only it wraps), path?: [{anchors: [{p, in?, out?}], closed?: bool}] (spread coords) | null} — without path, reports the outline the wrap follows → {custom: bool (a user-modified path), mode, subpaths: [{closed, anchors: [{p, in, out}]}]} (spread coords; anchor indices as the anchor commands with `wrap: true` take them); a path sets it as the wrap's user-modified outline; null drops it, so the wrap follows its contour type again
+```
+
+### `object.transparencyGroup`
+
+**Group Transparency**
+
+```text
+{isolate?: bool, knockout?: bool, ids?} — Effects panel: Isolate Blending, Knockout Group
+```
+
+### `object.ungroup`
+
+**Ungroup** · menu: Object · shortcut: `Cmd+Shift+G`
+
+```text
+{ids?}
+```
+
+### `object.unlockAll`
+
+**Unlock All on Spread** · menu: Object · shortcut: `Cmd+Alt+L`
+
+```text
+{}
+```
+
+## page
+
+### `page.transition`
+
+**Page Transition**
+
+```text
+{pages?: [1-based] | spread? | all?: bool, kind: blinds|box|comb|cover|dissolve|fade|push|split|uncover|wipe|zoomIn|zoomOut|none, duration?: seconds (1), horizontal?: bool} — for interactive PDF
+```
+
+### `page.transitions`
+
+**Page Transitions**
+
+```text
+{} → [{spread, kind, duration, horizontal}]
+```
+
+## path
+
+### `path.addAnchor`
+
+**Add Anchor Point**
+
+```text
+{id, at: [x,y] (spread coords; the nearest point on the path), tolerance?: pt (default 4), wrap?: bool (on the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} → {subpath, anchor}
+```
+
+### `path.appendAnchor`
+
+**Add Anchor**
+
+```text
+{id, anchor: {p, in?, out?} (spread coords), subpath?: index (default the last), at?: end|start (default end)} — after the subpath's last anchor, or before its first with `at: start`
+```
+
+### `path.close`
+
+**Close Path** · menu: Object › Paths
+
+```text
+{id, subpath?: index (default every subpath)}
+```
+
+### `path.convertAnchor`
+
+**Convert Direction Point**
+
+```text
+{id, subpath, anchor, to?: [x,y] (spread coords: drag out symmetric handles to there), corner?: bool} — without `to`, a smooth point becomes a corner and a corner gets smooth handles
+```
+
+### `path.convertPoints`
+
+**Convert Point**
+
+```text
+{kind: plain|corner|smooth|symmetrical, ids?} — the Direct Selection tool's selected points, or every point of the selected paths: plain (no direction handles), corner (independent handles), smooth (collinear handles), symmetrical (collinear, equal length) → {converted}
+```
+
+### `path.create`
+
+**Create Path**
+
+```text
+{spread?, anchors: [{p:[x,y], in?:[x,y], out?:[x,y]}], closed?: bool}
+```
+
+### `path.deleteAnchor`
+
+**Delete Anchor Point**
+
+```text
+{id, subpath, anchor, wrap?: bool (a point of the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} — removes the point (and the object when no path is left; a wrap outline with no point left turns the wrap off)
+```
+
+### `path.deletePoints`
+
+**Delete Points**
+
+```text
+{points?: [[id, subpath, index]], wrap?: bool (points of the objects' text wrap outlines), content?: bool (with wrap: prefer the placed graphic's wrap; default: whether the selection is the frame's content)} — the Direct Selection tool's selected points by default (its selected wrap outline points when no path point is selected), in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}
+```
+
+### `path.erase`
+
+**Erase**
+
+```text
+{id, points: [[x,y], …] (spread coords: the Erase tool's drag), tolerance?: pt (default 4)} — removes the stretch of path the drag ran along
+```
+
+### `path.join`
+
+**Join** · menu: Object › Paths
+
+```text
+{ids?} — one open path: closes it; two open paths: joins them where their ends are nearest (coincident ends become one point) into the first, and removes the second → {id}
+```
+
+### `path.moveAnchors`
+
+**Move Anchors**
+
+```text
+{id, anchors: [[subpath, index]], dx, dy, handle?: in|out, wrap?: bool, content?: bool} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?, wrap?: bool, content?: bool} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space; with wrap, the anchors of the objects' text wrap outlines (as object.textWrapPath lists them), which the first edit makes a user-modified path; content prefers a placed graphic's wrap
+```
+
+### `path.reverse`
+
+**Reverse Path** · menu: Object › Paths
+
+```text
+{ids?, subpath?: index (only that subpath of the first target)} — the anchors run the other way (the end point becomes the start)
+```
+
+### `path.setAnchor`
+
+**Set Anchor**
+
+```text
+{id, subpath?: index (default the last), anchor: index|"first"|"last", p?, in?, out? (spread coords)} — moves an anchor or its direction lines; with both lines given and collinear it becomes smooth
+```
+
+### `path.smooth`
+
+**Smooth**
+
+```text
+{id, points: [[x,y], …] (spread coords), tolerance?: pt (default 4)} — re-fits the stretch the drag ran along with fewer, smoother anchors
+```
+
+### `path.split`
+
+**Split Path**
+
+```text
+{id, at: [x,y] (spread coords; the nearest point on the path)} — Scissors: an open path becomes two, a closed one opens there → {ids}
+```
+
+## place
+
+### `place.cancel`
+
+**Cancel Image Placement**
+
+```text
+{} — clears every loaded image
+```
+
+### `place.contactSheet`
+
+**Place Contact Sheet** · menu: File
+
+```text
+{columns?: 3, rows?: 4, gutter?: 6, columnGutter?, rowGutter?, margin?: 36} — place all loaded images on new pages
+```
+
+### `place.cycle`
+
+**Cycle Loaded Images**
+
+```text
+{dir: 1|-1} — makes the next (1) or previous (-1) loaded image the current one
+```
+
+### `place.drop`
+
+**Place Loaded Graphic**
+
+```text
+{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id}
+```
+
+### `place.grid`
+
+**Place Image Grid**
+
+```text
+{spread?, rect: [x0,y0,x1,y1], columns?: 1, rows?: 1, gutter?: 6, columnGutter?, rowGutter?} — place queued images in row order
+```
+
+### `place.load`
+
+**Load Place Cursor**
+
+```text
+{path | base64, name?, files?: [{path | base64, name?, embed?}], append? (keep the images already loaded and queue these after them), embed? (keep every image's bytes in the document; default: images read from a path link to their files)} — load up to 1000 images into the place cursor, in order (then click/drag with the placeGun tool)
+```
+
+### `place.skip`
+
+**Skip Loaded Image**
+
+```text
+{} — drops the current loaded image without placing it and loads the next; the last one ends placing
+```
+
+### `place.styles`
+
+**Import Options: Styles**
+
+```text
+{path | base64, name} → {paragraph: [name], character: [name], conflicts: [name]} — the styles a Word/RTF file brings (for styleMap / styleConflicts)
+```
+
+## preflight
+
+### `preflight.run`
+
+**Preflight Document** · menu: Window › Output › Preflight
+
+```text
+{minPpi?: 150, inkLimit?: percent (total ink; each spread is separated at 72 dpi as ink.separations does)} → issues [{severity, kind, message, item?, page?}]
+```
+
+## prefs
+
+### `prefs.set`
+
+**Preferences**
+
+```text
+{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents)} → all application preferences
+```
+
+## script
+
+### `script.run`
+
+**Run Script**
+
+```text
+{text} — command script lines (`command.id {json}`, JSON lines or a JSON array; `$N.path` refers to earlier results) → {results, steps}
+```
+
+## select
+
+### `select.container`
+
+**Container** · menu: Object › Select
+
+```text
+{} — the group or frame holding the selection
+```
+
+### `select.content`
+
+**Content** · menu: Object › Select
+
+```text
+{} — the graphic in a frame, or the first object in a group
+```
+
+### `select.firstAbove`
+
+**First Object Above** · menu: Object › Select · shortcut: `Cmd+Alt+Shift+]`
+
+```text
+{} — the frontmost object on the spread (layers included)
+```
+
+### `select.lastBelow`
+
+**Last Object Below** · menu: Object › Select · shortcut: `Cmd+Alt+Shift+[`
+
+```text
+{} — the backmost object on the spread
+```
+
+### `select.nextAbove`
+
+**Next Object Above** · menu: Object › Select · shortcut: `Cmd+Alt+]`
+
+```text
+{}
+```
+
+### `select.nextBelow`
+
+**Next Object Below** · menu: Object › Select · shortcut: `Cmd+Alt+[`
+
+```text
+{}
+```
+
+### `select.nextInGroup`
+
+**Next Object in Group** · menu: Object › Select
+
+```text
+{}
+```
+
+### `select.previousInGroup`
+
+**Previous Object in Group** · menu: Object › Select
+
+```text
+{}
+```
+
+## selection
+
+### `selection.key`
+
+**Key Object**
+
+```text
+{id} — make a selected item the key object for Align; the current key object drops the key
+```
+
+### `selection.set`
+
+**Select**
+
+```text
+{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too), wrapAnchors?: [[id, subpath, index]] (Direct Selection: the selected points of the objects' text wrap outlines, as object.textWrapPath lists them; the objects are selected too)}
+```
+
+### `selection.toggle`
+
+**Toggle Selection**
+
+```text
+{id}
+```
+
+## snippet
+
+### `snippet.export`
+
+**Export Selection as Snippet** · menu: File › Export
+
+```text
+{path?} — the selected items (with their stories, styles and images) as a .designcraft snippet; no path: {base64}
+```
+
+### `snippet.place`
+
+**Place Snippet**
+
+```text
+{path | base64, spread?, x?, y?} — items keep their positions unless x/y given (top-left)
+```
+
+## spelling
+
+### `spelling.addWord`
+
+**Add to Dictionary** · menu: Edit › Spelling
+
+```text
+{word}
+```
+
+### `spelling.at`
+
+**Spelling at Caret**
+
+```text
+{story, at} → {language, tag, checked, issue}: the language of the word at byte offset `at` (else of the character at `at`, else before it), whether it has a dictionary, and the misspelling around `at` with its suggestions, or null; null for generated text
+```
+
+### `spelling.change`
+
+**Change**
+
+```text
+{story, start, end, to, word?} — `word`: the text expected at start..end; refused when it differs
+```
+
+### `spelling.check`
+
+**Check Spelling…** · menu: Edit › Spelling · shortcut: `Cmd+I`
+
+```text
+{story?, suggestions?: true} → [{story, start, end, word, suggestions, kind, message, language, tag}]: `language` is the proofing language's code (`en`, `fr`: no dialect); `tag` is the run's BCP-47 tag, as `spelling.at` and `spelling.status` give it (null for English with no tag)
+```
+
+### `spelling.ignoreWord`
+
+**Ignore All**
+
+```text
+{word} — ignore the word everywhere until the app closes (not saved in the document)
+```
+
+### `spelling.setWords`
+
+**User Dictionary**
+
+```text
+{words: [word]} — replace the document's user dictionary
+```
+
+### `spelling.status`
+
+**Spelling Dictionaries**
+
+```text
+{} → {languages: [{language, tag, checked}]} for the languages the document's text uses; text in an unchecked language has no marks, which doesn't mean it is correct
+```
+
+### `spelling.words`
+
+**User Dictionary Words**
+
+```text
+{} → [word]
+```
+
+## states
+
+### `states.create`
+
+**Convert Selection to Multi-State Object** · menu: Window › Interactive › Object States
+
+```text
+{ids? (default: the selection; one group's objects or several objects become states)} → {id, states}
+```
+
+### `states.list`
+
+**Object States**
+
+```text
+{id?} → {states, active}
+```
+
+### `states.release`
+
+**Release State to Objects**
+
+```text
+{id?} — back to a plain group (every state shows)
+```
+
+### `states.rename`
+
+**State Options**
+
+```text
+{id?, index, name}
+```
+
+### `states.show`
+
+**Show State**
+
+```text
+{id?, index? | name?}
+```
+
+## story
+
+### `story.get`
+
+**Get Story**
+
+```text
+{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits) and oversetChars (how many characters that leaves, as preflight reports them)
+```
+
+### `story.links`
+
+**Linked Stories**
+
+```text
+{} → [{story, parent, outOfDate}]
+```
+
+### `story.options`
+
+**Story Options**
+
+```text
+{story?, frame?: a text frame of the story (default: the stories of the text selection or the selected frames), opticalMargin?: bool — Optical Margin Alignment: punctuation and letter edges hang outside the frame in every paragraph of the story except those with ignoreOpticalMargin, opticalMarginSize?: pt (0.1–1296, default 12) — the type size the hang amounts are set for} → {stories}
+```
+
+### `story.placeAndLink`
+
+**Place and Link** · menu: Edit
+
+```text
+{story (parent), rect, spread?} — a new frame whose story copies the parent and stays linked → {id, story}
+```
+
+### `story.replaceRange`
+
+**Edit Story**
+
+```text
+{story, start, end, text} — replace a byte range keeping surrounding formatting
+```
+
+### `story.setDirection`
+
+**Story Column Direction** · menu: Type › Story Column Direction
+
+```text
+{story?, frame?: a text frame of the story (default: the stories of the selection), direction: leftToRight|rightToLeft} — column progression, independent of paragraph direction
+```
+
+### `story.setText`
+
+**Set Story Text**
+
+```text
+{story, text} — replace a story's whole text
+```
+
+### `story.unlink`
+
+**Unlink**
+
+```text
+{story}
+```
+
+### `story.updateLink`
+
+**Update Link**
+
+```text
+{story? (default: every out-of-date linked story)} — the child takes the parent's current content (its own edits are replaced)
+```
+
+## strokeStyle
+
+### `strokeStyle.delete`
+
+**Delete Stroke Style**
+
+```text
+{name} — strokes using it become solid
+```
+
+### `strokeStyle.list`
+
+**Stroke Styles**
+
+```text
+{} → [{name, kind}]
+```
+
+### `strokeStyle.new`
+
+**New Stroke Style…** · menu: Object › Stroke Styles
+
+```text
+{name, type: stripes|dash|dot, bands?: [[start, width] (fractions of the weight)] (stripes: 1 to 64 bands, width above 0, ending inside 0–1), pattern?: [dash, gap, …] (pt)} — apply with object.stroke {type: {kind: "style", name}}
+```
+
+## style
+
+### `style.breakLink`
+
+**Break Link to Style**
+
+```text
+{kind: paragraph|character} — the selected text keeps its look as local formatting, with [No Paragraph Style] / [None]
+```
+
+### `style.cell.apply`
+
+**Apply Cell Style**
+
+```text
+{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)
+```
+
+### `style.cell.create`
+
+**New Cell Style…**
+
+```text
+{name, fromSelection?: bool (the target cell's look), fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?} (all four edges; values as table.setCell's stroke), paragraphStyle?, basedOn?: cell style name, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {name}
+```
+
+### `style.cell.delete`
+
+**Delete Cell Style**
+
+```text
+{name, replaceWith?: cell style (default [None], which keeps the cells' look)} — its cells, the table styles naming it and the styles based on it take the replacement
+```
+
+### `style.cell.duplicate`
+
+**Duplicate Cell Style**
+
+```text
+{name, to?: name of the copy (default "<name> copy"; made unique)} → {name}
+```
+
+### `style.cell.edit`
+
+**Cell Style Options…**
+
+```text
+{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides); [None] can't be edited
+```
+
+### `style.character.apply`
+
+**Apply Character Style**
+
+```text
+{name, clearOverrides?: bool} — with a text selection or frames, applies the style; with only a caret, no edit is made: the style is kept for the next typed text
+```
+
+### `style.character.create`
+
+**New Character Style…**
+
+```text
+{name, basedOn?: style | "[None]", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false), shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)
+```
+
+### `style.character.delete`
+
+**Delete Character Style**
+
+```text
+{name, replaceWith?}
+```
+
+### `style.character.edit`
+
+**Character Style Options…**
+
+```text
+{name, rename?, basedOn?: style | "[None]" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)} — renaming updates every use
+```
+
+### `style.character.redefine`
+
+**Redefine Character Style**
+
+```text
+{name?} — incorporate the first selected character's local formatting into its character style without capturing paragraph attributes; one undo step
+```
+
+### `style.compositeFont.list`
+
+**List Composite Fonts**
+
+```text
+{} → composite font definitions
+```
+
+### `style.compositeFont.set`
+
+**Set Composite Font**
+
+```text
+{name, entries: [{name?, characters?, family, style?, relativeSize?, horizontalScale?, verticalScale?, baselineShift?, scaleOption?}]} — replaces a composite font definition; empty characters selects the base entry
+```
+
+### `style.exportTag`
+
+**Export Tagging**
+
+```text
+{style, character?: bool, tag?: p|h1…h6|blockquote|pre|li|… (span|em|strong|code|sup|sub… for characters; "" = automatic), class?, split?: bool (paragraphs: Split Document, EPUB only)} → the tagging
+```
+
+### `style.group`
+
+**Move to Group**
+
+```text
+{kind: paragraph|character, names: [style names], group: "Heads" | "Heads/Display" | "" (out of any group)} — styles are named Group/Name; every use is renamed → {renamed: {old: new}}
+```
+
+### `style.list`
+
+**List Styles**
+
+```text
+{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character: {style name: chord}}}
+```
+
+### `style.load`
+
+**Load Styles…**
+
+```text
+{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own
+```
+
+### `style.load.list`
+
+**List Styles in File**
+
+```text
+{path | base64, name?} → {paragraph: [{name, conflict}], character: [{name, conflict}]} — the styles `style.load` would bring; `conflict`: this document defines a style of that name differently (shortcuts aside)
+```
+
+### `style.object.apply`
+
+**Apply Object Style**
+
+```text
+{name, ids?} — sets the style's fill, stroke, corners, effects and text frame General options on the items, and its paragraph styles on their text; records nothing when the items already have them
+```
+
+### `style.object.clearOverrides`
+
+**Clear Object Style Overrides**
+
+```text
+{ids?} — each item takes its object style's fill, stroke, effects and text frame options again, and a text frame's story its paragraph style → {changed}
+```
+
+### `style.object.create`
+
+**New Object Style…**
+
+```text
+{name, fromSelection?: true (fill, stroke, corners, effects and text frame options of the first selected item), fill?: swatch | {swatch?, tint?}, stroke?: {swatch?, weight?, tint?, type?, …} (swatches must exist; tint and gapTint 0–1; unknown fill, stroke and stroke type keys are refused), corners?: {shape?, size?} | {corners: [{shape, size}] ×4}, paragraphStyle?: a paragraph style (null: none; the text of a frame the style is applied to takes it), applyNextStyle?: bool (each paragraph after the first takes the Next Style of the one before), textFrame?: {columns? (1–40), columnsKind?, gutter?, columnWidth?, balanceColumns?, inset?: [top, left, bottom, right] | one number for all four, verticalJustification?: top|center|bottom|justify, vjParagraphSpacingLimit?, ignoreWrap?} | null (Text Frame General Options, named as `document.inspect` names text frame options; lengths 0–15552 pt; other keys are refused; a frame keeps its baseline, auto-size and column rule settings; null: the style sets none), effects?: {dropShadow?, feather?, innerShadow?, outerGlow?, innerGlow?, bevel?, satin?, gradientFeather?, directionalFeather?}, dropShadow?: {on?, color?, opacity? (0–1), angle?, globalLight?, distance?, size?, spread?}, feather?: width, innerShadow?, outerGlow?, innerGlow?, bevel?, satin?, gradientFeather?, directionalFeather?} → {name} (made unique)
+```
+
+### `style.object.delete`
+
+**Delete Object Style…**
+
+```text
+{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}
+```
+
+### `style.object.duplicate`
+
+**Duplicate Object Style**
+
+```text
+{name, to?: the copy's name (default "<name> copy", made unique; not a [built-in] name)} — [None] can't be duplicated → {name}
+```
+
+### `style.object.edit`
+
+**Object Style Options…**
+
+```text
+{name, rename?: new name (every use follows), fill?: swatch | {swatch?, tint?} | null, stroke?: {swatch?, weight?, tint?, type?, …} | null (swatches must exist; tint and gapTint 0–1; unknown fill, stroke and stroke type keys are refused), corners?: {shape?: none|rounded|inverseRounded|inset|bevel|fancy, size?} | {corners: [{shape, size}] ×4} | null (null: the style no longer sets it; items keep theirs), paragraphStyle?: a paragraph style (null: none; the text of a frame the style is applied to takes it), applyNextStyle?: bool (each paragraph after the first takes the Next Style of the one before), textFrame?: {columns? (1–40), columnsKind?, gutter?, columnWidth?, balanceColumns?, inset?: [top, left, bottom, right] | one number for all four, verticalJustification?: top|center|bottom|justify, vjParagraphSpacingLimit?, ignoreWrap?} | null (Text Frame General Options, named as `document.inspect` names text frame options; lengths 0–15552 pt; other keys are refused; a frame keeps its baseline, auto-size and column rule settings; null: the style sets none), effects?: {…} | null (the style no longer sets effects), dropShadow?, feather?, innerShadow?, outerGlow?, innerGlow?, bevel?, satin?, gradientFeather?, directionalFeather?} — effect objects merge field by field into the style's effects (fields as in `document.inspect` item effects); values that aren't finite numbers are refused, the others clamped (opacities 0–1, sizes and distances ≥ 0); items using the style whose effects (fill, stroke, corners) match the style's (an item's defaults, when the style set none) take the new ones, items with their own keep them; the text of frames still in the old paragraph styles takes the new ones → {name, updated, restyled}
+```
+
+### `style.paragraph.apply`
+
+**Apply Paragraph Style**
+
+```text
+{name, clearOverrides?: bool}
+```
+
+### `style.paragraph.create`
+
+**New Paragraph Style…**
+
+```text
+{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)}
+```
+
+### `style.paragraph.delete`
+
+**Delete Paragraph Style**
+
+```text
+{name, replaceWith?}
+```
+
+### `style.paragraph.edit`
+
+**Paragraph Style Options…**
+
+```text
+{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)}
+```
+
+### `style.paragraph.redefine`
+
+**Redefine Paragraph Style**
+
+```text
+{name?} — incorporate the first selected paragraph/character's local formatting into its paragraph style; retain character styles; one undo step
+```
+
+### `style.table.apply`
+
+**Apply Table Style**
+
+```text
+{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?}
+```
+
+### `style.table.create`
+
+**New Table Style…**
+
+```text
+{name, basedOn?: table style name, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name}
+```
+
+### `style.table.delete`
+
+**Delete Table Style**
+
+```text
+{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look)} — its tables and the styles based on it take the replacement
+```
+
+### `style.table.duplicate`
+
+**Duplicate Table Style**
+
+```text
+{name, to?: name of the copy (default "<name> copy"; made unique)} → {name}
+```
+
+### `style.table.edit`
+
+**Table Style Options…**
+
+```text
+{name, rename?: new name (every use follows), basedOn?: a table style that doesn't descend from this one, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, headerSameAsBody?, footerSameAsBody?, leftColumnSameAsBody?, rightColumnSameAsBody?: bool (the region takes the body's cell style), border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name} — tables using the style follow (a rename alone leaves their overrides)
+```
+
+## swatch
+
+### `swatch.addColorTheme`
+
+**Color Theme…**
+
+```text
+{colors: [one to five RGB hex colours], name?: group name} → {name, swatches} — adds the previewed palette as one undoable swatch group
+```
+
+### `swatch.addToSwatches`
+
+**Add to Swatches**
+
+```text
+{swatch?: name (default: the selection's fill), target?: fill|stroke, name?: new name} — makes an unnamed colour a swatch
+```
+
+### `swatch.addUnnamed`
+
+**Add Unnamed Colors**
+
+```text
+{} — every unnamed colour used becomes a swatch
+```
+
+### `swatch.create`
+
+**New Color Swatch…**
+
+```text
+{name?, color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, …}(0..1), spot?: bool} | {name? ("New Gradient Swatch"), gradient: {kind?: linear|radial, stops: [{location: 0–100, swatch?: a colour swatch's name | color?, opacity?: 0–100, midpoint?: 13–87}]}} → {name}
+```
+
+### `swatch.delete`
+
+**Delete Swatch**
+
+```text
+{name}
+```
+
+### `swatch.load`
+
+**Load Swatches…**
+
+```text
+{path?|base64?, replace?: bool} — colour swatches from a swatch exchange (.ase) file; a name the file repeats gets a number ("Red 2") and an unnamed color is named by its value; names already in the document are kept unless `replace` → {added, replaced}
+```
+
+### `swatch.moveToGroup`
+
+**Move to Color Group**
+
+```text
+{swatches: [names], group: name | null (top level)}
+```
+
+### `swatch.new`
+
+**New Swatch**
+
+```text
+{swatch?: name, target?: fill|stroke} → {name} — the Swatches panel's New Swatch: `swatch` (default: the selection's fill or stroke) as a new swatch. An unnamed colour or gradient becomes a named one (a gradient: "New Gradient Swatch"), still applied; a named swatch is duplicated ("… copy"); with nothing selected and no `swatch`, a new colour swatch
+```
+
+### `swatch.newColorGroup`
+
+**New Color Group**
+
+```text
+{name?, swatches?: [names]} — a Swatches panel folder (the swatches move into it) → {name}
+```
+
+### `swatch.options`
+
+**Swatch Options…**
+
+```text
+{name, to?: new name, nameWithValue?: bool, color?: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b]|{gray}(0..100), spot?: bool, tint?: 0–1 (tint swatches), base?: colour swatch (tint swatches)} → {name} — every use follows a rename; [None], [Registration], [Black] and [Paper] keep their names
+```
+
+### `swatch.renameColorGroup`
+
+**Color Group Options**
+
+```text
+{name, to}
+```
+
+### `swatch.save`
+
+**Save Swatches for Exchange…**
+
+```text
+{path?, names?: [swatch names] (default: all colour swatches)} → {base64} or writes `path` (.ase)
+```
+
+### `swatch.ungroupColorGroup`
+
+**Ungroup Color Group**
+
+```text
+{name} — its swatches go back to the top level
+```
+
+## table
+
+### `table.convertFromText`
+
+**Convert Text to Table** · menu: Table
+
+```text
+{columnSeparator?: tab|comma|paragraph|text (tab), rowSeparator?: paragraph|tab|comma|text (paragraph), columns?: number of columns when both separators are the same (1, at most 200), tableStyle?: name, width?: table width (default: the column)} — the selected paragraphs become a table, as InDesign's Convert Text to Table; the words tab, comma and paragraph name those separators, any other text is the separator itself
+```
+
+### `table.convertRowsToBody`
+
+**To Body** · menu: Table › Convert Rows
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — the target header rows next to the body, footer rows next to it, or both
+```
+
+### `table.convertRowsToFooter`
+
+**To Footer** · menu: Table › Convert Rows
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — the target rows, at the bottom of the table or right before its footer rows
+```
+
+### `table.convertRowsToHeader`
+
+**To Header** · menu: Table › Convert Rows
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — the target rows, at the top of the table or right after its header rows
+```
+
+### `table.convertToText`
+
+**Convert Table to Text** · menu: Table
+
+```text
+{columnSeparator?: tab|comma|paragraph|text (tab), rowSeparator?: paragraph|tab|comma|text (paragraph), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — the table becomes its cells' text, as InDesign's Convert Table to Text
+```
+
+### `table.delete`
+
+**Delete Table** · menu: Table › Delete
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.deleteColumn`
+
+**Delete Column** · menu: Table › Delete
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — the columns of the target cells
+```
+
+### `table.deleteRow`
+
+**Delete Row** · menu: Table › Delete
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — the rows of the target cells
+```
+
+### `table.distributeColumns`
+
+**Distribute Columns Evenly** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.distributeRows`
+
+**Distribute Rows Evenly** · menu: Table
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — equal fixed heights preserving the selected rows' composed total height; may overset cell text; unmerge row-spanning cells first
+```
+
+### `table.dropCells`
+
+**Drag Rows or Columns**
+
+```text
+{frame, from: [x, y], to: [x, y]} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`; otherwise a text drag
+```
+
+### `table.get`
+
+**Get Table**
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill), options. Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
+```
+
+### `table.getCellDiagonal`
+
+**Get Cell Diagonal Lines**
+
+```text
+{story?, table?, rows?, cols?} → {lines, weight, color, tint, type, gapColor, gapTint, inFront} of the target cells' diagonal lines (a value that differs between them is null), with story, table, rows: [a, b] and cols: [a, b] naming the target cells
+```
+
+### `table.getCellStroke`
+
+**Get Cell Stroke**
+
+```text
+{story?, table?, rows?, cols?, edges?} → {weight, color, tint, type, gapColor, gapTint, fill, fillTint, edges: count} of the chosen edges of the target cells; a value that differs between them is null
+```
+
+### `table.goToRow`
+
+**Go to Row…** · menu: Table
+
+```text
+{row: number (from 1, counted within the section), section?: header|body|footer (default: body), story?, table?}: selects the row → {story, table, range, page: the document page showing the row (from 1), spread: {kind: doc|parent, index} of the spread showing it, rowBounds: [x0, y0, x1, y1] of the row on that spread; each null when the row is overset, and page on a parent spread}
+```
+
+### `table.insert`
+
+**Create Table**
+
+```text
+{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step
+```
+
+### `table.insertColumn`
+
+**Insert Column**
+
+```text
+{where?: left|right, count? (1), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.insertColumnLeft`
+
+**Insert Column Left** · menu: Table › Insert
+
+```text
+{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.insertColumnRight`
+
+**Insert Column Right** · menu: Table › Insert
+
+```text
+{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.insertRow`
+
+**Insert Row**
+
+```text
+{where?: above|below, count? (1), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.insertRowAbove`
+
+**Insert Row Above** · menu: Table › Insert
+
+```text
+{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.insertRowBelow`
+
+**Insert Row Below** · menu: Table › Insert
+
+```text
+{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.merge`
+
+**Merge Cells** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — merge the target cell range
+```
+
+### `table.moveColumn`
+
+**Move Column**
+
+```text
+{from?, to, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} (0-based; from defaults to the target column)
+```
+
+### `table.moveRow`
+
+**Move Row**
+
+```text
+{from?, to, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} (0-based; from defaults to the target row) — like dragging a row
+```
+
+### `table.nextCell`
+
+**Next Cell**
+
+```text
+{}
+```
+
+### `table.options`
+
+**Table Options**
+
+```text
+{direction?: leftToRight|rightToLeft, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, spaceBefore?, spaceAfter?, headerRows?, footerRows?, repeatHeader?, repeatFooter?, altRows?: {first, firstColor, firstTint, next, nextColor, nextTint, skipFirst, skipLast} | null, altCols?: … | null, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.placeGraphic`
+
+**Convert Cell to Graphic Cell** · menu: Table
+
+```text
+{path? | base64?, name?: with base64, embed? (keep the bytes in the document; default: an image from a path links to its file), fit?: proportional|fill (default proportional), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — an image in the target cell (its text is kept but hidden)
+```
+
+### `table.prevCell`
+
+**Previous Cell**
+
+```text
+{}
+```
+
+### `table.resizeBorder`
+
+**Resize Row or Column**
+
+```text
+{story?, table?, frame?, axis: column|row, index, delta? | size?, keepTableSize?: bool} — moves the border after column/row `index` by `delta` (or makes that column/row `size` wide/high); later columns/rows move along. The last index is the table's end/bottom edge. keepTableSize: on an inner border the next column/row gives or takes the change; on the edge all columns/rows scale proportionally. A dragged row becomes At Least. Refuses a locked `frame`
+```
+
+### `table.select`
+
+**Select Cells**
+
+```text
+{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}
+```
+
+### `table.selectColumn`
+
+**Select Column** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectRow`
+
+**Select Row** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectTable`
+
+**Select Table** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.setCell`
+
+**Cell Options**
+
+```text
+{fill?: swatch, tint?: 0..1, insets?: n | [t,l,b,r], vj? | verticalJustification?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation; kept and written back to IDML, composed horizontally for now), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns
+```
+
+### `table.setColumnWidth`
+
+**Column Width**
+
+```text
+{width, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.setRowHeight`
+
+**Row Height**
+
+```text
+{height, mode?: atLeast|exactly, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.sortRows`
+
+**Sort** · menu: Table
+
+```text
+{column?: 0-based (default: the target cell's), descending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — body rows by that column's text (numbers numerically)
+```
+
+### `table.splitHorizontally`
+
+**Split Cell Horizontally** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — each target cell becomes two, one above the other
+```
+
+### `table.splitVertically`
+
+**Split Cell Vertically** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — each target cell becomes two, side by side
+```
+
+### `table.textCell`
+
+**Convert Cell to Text Cell** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — drop the target cells' graphics
+```
+
+### `table.toggleSelection`
+
+**Toggle Text and Cell Selection**
+
+```text
+{} — Esc in a table, as InDesign: the insertion point or text in a cell selects that cell; selected cells select the text of the first one
+```
+
+### `table.unmerge`
+
+**Unmerge Cells** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+## text
+
+### `text.delete`
+
+**Delete Text**
+
+```text
+{forward?: bool, word?: bool}
+```
+
+### `text.deleteSurrounding`
+
+**Delete Surrounding Text**
+
+```text
+{before?: int, after?: int, bytes?: bool, commit?: string} — removes the text around the selection (an input method's delete-surrounding), keeps the selection and its direction, and with `commit` types that text over it: one undo step
+```
+
+### `text.exitToFrame`
+
+**Select Frame**
+
+```text
+{}
+```
+
+### `text.extendTo`
+
+**Extend Text Selection**
+
+```text
+{frame, point, unit?: word|line|paragraph|story} — moves the selection's focus to the point; with `unit`, after a text.selectAt, the selection grows by whole units from the unit first selected (a drag after a double, triple or quadruple click)
+```
+
+### `text.insert`
+
+**Type**
+
+```text
+{text, raw?: bool (no typographer's quotes)} — replaces the selected text
+```
+
+### `text.move`
+
+**Move Caret**
+
+```text
+{dir: left|right|up|down|lineStart|lineEnd|storyStart|storyEnd, extend?, word?}
+```
+
+### `text.placeCaret`
+
+**Place Caret**
+
+```text
+{frame, point: [x,y] (spread coords)} — converts empty frames to text frames
+```
+
+### `text.release`
+
+**Release**
+
+```text
+{frame, point, moved: bool, copy?: bool} — ends a press in text: a drag that started in the selected text moves (copy: duplicates) it to the point; a click places the caret
+```
+
+### `text.removeFromThread`
+
+**Remove Frame from Thread**
+
+```text
+{frame?} — takes `frame` (default: the selected text frame) out of its thread: the frames before and after it join up and keep the text, `frame` stays empty
+```
+
+### `text.select`
+
+**Select Text**
+
+```text
+{story, anchor, focus} (UTF-8 byte offsets into the story text, as find.find reports them: á or — counts 2 or 3)
+```
+
+### `text.selectAt`
+
+**Select Text Unit**
+
+```text
+{frame, point, unit: word|line|paragraph|story} — what a double, triple, quadruple or quintuple click selects: the word (or run of spaces) under the point, its line, its paragraph with the paragraph return, or the whole story
+```
+
+### `text.selectParagraph`
+
+**Select Paragraph**
+
+```text
+{frame, point} — the paragraph under the point, without its paragraph return
+```
+
+### `text.selectSentence`
+
+**Select Sentence**
+
+```text
+{frame, point} — the sentence under the point
+```
+
+### `text.selectStory`
+
+**Select Story**
+
+```text
+{frame, point} — all the text of the story under the point, threaded frames included
+```
+
+### `text.selectWord`
+
+**Select Word**
+
+```text
+{frame, point} — the word (or run of spaces) under the point
+```
+
+### `text.thread`
+
+**Thread Text Frames**
+
+```text
+{from?, to?, rect?: [x0,y0,x1,y1] (spread coords), spread?, autoflow?: bool} — threads frame `to` right after frame `from` (between `from` and the frame that followed it, if any). `to` is an empty frame or a text frame nothing threads into yet; its text joins the end of the story. Give `rect` in place of `from` or `to` to thread a new text frame made there on `spread`: `{from, rect}` adds it after `from`, `{rect, to}` in front of `to`. autoflow: then thread a frame per column on the pages that follow, adding pages at the end of the document until the story fits. Selects the frame that joined the thread. → {story, from, to, overset, pagesAdded}
+```
+
+### `text.unthread`
+
+**Break Thread**
+
+```text
+{frame?, side?: after|before} — breaks the thread after (or before) `frame` (default: the selected text frame). The frames from the break on stay threaded to each other but become empty; the text stays in the story, overset if the earlier frames can't hold it
+```
+
+## toc
+
+### `toc.entries`
+
+**Table of Contents Entries**
+
+```text
+{entries | styles, scope?: "currentDocument"|"entireBook"} → [{level, text, page, document?}] without changing the document
+```
+
+### `toc.generate`
+
+**Table of Contents…** · menu: Layout
+
+```text
+{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default "TOC Level n"), pageNumber?: "after"|"before"|"none", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: "Contents", titleStyle?: paragraph style of the title (default "TOC Title"), pageNumbers?: true, scope?: "currentDocument"|"entireBook" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history
+```
+
+### `toc.sourceStyles`
+
+**Table of Contents Source Styles**
+
+```text
+{scope?: "currentDocument"|"entireBook"} → {styles, bookAvailable, bookError?} the paragraph styles a table of contents can list: those of this document, with bookAvailable and bookError saying whether it is a chapter of the open book; with scope entireBook, those of every chapter in the book instead, or an error (no result) when the document is not a chapter of the open book or a chapter can't be read
+```
+
+### `toc.style.delete`
+
+**Delete TOC Style**
+
+```text
+{name} — delete a saved TOC style; tables of contents made from it keep their settings and no longer name a style → {name, styles: count}
+```
+
+### `toc.style.save`
+
+**Save TOC Style**
+
+```text
+{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: "Contents", titleStyle?, pageNumbers?: true, scope?: "currentDocument"|"entireBook", createBookmarks?: false (Current Document only)} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}
+```
+
+### `toc.styles`
+
+**TOC Styles**
+
+```text
+{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?, scope?, idmlIncludeBookDocuments?}] the saved TOC styles
+```
+
+### `toc.update`
+
+**Update Table of Contents** · menu: Layout
+
+```text
+{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history) → {story, entries (of the first), tocs: [{story, entries}]}
+```
+
+## tool
+
+### `tool.list`
+
+**List Tools**
+
+```text
+{}
+```
+
+### `tool.polygonSettings`
+
+**Polygon Settings…**
+
+```text
+{sides?: 3–100, starInset?: 0–100 (%)} → the settings new polygons use
+```
+
+### `tool.select`
+
+**Select Tool**
+
+```text
+{tool: selection|directSelection|type|rectangleFrame|…}
+```
+
+## transform
+
+### `transform.again`
+
+**Transform Again** · menu: Object › Transform Again · shortcut: `Cmd+Alt+3`
+
+```text
+{individually?: bool, sequence?: bool, ids?} — repeat the last transform (or the whole sequence applied to this selection), on the selection as a whole or on each object about its own centre
+```
+
+### `transform.clear`
+
+**Clear Transformations** · menu: Object › Transform
+
+```text
+{ids?} — remove rotation, shear and scaling (the object keeps its centre)
+```
+
+### `transform.flip`
+
+**Flip** · menu: Object › Transform
+
+```text
+{axis: horizontal|vertical, ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}
+```
+
+### `transform.info`
+
+**Transform Values**
+
+```text
+{ids?} → {scaleX, scaleY (%), rotation, shear (°), content?: the same for a placed graphic} of the first target
+```
+
+### `transform.move`
+
+**Move** · menu: Object › Transform
+
+```text
+{dx, dy, copy?: bool, ids?, toSpread?, content?: bool (move the placed graphic or pasted-in items inside each frame; the frame stays. Default: whether the selection is content, when neither ids nor copy is given)} → {moved, ids: the objects moved (with copy, the copies)}
+```
+
+### `transform.resize`
+
+**Resize**
+
+```text
+{from: rect, to: rect, content?: bool (scale content), distribute?: bool (Live Distribute: objects keep their size, their centres spread with the bounds), own?: bool (from and to are in each object's own space, before its rotation: a turned object resizes along its own axes), ids?}
+```
+
+### `transform.rotate`
+
+**Rotate** · menu: Object › Transform
+
+```text
+{angle (degrees, CCW), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}
+```
+
+### `transform.scale`
+
+**Scale** · menu: Object › Transform
+
+```text
+{sx, sy, ids?} (about the selection centre)
+```
+
+### `transform.set`
+
+**Transform Panel**
+
+```text
+{x?, y? (measured from the rulers' zero point, view.zeroPoint), width?, height?, scaleX? (%), scaleY? (%), rotation? (°), shear? (°), ref?: 0..8, ids?, content?: bool (the placed graphic inside each frame; the frame stays. Default: whether the selection is content, when no ids are given), bounds?: [x0, y0, x1, y1] (content: the graphic's new bounds on the spread, as its handles drag it)} — reference-point based geometry; rotation and shear are absolute (Transformations are Totals decides whether nested objects measure them on the pasteboard)
+```
+
+### `transform.shear`
+
+**Shear** · menu: Object › Transform
+
+```text
+{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (the axis and origin are in each object's own space, for a turned object; without origin, ref is a point of each object's own box), ids?}
+```
+
+## type
+
+### `type.align`
+
+**Align**
+
+```text
+{align: left|center|right|leftJustified|…|null} (required)
+```
+
+### `type.alignCenter`
+
+**Align Center** · shortcut: `Cmd+Shift+C`
+
+```text
+{}
+```
+
+### `type.alignLeft`
+
+**Align Left** · shortcut: `Cmd+Shift+L`
+
+```text
+{}
+```
+
+### `type.alignRight`
+
+**Align Right** · shortcut: `Cmd+Shift+R`
+
+```text
+{}
+```
+
+### `type.allCaps`
+
+**All Caps** · shortcut: `Cmd+Shift+K`
+
+```text
+{}
+```
+
+### `type.autoTateChuYoko`
+
+**Auto Tate-Chu-Yoko**
+
+```text
+{digits?: 0..10 (0 = off), includeRoman?: bool} — in vertical text, set runs of up to `digits` half-width digits (and roman letters) across one em, for the selected paragraphs
+```
+
+### `type.bold`
+
+**Bold** · shortcut: `Cmd+Shift+B`
+
+```text
+{on?: bool} — the family's bold style, keeping italic (style linking); toggles when `on` is left out
+```
+
+### `type.changeCase`
+
+**Change Case** · menu: Type
+
+```text
+{case: upper|lower|title|sentence} — the selected text, or the stories of selected frames (formatting kept)
+```
+
+### `type.char`
+
+**Character Formatting**
+
+```text
+{attrs: {fontFamily?, fontStyle?, size?, leading?: {kind:auto}|{kind:points,value}, tracking?, kerning?, hScale?, vScale?, baselineShift?, fill?, strokeWeight? (pt, 0..800), capitalization?, underline?, …}} → null, or, after a fontFamily or fontStyle change, {warnings} naming each font the text now resolves to that isn't available (still applied; a substitute draws the text)
+```
+
+### `type.createOutlines`
+
+**Create Outlines** · menu: Type · shortcut: `Cmd+Shift+O`
+
+```text
+{ids?} — text frames become compound paths of their glyphs (one per line and text colour, grouped when several, so Ungroup separates the lines) → {ids}
+```
+
+### `type.feature`
+
+**Set OpenType Features**
+
+```text
+{features: {tag: true|false, …}} — turns OpenType features on or off across the selected text, keeping each run's other features
+```
+
+### `type.fillWithPlaceholder`
+
+**Fill with Placeholder Text** · menu: Type
+
+```text
+{frame?, story?}
+```
+
+### `type.gridSettings`
+
+**Grid Settings**
+
+```text
+{alignment?: none|romanBaseline|emTop|emCenter|emBottom|icfTop|icfBottom, firstLineOnly?: bool, gyoudori?: 0..100 (0 = auto), paragraphGyoudori?: bool} — how the selected paragraphs sit on the baseline grid
+```
+
+### `type.italic`
+
+**Italic** · shortcut: `Cmd+Shift+I`
+
+```text
+{on?: bool} — the family's italic style, keeping the weight (style linking); toggles when `on` is left out
+```
+
+### `type.justify`
+
+**Justify Left** · shortcut: `Cmd+Shift+J`
+
+```text
+{}
+```
+
+### `type.justifyAll`
+
+**Justify all lines** · shortcut: `Cmd+Shift+F`
+
+```text
+{}
+```
+
+### `type.kenten`
+
+**Kenten**
+
+```text
+{on?: bool, kind?: sesameDot|whiteSesameDot|fisheye|blackCircle|smallBlackCircle|bullseye|blackTriangle|whiteTriangle|whiteCircle|smallWhiteCircle|custom, character?: text (custom kind), font?: family (custom kind), fontStyle?, size?: pt (null: half the text size), distance?: pt, position?: aboveRight|belowLeft, alignment?: center|start, xScale?: %, yScale?: %, fill?: swatch ("": the text's), fillTint?: %, stroke?: swatch, strokeTint?: %, strokeWeight?: pt, overprintFill?: auto|on|off, overprintStroke?: auto|on|off} — emphasis marks beside the selected characters (toggles by default; any setting turns them on)
+```
+
+### `type.kernPair`
+
+**Kerning**
+
+```text
+{kerning: {kind: metrics|optical|none}|{kind: manual, value: 1/1000 em}|null} — at a caret in text, the pair at the caret (the character before the caret takes it); at the start of a story or paragraph, the next typing; a selection or frames take it like `type.char`
+```
+
+### `type.kernStep`
+
+**Kerning/Tracking Step**
+
+```text
+{steps?: n (default 1; negative tightens), amount?: 1/1000 em (in place of steps × the document's kerningIncrement)} — with a caret, the manual kerning between the characters at the caret (from the pair's manual value, else 0); with a selection, the tracking of the selected text
+```
+
+### `type.leadingStep`
+
+**Leading Step**
+
+```text
+{amount?: points (default 2; negative tightens)} — the leading of the selected text, in points; starting from the resolved value (size × the paragraph's Auto Leading percentage) when it was Auto
+```
+
+### `type.onPath`
+
+**Type on a Path**
+
+```text
+{id: path, text?, start?: distance along the path, flip?, align?: baseline|ascender|descender|center} → {story} — the text cursor goes into it
+```
+
+### `type.openType`
+
+**OpenType**
+
+```text
+{feature?: dlig|frac|ordn|swsh|titl|calt|zero|ssNN|any tag, on?: bool (default: toggle), figures?: tabularLining|proportionalOldstyle|proportionalLining|tabularOldstyle|default, stylisticSets?: [1–20]} → {features, figures}
+```
+
+### `type.openTypeFeatures`
+
+**OpenType Features**
+
+```text
+{} → the OpenType features and stylistic sets the selected text's fonts offer, each with its applied and available state (none, some or all of the selection)
+```
+
+### `type.para`
+
+**Paragraph Formatting**
+
+```text
+{mirrorAlign?: bool (with a direction in attrs that differs from a paragraph's own and no align, the paragraph's alignment mirrors too: left and right swap, and left-justified and right-justified swap), attrs: {align?, leftIndent?, rightIndent?, spaceBefore?, spaceAfter?, sameParaStyleSpacing? (pt, each 0..15552), firstLineIndent?, lastLineIndent? (pt, each -15552..15552), wordSpaceMin?/wordSpaceDesired?/wordSpaceMax? (0..10, 1 = 100%), letterSpaceMin?/…Desired?/…Max? (-1..5), glyphScaleMin?/…Desired?/…Max? (0.5..2) (each row Minimum ≤ Desired ≤ Maximum), autoLeading? (0..5 of the type size), singleWordJustify?: left|center|right|fullyJustified, dropCapLines?, dropCapChars?, dropCapStyle?, dropCapAlignLeft?, dropCapScaleDescenders?, hyphenate?: bool (default true), composer?, opticalMargin?: bool (hang at each character's own size; a story with story.options opticalMargin overrides it), ignoreOpticalMargin?: bool (no hang in the paragraph), tabs?, ruleAbove?/ruleBelow?: {on?, weight?, color?, tint?, columnWidth?, offset?, leftIndent?, rightIndent?} (only the named rule fields change), …}}
+```
+
+### `type.pathOptions`
+
+**Type on a Path Options…** · menu: Type › Type on a Path
+
+```text
+{id?, start?, end?: distance along the path or null (the path's end), flip?, align?: baseline|ascender|descender|center, delete?: true (Delete Type from Path)} — start and end are the brackets: start ≤ end, both on the path
+```
+
+### `type.pickUpFormat`
+
+**Apply Text Attributes (Eyedropper)**
+
+```text
+{frame, point} — the Eyedropper with text selected: the character and paragraph formatting (styles and overrides) of the text under the point go to the selected text
+```
+
+### `type.romanWordBreak`
+
+**Roman Word Break**
+
+```text
+{on?: bool} — roman words in the selected paragraphs may break between any two letters, without a hyphen (toggles by default)
+```
+
+### `type.rotateRoman`
+
+**Rotate Roman Characters in Vertical Text**
+
+```text
+{on?: bool} — half-width characters stand upright in vertical text, for the selected paragraphs (toggles by default)
+```
+
+### `type.ruby`
+
+**Ruby**
+
+```text
+{text?, type?: group|perCharacter, alignment?: left|center|right|fullJustify|jis|equalAki|oneAki, position?: aboveRight|belowLeft, xOffset?, yOffset? (pt), font?, fontStyle? ("" = the text's), size? (pt; null = half the text size), xScale?, yScale? (%), openTypePro?: bool, autoTcyDigits?: 0-9, autoTcyIncludeRoman?: bool, autoTcyAutoScale?: bool, overhang?: none|oneRuby|halfRuby|oneChar|halfChar|noLimit, parentSpacing?: noAdjustment|bothSides|aki121|equalAki|fullJustify, autoAlign?: bool, autoScaling?: bool, adjustLeading?: bool, scalingPercent? (%), fill?, stroke? (swatch; "" = the text's), fillTint?, strokeTint? (%; null = the text's), strokeWeight? (pt; null = the text's), overprintFill?, overprintStroke?: auto|on|off} — the reading set over the selected text and how it is placed; empty text removes it. Per-character ruby separates the readings with U+3000
+```
+
+### `type.selectionAttrs`
+
+**Selection Attributes**
+
+```text
+{mixed?: bool} → resolved character/paragraph attributes at the text selection; `ownChars`: what the text has of its own over its paragraph (its character style's attributes and its overrides, what a character style made from the selection sets); with mixed, paraMixed lists the paragraph attributes that differ across the selected paragraphs; the selection's start as `selectedText` (one line, up to 60 characters); `rightToLeftText`: whether the paragraph at the selection's start (in any selected frame) holds right-to-left (Arabic, Hebrew, …) letters; `storyOptions` {opticalMargin, opticalMarginSize, direction, vertical} of the selected stories (null where they differ)
+```
+
+### `type.shatai`
+
+**Shatai**
+
+```text
+{magnification?: % (0 = off), angle?: degrees, adjustRotation?: bool, adjustTsume?: bool} — slant the selected characters by compressing them across a direction
+```
+
+### `type.sizeDown`
+
+**Decrease Point Size** · shortcut: `Cmd+Shift+,`
+
+```text
+{}
+```
+
+### `type.sizeUp`
+
+**Increase Point Size** · shortcut: `Cmd+Shift+.`
+
+```text
+{}
+```
+
+### `type.storyDirection`
+
+**Story Direction**
+
+```text
+{vertical: bool} — the stories of the text selection or the selected frames: vertical lines run top to bottom and follow each other right to left, in every frame of the thread
+```
+
+### `type.swapFillStroke`
+
+**Swap Text Fill and Stroke**
+
+```text
+{} — swap each selected character's resolved fill/stroke and tints; at a caret, swap the next typing's colors
+```
+
+### `type.tabs.add`
+
+**Add Tab**
+
+```text
+{position (pt from the column's left edge), align?: left|center|right|char, leader? (≤ 8 characters), alignOn? (one character), style?} → {index, tabs} — a stop at the same position is replaced
+```
+
+### `type.tabs.change`
+
+**Change Tab**
+
+```text
+{index, align?: left|center|right|char, leader?, alignOn?, style?} → {index, tabs}
+```
+
+### `type.tabs.clear`
+
+**Clear All Tabs**
+
+```text
+{style?} → {tabs}
+```
+
+### `type.tabs.get`
+
+**Get Tabs**
+
+```text
+{style?} → {tabs, leftIndent, firstLineIndent, rightIndent, width, frame?, column?: [x0,y0,x1,y1] (frame inner space)} — the first selected paragraph's (or the style's) stops and indents, and the width of its text column
+```
+
+### `type.tabs.move`
+
+**Move Tab**
+
+```text
+{index, position, style?} → {index, tabs}
+```
+
+### `type.tabs.remove`
+
+**Delete Tab**
+
+```text
+{index, style?} → {tabs}
+```
+
+### `type.tabs.repeat`
+
+**Repeat Tab**
+
+```text
+{index, width?, style?} → {index, tabs} — repeats the distance from the previous stop (or the left indent) to this one up to the column width less the right indent
+```
+
+### `type.tateChuYoko`
+
+**Tate-Chu-Yoko**
+
+```text
+{on?: bool} — set the selected text horizontally within one em of a vertical line (toggles by default)
+```
+
+### `type.underline`
+
+**Underline** · shortcut: `Cmd+Shift+U`
+
+```text
+{}
+```
+
+### `type.warichu`
+
+**Warichu**
+
+```text
+{on?: bool, lines?: int, size?: number, lineSpacing?: number, align?: auto|left|center|right|justify, charsBeforeBreak?: int, charsAfterBreak?: int} — set the selection as an inline note in smaller lines inside one line height (toggles by default)
+```
+
+## variables
+
+### `variables.convertAllToText`
+
+**Convert to Text**
+
+```text
+{name} — every instance of the variable in the document becomes plain text of the value it shows on its page (Text Variables › Convert to Text); the variable stays defined
+```
+
+### `variables.convertToText`
+
+**Convert Variable to Text** · menu: Type › Text Variables
+
+```text
+{} — the variable instances in the selected text become plain text of the value each shows on its page; the variables stay defined
+```
+
+### `variables.define`
+
+**Define Text Variable…** · menu: Type › Text Variables
+
+```text
+{name, type: custom|lastPageNumber|chapterNumber|fileName|creationDate|modificationDate|outputDate|runningHeader, text? (a string; a number or a boolean is shown as typed, anything else is refused), format?, style?, use?: firstOnPage|lastOnPage, character?, section?, extension?, before?, after?} — creates or replaces by name
+```
+
+### `variables.delete`
+
+**Delete Text Variable**
+
+```text
+{name} — instances become plain text of their current value
+```
+
+### `variables.insert`
+
+**Insert Variable** · menu: Type › Text Variables
+
+```text
+{name} — at the text insertion point
+```
+
+### `variables.list`
+
+**Text Variables**
+
+```text
+{} → [{index, name, type, …, value (page 1)}]
+```
+
+## view
+
+### `view.lockColumnGuides`
+
+**Lock Column Guides** · menu: View › Grids & Guides
+
+```text
+{on?: bool (default: toggle)} → {locked} — locked column guides can't be dragged; saved with the document (IDML ColumnGuideLocked), on in new documents
+```
+
+### `view.lockZeroPoint`
+
+**Lock Zero Point**
+
+```text
+{on?: bool (default: toggle)} → {locked} — a locked zero point can't be dragged, moved or reset
+```
+
+### `view.zeroPoint`
+
+**Ruler Zero Point**
+
+```text
+{at?: [x, y] (points right of and below the ruler origin — document.preferences rulerOrigin: spread|page|spine; kept on the pasteboard), reset?: bool} → {zeroPoint: [x, y], locked}; with neither, reports it. Not an undo step; refused while locked
+```
+
+## xml
+
+### `xml.deleteDtd`
+
+**Delete DTD**
+
+```text
+{}
+```
+
+### `xml.deleteTag`
+
+**Delete Tag**
+
+```text
+{name} — tagged objects are untagged
+```
+
+### `xml.loadDtd`
+
+**Load DTD…** · menu: Window › Utilities › Tags
+
+```text
+{path | text} — keep the DTD for validation and add a tag for each declared element; the root takes the first element's name unless already named → {elements}
+```
+
+### `xml.mapStyle`
+
+**Map Styles to Tags**
+
+```text
+{style: paragraph style, tag | null} — that style's paragraphs export as `<tag>` elements and import back with it
+```
+
+### `xml.newTag`
+
+**New Tag** · menu: Window › Utilities › Tags
+
+```text
+{name, color?: [r, g, b]}
+```
+
+### `xml.structure`
+
+**Structure**
+
+```text
+{} → {root, elements: [{tag, id, kind, text?}]} in reading order
+```
+
+### `xml.tag`
+
+**Tag Frame**
+
+```text
+{tag (made if new), ids? (default: the selection)} — `tag: null` untags
+```
+
+### `xml.tagText`
+
+**Tag Text**
+
+```text
+{tag | null (untag)} — the selected text becomes an inline element
+```
+
+### `xml.tags`
+
+**Tags**
+
+```text
+{} → {root, tags: [{name, color}], styleMap: [[style, tag]], dtd: bool}
+```
+
+### `xml.validate`
+
+**Validate from Root Element**
+
+```text
+{} — check the structure (as exported) against the loaded DTD → {valid, problems: [{path, message}]}
+```
+
+## xref
+
+### `xref.defineFormat`
+
+**Define Cross-Reference Format…** · menu: Type › Hyperlinks & Cross-References
+
+```text
+{name, definition} — building blocks: <fullPara />, <paraText />, <paraNum />, <pageNum />, <txtAnchrName />, <chapNum />, <fileName />, <partialPara delim=":" includeDelim="false" />; creates or replaces
+```
+
+### `xref.formats`
+
+**Cross-Reference Formats**
+
+```text
+{} → [{name, definition}]
+```
+
+### `xref.insert`
+
+**Insert Cross-Reference…** · menu: Type › Hyperlinks & Cross-References
+
+```text
+{anchor? | paragraph?: text to find (first paragraph containing it) | story?: with para? | para?: 0-based paragraph of `story`, format?: name (default Full Paragraph & Page Number)} — at the insertion point; the text updates itself as the destination moves
+```
+
+### `xref.list`
+
+**Cross-References**
+
+```text
+{} → [{story, pos, target, format, text}]
+```
+
+### `xref.setFormat`
+
+**Set Cross-Reference Format**
+
+```text
+{story, index, format}
+```
