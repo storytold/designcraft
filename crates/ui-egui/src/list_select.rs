@@ -216,6 +216,17 @@ impl ListSelections {
     }
 }
 
+/// A style renamed from its options dialog (`kind`: paragraph, character or object): a selected row stays selected.
+pub(crate) fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, to: &str) {
+    let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
+    let lists = &mut app.ui.lists;
+    match kind {
+        "paragraph" => lists.paragraph_styles.of(doc).rename(&StyleRow::Style(from.to_owned()), StyleRow::Style(to.to_owned())),
+        "character" => lists.character_styles.of(doc).rename(&StyleRow::Style(from.to_owned()), StyleRow::Style(to.to_owned())),
+        _ => lists.object_styles.of(doc).rename(&from.to_owned(), to.to_owned()),
+    }
+}
+
 /// Select-by-name for one list: armed by an Alt+Cmd press (Option+Cmd on macOS, Alt+Ctrl elsewhere) or the
 /// context menu's "Select by Name"; while armed the list takes typed letters (type-ahead), so they reach no tool
 /// shortcut. Kept between passes in the context's memory under the list's id ([`Self::load`], [`Self::keep`]).
@@ -254,6 +265,7 @@ impl NameSelect {
     pub fn before(&mut self, ui: &egui::Ui, rect: egui::Rect, list: egui::Id) -> bool {
         let ctx = ui.ctx();
         if self.list != Some(list) {
+            self.disarm(ctx);
             *self = NameSelect { list: Some(list), lang: std::mem::take(&mut self.lang), ..NameSelect::default() };
         }
         let (pressed, primary, at, mods, down, escape) = ui.input(|i| {
@@ -272,7 +284,7 @@ impl NameSelect {
                 self.arm(ctx, list);
                 return true;
             }
-            self.armed = false;
+            self.disarm(ctx);
         }
         if self.holding {
             self.holding = down;
@@ -282,15 +294,22 @@ impl NameSelect {
             return false;
         }
         if escape && focus::has(ctx, list) {
-            self.armed = false;
+            self.disarm(ctx);
             return true;
         }
         if self.settling > 0 {
             self.settling -= 1;
         } else if !focus::has(ctx, list) {
-            self.armed = false;
+            self.disarm(ctx);
         }
         false
+    }
+
+    fn disarm(&mut self, ctx: &egui::Context) {
+        if self.armed && self.list.is_some() && ctx.data(|d| d.get_temp::<egui::Id>(armed_memory())) == self.list {
+            ctx.data_mut(|d| d.remove::<egui::Id>(armed_memory()));
+        }
+        self.armed = false;
     }
 
     /// Arms the list: the context menu's "Select by Name". Moves focus to the list and announces the caption.
@@ -298,6 +317,7 @@ impl NameSelect {
         self.list = Some(list);
         self.armed = true;
         self.settling = 2;
+        ctx.data_mut(|d| d.insert_temp(armed_memory(), list));
         focus::request(ctx, FocusTarget::Id(list));
         craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&self.lang, TYPE_A_NAME), Politeness::Polite);
     }
@@ -329,6 +349,16 @@ impl NameSelect {
                 .show(ui);
         }
     }
+}
+
+fn armed_memory() -> egui::Id {
+    egui::Id::new("list_select::armed")
+}
+
+/// Whether an armed list holds the keyboard focus: typed letters and Escape are the list's, so the app's shortcuts
+/// leave them (chords with Cmd or Ctrl still run).
+pub(crate) fn naming(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(armed_memory())).is_some_and(|list| focus::has(ctx, list))
 }
 
 /// The list settings every adopting panel uses: several rows, arrows select, type-ahead only while armed.
