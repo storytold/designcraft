@@ -54,15 +54,8 @@ fn settled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// One undo step, shared with Edit › Undo and the History panel. A multi-step jump calls this
-/// directly, so checkpoint cleanup waits until the jump ends.
+/// One undo step, shared with Edit › Undo and the History panel.
 pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
-    let label = undo_step(s)?;
-    discard_clean_checkpoints(s);
-    Ok(label)
-}
-
-fn undo_step(s: &mut Session) -> Result<String> {
     let (uid, label, undo_entry) = {
         let st = s.doc_mut()?;
         let last = st.history.undo.last().ok_or_else(|| bad("edit.undo", "nothing to undo"))?;
@@ -102,15 +95,8 @@ fn undo_step(s: &mut Session) -> Result<String> {
     Ok(label)
 }
 
-/// One redo step, shared with Edit › Redo and the History panel. A multi-step jump calls this
-/// directly, so checkpoint cleanup waits until the jump ends.
+/// One redo step, shared with Edit › Redo and the History panel.
 pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
-    let label = redo_step(s)?;
-    discard_clean_checkpoints(s);
-    Ok(label)
-}
-
-fn redo_step(s: &mut Session) -> Result<String> {
     let (uid, label, redo_entry) = {
         let st = s.doc_mut()?;
         let last = st.history.redo.last().ok_or_else(|| bad("edit.redo", "nothing to redo"))?;
@@ -148,33 +134,19 @@ fn redo_step(s: &mut Session) -> Result<String> {
     Ok(label)
 }
 
-/// A document undo or redo returned to its saved state has no unsaved work to recover: drop the
-/// checkpoints written while it was dirty, and stop background writes of them. The recovery
-/// timer only writes while some document is dirty, so it would not revisit a clean document.
-fn discard_clean_checkpoints(s: &mut Session) {
-    let Some(index) = s.active_index() else { return };
-    if s.doc().is_ok_and(|st| !st.is_dirty()) {
-        let recovery_dir = s.recovery_dir.clone();
-        crate::recovery::discard_document(s, index, recovery_dir.as_deref());
-    }
-}
-
 fn go(s: &mut Session, p: &Value) -> Result<Value> {
     let index = state_of(s, "edit.history.go", p)?;
     s.stop_data_preview();
     let current = s.doc()?.history.undo.len();
     if index < current {
         for _ in index..current {
-            undo_step(s)?;
+            undo_once(s)?;
         }
     } else if index > current {
         for _ in current..index {
-            redo_step(s)?;
+            redo_once(s)?;
         }
     }
-    // Only the state the jump ends at decides whether the checkpoints are stale: a jump that
-    // passes through the saved state and ends dirty keeps its checkpoint.
-    discard_clean_checkpoints(s);
     Ok(json!({"index": index}))
 }
 
@@ -187,10 +159,9 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     s.guard_save_doc_history(uid);
     if current > target {
         for _ in target..current {
-            undo_step(s)?;
+            undo_once(s)?;
         }
         s.doc_mut()?.history.redo.clear();
-        discard_clean_checkpoints(s);
     } else if current == target {
         s.doc_mut()?.history.redo.clear();
     } else {

@@ -895,7 +895,19 @@ impl Session {
         {
             self.settle_selection_gesture();
         }
-        self.guarded(id, |s| s.execute_unguarded(id, params, spec))
+        // Only a top-level command cleans up the recovery checkpoint of a document it returns
+        // to the saved state. A script step may be rolled back by a later failing step, so the
+        // checkpoint waits until the whole outer command succeeds.
+        let before_cleanup = self.active().map(|d| (d.uid, d.is_dirty()));
+        let result = self.guarded(id, |s| s.execute_unguarded(id, params, spec));
+        if result.is_ok()
+            && self.script_depth == 0
+            && let Some((uid, true)) = before_cleanup
+            && self.active().is_some_and(|d| d.uid == uid && !d.is_dirty())
+        {
+            crate::recovery::discard_clean_checkpoints(self);
+        }
+        result
     }
 
     fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {
