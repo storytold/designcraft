@@ -3032,6 +3032,7 @@ dependencies = [
 name = "designcraft-web"
 version = "0.23.0"
 dependencies = [
+ "craft-host",
  "designcraft-engine",
  "designcraft-format",
  "designcraft-ui-egui",
@@ -3042,6 +3043,7 @@ dependencies = [
  "log",
  "rfd",
  "serde_json",
+ "toml",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

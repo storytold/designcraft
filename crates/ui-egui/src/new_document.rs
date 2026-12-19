@@ -20,6 +20,8 @@ pub(crate) const NEW_DOCUMENT_UNITS: [Unit; 8] =
 const TABS: [(&str, &str); 5] = [("recent", "Recent"), ("saved", "Saved"), ("print", "Print"), ("web", "Web"), ("mobile", "Mobile")];
 /// The card of the factory settings, first on the Recent tab.
 const DEFAULT_CARD: &str = "[Default]";
+/// The saved preset to edit: the form picks it and opens Save Document Preset with its name.
+const EDIT_PRESET: &str = "editPreset";
 const MAX_RECENT: usize = 12;
 const EDGES: [&str; 4] = ["Top", "Bottom", "Inside", "Outside"];
 /// Edge groups: field prefix (`marginTop`, `bleedTop`, `slugTop`).
@@ -313,6 +315,19 @@ fn save_preset(app: &mut DesignApp, d: &mut Dialog, name: &str) -> Result<(), St
 /// The built-in preset `nd` is the size of, if any.
 fn preset_name(nd: &NewDocument) -> Option<&'static str> {
     PRESETS.iter().find(|p| p.intent == nd.intent && (p.width - nd.width).abs() < 0.01 && (p.height - nd.height).abs() < 0.01).map(|p| p.name)
+}
+
+/// New Document on its Saved tab, for the preset manager. With `edit`, the dialog's `editPreset` names that saved
+/// preset: it is picked, and the Save Document Preset popover opens with its name filled in, so Save Preset replaces it.
+pub(crate) fn open_for_preset(app: &mut DesignApp, edit: Option<&str>) {
+    let mut fields = defaults_for(&app.session.default_new_document());
+    if let Some(f) = fields.as_object_mut() {
+        f.insert("tab".into(), json!("saved"));
+        if let Some(name) = edit {
+            f.insert(EDIT_PRESET.into(), json!(name));
+        }
+    }
+    app.ui.dialog = Some(Dialog::new("newDocument", fields));
 }
 
 struct Card {
