@@ -209,7 +209,7 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     );
     let (notes, endnotes, exceptions) = (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"));
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
-    let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
+    let endnote_line = tr(app, "{} endnote(s): with no endnote frame, only their reference numbers are kept").replace("{}", &endnotes.to_string());
     let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);

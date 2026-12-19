@@ -364,19 +364,30 @@ impl Document {
     }
 
     /// Forget saved cross-reference text that is exactly what its format generates for its
-    /// destination, so it is generated again (and follows edits to the destination). Any other
+    /// destination, in story text and in endnotes, so it is generated again (and follows edits to
+    /// the destination). Any other
     /// saved text was typed over the generated text, or its destination is gone: it is kept as
     /// shown.
     pub fn drop_generated_xref_text(&mut self) {
-        let generated: Vec<(StoryId, usize)> = self
-            .stories
-            .iter()
-            .flat_map(|(sid, st)| st.xrefs.iter().enumerate().map(move |(k, x)| (*sid, k, x)))
-            .filter(|(_, _, x)| x.text.as_ref().is_some_and(|t| self.generated_xref_text(x.target, &x.format).as_ref() == Some(t)))
-            .map(|(sid, k, _)| (sid, k))
-            .collect();
-        for (sid, k) in generated {
-            if let Some(x) = self.story_mut(sid).and_then(|st| st.xrefs.get_mut(k)) {
+        let generated = |x: &CrossRef| x.text.as_ref().is_some_and(|t| self.generated_xref_text(x.target, &x.format).as_ref() == Some(t));
+        // (story, endnote id or `None` for the story's own text, cross-reference index).
+        let mut found: Vec<(StoryId, Option<u64>, usize)> = Vec::new();
+        for (sid, st) in &self.stories {
+            found.extend(st.xrefs.iter().enumerate().filter(|(_, x)| generated(x)).map(|(k, _)| (*sid, None, k)));
+            for note in &st.endnotes {
+                found.extend(note.text.xrefs.iter().enumerate().filter(|(_, x)| generated(x)).map(|(k, _)| (*sid, Some(note.id), k)));
+            }
+        }
+        for (sid, note, k) in found {
+            let Some(st) = self.story_mut(sid) else { continue };
+            let xrefs = match note {
+                None => &mut st.xrefs,
+                Some(id) => match st.endnote_mut(id) {
+                    Some(n) => &mut n.text.xrefs,
+                    None => continue,
+                },
+            };
+            if let Some(x) = xrefs.get_mut(k) {
                 let x = Arc::make_mut(x);
                 x.text = None;
                 x.page = None;

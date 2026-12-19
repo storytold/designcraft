@@ -345,8 +345,8 @@ impl<'r> Importer<'r> {
         }
         for (me, range) in std::mem::take(&mut self.endnotes_left_out) {
             let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
-            if let Some(r) = &key {
-                self.endnote_ranges.remove(r);
+            if let Some((_, text)) = key.and_then(|r| self.endnote_ranges.remove(&r)) {
+                self.forget_threads_in(&text);
             }
             self.warnings
                 .push(format!("endnote {me} is in a table cell or a footnote, where DesignCraft has no endnotes, so it was left out with its text"));
@@ -364,10 +364,25 @@ impl<'r> Importer<'r> {
                 }
             }
         }
-        let mut left: Vec<String> = std::mem::take(&mut self.endnote_ranges).into_keys().collect();
-        left.sort();
-        for me in left {
+        let mut left: Vec<(String, Story)> = std::mem::take(&mut self.endnote_ranges).into_iter().map(|(me, (_, text))| (me, text)).collect();
+        left.sort_by(|a, b| a.0.cmp(&b.0));
+        for (me, text) in left {
+            self.forget_threads_in(&text);
             self.warnings.push(format!("endnote text {me}: no reference in the text points to it, so it was dropped"));
+        }
+    }
+
+    /// Endnote text that is dropped takes its inline text frames with it: their places in their stories' threads go
+    /// too, so no story keeps a frame that isn't in the document.
+    fn forget_threads_in(&mut self, text: &Story) {
+        let mut gone = HashSet::new();
+        for o in &text.objects {
+            o.item.walk(&mut |i| {
+                gone.insert(i.id);
+            });
+        }
+        if !gone.is_empty() {
+            self.ctx.threads.retain(|(id, ..)| !gone.contains(id));
         }
     }
 

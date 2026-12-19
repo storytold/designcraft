@@ -75,8 +75,9 @@ pub use import::{
 pub struct Unwritten {
     /// Editorial notes (Type › Notes): not written at all.
     pub editorial_notes: usize,
-    /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
-    /// references and the notes themselves are gone.
+    /// Endnotes of a document without an endnote frame: each reference is written as its number,
+    /// superscript, and the endnote's text isn't written. With an endnote frame they are written as
+    /// IDML endnotes and not counted.
     pub endnotes: usize,
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.

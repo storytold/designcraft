@@ -697,8 +697,14 @@ impl<'r> Importer<'r> {
             if !source.text(|a| text_attrs::ace_char(&a.code().to_string())).is_empty() || has_body_objects(&source.children) {
                 self.stories_with_text.insert(id);
             }
-            if source.values.get("IsEndnoteStory").is_some_and(|v| v.trim() == "true") {
-                self.endnote_story = Some(id);
+            if xsd_true(source.values.get("IsEndnoteStory")) {
+                // A document has one endnote story: the first marked one. Another keeps its text as an ordinary story.
+                if self.endnote_story.is_some() {
+                    let me = source.values.self_id().unwrap_or("?");
+                    self.warnings.push(format!("story {me} is marked as a second endnote story, so it was read as an ordinary story"));
+                } else {
+                    self.endnote_story = Some(id);
+                }
             }
             pending_stories.push((id, source.clone()));
         }
@@ -846,7 +852,9 @@ impl<'r> Importer<'r> {
         let index_xrefs = std::mem::take(&mut self.index_xrefs);
         if !index_xrefs.is_empty() {
             let mut moved = None;
-            if let Some((&sid, st)) = self.stories.iter_mut().find(|(_, s)| !s.text.is_empty()) {
+            // Not the endnote story: its text is generated from the endnotes, so markers put in it would go.
+            let endnote_story = self.endnote_story;
+            if let Some((&sid, st)) = self.stories.iter_mut().find(|(id, s)| Some(**id) != endnote_story && !s.text.is_empty()) {
                 let before = st.text.len();
                 for r in index_xrefs.into_iter().rev() {
                     st.insert_index_ref(0, r);

@@ -144,6 +144,16 @@ fn blank_ids(o: &crate::anchored::AnchoredObject) -> crate::anchored::AnchoredOb
     o
 }
 
+/// `to` takes the ids of `from` and its items, item for item (the same object, changed).
+fn copy_ids(from: &crate::Item, to: &mut crate::Item) {
+    to.id = from.id;
+    if let Some(items) = to.children_mut() {
+        for (f, t) in from.children().iter().zip(items) {
+            copy_ids(f, Arc::make_mut(t));
+        }
+    }
+}
+
 /// Calls `f` on `it` and every item inside it.
 fn walk_items_mut(it: &mut crate::Item, f: &mut impl FnMut(&mut crate::Item)) {
     f(it);
@@ -182,9 +192,15 @@ impl crate::Document {
                 let at = out.len();
                 out.insert_with(at, &format!("{}{}", o.label(n), o.separator), CharFormat::default());
                 let start = out.len();
+                let first_xref = out.xrefs.len();
                 for (r, f) in note.text.runs() {
                     let at = out.len();
                     out.insert_with(at, &note.text.text[r].replace('\n', " "), f.clone());
+                }
+                // Its cross-references in place of the blank ones its marks were given, in order, so the frame shows
+                // their text, not an unresolved one.
+                for (slot, x) in out.xrefs.iter_mut().skip(first_xref).zip(&note.text.xrefs) {
+                    *slot = x.clone();
                 }
                 spans.push((st.id, note.id, start..out.len()));
                 n = n.saturating_add(1);
@@ -270,6 +286,44 @@ impl crate::Document {
         }
     }
 
+    /// An inline object changed in the endnote frame since `before` (resized, refilled) goes into its endnote, so
+    /// rebuilding the frame ([`Self::sync_endnote_story`]) keeps the change. As with formatting, only while the frame's
+    /// text is unchanged and its old objects showed the endnotes' as they are; the endnote's object keeps its own ids.
+    pub fn keep_endnote_frame_objects(&mut self, before: &crate::Document) {
+        let Some(sid) = self.endnote_story else { return };
+        let (Some(cur), Some(old)) = (self.stories.get(&sid).cloned(), before.stories.get(&sid)) else { return };
+        if Arc::ptr_eq(&cur, old) || cur.text != old.text || cur.objects.len() != old.objects.len() {
+            return;
+        }
+        // Each frame object's endnote object, in the frame's order: (story, endnote id, index in the endnote).
+        let homes: Vec<(StoryId, u64, usize)> = self
+            .stories_in_page_order()
+            .iter()
+            .flat_map(|st| st.endnotes.iter().flat_map(move |n| (0..n.text.objects.len()).map(move |k| (st.id, n.id, k))))
+            .collect();
+        if homes.len() != cur.objects.len() {
+            return;
+        }
+        for (k, (owner, id, at)) in homes.into_iter().enumerate() {
+            let (now, was) = (&cur.objects[k], &old.objects[k]);
+            if blank_ids(now) == blank_ids(was) {
+                continue;
+            }
+            let Some(note) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)) else { continue };
+            let Some(source) = note.text.objects.get_mut(at) else { continue };
+            // A placeholder for an object holding a text frame, or a frame that didn't show this object as it is.
+            let mut frames = false;
+            source.item.walk(&mut |i| frames |= i.text_frame().is_some());
+            if frames || blank_ids(source) != blank_ids(was) {
+                continue;
+            }
+            let mut changed = (**now).clone();
+            changed.caption_id = source.caption_id;
+            copy_ids(&source.item, &mut changed.item);
+            *source = Arc::new(changed);
+        }
+    }
+
     /// Bring the endnote frame's story up to date with the endnotes (after any edit).
     pub fn sync_endnote_story(&mut self) {
         let Some(sid) = self.endnote_story else { return };
@@ -281,7 +335,7 @@ impl crate::Document {
         // An endnote's object changed on its own (its fill, its size) changes the frame as its text does.
         let objects = self.endnote_objects(&fresh);
         let same_objects = cur.objects.len() == objects.len() && cur.objects.iter().zip(&objects).all(|(a, b)| blank_ids(a) == **b);
-        if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars && same_objects {
+        if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars && cur.xrefs == fresh.xrefs && same_objects {
             return;
         }
         fresh.objects = objects;

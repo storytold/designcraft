@@ -685,18 +685,25 @@ pub(super) fn endnote_ids(sid: u64, id: u64) -> (String, String) {
 fn number_lead(nodes: &mut Vec<Node>, separator: &str) {
     let lead = vec![Node::Pi("ACE".into(), "4".into()), Node::Text(separator.to_string())];
     let is_range = |n: &Node| matches!(n, Node::El(e) if e.name == "CharacterStyleRange");
-    // A paragraph range's `Properties` stay first.
-    let at = nodes.iter().position(|n| !matches!(n, Node::El(e) if e.name == "Properties")).unwrap_or(nodes.len());
+    let is_props = |n: &Node| matches!(n, Node::El(e) if e.name == "Properties");
+    // A range's `Properties` stay its first children, the paragraph range's and the character range's.
+    let at = nodes.iter().position(|n| !is_props(n)).unwrap_or(nodes.len());
     if !nodes.get(at).is_some_and(is_range) {
-        let Some(Node::El(first)) = nodes.iter().find(|n| is_range(n)).or_else(|| {
-            nodes.iter().find_map(|n| match n {
-                Node::El(e) => e.children.iter().find(|c| is_range(c)),
+        // The first range of the container the number goes before (a cross-reference's, a hyperlink's), else the first
+        // range after it.
+        fn inside(n: &Node) -> Option<&Node> {
+            match n {
+                Node::El(e) => e.children.iter().find(|c| matches!(c, Node::El(r) if r.name == "CharacterStyleRange")),
                 _ => None,
-            })
-        }) else {
+            }
+        }
+        let Some(Node::El(first)) =
+            nodes.get(at).and_then(inside).or_else(|| nodes.iter().find(|n| is_range(n))).or_else(|| nodes.iter().find_map(inside))
+        else {
             return;
         };
-        let mut csr = El { children: Vec::new(), ..first.clone() };
+        // The new range has the formatting of the one it comes before, `Properties` (a font, the leading) and all.
+        let mut csr = El { children: first.children.iter().filter(|n| is_props(n)).cloned().collect(), ..first.clone() };
         let mut c = El::new("Content");
         c.children = lead;
         csr.children.push(Node::El(c));
@@ -704,17 +711,15 @@ fn number_lead(nodes: &mut Vec<Node>, separator: &str) {
         return;
     }
     let Some(Node::El(csr)) = nodes.get_mut(at) else { return };
-    match csr.children.first_mut().and_then(|n| match n {
-        Node::El(c) if c.name == "Content" => Some(c),
-        _ => None,
-    }) {
-        Some(c) => {
+    let first = csr.children.iter().position(|n| !is_props(n)).unwrap_or(csr.children.len());
+    match csr.children.get_mut(first) {
+        Some(Node::El(c)) if c.name == "Content" => {
             c.children.splice(0..0, lead);
         }
-        None => {
+        _ => {
             let mut c = El::new("Content");
             c.children = lead;
-            csr.children.insert(0, Node::El(c));
+            csr.children.insert(first, Node::El(c));
         }
     }
 }
