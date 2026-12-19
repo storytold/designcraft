@@ -513,6 +513,8 @@ pub enum Cursor {
     Arrow,
     ArrowHollow,
     Move,
+    /// A drag that drops copies (Alt held while dragging whole table rows or columns).
+    Copy,
     Crosshair,
     ResizeH,
     ResizeV,

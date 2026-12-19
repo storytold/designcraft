@@ -10,6 +10,7 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(designcraft_geom::Point::new(a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)))
     };
     let (from, to) = (pt("from")?, pt("to")?);
+    let copy = crate::cmd::bool_or(p, "copy", false);
     let sel = s.doc()?.selection.cells;
     let hit_from = cell_at(s, frame, from);
     let hit_to = cell_at(s, frame, to);
@@ -29,7 +30,10 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
         if rows || cols {
             let (lo, hi, target) = if rows { (r.r0, r.r1, tr) } else { (r.c0, r.c1, tc) };
             if target >= lo && target <= hi {
-                return Ok(json!({"moved": 0}));
+                return Ok(if copy { json!({"copied": 0}) } else { json!({"moved": 0}) });
+            }
+            if copy {
+                return copy_tracks(s, ts, rows, lo, hi, target);
             }
             let n = hi - lo + 1;
             let r2 = s.edit(|d, selm| {
@@ -57,6 +61,28 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
     // Not a row/column drag: select text from the press to the release.
     s.execute("text.placeCaret", &json!({"frame": frame.0, "point": [from.x, from.y]}))?;
     s.execute("text.extendTo", &json!({"frame": frame.0, "point": [to.x, to.y]}))
+}
+
+/// `table.dropCells {copy}`: copies of whole tracks `lo..=hi` (rows when `rows`) go before track
+/// `target` when it comes before them, else after it, and become the selection. Their cells are
+/// adopted as pasted text is, so anchored objects and graphics get fresh ids.
+fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, target: usize) -> Result<Value> {
+    const ID: &str = "table.dropCells";
+    let doc = s.doc()?.doc.clone();
+    let t = doc.story(ts.story).and_then(|st| st.tables.get(&ts.table)).ok_or_else(|| bad(ID, "no table"))?;
+    if t.merged_cross_tracks(!rows, lo, hi) {
+        return Err(bad(ID, "unmerge the cells that cross the selection's edge first"));
+    }
+    let part = t.extract_tracks(!rows, lo, hi);
+    let source = crate::cmd::edit::track_source(&doc, &part);
+    let at = if target < lo { target } else { target + 1 };
+    s.edit(|d, selm| {
+        let part = crate::cmd::edit::adopt_tracks(d, part, &source);
+        let t = d.story_mut(ts.story).and_then(|st| st.table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let n = t.insert_track_table(!rows, at, target, &part, false).map_err(|e| bad(ID, e))?;
+        selm.cells = Some(TableSel { range: t.track_range(!rows, at, n), ..ts });
+        Ok(json!({"copied": n, "to": at}))
+    })
 }
 
 pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {

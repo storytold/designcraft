@@ -104,6 +104,24 @@ pub(crate) struct TableCopy {
     pub(crate) table: Arc<designcraft_doc::Table>,
 }
 
+/// Whether a [`TrackCopy`] holds rows or columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackKind {
+    Rows,
+    Columns,
+}
+
+/// A copy of whole rows or columns of a table, for Table › Paste Before / Paste After: a table
+/// holding only the copied tracks (merged areas cut to them), and what pasting their cells needs
+/// from the document they came from (its stories shown by anchored text frames, its graphics,
+/// styles and swatches; nothing on spreads).
+#[derive(Clone, Debug)]
+pub struct TrackCopy {
+    pub kind: TrackKind,
+    pub table: Arc<designcraft_doc::Table>,
+    pub source: Arc<Document>,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
