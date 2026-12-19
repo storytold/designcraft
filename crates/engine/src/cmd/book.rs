@@ -1188,7 +1188,7 @@ fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> (Me
         return (MemberStatus::Refused(format!("{path}: {e}")), None);
     }
     let meta = match crate::io::metadata(path) {
-        Ok(meta) if meta.is_file() => meta,
+        Ok(meta) if crate::io::is_file(path) => meta,
         Ok(_) => return (MemberStatus::Missing(format!("{path} is not a file")), None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (MemberStatus::Missing(format!("{path}: {e}")), None),
         Err(e) => return (MemberStatus::Unreadable(format!("{path}: {e}")), None),
@@ -1264,7 +1264,7 @@ fn refuse_unavailable(s: &Session, command: &str, indices: &[usize], before: &st
     for &i in indices {
         let stored = b.documents.get(i).ok_or_else(|| bad(command, format!("no document {i}")))?;
         let present = chapter(b, stored)
-            .is_ok_and(|path| crate::file_access::check_read(&path).is_ok() && crate::io::metadata(&path).is_ok_and(|meta| meta.is_file()));
+            .is_ok_and(|path| crate::io::is_file(&path));
         if !present {
             return Err(bad(command, format!("{} is missing or can't be read; replace or remove it before {before}", member_name(stored))));
         }

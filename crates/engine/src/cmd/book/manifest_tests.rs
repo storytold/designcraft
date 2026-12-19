@@ -66,7 +66,8 @@ fn a_book_change_waits_for_save_book_and_close_asks_first() {
     assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), created, "the add is not on disk before Save Book");
     assert_eq!(s.execute("book.list", &json!({})).unwrap()["modified"], json!(true));
     for command in ["book.close", "book.open", "book.new"] {
-        let e = s.execute(command, &json!({"path": p("other.dcbook")})).unwrap_err().to_string();
+        let params = if command == "book.close" { json!({}) } else { json!({"path": p("other.dcbook")}) };
+        let e = s.execute(command, &params).unwrap_err().to_string();
         assert!(e.contains("unsaved changes"), "{command}: {e}");
     }
     assert!(s.book.as_ref().is_some_and(|b| !b.documents.is_empty()), "a refused close keeps the book and its change");
