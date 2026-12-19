@@ -21,6 +21,7 @@ mod edit;
 mod grid;
 mod merge;
 mod story;
+mod sub;
 
 pub use cell::{AltFills, AltStrokes, Cell, CellDiagonal, CellStroke, Column, DiagonalLines, Row, RowHeightMode, RowKind, TableOptions};
 pub use grid::CellRange;

@@ -10,6 +10,7 @@
 
 mod docx;
 pub mod export;
+mod html;
 mod markdown;
 mod ods;
 mod rtf;
@@ -117,6 +118,12 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
     Ok(plain(&tagged::decode(bytes)))
 }
 
+/// HTML from the system clipboard, already decoded (the markup's own charset is not applied
+/// again): tables with their merged cells, and text with its emphasis.
+pub fn import_html(text: &str) -> Imported {
+    html::import(text)
+}
+
 /// Plain text: line breaks become paragraphs (CRLF / CR normalised). The private-use characters
 /// (U+E000–U+E1FF) that stories use as markers are dropped, since a stray one would be read as a
 /// marker without its payload.
@@ -222,6 +229,45 @@ mod tests {
         assert!(i.warnings.iter().any(|w| w.contains("Link targets")), "{:?}", i.warnings);
         let i = import("anchor.md", b"<a id=\"top\"></a>\n\nJust text\n\n| A |\n|---|\n| <a name=\"x\"></a>b |\n").unwrap();
         assert!(i.warnings.is_empty(), "an anchor loses nothing: {:?}", i.warnings);
+    }
+
+    #[test]
+    fn oversized_or_malformed_html_tables_import_without_panic() {
+        let nested = format!("{}deep", "<table><tr><td>".repeat(500));
+        let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(5_000));
+        let unclosed = "<table><tr><td>a<td>b<tr><td>c".to_string();
+        for html in [nested, wide, unclosed] {
+            let i = import_html(&html);
+            assert!(!i.story.tables.is_empty(), "{}", &html[..40.min(html.len())]);
+            for t in i.story.tables.values() {
+                assert!(t.ncols() <= craft_wordmodel::table::MAX_COLS && t.nrows() <= craft_wordmodel::table::MAX_ROWS);
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_html_keeps_its_text_and_merged_cells() {
+        // The clipboard read already decoded the text: the markup's charset must not apply again.
+        let html = r#"<html><head><meta charset="windows-1252"></head><body><table>
+            <tr><th colspan="2">Head</th><th>Next</th></tr>
+            <tr><td rowspan="2">café</td><td>b</td></tr>
+            <tr><td>d</td></tr>
+            </table></body></html>"#;
+        let i = import_html(html);
+        let t = i.story.tables.values().next().unwrap();
+        let at = |s: &str| {
+            let mut cells = (0..t.nrows()).flat_map(|r| (0..t.ncols()).map(move |c| (r, c)));
+            cells.find(|&(r, c)| t.cell(r, c).is_some_and(|x| x.text.text.trim() == s)).unwrap()
+        };
+        let (head, next, cafe, b, d) = (at("Head"), at("Next"), at("café"), at("b"), at("d"));
+        let head_span = t.cell(head.0, head.1).unwrap().col_span as usize;
+        assert!(head_span > 1, "the colspan is kept");
+        assert_eq!(next, (head.0, head.1 + head_span), "the cell after the colspan follows it");
+        let cafe_cell = t.cell(cafe.0, cafe.1).unwrap();
+        assert!(cafe_cell.row_span > 1, "the rowspan is kept");
+        let after_cafe = cafe.1 + cafe_cell.col_span as usize;
+        assert_eq!(b.1, after_cafe, "the cell beside the rowspan follows it");
+        assert_eq!(d, (cafe.0 + 1, after_cafe), "the next row's cell sits beside the rowspan");
     }
 
     #[test]
