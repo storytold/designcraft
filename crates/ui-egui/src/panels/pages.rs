@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use designcraft_doc::{Document, PageId, SpreadId, SpreadRef};
+use designcraft_doc::{Document, PageId, PageSide, SpreadId, SpreadRef};
 use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
 use serde_json::json;
@@ -172,8 +172,9 @@ struct Drawn {
 
 /// Draw thumbnail `of` at `px` device pixels high.
 fn draw(r: &mut designcraft_render::Renderer, doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
-    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish.
-    let opts = RenderOptions { printing_only: true, defer_images: true, ..Default::default() };
+    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish. A
+    // linked image is drawn from its proxy, so a page of photos isn't decoded at full size.
+    let opts = RenderOptions { printing_only: true, defer_images: true, proxies: true, ..Default::default() };
     let (img, name) = match of {
         ThumbOf::Page(id) => {
             // The cache follows the page's id; rendering still needs where it is now.
@@ -611,7 +612,7 @@ impl Plan {
         let aspect = (doc.settings.page_width / doc.settings.page_height.max(1.0)) as f32;
         // While parents are edited, the row of the parent the canvas shows is selected.
         let cur_parent = if editing_parents {
-            let layout = designcraft_tools::CanvasLayout::new(doc, true);
+            let layout = app.session.active().map_or_else(|| designcraft_tools::CanvasLayout::new(doc, true), |st| st.canvas_layout_for(true));
             crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).and_then(|s| match s.spread {
                 SpreadRef::Parent(i) => Some(i),
                 SpreadRef::Doc(_) => None,
@@ -759,7 +760,7 @@ pub(crate) fn reconcile_selection(app: &mut DesignApp) {
 /// - `Some(vec![])` when explicitly cleared (toggling off the last selected page or picking a parent),
 /// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
 /// - `None` when there is no selection for this document or every selected page was deleted.
-pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
+pub(crate) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
     let st = app.session.active()?;
     let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch)?;
     if sel.pages.is_empty() {
@@ -1076,12 +1077,44 @@ pub(crate) fn open_layout_options(app: &mut DesignApp, doc: &designcraft_doc::Do
     ));
 }
 
-/// Parent Options… for parent `id`: prefix, name and Based on Parent.
+/// New Parent… dialog: next free prefix, Name, Based on Parent, Number of Pages and Page Size.
+pub(crate) fn open_new_parent(app: &mut DesignApp) {
+    let Some(st) = app.session.active() else { return };
+    let doc = &st.doc;
+    let units = doc.settings.horizontal_units;
+    let bases: Vec<serde_json::Value> =
+        doc.parents.iter().filter_map(|p| p.parent.as_ref().map(|i| json!([p.id.0.to_string(), i.label()]))).collect();
+    let pages = if doc.settings.facing_pages { 2 } else { 1 };
+    let mut d = crate::dialogs::Dialog::new(
+        "newParent",
+        json!({
+            "prefix": doc.next_parent_prefix(),
+            "name": "Parent",
+            "basedOn": "",
+            "bases": bases,
+            "pages": pages,
+            "units": units,
+        }),
+    );
+    d.unit = units;
+    d.document = Some((st.uid, st.identity_epoch));
+    crate::dialogs::set_exact_measure(&mut d, "width", doc.settings.page_width);
+    crate::dialogs::set_exact_measure(&mut d, "height", doc.settings.page_height);
+    app.ui.dialog = Some(d);
+}
+
+/// Parent Options… for parent `id`: prefix, name, Based on Parent, Number of Pages and Page Size.
 pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Document, id: SpreadId) {
-    let Some(info) = doc.parent_index(id).and_then(|i| doc.parents.get(i)).and_then(|p| p.parent.as_ref()) else { return };
+    let Some(sp) = doc.parent_index(id).and_then(|i| doc.parents.get(i)) else { return };
+    let Some(info) = sp.parent.as_ref() else { return };
+    let units = doc.settings.horizontal_units;
     let bases: Vec<serde_json::Value> =
         doc.parents.iter().filter(|p| p.id != id).filter_map(|p| p.parent.as_ref().map(|i| json!([p.id.0.to_string(), i.label()]))).collect();
-    app.ui.dialog = Some(crate::dialogs::Dialog::new(
+    let pages = sp.pages.len().max(1);
+    let uniform_size = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    let mut d = crate::dialogs::Dialog::new(
         "parentOptions",
         json!({
             "parent": id.0,
@@ -1089,8 +1122,27 @@ pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Do
             "name": info.name,
             "basedOn": info.based_on.map(|b| b.0.to_string()).unwrap_or_default(),
             "bases": bases,
+            "pages": pages,
+            "pagesShown": pages,
+            "units": units,
         }),
-    ));
+    );
+    d.unit = units;
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if let Some((w, h)) = uniform_size {
+        crate::dialogs::set_exact_measure(&mut d, "width", w);
+        crate::dialogs::set_exact_measure(&mut d, "height", h);
+    } else {
+        d.fields.insert("width".into(), json!(""));
+        d.fields.insert("height".into(), json!(""));
+    }
+    if let Some(w) = d.fields.get("width").cloned() {
+        d.fields.insert("widthShown".into(), w);
+    }
+    if let Some(h) = d.fields.get("height").cloned() {
+        d.fields.insert("heightShown".into(), h);
+    }
+    app.ui.dialog = Some(d);
 }
 
 /// The parent selected in the parents list, when it belongs to the active document.
@@ -1127,10 +1179,8 @@ pub(crate) fn target_parent(app: &DesignApp, doc: &designcraft_doc::Document) ->
     if let Some(id) = selected_parent(app).filter(|id| doc.parent_index(*id).is_some()) {
         return Some(id);
     }
-    if !app.session.active().is_some_and(|st| st.editing_parents) {
-        return None;
-    }
-    let layout = designcraft_tools::CanvasLayout::new(doc, true);
+    let st = app.session.active().filter(|st| st.editing_parents)?;
+    let layout = st.canvas_layout_for(true);
     let i = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).and_then(|s| match s.spread {
         SpreadRef::Parent(i) => Some(i),
         SpreadRef::Doc(_) => None,
@@ -1182,6 +1232,7 @@ impl ParentAction {
 enum Act {
     InsertPages(usize),
     MovePages(Vec<usize>),
+    MovePagesToDocument(Vec<usize>),
     DuplicateSpread {
         spreads: Vec<usize>,
         at_end: bool,
@@ -1210,6 +1261,9 @@ enum Act {
         page: usize,
         si: usize,
     },
+    SplitSpread {
+        si: usize,
+    },
     PanelOptions,
 }
 
@@ -1222,6 +1276,9 @@ impl Act {
             }
             Act::MovePages(pages) => {
                 crate::dialogs::open_move_pages(app, pages);
+            }
+            Act::MovePagesToDocument(pages) => {
+                crate::dialogs::open_move_pages_to_document(app, pages);
             }
             Act::DuplicateSpread { spreads, at_end } => {
                 let params = match spreads.as_slice() {
@@ -1279,6 +1336,9 @@ impl Act {
             }
             Act::ToPreviousSpread { page, si } => {
                 let _ = app.run("layout.pages.toSpread", json!({"page": page + 1, "spread": si.saturating_sub(1)}));
+            }
+            Act::SplitSpread { si } => {
+                let _ = app.run("layout.pages.splitSpread", json!({"spread": si}));
             }
             Act::PanelOptions => open_panel_options(app),
         }
@@ -1398,6 +1458,7 @@ fn page_entries(
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
+        MenuEntry::item(tr("Move Pages to Document…"), Act::MovePagesToDocument(target_pages.clone())).enabled(app.session.documents().len() > 1),
         MenuEntry::item(
             if multi_spreads { tr("Duplicate Spreads") } else { tr("Duplicate Spread") },
             Act::DuplicateSpread { spreads: target_spreads.clone(), at_end: false },
@@ -1446,6 +1507,17 @@ fn page_entries(
             check: None,
             hint: Some(tr("Spreads of up to 10 pages")),
             act: Act::ToPreviousSpread { page: abs, si },
+        });
+    }
+    if pages_in_spread > 1 {
+        // The command refuses a spread with a single-sided page: only facing pages can be split.
+        let splittable = doc.spreads.get(si).is_some_and(|sp| sp.pages.iter().all(|p| p.side != PageSide::Single));
+        entries.push(MenuEntry::Item {
+            label: tr("Split Spread into Single Pages"),
+            enabled: splittable,
+            check: None,
+            hint: Some(tr("Keeps facing pages and each page's side")),
+            act: Act::SplitSpread { si },
         });
     }
     entries.push(MenuEntry::Sep);

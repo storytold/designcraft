@@ -5,7 +5,9 @@ pub mod conditions;
 mod font_menu;
 pub use font_menu::{FontMenu, FontPick, SAMPLES as FONT_SAMPLES, font_menu_header, font_menu_list};
 pub mod datamerge;
+pub mod flattener;
 pub mod glyphs;
+pub mod history;
 pub mod interactive;
 pub mod layers;
 pub mod library;
@@ -13,6 +15,7 @@ pub mod notes;
 pub mod pages;
 pub mod properties;
 pub mod separations;
+pub mod special_characters;
 pub mod story;
 pub mod styles;
 pub mod swatches;
@@ -20,6 +23,9 @@ pub mod table;
 pub mod tabs;
 pub mod typography;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod book_toc_tests;
 #[cfg(test)]
 mod color_panel_tests;
 #[cfg(not(target_arch = "wasm32"))]
@@ -63,8 +69,17 @@ pub struct SelInfo {
     pub wrap_offsets: [f64; 4],
     pub wrap_side: String,
     pub wrap_contour: String,
-    /// Contour Options › Include Inside Edges (an Alpha Channel contour).
+    /// Contour Options › Include Inside Edges (an Alpha Channel or Detect Edges contour).
     pub wrap_inside_edges: bool,
+    /// Image Path contour: the saved path's name the wrap stores (empty: automatic).
+    pub wrap_contour_path: String,
+    /// Image Path contour: the path an automatic wrap follows (the image's clipping path, else its
+    /// first path), once the image's paths are read.
+    pub wrap_auto_path: String,
+    /// Image Path contour: the names of the paths saved in the placed image, once read.
+    pub wrap_image_paths: Vec<String>,
+    /// Image Path contour: why it follows the frame instead of a saved path.
+    pub wrap_path_fallback: Option<designcraft_doc::PathFallback>,
     pub locked: bool,
 }
 
@@ -234,6 +249,10 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         (Content::Graphic(g), true) => &g.wrap,
         _ => &first.wrap,
     };
+    let outline = first.graphic().and_then(|g| d.wrap_outline(g.asset, tw));
+    let wrap_image_paths = outline.map(|o| o.paths.clone()).unwrap_or_default();
+    let wrap_auto_path = outline.and_then(|o| o.clipping.or(Some(0)).and_then(|i| o.paths.get(i))).cloned().unwrap_or_default();
+    let wrap_path_fallback = first.graphic().and_then(|g| d.image_path_fallback(g.asset, tw));
     let wrap = match tw.mode {
         WrapMode::None => "none",
         WrapMode::BoundingBox => "boundingBox",
@@ -260,9 +279,19 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         corner: (first.corners.corners[0].shape, first.corners.corners[0].size),
         wrap_invert: tw.invert,
         wrap_side: serde_json::to_value(tw.side).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-        wrap_contour: serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        // A boundary edited with Direct Selection or the Pen tool replaces the contour type; an imported one keeps
+        // the type it was stored with.
+        wrap_contour: if tw.user_modified {
+            "userModifiedPath".to_string()
+        } else {
+            serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+        },
         wrap_offsets: tw.offsets,
         wrap_inside_edges: tw.inside_edges,
+        wrap_contour_path: tw.contour_path.to_string(),
+        wrap_auto_path,
+        wrap_image_paths,
+        wrap_path_fallback,
         locked: first.locked,
     })
 }
@@ -403,10 +432,11 @@ pub fn swatch_picker(
             crate::widgets::paint_chip(
                 ui.painter(),
                 egui::Rect::from_min_size(r.min, vec2(18.0, 18.0)),
-                if cur.is_empty() { Some(egui::Color32::GRAY) } else { c },
+                if cur.is_empty() { Some(crate::theme::Tokens::get(ui.ctx()).text_disabled) } else { c },
                 g,
             );
-            crate::icons::paint(
+            crate::icons::paint_in(
+                ui,
                 ui.painter(),
                 egui::Rect::from_min_size(r.min + vec2(18.0, 3.0), vec2(12.0, 12.0)),
                 "chevron-down",
@@ -424,7 +454,7 @@ pub fn swatch_picker(
     Some(resp)
 }
 
-/// A font family combo box showing `current` by its menu name, with the Font menu
+/// A font family combo box `size` big showing `current` by its menu name, with the Font menu
 /// ([`font_menu_header`]) as its menu.
 /// Returns the font picked.
 pub fn font_combo(
@@ -432,9 +462,9 @@ pub fn font_combo(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     current: &str,
-    width: f32,
+    size: egui::Vec2,
 ) -> Option<FontPick> {
-    font_menu::framework::combo(app, ui, id_salt, current, width)
+    font_menu::framework::combo(app, ui, id_salt, current, size)
 }
 
 /// The Font menu ([`font_menu_header`]) in a menu under `field` (a font field the caller draws in
@@ -499,9 +529,10 @@ pub fn style_shown(current: &str) -> String {
     }
 }
 
-pub fn font_style_picker(app: &mut DesignApp, ui: &mut egui::Ui, family: &str, current: &str, width: f32) {
+/// The text's font style select, `size` big in the flow (on the line of a row it is in).
+pub fn font_style_picker(app: &mut DesignApp, ui: &mut egui::Ui, family: &str, current: &str, size: egui::Vec2) {
     let id = ui.scope_id().with("font_style");
-    let (at, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
+    let at = craft_ui_widgets::layout::place_in_flow(ui, size);
     if let Some(s) = crate::framework_transform::font_style_select(app, ui, Some(at), id, family, current) {
         let _ = app.run("type.char", json!({"attrs": {"fontStyle": s}}));
     }

@@ -96,7 +96,7 @@ impl NativeMenu {
                 }
                 AppMenuItem::Language => {
                     let sub = Submenu::new(menu_title(app, "Language"), true);
-                    for (code, name) in designcraft_ui_egui::i18n::LANGUAGES {
+                    for (code, name) in designcraft_ui_egui::i18n::picker_languages() {
                         let id = format!("dc-language-{}", if code.is_empty() { "en" } else { code });
                         let params = serde_json::json!({ "lang": code });
                         let checked = menus::checked(app, "app.language", &params).unwrap_or(false);
@@ -104,6 +104,13 @@ impl NativeMenu {
                         let _ = sub.append(&item);
                         items.insert(id, ("app.language".into(), params, Handle::Check(item)));
                     }
+                    app_menu.append(&sub)
+                }
+                // Window › Appearance on the other platforms; `native_menu_tree` leaves it out of Window.
+                AppMenuItem::Appearance => {
+                    let sub = Submenu::new(menu_title(app, menus::APPEARANCE), true);
+                    let path = format!("DesignCraft/{}", menus::APPEARANCE);
+                    build(app, &sub, &menus::appearance_items(), &mut items, &mut counter, &path, &mut recent);
                     app_menu.append(&sub)
                 }
                 AppMenuItem::Sep => app_menu.append(&PredefinedMenuItem::separator()),

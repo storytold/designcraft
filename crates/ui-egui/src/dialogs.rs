@@ -23,6 +23,8 @@ mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod print_controls;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,8 +42,10 @@ mod successor_tests;
 mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
+pub(crate) use table_forms::open_alternating_fills;
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -110,6 +114,12 @@ pub struct Dialog {
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
     pub(crate) move_pages_source: Option<MovePagesSource>,
+    #[cfg(windows)]
+    #[serde(skip)]
+    print_driver: print_controls::DriverDraft,
+    #[cfg(unix)]
+    #[serde(skip)]
+    print_paper: print_controls::PaperDraft,
 }
 
 impl Dialog {
@@ -124,7 +134,13 @@ impl Dialog {
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
             "applyParent" => json!({"parent": "", "pages": "1"}),
+            "exportImages" => json!({
+                "format": "jpeg", "pages": "all", "spreads": false, "ppi": "300", "quality": "85", "colorSpace": "rgb", "bleed": false, "transparent": false
+            }),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
+            "printBooklet" => {
+                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
+            }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
@@ -136,7 +152,21 @@ impl Dialog {
                 json!({
                     "preset": "Desktop Printing",
                     "standard": "none",
-                    "compressImages": false,
+                    "colorDownsample": "bicubic",
+                    "colorPpi": "300",
+                    "colorAbove": "450",
+                    "colorCompression": "auto",
+                    "colorQuality": "maximum",
+                    "grayDownsample": "bicubic",
+                    "grayPpi": "300",
+                    "grayAbove": "450",
+                    "grayCompression": "auto",
+                    "grayQuality": "maximum",
+                    "monoDownsample": "bicubic",
+                    "monoPpi": "1200",
+                    "monoAbove": "1800",
+                    "colorConversion": "none",
+                    "destination": "",
                     "flatten": "",
                     "spreads": false,
                     "bleed": true,
@@ -150,6 +180,10 @@ impl Dialog {
             }
             _ => json!({}),
         };
+        if id == "pdfExport" {
+            // A draft given without Compression fields (`ui.dialog.open`) reads like saved settings without them.
+            fill_legacy_pdf_compression(&mut fields);
+        }
         if let Value::Object(d) = defaults {
             for (k, v) in d {
                 fields.entry(k).or_insert(v);
@@ -196,12 +230,29 @@ impl Dialog {
             document: None,
             announce_status: false,
             move_pages_source: None,
+            #[cfg(windows)]
+            print_driver: Default::default(),
+            #[cfg(unix)]
+            print_paper: Default::default(),
         }
     }
+    /// A new queue starts with no driver settings and no refusal from the old one.
+    #[cfg(windows)]
+    pub(crate) fn forget_printer_driver(&mut self) {
+        if self.print_driver.error.is_some() {
+            self.fields.remove("status");
+        }
+        self.print_driver = Default::default();
+    }
+
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        #[cfg(windows)]
+        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
+            self.forget_printer_driver();
+        }
         if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
             self.fields.remove("status");
             self.announce_status = false;
@@ -348,6 +399,132 @@ fn apply_parent_confirm_parent(d: &Dialog) -> Value {
     }
 }
 
+/// The New Parent or Parent Options dialog for `ui.dialog.open`, bound to the active document and its horizontal units.
+pub(crate) fn parent_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
+    if let Some(st) = app.session.active() {
+        d.document = Some((st.uid, st.identity_epoch));
+        let units = d.fields.get("units").and_then(|v| serde_json::from_value::<Unit>(v.clone()).ok()).unwrap_or(st.doc.settings.horizontal_units);
+        d.unit = units;
+        d.fields.entry("units").or_insert_with(|| json!(units));
+        fill_parent_dialog_defaults(&mut d, &st.doc);
+    }
+    d
+}
+
+/// Store what a menu-opened New Parent or Parent Options dialog starts with (Number of Pages and the
+/// page size) for every field the caller left out, so the form shows what is stored and OK sends it.
+fn fill_parent_dialog_defaults(d: &mut Dialog, doc: &designcraft_doc::Document) {
+    if d.id == "newParent" {
+        if !d.fields.contains_key("pages") {
+            d.fields.insert("pages".into(), json!(if doc.settings.facing_pages { 2 } else { 1 }));
+        }
+        if !d.fields.contains_key("width") {
+            set_exact_measure(d, "width", doc.settings.page_width);
+        }
+        if !d.fields.contains_key("height") {
+            set_exact_measure(d, "height", doc.settings.page_height);
+        }
+        return;
+    }
+    let Some(sp) = d
+        .fields
+        .get("parent")
+        .and_then(Value::as_u64)
+        .and_then(|id| doc.parent_index(designcraft_doc::SpreadId(id)))
+        .and_then(|i| doc.parents.get(i))
+    else {
+        return;
+    };
+    if !d.fields.contains_key("pages") {
+        let pages = sp.pages.len().max(1);
+        d.fields.insert("pages".into(), json!(pages));
+        d.fields.insert("pagesShown".into(), json!(pages));
+    }
+    let uniform = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    for (key, size) in [("width", uniform.map(|s| s.0)), ("height", uniform.map(|s| s.1))] {
+        if d.fields.contains_key(key) {
+            continue;
+        }
+        match size {
+            Some(pts) => set_exact_measure(d, key, pts),
+            None => {
+                d.fields.insert(key.into(), json!(""));
+            }
+        }
+        if let Some(v) = d.fields.get(key).cloned() {
+            d.fields.insert(format!("{key}Shown"), v);
+        }
+    }
+}
+
+fn check_parent_dialog_document(app: &DesignApp, d: &Dialog, title: &str) -> Result<(), String> {
+    let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if active.is_none() && d.document.is_none() {
+        Err("no document open".into())
+    } else if active != d.document {
+        Err(format!("{title}: the document the dialog opened on is no longer active"))
+    } else {
+        Ok(())
+    }
+}
+
+fn parent_dialog_pages(d: &Dialog) -> Result<u64, String> {
+    let max = designcraft_doc::build::MAX_SPREAD_PAGES as f64;
+    d.n("pages")
+        .filter(|n| n.is_finite() && n.fract() == 0.0 && (1.0..=max).contains(n))
+        .map(|n| n as u64)
+        .ok_or_else(|| format!("Number of Pages: a whole number from 1 to {}", designcraft_doc::build::MAX_SPREAD_PAGES))
+}
+
+fn parent_dialog_dim(d: &Dialog, key: &str, label: &str) -> Result<f64, String> {
+    exact_measure(d, key)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 15552.0)
+        .ok_or_else(|| format!("{label}: page size out of range (0 < size ≤ 216 in)"))
+}
+
+fn confirm_new_parent(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "New Parent")?;
+    let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
+    let pages = parent_dialog_pages(d)?;
+    let width = parent_dialog_dim(d, "width", "Width")?;
+    let height = parent_dialog_dim(d, "height", "Height")?;
+    let made = app.run(
+        "layout.parents.new",
+        json!({
+            "prefix": d.s("prefix"),
+            "name": d.s("name"),
+            "basedOn": base,
+            "pages": pages,
+            "width": width,
+            "height": height,
+        }),
+    )?;
+    if let Some(id) = made.get("id").and_then(Value::as_u64).map(designcraft_doc::SpreadId) {
+        crate::panels::pages::select_parent(app, Some(id));
+    }
+    Ok(made)
+}
+
+fn confirm_parent_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "Parent Options")?;
+    let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
+    let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
+    let mut p = json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base});
+    if d.fields.contains_key("pages") && d.fields.get("pages") != d.fields.get("pagesShown") {
+        p["pages"] = json!(parent_dialog_pages(d)?);
+    }
+    if d.fields.contains_key("width") && d.fields.get("width") != d.fields.get("widthShown") {
+        p["width"] = json!(parent_dialog_dim(d, "width", "Width")?);
+    }
+    if d.fields.contains_key("height") && d.fields.get("height") != d.fields.get("heightShown") {
+        p["height"] = json!(parent_dialog_dim(d, "height", "Height")?);
+    }
+    app.run("layout.parents.options", p)
+}
+
 /// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
 fn page_range_text(pages: &[usize]) -> String {
     let mut sorted = pages.to_vec();
@@ -394,6 +571,43 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
     dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
     app.ui.dialog = Some(dialog);
 }
+
+/// Move Pages to Document…: the pages, going to the first other open document, bound to the active
+/// document and its page order as Move Pages… is.
+pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
+    let active = app.session.active_index();
+    let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else {
+        // Quick Apply and the shortcut list offer the command with one document open.
+        let message = crate::i18n::tr(&app.ui.language, "Open another document to move pages to it.").to_string();
+        app.status(message);
+        return;
+    };
+    let params = json!({"pages": page_range_text(&pages), DOCUMENT_UID: uid, "deleteAfterMoving": true});
+    let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
+}
+
+/// Give `p` the index of the document the draft `d` picked by uid, if it picked one; false when
+/// that document has closed since.
+fn pass_picked_document(app: &DesignApp, d: &Dialog, p: &mut Map<String, Value>) -> bool {
+    let Some(uid) = d.fields.get(DOCUMENT_UID).and_then(Value::as_u64) else { return true };
+    let Some(i) = app.session.documents().iter().position(|st| st.uid == uid) else { return false };
+    p.insert("document".into(), json!(i));
+    true
+}
+
+/// Whether `key` of command `cid` is a 1-based page range typed as text: "2" is page 2, not a number.
+fn is_page_range_field(cid: &str, key: &str) -> bool {
+    key == "pages" && matches!(cid, MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
+}
+
+/// The command Move Pages to Document… runs.
+pub(crate) const MOVE_PAGES_TO_DOCUMENT: &str = "layout.pages.moveToDocument";
+
+/// Draft field of a form that picks an open document: its uid, which stays the same when other
+/// documents close; OK passes the command the document's index at that moment.
+pub(crate) const DOCUMENT_UID: &str = "documentUid";
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
 /// separator's own characters.
@@ -1523,7 +1737,7 @@ mod color_theme_tests {
         }
         let separator = format!(" {} ", designcraft_doc::story::RIGHT_INDENT_TAB);
         let d = &app.session.doc().unwrap().doc;
-        let toc = d.toc.as_ref().unwrap();
+        let toc = &d.tocs[0];
         assert_eq!(toc.entries[0].separator.as_deref(), Some(separator.as_str()));
         assert!(d.story(toc.story).unwrap().text.contains(&separator));
         app.run("toc.update", json!({})).unwrap();
@@ -1571,14 +1785,18 @@ pub fn open_print(app: &mut DesignApp) {
         "print",
         json!({
             "printers": p["printers"],
+            "defaultPrinter": p["default"],
             "printer": printer,
             "copies": 1,
+            "collate": true,
+            "grayscale": false,
             "range": "all",
             "pages": "1",
             "sequence": "all",
             "reverseOrder": false,
             "spreads": false,
             "scaling": "shrinkToFit",
+            "duplex": "default",
             "bleed": false,
             "marksCrop": false,
             "marksBleed": false,
@@ -1592,6 +1810,19 @@ pub fn open_print(app: &mut DesignApp) {
     ));
 }
 
+/// Queue choices common to the print command and the Windows properties dialog.
+fn print_job_params(d: &Dialog) -> Value {
+    let printer = d.s("printer");
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "collate": d.fields.get("collate").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true)),
+        "duplex": print_choice(d, "duplex", json!("default")),
+        "grayscale": d.b("grayscale"),
+        "media": d.fields.get("media").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+    })
+}
+
 /// File › Export PDF…: the "Export PDF" options dialog, seeded from the persisted settings
 /// (`UiState.pdf_export`). `pages` is per-job (not persisted); `flatten` falls back to the global
 /// flattener preset until the user has chosen a flattener in the dialog (`flatten_chosen`).
@@ -1600,12 +1831,225 @@ pub fn open_print(app: &mut DesignApp) {
 /// document and the PDF takes its title from File Info.
 pub fn open_pdf_export(app: &mut DesignApp) {
     let mut fields = serde_json::to_value(&app.ui.pdf_export).unwrap_or_else(|_| json!({}));
+    let mut announce = false;
     if let Value::Object(m) = &mut fields {
         m.insert("pages".into(), json!("all"));
         let flatten = app.ui.pdf_export.resolved_flatten(&app.ui.flattener);
         m.insert("flatten".into(), json!(flatten));
+        // A remembered destination that is no longer loaded (its file gone, or a profile loaded
+        // in an earlier session) falls back to the working CMYK rather than failing the export;
+        // so does the working CMYK named, which the menu lists once, as the working CMYK.
+        let destination = app.ui.pdf_export.destination.trim();
+        let loaded = || {
+            destination == designcraft_color::cms::SRGB
+                || designcraft_color::cms::profiles().iter().any(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name == destination)
+        };
+        if !destination.is_empty() && (destination == designcraft_color::cms::active_settings().cmyk || !loaded()) {
+            m.insert("destination".into(), json!(""));
+            if destination != designcraft_color::cms::active_settings().cmyk {
+                // The status line says so, and keeps saying it until the dialog closes.
+                let note = crate::i18n::tr(&app.ui.language, "The destination profile “{name}” isn't loaded; the working CMYK is used.")
+                    .replace("{name}", destination);
+                m.insert("status".into(), json!(note));
+                m.insert("destinationNote".into(), json!(note));
+                // The substitution happens away from focus, so it is announced, unless no conversion uses it.
+                announce = !matches!(app.ui.pdf_export.color_conversion.as_str(), "" | "none");
+            }
+        }
     }
-    app.ui.dialog = Some(Dialog::new("pdfExport", fields));
+    let mut d = Dialog::new("pdfExport", fields);
+    d.announce_status = announce;
+    app.ui.dialog = Some(d);
+}
+
+/// The pages of each of the book's documents, as the Book panel lists them (an unreadable document counts none; the
+/// export names it). None when the book can't be listed.
+fn book_chapter_pages(app: &mut DesignApp) -> Option<Vec<usize>> {
+    let listed = app.session.execute("book.list", &json!({})).ok()?;
+    Some(listed["documents"].as_array().into_iter().flatten().map(|d| d["pages"].as_u64().unwrap_or(0) as usize).collect())
+}
+
+/// The documents' page counts as they are now, for the book export about to ask where to save: the files may have been
+/// saved since the dialog was opened. When they differ, the dialog takes the new counts, and a range that now merges puts
+/// off what a merge can't keep, as editing the range would. A book that can't be listed leaves the counts as they were.
+fn refresh_book_chapter_counts(app: &mut DesignApp, d: &mut Dialog) {
+    let Some(counts) = book_chapter_pages(app) else { return };
+    if counts == book_chapter_counts(d) {
+        return;
+    }
+    d.fields.insert("chapterPages".into(), json!(counts));
+    if book_export_merges(d) {
+        keep_merge_options_off(d);
+    }
+    if let Some(Ok(merges)) = book_export_range(d) {
+        d.fields.insert("merging".into(), json!(merges));
+    }
+}
+
+/// The pages the Export PDF dialog asks for, as `file.exportPdf` and `book.exportPdf` take them (none: all).
+fn pdf_export_pages(d: &Dialog) -> Option<String> {
+    let pages = d.s("pages");
+    (!pages.trim().is_empty() && pages != "all").then_some(pages)
+}
+
+/// What the engine says of this book export's page range, for the documents' page counts the dialog was opened with:
+/// `Ok(true)` when it merges pages of several documents, which `book.exportPdf` can't do with a preset's standard or with
+/// tagging; `Ok(false)` when the pages are one document's own export; the engine's refusal when it rejects the range.
+/// None for a dialog that is not a book export's.
+pub(super) fn book_export_range(d: &Dialog) -> Option<Result<bool, String>> {
+    d.b("book").then(|| {
+        designcraft_engine::cmd::book::export_merges(&book_chapter_counts(d), &json!({"pages": pdf_export_pages(d)})).map_err(|e| e.to_string())
+    })
+}
+
+/// Whether this book export, with the page range typed so far, merges pages of several documents. A range the engine
+/// rejects is not one document's pages and not a merge: see [`book_export_range`].
+pub(super) fn book_export_merges(d: &Dialog) -> bool {
+    matches!(book_export_range(d), Some(Ok(true)))
+}
+
+/// The page counts of the documents the book export dialog was opened with.
+fn book_chapter_counts(d: &Dialog) -> Vec<usize> {
+    d.fields.get("chapterPages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect()
+}
+
+/// What a merge keeps off: the standard and tagging, and a preset that sets a standard (PDF/X-1a, PDF/X-4, PDF/A-2b),
+/// which goes to Custom. The other presets set no standard, which a merge takes. Whether anything changed.
+pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
+    let before = d.fields.clone();
+    if pdf_preset_sets_standard(&d.s("preset")) {
+        d.fields.insert("preset".into(), json!("Custom"));
+    }
+    d.fields.insert("standard".into(), json!("none"));
+    d.fields.insert("tagged".into(), json!(false));
+    d.fields != before
+}
+
+/// Whether picking `preset` sets a PDF standard.
+pub(super) fn pdf_preset_sets_standard(preset: &str) -> bool {
+    let mut d = Dialog::new("pdfExport", json!({"standard": "none"}));
+    apply_pdf_preset(&mut d, preset);
+    d.s("standard") != "none"
+}
+
+/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. A range across several documents
+/// merges them, which keeps no standard or tagging, so no preset that sets one: they start off then, and the form keeps
+/// them off while the range stays so.
+pub fn open_book_pdf_export(app: &mut DesignApp) {
+    open_pdf_export(app);
+    let counts = book_chapter_pages(app).unwrap_or_default();
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.fields.insert("book".into(), json!(true));
+        d.fields.insert("chapterPages".into(), json!(counts));
+        // What File › Export PDF remembers is not the book's: no preset's standard, no standard, no tagging, whether or
+        // not the range merges. They are chosen again, for a range that takes them.
+        keep_merge_options_off(d);
+        d.fields.insert("merging".into(), json!(book_export_merges(d)));
+    }
+}
+
+/// File › Print Booklet…: the Print Booklet options, then the save dialog. The `file.printBooklet`
+/// options in `p` fill the fields; a `[width, height]` paper is a Custom size. A `paper` of any
+/// other kind is refused, so it isn't dropped for the printer spread's size.
+pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    if app.session.active().is_none() {
+        return Err("no document".into());
+    }
+    let mut fields = json!({});
+    // The choices `file.printBooklet` takes, each with the dialog value it selects.
+    let choices: [(&str, &[(&str, &str)]); 2] = [
+        ("type", &[("saddleStitch", "saddleStitch"), ("twoUpConsecutive", "twoUpConsecutive"), ("twoUp", "twoUpConsecutive")]),
+        ("orientation", &[("portrait", "portrait"), ("landscape", "landscape")]),
+    ];
+    for (key, values) in choices {
+        let v = match p.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(v) => v,
+        };
+        let Some(&(_, shown)) = v.as_str().and_then(|v| values.iter().find(|(given, _)| *given == v)) else {
+            let names: Vec<&str> = values.iter().map(|(given, _)| *given).collect();
+            return Err(format!("`{key}`: one of {}, not {v}", names.join(", ")));
+        };
+        fields[key] = json!(shown);
+    }
+    match p.get("spaceBetween") {
+        None | Some(Value::Null) => {}
+        Some(Value::Number(gap)) => fields["spaceBetween"] = json!(format!("{} pt", gap.as_f64().unwrap_or(0.0))),
+        // A text is the dialog's field as typed: a measure ("10 mm"), or empty for none.
+        Some(Value::String(gap)) if gap.trim().is_empty() || parse_measure(gap, doc_unit(app)).is_ok() => fields["spaceBetween"] = json!(gap),
+        Some(v) => return Err(format!("`spaceBetween`: a measure, not {v}")),
+    }
+    match p.get("paper") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(name)) => {
+            // A preset spelled in another case is the preset the picker offers.
+            let offered = BOOKLET_PAPERS.iter().find(|p| p.eq_ignore_ascii_case(name.trim()));
+            // Any other page-size preset `file.printBooklet` takes is a Custom size of that preset's size.
+            let other = designcraft_doc::build::PRESETS.iter().find(|p| offered.is_none() && p.name.eq_ignore_ascii_case(name.trim()));
+            if let Some(preset) = other {
+                let pt = |v: f64| format!("{} pt", (v * 1000.0).round() / 1000.0);
+                fields["paper"] = json!("custom");
+                fields["paperWidth"] = json!(pt(preset.width));
+                fields["paperHeight"] = json!(pt(preset.height));
+            } else if let Some(offered) = offered {
+                fields["paper"] = json!(offered);
+            } else {
+                return Err(format!("`paper`: no paper size `{name}`"));
+            }
+        }
+        Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
+            fields["paper"] = json!("custom");
+            fields["paperWidth"] = json!(format!("{} pt", wh[0]));
+            fields["paperHeight"] = json!(format!("{} pt", wh[1]));
+        }
+        Some(_) => return Err("`paper`: a page-size preset name or [width, height] in points".into()),
+    }
+    // Replacing a dialog ends its transaction, as its Cancel does: an open style preview must not stay applied.
+    cancel(app);
+    app.ui.dialog = Some(print_booklet_dialog(app, fields));
+    Ok(())
+}
+
+/// The Print Booklet dialog with `fields`, their bare numbers in the document's ruler unit, for the
+/// menu and for `ui.dialog.open` alike (a JSON number is read as the text of that number). Without
+/// an `orientation`, the paper takes the printer spread's, as `file.printBooklet` does without one,
+/// for as long as the user hasn't picked one ([`sync_booklet_orientation`]).
+pub fn print_booklet_dialog(app: &mut DesignApp, mut fields: Value) -> Dialog {
+    let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
+    for key in ["spaceBetween", "paperWidth", "paperHeight"] {
+        if let Some(Value::Number(n)) = fields.get(key) {
+            fields[key] = json!(n.to_string());
+        }
+    }
+    let mut d = Dialog::new("printBooklet", fields);
+    d.unit = doc_unit(app);
+    // The printers the system knows, for Print To (the PDF file is the default destination).
+    let printers = app.session.execute("file.printers", &json!({})).unwrap_or_default();
+    d.fields.insert("printers".into(), printers["printers"].clone());
+    if !chosen {
+        d.fields.insert("_orientationAuto".into(), json!(true));
+        d.fields.insert("_orientationAutoValue".into(), json!(d.s("orientation")));
+        sync_booklet_orientation(app, &mut d);
+    }
+    d
+}
+
+/// While Print Booklet's Orientation is still the default (the printer spread's), keeps it the
+/// spread's with the Space Between Pages as it is now. Once the user picks another, it stays.
+pub(crate) fn sync_booklet_orientation(app: &DesignApp, d: &mut Dialog) {
+    if !d.b("_orientationAuto") {
+        return;
+    }
+    if d.s("orientation") != d.s("_orientationAutoValue") {
+        d.fields.insert("_orientationAuto".into(), json!(false));
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let gap = d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
+    let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
+    let shown = if landscape { "landscape" } else { "portrait" };
+    d.fields.insert("orientation".into(), json!(shown));
+    d.fields.insert("_orientationAutoValue".into(), json!(shown));
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
@@ -1619,6 +2063,99 @@ pub fn open_epub_export(app: &mut DesignApp) {
         EpubSplit::ExportTags => json!({"split": true, "mode": "exportTags"}),
     };
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
+}
+
+/// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
+/// (all pages when none is selected).
+pub fn open_image_export(app: &mut DesignApp) {
+    let mut d = Dialog::new("exportImages", json!({}));
+    if let Some(st) = app.session.active() {
+        let selected = crate::panels::pages::explicit_selection(app, &st.doc).unwrap_or_default();
+        if !selected.is_empty() {
+            d.fields.insert("pages".into(), json!(page_range_text(&selected)));
+        }
+    }
+    app.ui.dialog = Some(d);
+}
+
+/// The options of an Export Images dialog as `file.exportPng` / `file.exportJpeg` parameters (plus `format`).
+fn image_export_params(d: &Dialog) -> Result<Value, String> {
+    let png = d.s("format") == "png";
+    let ppi = d.n("ppi").filter(|v| v.is_finite()).ok_or_else(|| "Resolution must be a number from 72 to 1200 ppi".to_string())?;
+    let mut params = json!({"format": if png { "png" } else { "jpeg" }, "ppi": ppi, "spreads": d.b("spreads"), "bleed": d.b("bleed"), "colorSpace": d.s("colorSpace")});
+    if png {
+        params["transparent"] = json!(d.b("transparent"));
+    } else {
+        let quality = d.s("quality").trim().parse::<u64>().map_err(|_| "Quality must be a whole number from 1 to 100".to_string())?;
+        params["quality"] = json!(quality);
+    }
+    let pages = d.s("pages");
+    if !pages.trim().is_empty() && pages.trim() != "all" {
+        params["pages"] = json!(pages);
+    }
+    Ok(params)
+}
+
+/// The options of an Export Images dialog as parameters, once the export would take them: the
+/// resolution, quality and pages are in their ranges for this document. The message says what to fix.
+fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
+    let params = image_export_params(d)?;
+    crate::menus::image_labels(app, &params)?;
+    Ok(params)
+}
+
+/// The paper sizes Print Booklet offers besides the printer spread's own size and Custom: page-size
+/// presets (`designcraft_doc::build::PRESETS`) by name, which `file.printBooklet` takes as `paper`.
+const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3", "B5"];
+
+/// The `file.printBooklet` options Print Booklet's fields stand for, or what is wrong with them.
+fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
+    let gap = match d.s("spaceBetween").trim() {
+        "" => 0.0,
+        _ => d
+            .m("spaceBetween")
+            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
+            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
+    };
+    let kind = match d.s("type").as_str() {
+        "saddleStitch" => "saddleStitch",
+        "twoUpConsecutive" | "twoUp" => "twoUpConsecutive",
+        other => return Err(format!("Booklet Type must be 2-up Saddle Stitch or 2-up Consecutive, not {other}.")),
+    };
+    let mut params = json!({"type": kind, "spaceBetween": gap});
+    let paper = d.s("paper");
+    let preset = BOOKLET_PAPERS.iter().find(|name| name.eq_ignore_ascii_case(paper.trim()));
+    if paper == "custom" {
+        let size = |k: &str| d.m(k).filter(|v| v.is_finite() && *v >= 1.0 && *v <= 14_400.0);
+        let (Some(w), Some(h)) = (size("paperWidth"), size("paperHeight")) else {
+            return Err("Enter the paper's width and height, between 1 pt and 200 in.".into());
+        };
+        params["paper"] = json!([w, h]);
+    } else if let Some(name) = preset {
+        params["paper"] = json!(name);
+    } else if !paper.is_empty() {
+        return Err(format!("Paper Size must be one of {}, or Custom, not {paper}.", BOOKLET_PAPERS.join(", ")));
+    }
+    if params.get("paper").is_some() {
+        let orientation = d.s("orientation");
+        // Still the default: the engine takes the printer spread's with the gap sent.
+        if !(d.b("_orientationAuto") && orientation == d.s("_orientationAutoValue")) {
+            if !matches!(orientation.as_str(), "portrait" | "landscape") {
+                return Err(format!("Orientation must be Portrait or Landscape, not {orientation}."));
+            }
+            params["orientation"] = json!(orientation);
+        }
+    }
+    let printer = d.s("destination");
+    if !printer.is_empty() {
+        let copies =
+            d.n("copies").filter(|n| n.fract() == 0.0 && (1.0..=999.0).contains(n)).ok_or("Copies must be a whole number from 1 to 999.")? as u32;
+        params["print"] = json!(true);
+        params["printer"] = json!(printer);
+        params["copies"] = json!(copies);
+        params["duplex"] = json!(d.s("duplex"));
+    }
+    Ok(params)
 }
 
 /// The Split Document setting the EPUB Export Options dialog's fields describe.
@@ -1647,6 +2184,90 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
 const PDF_EXPORT_PRESETS: &[&str] =
     &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
 
+/// The image classes of Export PDF › Compression: field prefix and caption.
+const PDF_IMAGE_CLASSES: [(&str, &str); 3] = [("color", "Color Images"), ("gray", "Grayscale Images"), ("mono", "Monochrome Images")];
+
+/// The `compression` option from the Compression fields. Downsampling `none` sends no resolutions; any other sends
+/// `ppi` and, when given, `abovePpi` (an empty threshold is left to the command's 1.5 × the resolution). Colour and
+/// grey send their compression and, unless it is ZIP, their quality; monochrome is always ZIP. A value the command can't
+/// read goes as it is, so the command refuses it instead of exporting something else.
+fn pdf_images_param(d: &Dialog) -> Value {
+    let field = |k: &str| match d.n(k).filter(|v| v.is_finite()) {
+        Some(v) => json!(v),
+        None => json!(d.s(k)),
+    };
+    let mut compression = Map::new();
+    for (class, _) in PDF_IMAGE_CLASSES {
+        let mut c = Map::new();
+        let downsample = d.s(&format!("{class}Downsample"));
+        if downsample != "none" {
+            c.insert("ppi".into(), field(&format!("{class}Ppi")));
+            let above = format!("{class}Above");
+            if !d.s(&above).trim().is_empty() {
+                c.insert("abovePpi".into(), field(&above));
+            }
+        }
+        c.insert("downsample".into(), json!(downsample));
+        if class == "mono" {
+            c.insert("compression".into(), json!("zip"));
+        } else {
+            let codec = d.s(&format!("{class}Compression"));
+            if codec != "zip" {
+                c.insert("quality".into(), json!(d.s(&format!("{class}Quality"))));
+            }
+            c.insert("compression".into(), json!(codec));
+        }
+        compression.insert(class.into(), Value::Object(c));
+    }
+    Value::Object(compression)
+}
+
+/// Why the Compression fields can't be exported as they are: a class downsampling with a
+/// resolution or threshold that isn't a number in the PDF writer's range (an empty threshold is
+/// 1.5 × the resolution). Classes that don't downsample aren't checked.
+fn pdf_images_error(d: &Dialog, lang: &str) -> Option<String> {
+    // Unreadable is NaN, which no range takes.
+    let value = |k: &str| d.n(k).filter(|v| v.is_finite()).unwrap_or(f64::NAN);
+    PDF_IMAGE_CLASSES.iter().find_map(|(class, caption)| {
+        if d.s(&format!("{class}Downsample")) == "none" {
+            return None;
+        }
+        let ppi = value(&format!("{class}Ppi"));
+        let above = format!("{class}Above");
+        // The command doesn't check the threshold it derives, so a blank one stands in as the resolution.
+        let above = if d.s(&above).trim().is_empty() { ppi } else { value(&above) };
+        let mut compression = craft_pdf::settings::CompressionSettings::default();
+        match *class {
+            "color" => (compression.color.ppi, compression.color.above_ppi) = (ppi, above),
+            "gray" => (compression.gray.ppi, compression.gray.above_ppi) = (ppi, above),
+            _ => (compression.mono.ppi, compression.mono.above_ppi) = (ppi, above),
+        }
+        let e = craft_pdf::settings::PdfSettings { compression, ..Default::default() }.check_values().err()?;
+        let range = e.value("range").unwrap_or_default();
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+        Some(format!("{}: {}", tr(caption), tr("Downsampling needs resolutions of {range}").replace("{range}", range)))
+    })
+}
+
+/// Export PDF › Output › Color Conversion: the command's value and the caption.
+const PDF_COLOR_CONVERSIONS: [(&str, &str); 3] =
+    [("none", "No Color Conversion"), ("destination", "Convert to Destination"), ("preserveNumbers", "Convert to Destination (Preserve Numbers)")];
+
+/// The `output` option: nothing without a conversion; the destination left out for the working
+/// CMYK.
+fn pdf_output_param(d: &Dialog) -> Option<Value> {
+    let conversion = d.s("colorConversion");
+    if !PDF_COLOR_CONVERSIONS.iter().any(|(v, _)| *v == conversion && *v != "none") {
+        return None;
+    }
+    let destination = d.s("destination");
+    Some(if destination.trim().is_empty() {
+        json!({"conversion": conversion})
+    } else {
+        json!({"conversion": conversion, "destination": destination})
+    })
+}
+
 fn marks_params(d: &Dialog) -> Value {
     json!({
         "crop": d.b("marksCrop"),
@@ -1661,7 +2282,7 @@ fn marks_params(d: &Dialog) -> Value {
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
         "standard": d.s("standard"),
-        "compressImages": d.b("compressImages"),
+        "compression": pdf_images_param(d),
         "spreads": d.b("spreads"),
         "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),
@@ -1669,6 +2290,9 @@ fn pdf_export_params(d: &Dialog) -> Value {
     });
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
+    if let Some(output) = pdf_output_param(d) {
+        params["output"] = output;
+    }
     params
 }
 
@@ -1701,7 +2325,6 @@ fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
 /// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
 pub(crate) fn print_params(d: &Dialog) -> Value {
     let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-    let printer = d.s("printer");
     // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
     let mut marks = marks_params(d);
     if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
@@ -1710,20 +2333,18 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
         }
     }
     let spreads = d.b("spreads");
-    json!({
-        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
-        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-        "pages": pages,
-        "sequence": if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) },
-        "reverseOrder": d.b("reverseOrder"),
-        "spreads": spreads,
-        "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
-        "bleed": d.b("bleed"),
-        "marks": marks,
-        "standard": print_choice(d, "standard", json!("none")),
-        "flatten": print_choice(d, "flatten", json!(false)),
-        "compressImages": d.b("compressImages"),
-    })
+    let mut params = print_job_params(d);
+    params["pages"] = pages;
+    params["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
+    params["reverseOrder"] = json!(d.b("reverseOrder"));
+    params["spreads"] = json!(spreads);
+    params["scaling"] = print_choice(d, "scaling", json!("shrinkToFit"));
+    params["bleed"] = json!(d.b("bleed"));
+    params["marks"] = marks;
+    params["standard"] = print_choice(d, "standard", json!("none"));
+    params["flatten"] = print_choice(d, "flatten", json!(false));
+    params["compressImages"] = json!(d.b("compressImages"));
+    params
 }
 
 /// The PDF presets a document can be exported with, by name (Custom aside).
@@ -1738,24 +2359,83 @@ pub(crate) fn pdf_preset_params(preset: &str) -> Value {
     pdf_export_params(&d)
 }
 
+/// The Compression fields of a preset, as the reference app's presets have them: the print presets (and Custom, which
+/// has no values of its own) downsample colour and grey images to 300 ppi above 450 with automatic compression at
+/// maximum quality and monochrome to 1200 ppi above 1800; Screen and Email downsample to 100 ppi above 150 with JPEG at
+/// low quality, monochrome to 300 above 450.
+pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
+    let screen = preset == "Screen and Email";
+    let (ppi, mono_ppi, codec, quality) = if screen { (100, 300, "jpeg", "low") } else { (300, 1200, "auto", "maximum") };
+    let mut fields = Map::new();
+    for (class, _) in PDF_IMAGE_CLASSES {
+        let target: u32 = if class == "mono" { mono_ppi } else { ppi };
+        fields.insert(format!("{class}Downsample"), json!("bicubic"));
+        fields.insert(format!("{class}Ppi"), json!(target.to_string()));
+        fields.insert(format!("{class}Above"), json!((target * 3 / 2).to_string()));
+        if class != "mono" {
+            fields.insert(format!("{class}Compression"), json!(codec));
+            fields.insert(format!("{class}Quality"), json!(quality));
+        }
+    }
+    fields
+}
+
+/// Compression fields for Export PDF settings or a draft without any, from before the section existed: the named
+/// preset's values (the print values for Custom or none), and with the legacy `compressImages` on, colour and grey as
+/// JPEG at quality `high`, as that flag exported them; that differs from every preset's values, so the settings become
+/// Custom and picking the preset again visibly changes them. False, changing nothing, when there are Compression
+/// fields: those stay authoritative.
+pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool {
+    let has_any = PDF_IMAGE_CLASSES
+        .iter()
+        .any(|(class, _)| ["Downsample", "Ppi", "Above", "Compression", "Quality"].iter().any(|k| pdf.contains_key(&format!("{class}{k}"))));
+    if has_any {
+        return false;
+    }
+    let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
+    let values = pdf_preset_compression(&preset);
+    pdf.extend(values.clone());
+    if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
+        for class in ["color", "gray"] {
+            pdf.insert(format!("{class}Compression"), json!("jpeg"));
+            pdf.insert(format!("{class}Quality"), json!("high"));
+        }
+        // Without a preset the settings name the default one, whose values these aren't either.
+        if (preset != "Custom" || !pdf.contains_key("preset")) && values.iter().any(|(k, v)| pdf.get(k) != Some(v)) {
+            pdf.insert("preset".into(), json!("Custom"));
+        }
+    }
+    true
+}
+
 /// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
 /// except `"PDF/X-1a:2003"` (High Resolution); `"Custom"` (and any unknown value) changes nothing.
+/// Screen and Email converts every colour to sRGB, so the file carries no CMYK profile; the other
+/// presets turn that conversion off and leave a CMYK conversion as it is.
 fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
-    let (standard, compress, crop, bleed, page_info, flatten) = match preset {
-        "Desktop Printing" => ("none", false, false, false, false, ""),
-        "Commercial Printing" => ("none", true, true, true, false, ""),
-        "Screen and Email" => ("none", true, false, false, false, ""),
-        "PDF/X-1a:2003" => ("x1a", false, true, true, false, "high"),
-        "PDF/X-4" => ("x4", false, true, true, false, ""),
-        "PDF/A-2b" => ("a2b", false, false, false, false, ""),
+    let (standard, crop, bleed, page_info, flatten) = match preset {
+        "Desktop Printing" => ("none", false, false, false, ""),
+        "Commercial Printing" => ("none", true, true, false, ""),
+        "Screen and Email" => ("none", false, false, false, ""),
+        "PDF/X-1a:2003" => ("x1a", true, true, false, "high"),
+        "PDF/X-4" => ("x4", true, true, false, ""),
+        "PDF/A-2b" => ("a2b", false, false, false, ""),
         _ => return,
     };
+    d.fields.extend(pdf_preset_compression(preset));
     d.fields.insert("standard".into(), json!(standard));
-    d.fields.insert("compressImages".into(), json!(compress));
     d.fields.insert("marksCrop".into(), json!(crop));
     d.fields.insert("marksBleed".into(), json!(bleed));
     d.fields.insert("marksPageInfo".into(), json!(page_info));
     d.fields.insert("flatten".into(), json!(flatten));
+    let srgb = designcraft_color::cms::SRGB;
+    if preset == "Screen and Email" {
+        d.fields.insert("colorConversion".into(), json!("destination"));
+        d.fields.insert("destination".into(), json!(srgb));
+    } else if d.s("destination").trim() == srgb {
+        d.fields.insert("colorConversion".into(), json!("none"));
+        d.fields.insert("destination".into(), json!(""));
+    }
 }
 
 /// The first frame Text Frame Options changes: the first selected item, the frame that shows the
@@ -2012,6 +2692,10 @@ fn take_off_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
 pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
     if let Some(mut old) = app.ui.dialog.take() {
         end_dialog_preview(app, &mut old);
+        // Preferences' unsaved theme goes with it, as Cancel drops it.
+        if old.id == "preferences" {
+            app.appearance.drop_draft();
+        }
     }
     app.ui.dialog = Some(d);
 }
@@ -2147,18 +2831,20 @@ fn refuse_ok_during_interaction(app: &mut DesignApp, mut d: Dialog) -> Result<Di
     Err(FINISH_OPEN_INTERACTION.into())
 }
 
-/// Whether command `id` runs Undo or Redo: `edit.undo`, `edit.redo`, or a script with one of them
-/// among its steps. A script that runs another script counts, since that script's text may come
-/// from an earlier step's result.
+/// Whether command `id` moves through the undo history: `edit.undo`, `edit.redo`, the History
+/// panel's `edit.history.*` commands, or a script with one of them among its steps. A script that
+/// runs another script counts, since that script's text may come from an earlier step's result.
 pub(crate) fn runs_history(id: &str, params: &Value) -> bool {
+    fn moves(id: &str) -> bool {
+        matches!(id, "edit.undo" | "edit.redo") || id.starts_with("edit.history.")
+    }
     match id {
-        "edit.undo" | "edit.redo" => true,
         "script.run" => params
             .get("text")
             .and_then(Value::as_str)
             .and_then(|t| designcraft_engine::script::parse(t).ok())
-            .is_some_and(|steps| steps.iter().any(|s| matches!(s.command.as_str(), "edit.undo" | "edit.redo" | "script.run"))),
-        _ => false,
+            .is_some_and(|steps| steps.iter().any(|s| moves(&s.command) || s.command == "script.run")),
+        _ => moves(id),
     }
 }
 
@@ -2709,7 +3395,7 @@ const SETUP_EDGES: [&str; 4] = ["Top", "Bottom", "Inside", "Outside"];
 
 /// The units Document Setup shows its measures in (the document's horizontal units).
 fn setup_units(d: &Dialog) -> Unit {
-    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(Unit::Picas)
+    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(d.unit)
 }
 
 /// A Document Setup measure in points, read as every dialog reads its measures.
@@ -2802,7 +3488,7 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
 
 /// A measure in points for Adjust Layout: the exact value recorded for the text the field still
 /// shows (an opened value, a preset or a swapped orientation), else the text as read.
-fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
+pub(crate) fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
     if let Some([text, pts]) = d.fields.get(&format!("{key}Exact")).and_then(Value::as_array).map(Vec::as_slice)
         && d.fields.get(key) == Some(text)
         && let Some(v) = pts.as_f64().filter(|v| v.is_finite())
@@ -2813,7 +3499,7 @@ fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
 }
 
 /// Shows `pts` in `key`'s field (in the dialog's units) and records the exact value behind the text.
-pub(super) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
+pub(crate) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
     let text = json!(format_measure(pts, setup_units(d)));
     d.fields.insert(format!("{key}Exact"), json!([text.clone(), pts]));
     d.fields.insert(key.into(), text);
@@ -2951,6 +3637,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
+        table_forms::ALTERNATING_FILLS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -2965,9 +3652,11 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
+        "deleteObjectStyle" => crate::i18n::tr(&app.ui.language, "Delete Object Style"),
         "footnoteOptions" => crate::i18n::tr(&app.ui.language, "Footnote Options"),
         "paragraphRules" => crate::i18n::tr(&app.ui.language, "Paragraph Rules"),
         "paragraphLocal" => crate::i18n::tr(
@@ -2993,6 +3682,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
+        "newParent" => crate::i18n::tr(&app.ui.language, "New Parent"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
         "menus" => crate::i18n::tr(&app.ui.language, "Menu Customization"),
@@ -3003,9 +3693,19 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "preferences" => crate::i18n::tr(&app.ui.language, "Preferences"),
         "print" => crate::i18n::tr(&app.ui.language, "Print"),
         "contactSheet" => crate::i18n::tr(&app.ui.language, "Place Contact Sheet"),
-        "pdfImport" => crate::i18n::tr(&app.ui.language, "Place PDF"),
+        "pdfImport" => crate::i18n::tr(
+            &app.ui.language,
+            match (d.b("replace"), d.b("artboards")) {
+                (true, true) => "Placed Artboard",
+                (true, false) => "Placed PDF Page",
+                (false, true) => "Place Artboard",
+                (false, false) => "Place PDF",
+            },
+        ),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
+        "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
+        "printBooklet" => crate::i18n::tr(&app.ui.language, "Print Booklet"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
         "colorPicker" => crate::i18n::tr(&app.ui.language, "Color Picker"),
@@ -3192,14 +3892,16 @@ pub fn diagonal_lines_dialog(app: &mut DesignApp, params: Value) -> Result<Dialo
     Ok(d)
 }
 
-/// Where the document a Diagonal Lines dialog opened in is now.
+/// Where the document a dialog that targets cells or a table opened in is now (Diagonal Lines,
+/// Alternating Fills): the dialog keeps `fields["document"]` (uid and identity epoch) and its
+/// `contents`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DiagonalLinesDocument {
+pub(super) enum DialogDocument {
     /// Active and unchanged since the dialog opened.
     Ready,
     /// Open, but another document is active.
     Inactive,
-    /// Active, but edited since the dialog opened: the saved cell range may name other cells.
+    /// Active, but edited since the dialog opened: the saved cell range or table may name others.
     Changed,
     /// Closed or reverted.
     Gone,
@@ -3207,32 +3909,32 @@ enum DiagonalLinesDocument {
 
 /// An edit gives the document new contents, and a selection change keeps them. The dialog holds
 /// the contents it opened with, so no new contents can take their address while it is open.
-fn diagonal_lines_document(app: &DesignApp, d: &Dialog) -> DiagonalLinesDocument {
+pub(super) fn dialog_document(app: &DesignApp, d: &Dialog) -> DialogDocument {
     let saved = d.fields.get("document");
     let get = |k: &str| saved.and_then(|s| s.get(k)).and_then(Value::as_u64);
     let (Some(uid), Some(epoch), Some(contents)) = (get("uid"), get("epoch"), d.contents.as_ref()) else {
-        return DiagonalLinesDocument::Gone;
+        return DialogDocument::Gone;
     };
     let Some(i) = app.session.documents().iter().position(|st| st.uid == uid && st.identity_epoch == epoch) else {
-        return DiagonalLinesDocument::Gone;
+        return DialogDocument::Gone;
     };
     if app.session.active_index() != Some(i) {
-        DiagonalLinesDocument::Inactive
+        DialogDocument::Inactive
     } else if !std::sync::Arc::ptr_eq(&app.session.documents()[i].doc, contents) {
-        DiagonalLinesDocument::Changed
+        DialogDocument::Changed
     } else {
-        DiagonalLinesDocument::Ready
+        DialogDocument::Ready
     }
 }
 
 /// Apply the Diagonal Lines fields that differ from the cells' values, as one `table.setCell`
 /// on the cells the dialog opened for, in the document it opened in.
 fn confirm_diagonal_lines(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    match diagonal_lines_document(app, d) {
-        DiagonalLinesDocument::Ready => {}
-        DiagonalLinesDocument::Inactive => return Err("Diagonal Lines: the document the dialog opened in is not the active document".into()),
-        DiagonalLinesDocument::Changed => return Err("Diagonal Lines: the document changed while the dialog was open".into()),
-        DiagonalLinesDocument::Gone => return Err("Diagonal Lines: the document the dialog opened in was closed or reverted".into()),
+    match dialog_document(app, d) {
+        DialogDocument::Ready => {}
+        DialogDocument::Inactive => return Err("Diagonal Lines: the document the dialog opened in is not the active document".into()),
+        DialogDocument::Changed => return Err("Diagonal Lines: the document changed while the dialog was open".into()),
+        DialogDocument::Gone => return Err("Diagonal Lines: the document the dialog opened in was closed or reverted".into()),
     }
     let Some(Value::Object(cells)) = d.fields.get("cells") else {
         return Err("Diagonal Lines: the dialog has no target cells".into());
@@ -3295,12 +3997,8 @@ pub fn cancel(app: &mut DesignApp) {
         {
             let _ = app.run("app.language", json!({"lang": lang}));
         }
-        // The Color Theme shown while choosing goes back too.
-        if let Some(b) = d.fields.get("openedBrightness").and_then(Value::as_str)
-            && b != app.ui.brightness.id()
-        {
-            let _ = app.run("window.brightness", json!({"brightness": b}));
-        }
+        // The theme shown while choosing goes back too.
+        app.appearance.drop_draft();
     }
 }
 
@@ -3565,6 +4263,21 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        table_forms::ALTERNATING_FILLS_ID => {
+            // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
+            // or edited.
+            let r = table_forms::confirm_alternating_fills(app, &d);
+            if let Err(e) = &r {
+                app.status(e.clone());
+                if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                }
+            }
+            r
+        }
         "cellOptions" => {
             // On an error the dialog stays open to be corrected.
             let r = confirm_cell_options(app, &d);
@@ -3580,7 +4293,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let r = confirm_diagonal_lines(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
-                if matches!(diagonal_lines_document(app, &d), DiagonalLinesDocument::Ready | DiagonalLinesDocument::Inactive) {
+                if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
                     app.ui.dialog = Some(d);
                 }
             }
@@ -3649,6 +4362,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
         "deleteParagraphStyle" => {
             let name = d.s("name");
             let replace = d.s("replaceWith");
@@ -3715,12 +4429,16 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             let rename = d.s("rename").trim().to_string();
             let based = d.fields.get("basedOn").and_then(Value::as_str).map(str::to_string);
+            let shortcut = d.fields.get("shortcut").filter(|v| v.is_string()).cloned();
             let r = if d.b("new") {
                 // A new style sets only what was filled in.
                 chars.retain(|_, v| !v.is_null());
                 let mut params = json!({"name": if rename.is_empty() { "Character Style 1" } else { rename.as_str() }, "chars": chars});
                 if let Some(b) = based.filter(|b| b != designcraft_doc::NO_CHAR_STYLE) {
                     params["basedOn"] = json!(b);
+                }
+                if let Some(sc) = shortcut {
+                    params["shortcut"] = sc;
                 }
                 // Apply Style to Selection.
                 app.run("style.character.create", params).and_then(|r| {
@@ -3737,6 +4455,9 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 if !rename.is_empty() && rename != name {
                     params["rename"] = json!(rename);
                 }
+                if let Some(sc) = shortcut {
+                    params["shortcut"] = sc;
+                }
                 app.run("style.character.edit", params)
             };
             if let Err(e) = &r {
@@ -3747,6 +4468,21 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
             }
             r
+        }
+        "deleteObjectStyle" => {
+            if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
+                let message = "the active document changed after Delete Object Style opened".to_string();
+                let mut d = d;
+                d.fields.insert("status".into(), json!(message));
+                app.ui.dialog = Some(d);
+                return Err(message);
+            }
+            let name = d.s("name");
+            let replace = d.s("replaceWith");
+            app.run(
+                "style.object.delete",
+                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_OBJECT_STYLE) } else { json!(replace) }}),
+            )
         }
         "deleteCharacterStyle" => {
             let name = d.s("name");
@@ -3840,7 +4576,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 t => match t.parse::<u64>() {
                     Ok(n) if n >= 1 => n,
                     _ => {
-                        let e = "Enter a single page number; one page is placed at a time".to_string();
+                        let e = if d.b("artboards") {
+                            "Enter a single artboard number; one artboard is placed at a time"
+                        } else {
+                            "Enter a single page number; one page is placed at a time"
+                        }
+                        .to_string();
                         let mut d = d;
                         d.fields.insert("status".into(), json!(e));
                         app.ui.dialog = Some(d);
@@ -3848,11 +4589,43 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     }
                 },
             };
+            if d.b("replace") {
+                // The placements and document the dialog was opened for, not whatever is selected or active now.
+                let mut params = json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }});
+                if let Some(ids) = d.fields.get("ids").filter(|v| v.is_array()) {
+                    params["ids"] = ids.clone();
+                }
+                let target = d.fields.get("target").and_then(Value::as_u64);
+                let index = target.map(|uid| app.session.documents().iter().position(|doc| doc.uid == uid));
+                let r = match index {
+                    Some(None) => Err("The document this dialog was opened for has closed".to_string()),
+                    Some(Some(index)) => {
+                        // Undo puts back the document's id counter, so a frame made after it can take a stored id.
+                        // Checked before activating, which would empty another document's place cursor.
+                        let revision = d.fields.get("revision").and_then(Value::as_u64);
+                        if revision.is_some() && revision != app.session.documents().get(index).map(|doc| doc.revision) {
+                            Err("The document changed while the dialog was open".to_string())
+                        } else {
+                            app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params))
+                        }
+                    }
+                    None => app.run("object.pdfPage", params),
+                };
+                return match r {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        let mut d = d;
+                        d.fields.insert("status".into(), json!(e));
+                        app.ui.dialog = Some(d);
+                        Err(e)
+                    }
+                };
+            }
             if d.b("async") {
                 return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
             }
             if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
-                app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), wanted: Vec::new() })?;
+                app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), ..Default::default() })?;
             }
             let placed = app.place_file(
                 json!({"path": d.s("path"), "pdfPage": page, "pdfCrop": if crop.is_empty() { "crop".to_string() } else { crop }, "append": d.b("append")}),
@@ -3872,6 +4645,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(e);
             }
@@ -3889,7 +4663,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
-            let r = match app.run("file.print", params) {
+            #[cfg(windows)]
+            if let Some(error) = d.print_driver.error.clone() {
+                app.ui.dialog = Some(d);
+                return Err(error);
+            }
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(d.print_driver.settings.clone());
+            let result = app.run("file.print", params);
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(None);
+            let r = match result {
                 Ok(r) => r,
                 Err(e) => {
                     // Keep the dialog (and the layouts chosen) open, saying why.
@@ -3901,8 +4685,42 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
-                crate::i18n::tr(&app.ui.language, "Sent {count} page(s) to {printer}")
+                crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
                     .replace("{count}", &r["pages"].to_string())
+                    .replace("{printer}", printer),
+            );
+            Ok(r)
+        }
+        "printBooklet" => {
+            let params = match print_booklet_params(&d) {
+                Ok(p) => p,
+                Err(e) => {
+                    // Keep the dialog open, saying why.
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    return Err(e);
+                }
+            };
+            if params["print"] != json!(true) {
+                return crate::menus::print_booklet(app, &params, d);
+            }
+            let r = match app.run("file.printBooklet", params) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Keep the dialog open, saying why.
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    return Err(e);
+                }
+            };
+            let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
+            app.status(
+                crate::i18n::tr(&app.ui.language, "Sent {count} sheet(s) to {printer}")
+                    .replace("{count}", &r["sheets"].to_string())
                     .replace("{printer}", printer),
             );
             Ok(r)
@@ -3920,25 +4738,67 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let params = if cover.is_empty() { json!({}) } else { json!({"coverImage": cover}) };
             crate::menus::export_epub(app, &params)
         }
+        "exportImages" => {
+            // Settings the export would refuse keep the dialog open to be fixed, before a file is asked for.
+            match checked_image_export_params(app, &d) {
+                Ok(params) => crate::menus::export_images(app, &params),
+                Err(e) => {
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    Err(e)
+                }
+            }
+        }
         "pdfExport" => {
-            // Remember the last-used options; `pages` and `title` are per-job and not persisted.
-            app.ui.pdf_export.preset = d.s("preset");
-            app.ui.pdf_export.standard = d.s("standard");
-            app.ui.pdf_export.compress_images = d.b("compressImages");
-            app.ui.pdf_export.flatten = d.s("flatten");
-            app.ui.pdf_export.flatten_chosen = true;
-            app.ui.pdf_export.spreads = d.b("spreads");
-            app.ui.pdf_export.bleed = d.b("bleed");
-            app.ui.pdf_export.marks_crop = d.b("marksCrop");
-            app.ui.pdf_export.marks_bleed = d.b("marksBleed");
-            app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
-            app.ui.pdf_export.marks_weight = d.s("marksWeight");
-            app.ui.pdf_export.marks_offset = d.s("marksOffset");
-            app.ui.pdf_export.tagged = d.b("tagged");
+            // Resolutions that don't read keep the dialog open to be fixed, rather than silently
+            // not downsampling.
+            if let Some(e) = pdf_images_error(&d, &app.ui.language) {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
+            // Remember the last-used options; `pages` and `title` are per-job and not persisted. A book
+            // export has its own dialog values and leaves what File › Export PDF remembers as it was:
+            // the preset and the settings it set belong together.
+            let book = d.b("book");
+            if !book {
+                app.ui.pdf_export.preset = d.s("preset");
+                app.ui.pdf_export.standard = d.s("standard");
+                let pe = &mut app.ui.pdf_export;
+                pe.compress_images = false;
+                pe.color_downsample = d.s("colorDownsample");
+                pe.color_ppi = d.s("colorPpi");
+                pe.color_above = d.s("colorAbove");
+                pe.color_compression = d.s("colorCompression");
+                pe.color_quality = d.s("colorQuality");
+                pe.gray_downsample = d.s("grayDownsample");
+                pe.gray_ppi = d.s("grayPpi");
+                pe.gray_above = d.s("grayAbove");
+                pe.gray_compression = d.s("grayCompression");
+                pe.gray_quality = d.s("grayQuality");
+                pe.mono_downsample = d.s("monoDownsample");
+                pe.mono_ppi = d.s("monoPpi");
+                pe.mono_above = d.s("monoAbove");
+                pe.color_conversion = d.s("colorConversion");
+                pe.destination = d.s("destination");
+                app.ui.pdf_export.flatten = d.s("flatten");
+                app.ui.pdf_export.flatten_chosen = true;
+                app.ui.pdf_export.spreads = d.b("spreads");
+                app.ui.pdf_export.bleed = d.b("bleed");
+                app.ui.pdf_export.marks_crop = d.b("marksCrop");
+                app.ui.pdf_export.marks_bleed = d.b("marksBleed");
+                app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
+                app.ui.pdf_export.marks_weight = d.s("marksWeight");
+                app.ui.pdf_export.marks_offset = d.s("marksOffset");
+                app.ui.pdf_export.tagged = d.b("tagged");
+            }
 
             let mut params = pdf_export_params(&d);
-            let pages = d.s("pages");
-            if !pages.trim().is_empty() && pages != "all" {
+            if let Some(pages) = pdf_export_pages(&d) {
                 params["pages"] = json!(pages);
             }
             let title = d.s("title");
@@ -3948,6 +4808,46 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
+            }
+            if book {
+                // The pages are counted as the files are now, not as the dialog found them. The options chosen are what
+                // the export is checked with, so a merge the files now make is refused, not exported without them.
+                let mut d = d;
+                refresh_book_chapter_counts(app, &mut d);
+                // A range the engine rejects is said now, in its words, not after a path is chosen.
+                if let Some(Err(message)) = book_export_range(&d) {
+                    let mut held = d;
+                    held.fields.insert("status".into(), json!(message));
+                    held.announce_status = true;
+                    app.ui.dialog = Some(held);
+                    return Err(message);
+                }
+                // Keep the dialog open, saying why, rather than ask where to save what the export would refuse.
+                // The engine's rule decides; the dialog says it in its own words, not as the key it names.
+                if designcraft_engine::cmd::book::check_export_merge(&book_chapter_counts(&d), &params).is_err() {
+                    let message = crate::i18n::tr(&app.ui.language, export_forms::MERGE_NOTE).to_string();
+                    let mut held = d;
+                    held.fields.insert("status".into(), json!(message));
+                    held.announce_status = true;
+                    app.ui.dialog = Some(held);
+                    return Err(message);
+                }
+                return app.ask_save("Book.pdf", Bound::App, move |app, path| {
+                    app.run("book.exportPdf", with_path(&params, "path", path))
+                        .inspect(|result| {
+                            // As file import: the engine's warnings, as it wrote them, in the status line.
+                            let warnings: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                            if !warnings.is_empty() {
+                                app.status(format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")));
+                            }
+                        })
+                        // As the Book panel's other actions: the status line keeps the "Book" prefix, and the failure is
+                        // reported here rather than returned to be shown again without it.
+                        .or_else(|e| {
+                            app.status_error("Book", e);
+                            Ok(Value::Null)
+                        })
+                });
             }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
@@ -3982,9 +4882,18 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
 }
 
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
-fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
         "preferences" => {
+            // Quick Apply lists at least one kind: OK with every kind off is refused before anything applies.
+            let quick_apply: Vec<&str> =
+                crate::menus::QuickType::ALL.into_iter().filter(|kind| d.b(&format!("quickApply.{}", kind.key()))).map(|kind| kind.key()).collect();
+            if d.fields.contains_key("quickApply.commands") && quick_apply.is_empty() {
+                let refusal = "Quick Apply needs at least one kind of item to list.";
+                d.fields.insert("status".into(), json!(refusal));
+                app.ui.dialog = Some(d);
+                return Err(refusal.to_owned());
+            }
             let mut prefs = json!({"scaleStrokes": d.b("scaleStrokes"), "dimensionsIncludeStroke": d.b("dimensionsIncludeStroke"), "transformationsAreTotals": d.b("transformationsAreTotals"), "absolutePageNumbers": d.b("absolutePageNumbers"), "highlightHj": d.b("highlightHj"), "highlightKeeps": d.b("highlightKeeps"), "highlightCustomTracking": d.b("highlightCustomTracking"), "highlightSubstitutedFonts": d.b("highlightSubstitutedFonts"), "richBlackOutput": d.b("richBlackOutput"), "typographersQuotes": d.b("typographersQuotes"), "showFontNamesInEnglish": d.b("showFontNamesInEnglish"), "smartTextReflow": d.b("smartTextReflow"),
                     "autocorrect": d.b("autocorrect"), "showAddedText": d.b("showAddedText"), "showNoteAnchors": d.b("showNoteAnchors"),
                     "recoveryMinutes": d.n("recoveryMinutes").unwrap_or(0.5), "linkTextFiles": d.b("linkTextFiles"),
@@ -4039,15 +4948,20 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run(view, json!({}))?;
             app.run("window.richBlack", json!({"on": d.b("richBlack")}))?;
-            // Interface: the theme (already showing, unless set without a click) and the Tools panel.
-            if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
-                app.run("window.brightness", json!({"brightness": b}))?;
-            }
+            // Interface: the theme (already showing; one suite write for what changed) and the Tools panel.
+            app.appearance.commit_draft(&mut app.ui.theme);
+            app.restyle = true;
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
             }
+            if d.fields.contains_key("controlBarDock") {
+                app.run("window.controlBarDock", json!({"dock": d.s("controlBarDock")}))?;
+            }
             if let Some(v) = d.n("uiScale") {
                 app.run("window.uiScale", json!({"scale": v / 100.0}))?;
+            }
+            if d.fields.contains_key("quickApply.commands") {
+                app.run("window.quickApplyTypes", json!({ "types": quick_apply }))?;
             }
             if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
                 app.ui.dock_auto_collapse = on;
@@ -4135,7 +5049,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
         "bookOutsideFolder" => match d.s("command").as_str() {
-            command @ ("book.paginate" | "book.syncStyles") => {
+            command @ ("book.paginate" | "book.syncStyles" | "book.refreshToc") => {
                 // The list was shown for one book: consent is not carried to another one opened
                 // meanwhile, even if it names the same paths.
                 let book = app.session.book.as_ref().map(|b| b.path.clone());
@@ -4150,7 +5064,11 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     app.status_error("Book", &why);
                     return Err(why);
                 }
-                app.run(command, json!({"allowOutside": true}))
+                let done = app.run(command, json!({"allowOutside": true}));
+                if done.is_ok() {
+                    crate::panels::library::book_updated(app, command);
+                }
+                done
             }
             other => {
                 let why = format!("not a book update: {other}");
@@ -4164,15 +5082,23 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             app.run("layout.pages.delete", json!({"pages": d.fields.get("pages").cloned().unwrap_or_else(|| json!([]))}))
         }
-        "parentOptions" => {
-            let base = d.s("basedOn");
-            let base = base.parse::<u64>().map_or(Value::Null, |id| json!(id));
-            let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
-            let r = app.run("layout.parents.options", json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base}));
+        "newParent" => {
+            let r = confirm_new_parent(app, &d);
             if let Err(e) = &r {
-                // A refused prefix or name: the dialog stays, with what was typed, saying why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "parentOptions" => {
+            let r = confirm_parent_options(app, &d);
+            if let Err(e) = &r {
+                // A refused prefix, name, page count or size: the dialog stays, with what was typed, saying why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
@@ -4449,8 +5375,19 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                             p.insert(f.key, json!(v));
                         }
                     }
+                    Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "sort" && !v.trim().is_empty() => {
+                        // Sort-as keys are text: `null`, `true` or `1984` typed there are keys, not JSON values. A
+                        // JSON array stays a list of keys.
+                        let v = v.trim();
+                        let list = serde_json::from_str::<Value>(v).ok().filter(Value::is_array);
+                        p.insert(f.key, list.unwrap_or_else(|| json!(v)));
+                    }
                     Some(Value::String(v)) if f.key == "layout" && layout_names.iter().any(|name| name == v) => {
                         p.insert(f.key, json!(v));
+                    }
+                    // Pages typed as a 1-based range: "2" is page 2, not a number.
+                    Some(Value::String(v)) if is_page_range_field(cid, &f.key) && !v.trim().is_empty() => {
+                        p.insert(f.key, json!(v.trim()));
                     }
                     Some(Value::String(v)) if !v.trim().is_empty() => {
                         let v = v.trim();
@@ -4482,29 +5419,51 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             {
                 p.insert("latex".into(), json!(v.trim()));
             }
-            let move_pages_stale =
-                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
-            let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
-                Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
-            } else if index_source.is_some()
-                && !p.get("topics").is_some_and(Value::is_array)
-                && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
-            {
-                Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
-            } else if move_pages_stale {
-                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
-            } else {
-                app.run(cid, Value::Object(p))
+            let picked_closed = !pass_picked_document(app, &d, &mut p);
+            let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
+                && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
+            let r = match command_form_refusal(app, &d, index_source, &p, picked_closed, move_pages_stale) {
+                Some(refusal) => Err(refusal),
+                None => app.run(cid, Value::Object(p)),
             };
             if let Err(e) = &r {
-                // Keep the dialog open with the error.
+                // Keep the dialog open with the error, and say it: the focus stays on OK.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
         }
         other => Err(format!("unknown dialog {other}")),
+    }
+}
+
+/// Why a generic command form's OK is refused before the command runs, if it is: the text selection
+/// an index reference was opened on changed, its topic is empty, the document picked has closed, or
+/// the pages of a Move Pages form changed.
+fn command_form_refusal(
+    app: &DesignApp,
+    d: &Dialog,
+    index_source: Option<&Value>,
+    p: &Map<String, Value>,
+    picked_closed: bool,
+    move_pages_stale: bool,
+) -> Option<String> {
+    let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_string();
+    if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
+        Some(tr("The text selection changed. Reopen New Page Reference to use the current selection."))
+    } else if index_source.is_some()
+        && !p.get("topics").is_some_and(Value::is_array)
+        && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
+    {
+        Some(tr("Enter a topic for this page reference."))
+    } else if picked_closed {
+        Some(tr("The document you picked was closed. Choose another."))
+    } else if move_pages_stale {
+        Some(tr("The document or its pages changed. Reopen Move Pages to move the current pages."))
+    } else {
+        None
     }
 }
 
@@ -4595,6 +5554,7 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
     let based = d.s("basedOn");
     let rename = d.s("rename").trim().to_string();
     let next = d.fields.get("nextStyle").cloned();
+    let shortcut = d.fields.get("shortcut").filter(|v| v.is_string()).cloned();
     let (r, style) = if d.b("new") {
         let mut params = json!({"name": if rename.is_empty() { "Paragraph Style 1" } else { rename.as_str() }, "para": para, "chars": chars});
         if !based.is_empty() && based != designcraft_doc::NO_PARA_STYLE {
@@ -4603,7 +5563,16 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if let Some(Value::String(n)) = &next {
             params["nextStyle"] = json!(n);
         }
-        let r = app.run("style.paragraph.create", params)?;
+        let given = shortcut.is_some();
+        if let Some(sc) = shortcut {
+            params["shortcut"] = sc;
+        }
+        let r = app.run("style.paragraph.create", params).inspect_err(|e| {
+            // A refused shortcut is shown next to its field; any other refusal leaves the page alone.
+            if given && e.contains("shortcut") {
+                d.fields.insert("section".into(), json!("general"));
+            }
+        })?;
         let style = r["name"].as_str().unwrap_or_default().to_string();
         (r, style)
     } else {
@@ -4621,9 +5590,13 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if renaming {
             params["rename"] = json!(rename);
         }
-        let r = app.run("style.paragraph.edit", params).inspect_err(|_| {
-            // A refused name is shown next to the name field.
-            if renaming {
+        let given = shortcut.is_some();
+        if let Some(sc) = shortcut {
+            params["shortcut"] = sc;
+        }
+        let r = app.run("style.paragraph.edit", params).inspect_err(|e| {
+            // A refused name or shortcut is shown next to its field; any other refusal leaves the page alone.
+            if renaming || (given && e.contains("shortcut")) {
                 d.fields.insert("section".into(), json!("general"));
             }
         })?;
@@ -5365,36 +6338,47 @@ fn toc_rows(d: &Dialog) -> Vec<TocRow> {
     d.fields.get("included").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
-/// Layout › Table of Contents…: prefilled from the document's table of contents when it has one.
+/// The dialog's rows for TOC `entries`, each with its own page number position.
+fn toc_rows_of(entries: &[designcraft_doc::TocEntry]) -> Vec<TocRow> {
+    entries
+        .iter()
+        .map(|e| TocRow {
+            style: e.style.clone(),
+            level: e.level,
+            entry_style: e.entry_style.clone().unwrap_or_default(),
+            page_number: match e.page_number {
+                designcraft_doc::TocPageNumber::None => "none",
+                designcraft_doc::TocPageNumber::Before => "before",
+                _ => "after",
+            }
+            .into(),
+            separator: toc_separator_shown(e.separator.as_deref().unwrap_or("\t")),
+            page_number_style: e.page_number_style.clone().unwrap_or_default(),
+            separator_style: e.separator_style.clone().unwrap_or_default(),
+            sort: e.sort,
+        })
+        .collect()
+}
+
+/// The table of contents the selection is in, else the document's first one.
+fn toc_in_view(st: &designcraft_engine::DocState) -> Option<&designcraft_doc::Toc> {
+    let d = &st.doc;
+    d.toc_at(&st.selection).and_then(|i| d.tocs.get(i)).or_else(|| d.tocs.iter().find(|t| d.story(t.story).is_some()))
+}
+
+/// Layout › Table of Contents…: prefilled from the table of contents the selection is in, else the document's first one.
 pub fn open_toc(app: &mut DesignApp) {
     let Some(st) = app.session.active() else { return };
     let d = &st.doc;
     let styles: Vec<&str> = d.styles.paragraph.iter().map(|p| p.name.as_str()).filter(|n| *n != designcraft_doc::NO_PARA_STYLE).collect();
     let char_styles: Vec<&str> = d.styles.character.iter().map(|c| c.name.as_str()).filter(|n| *n != designcraft_doc::NO_CHAR_STYLE).collect();
-    let toc = d.toc.as_ref().filter(|t| d.story(t.story).is_some());
-    let rows: Vec<TocRow> = toc
-        .map(|t| {
-            t.entries
-                .iter()
-                .map(|e| TocRow {
-                    style: e.style.clone(),
-                    level: e.level,
-                    entry_style: e.entry_style.clone().unwrap_or_default(),
-                    page_number: match (t.page_numbers, e.page_number) {
-                        (false, _) | (_, designcraft_doc::TocPageNumber::None) => "none",
-                        (_, designcraft_doc::TocPageNumber::Before) => "before",
-                        _ => "after",
-                    }
-                    .into(),
-                    separator: toc_separator_shown(e.separator.as_deref().unwrap_or("\t")),
-                    page_number_style: e.page_number_style.clone().unwrap_or_default(),
-                    separator_style: e.separator_style.clone().unwrap_or_default(),
-                    sort: e.sort,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let fields = json!({
+    let toc = toc_in_view(st);
+    let rows: Vec<TocRow> = toc.map(|t| toc_rows_of(&t.entries)).unwrap_or_default();
+    let saved = toc.and_then(|t| t.style.clone()).filter(|n| d.toc_styles.iter().any(|s| s.name == *n));
+    let mut fields = json!({
+        "scope": toc.map_or(designcraft_doc::TocScope::CurrentDocument, |t| t.scope),
+        "localStyles": styles,
+        "_sourceScope": "currentDocument",
         "title": toc.map_or("Contents", |t| t.title.as_str()),
         "titleStyle": toc.and_then(|t| t.title_style.clone()).unwrap_or_default(),
         "included": rows,
@@ -5404,12 +6388,106 @@ pub fn open_toc(app: &mut DesignApp) {
         "hasToc": toc.is_some(),
         "replace": toc.is_some(),
         "createBookmarks": toc.is_none_or(|t| t.create_bookmarks),
+        "pageNumbers": toc.is_none_or(|t| t.page_numbers),
+        "tocStyle": saved.unwrap_or_default(),
+        "styleName": "",
     });
-    app.ui.dialog = Some(Dialog::new(TOC, fields));
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
+        fields["bookAvailable"] = info["bookAvailable"].clone();
+        fields["bookError"] = info["bookError"].clone();
+    }
+    let mut dialog = Dialog::new(TOC, fields);
+    if dialog.s("scope") == "entireBook" {
+        refresh_toc_sources(app, &mut dialog);
+    }
+    app.ui.dialog = Some(dialog);
 }
 
-/// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
-fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
+/// Source style names come from the engine; output styles always belong to the destination.
+fn refresh_toc_sources(app: &mut DesignApp, d: &mut Dialog) {
+    d.fields.insert("_sourceScope".into(), json!(d.s("scope")));
+    if d.s("scope") != "entireBook" {
+        d.fields.insert("styles".into(), d.fields.get("localStyles").cloned().unwrap_or_else(|| json!([])));
+        d.fields.remove("status");
+        return;
+    }
+    match app.session.execute("toc.sourceStyles", &json!({"scope": "entireBook"})) {
+        Ok(info) => {
+            d.fields.insert("styles".into(), info["styles"].clone());
+            d.fields.remove("status");
+        }
+        Err(e) => {
+            d.fields.insert("styles".into(), json!([]));
+            d.fields.insert("status".into(), json!(e.to_string()));
+            d.announce_status = true;
+        }
+    }
+}
+
+/// Change the dialog's scope. Entire Book needs the active document to be in the open Book; when
+/// it isn't, the scope stays and the status says why.
+fn toc_set_scope(app: &mut DesignApp, d: &mut Dialog, scope: &str) {
+    if toc_book_scope_refused(app, d, scope) {
+        return;
+    }
+    d.fields.insert("scope".into(), json!(scope));
+    d.fields.insert("other".into(), json!(""));
+    refresh_toc_sources(app, d);
+}
+
+/// Whether `scope` is Entire Book while no open Book holds the document; the status then says why and nothing else
+/// of the dialog changes.
+fn toc_book_scope_refused(app: &mut DesignApp, d: &mut Dialog, scope: &str) -> bool {
+    if scope != "entireBook" {
+        return false;
+    }
+    // The Book may have become available, or stopped holding the document, since the dialog opened.
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
+        d.fields.insert("bookAvailable".into(), info["bookAvailable"].clone());
+        d.fields.insert("bookError".into(), info["bookError"].clone());
+    }
+    if d.b("bookAvailable") {
+        return false;
+    }
+    let why = d.s("bookError");
+    let why = if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why };
+    d.fields.insert("status".into(), json!(why));
+    d.announce_status = true;
+    true
+}
+
+/// The saved TOC styles' names.
+fn toc_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.toc_styles.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Pick the saved TOC style `name` ("" is [Default]) in the dialog: a saved style's settings fill the form.
+fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
+    let Some(st) = app.session.active() else { return };
+    let style = st.doc.toc_styles.iter().find(|t| t.name == name).cloned();
+    // A style of the Entire Book scope that can't be used here changes nothing: its settings and name would otherwise
+    // make a Current Document table or be saved as a local copy.
+    if let Some(t) = &style
+        && toc_book_scope_refused(app, d, if t.scope == designcraft_doc::TocScope::EntireBook { "entireBook" } else { "currentDocument" })
+    {
+        return;
+    }
+    d.fields.insert("tocStyle".into(), json!(name));
+    let Some(t) = style else { return };
+    d.fields.insert("title".into(), json!(t.title));
+    d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
+    d.fields.insert("included".into(), json!(toc_rows_of(&t.entries)));
+    d.fields.insert("selected".into(), json!(0));
+    d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
+    d.fields.insert("pageNumbers".into(), json!(t.page_numbers));
+    // The style's scope, with the source styles of that scope. Entire Book needs the document in
+    // the open Book, as when it is picked: otherwise the scope stays and the status says why.
+    let scope = json!(t.scope);
+    toc_set_scope(app, d, scope.as_str().unwrap_or("currentDocument"));
+}
+
+/// The dialog's TOC settings as `toc.style.save` takes them (without the name).
+fn toc_settings_params(d: &Dialog) -> Value {
     let entries: Vec<Value> = toc_rows(d)
         .iter()
         .map(|r| {
@@ -5426,16 +6504,36 @@ fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
             if !r.separator_style.is_empty() {
                 e["separatorStyle"] = json!(r.separator_style);
             }
-            if r.sort {
+            if r.sort && d.s("scope") != "entireBook" {
                 e["sort"] = json!(true);
             }
             e
         })
         .collect();
-    let mut p = json!({"title": d.s("title"), "entries": entries, "replace": d.b("replace"), "createBookmarks": d.b("createBookmarks")});
-    let title_style = d.s("titleStyle");
-    if !title_style.is_empty() {
-        p["titleStyle"] = json!(title_style);
+    let scope = if d.s("scope") == "entireBook" { "entireBook" } else { "currentDocument" };
+    // The table's or style's own setting, which the dialog has no control for; a form without it (a dialog confirmed over
+    // the control channel) has page numbers.
+    let page_numbers = d.fields.get("pageNumbers").and_then(Value::as_bool).unwrap_or(true);
+    let mut p = json!({
+        "scope": scope,
+        "title": d.s("title"),
+        "entries": entries,
+        "pageNumbers": page_numbers,
+        "createBookmarks": scope == "currentDocument" && d.b("createBookmarks"),
+    });
+    // An empty title style is sent too: it is the default, and must not fall back to a picked style's.
+    p["titleStyle"] = json!(d.s("titleStyle"));
+    p
+}
+
+/// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
+fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
+    let mut p = toc_settings_params(d);
+    p["replace"] = json!(d.b("replace"));
+    let style = d.s("tocStyle");
+    // A style deleted since it was picked is no longer one.
+    if !style.is_empty() && toc_style_names(app).contains(&style) {
+        p["style"] = json!(style);
     }
     if let Some(page) = crate::canvas::current_page(app) {
         p["page"] = json!(page + 1);
