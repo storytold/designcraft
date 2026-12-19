@@ -1,18 +1,18 @@
 //! Table and cell styles: defaults, sorting, shortcuts, row heights, params, redefine and delete.
 
 use designcraft_compose::{ComposeOptions, compose_story};
-use designcraft_doc::{Cell, StoryId, TableStyle};
+use designcraft_doc::{Cell, StoryId, Table, TableStyle};
 use designcraft_engine::Session;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// The style of the table `table.insert` with `params` makes at the start of a new text frame.
-fn inserted_style(s: &mut Session, params: Value) -> String {
+/// The table `table.insert` with `params` makes at the start of a new text frame.
+fn inserted(s: &mut Session, params: Value) -> Table {
     let r = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": ""})).unwrap();
     let sid = StoryId(r["story"].as_u64().unwrap());
     s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
     s.execute("table.insert", &params).unwrap();
-    s.doc().unwrap().doc.story(sid).unwrap().tables.values().next().unwrap().style.clone()
+    (**s.doc().unwrap().doc.story(sid).unwrap().tables.values().next().unwrap()).clone()
 }
 
 #[test]
@@ -21,8 +21,12 @@ fn the_default_table_style_applies_unless_the_insert_names_one() {
     s.execute("file.new", &json!({})).unwrap();
     s.execute("style.table.create", &json!({"name": "Grid"})).unwrap();
     s.execute("style.table.setDefault", &json!({"name": "Grid"})).unwrap();
-    assert_eq!(inserted_style(&mut s, json!({"rows": 2, "cols": 2})), "Grid");
-    assert_eq!(inserted_style(&mut s, json!({"rows": 2, "cols": 2, "tableStyle": null})), "", "null is [Basic Table]");
+    assert_eq!(inserted(&mut s, json!({"rows": 2, "cols": 2})).style, "Grid");
+    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "spaceBefore": 7})).unwrap();
+    let basic = inserted(&mut s, json!({"rows": 2, "cols": 2, "tableStyle": null}));
+    assert_eq!(basic.style, "", "null is [Basic Table]");
+    let edited = s.doc().unwrap().doc.styles.resolve_table_style(designcraft_doc::BASIC_TABLE).space_before;
+    assert_eq!(Some(basic.options.space_before), edited, "a new [Basic Table] table takes the edited [Basic Table]");
 }
 
 #[test]
@@ -52,17 +56,19 @@ fn redefine_copies_the_changed_attribute_to_every_cell_using_the_style() {
     let sid = made["story"].as_u64().unwrap();
     s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
     let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
-    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]", "insets": 4})).unwrap();
     s.execute("style.cell.apply", &json!({"name": "Shaded", "table": table})).unwrap();
     s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "fill": "[Paper]"})).unwrap();
+    s.execute("table.setCell", &json!({"table": table, "row": 1, "col": 1, "insets": 9})).unwrap();
+    let cell = |s: &Session, r, c| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(r, c).unwrap().clone();
+    let own_insets = cell(&s, 1, 1).insets;
 
     let done = s.execute("style.cell.redefine", &json!({"table": table, "row": 0, "col": 0})).unwrap();
     assert_eq!(done["attrs"], json!(["fill"]));
-    let doc = &s.doc().unwrap().doc;
-    let t = &doc.story(StoryId(sid)).unwrap().tables[&table];
-    let (source, other) = (t.cell(0, 0).unwrap(), t.cell(1, 1).unwrap());
+    let (source, other) = (cell(&s, 0, 0), cell(&s, 1, 1));
     assert_eq!(other.style, "Shaded");
     assert_eq!(other.fill, source.fill);
+    assert_eq!(other.insets, own_insets, "a cell's own insets survive a redefine of the fill");
 }
 
 /// The composed height of the table's first row.
@@ -172,5 +178,31 @@ fn delete_without_preserve_formatting_strips_only_unoverridden_attributes() {
     let (before, stripped) = cell_after_delete(Some(false));
     assert_ne!(stripped.fill, before.fill, "the fill came from the style and goes");
     assert_eq!(stripped.insets, before.insets, "the overridden insets stay");
+    assert!(stripped.style.is_empty());
+}
+
+#[test]
+fn delete_without_preserve_formatting_strips_every_region_style_a_cell_got() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap();
+    // A header cell gets the body style first, then the header style over it.
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "vj": "center"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Grid", "body": "Body", "header": "Head"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
+    let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables.values().next().unwrap().cell(0, 0).unwrap().clone();
+    let blank = Cell::default();
+    let styled = header(&s);
+    assert_eq!(styled.style, "Head");
+    assert!(styled.fill != blank.fill && styled.vj != blank.vj, "the header cell has both styles' attributes");
+
+    s.execute("style.table.delete", &json!({"name": "Grid", "preserveFormatting": false})).unwrap();
+    let stripped = header(&s);
+    assert_eq!(stripped.vj, blank.vj, "the header style's attribute goes");
+    assert_eq!(stripped.fill, blank.fill, "and so does the body style's");
     assert!(stripped.style.is_empty());
 }

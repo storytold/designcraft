@@ -20,6 +20,7 @@ use paragraph::{
     apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, group_styles, redefine,
 };
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
+pub(crate) use shortcut::drop_adopted_taken as drop_adopted_taken_shortcuts;
 pub(crate) use shortcut::drop_taken as drop_taken_shortcuts;
 pub use swatches::parse_color;
 use swatches::{add_to_swatches, create_swatch, load_swatches, new_swatch, save_swatches, swatch_options};
@@ -188,7 +189,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "table": st.doc.styles.table.iter().map(|p| &p.name).collect::<Vec<_>>(),
                 // The style `table.insert` without `tableStyle` applies: [Basic Table] when the default names none.
                 "defaultTable": Some(&st.doc.styles.default_table)
-                    .filter(|n| st.doc.styles.table.iter().any(|t| t.name == **n))
+                    .filter(|n| !n.is_empty() && st.doc.styles.table.iter().any(|t| t.name == **n))
                     .map_or(designcraft_doc::BASIC_TABLE, |n| n.as_str()),
             }))
         }),

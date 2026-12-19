@@ -3,7 +3,7 @@
 
 use designcraft_doc::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, TableAttr, TableStyle};
 
-use super::styles::{change_document_tables, dependent_styles, reapply_cell_styles};
+use super::styles::{change_document_tables, dependent_styles};
 use super::target::{in_table, target};
 use super::{Result, Session, Table, Value, bad, json};
 
@@ -66,7 +66,8 @@ pub(super) fn can_redefine_table(s: &Session) -> std::result::Result<(), String>
 }
 
 /// `style.cell.redefine`: the style of the target's first owner cell takes that cell's values
-/// for the attributes it sets and the cell overrides; cells using it or a style based on it follow.
+/// for the attributes it sets and the cell overrides; cells using it or a style based on it take
+/// those attributes, and keep their own values for the others.
 pub(super) fn cell_redefine(s: &mut Session, p: &Value) -> Result<Value> {
     let (style, attrs) = cell_plan(s, p)?;
     s.edit(|d, _| {
@@ -74,13 +75,26 @@ pub(super) fn cell_redefine(s: &mut Session, p: &Value) -> Result<Value> {
         let slot = d.styles_mut().cell.iter_mut().find(|cs| cs.name == name).ok_or_else(|| bad(CELL, format!("no cell style `{name}`")))?;
         *slot = style;
         let names = dependent_styles(&name, d.styles.cell.iter().map(|cs| (cs.name.as_str(), cs.based_on.as_deref())));
-        reapply_cell_styles(d, &names);
+        let styles: Vec<_> = names.iter().map(|n| designcraft_doc::resolve_cell_style(&d.styles.cell, n)).collect();
+        // Only the redefined attributes: the users' own values for the others stay.
+        change_document_tables(
+            d,
+            |t| t.cells.iter().any(|c| names.contains(&c.style)),
+            |t| {
+                for cell in &mut t.cells {
+                    if let Some(cs) = styles.iter().find(|cs| cs.name == cell.style) {
+                        cs.apply_only(cell, &attrs);
+                    }
+                }
+            },
+        );
         Ok(json!({"name": name, "attrs": attrs}))
     })
 }
 
 /// `style.table.redefine`: the target table's style takes the table's values for the options it
-/// sets and the table overrides; tables using it or a style based on it follow.
+/// sets and the table overrides; tables using it or a style based on it take those options, and
+/// keep their cells and other options.
 pub(super) fn table_redefine(s: &mut Session, p: &Value) -> Result<Value> {
     let (style, attrs) = table_plan(s, p)?;
     s.edit(|d, _| {
@@ -89,13 +103,14 @@ pub(super) fn table_redefine(s: &mut Session, p: &Value) -> Result<Value> {
         *slot = style;
         let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
         let styles: Vec<_> = names.iter().map(|n| d.styles.resolve_table_style(n)).collect();
-        let cells = d.styles.cell.clone();
+        // Only the redefined table options: region cell styles and the tables' own other
+        // formatting stay.
         change_document_tables(
             d,
             |t| styles.iter().any(|ts| ts.name == style_name(t)),
             |t| {
                 if let Some(ts) = styles.iter().find(|ts| ts.name == style_name(t)) {
-                    ts.apply_to(t, &cells);
+                    ts.apply_only(t, &attrs);
                 }
             },
         );
