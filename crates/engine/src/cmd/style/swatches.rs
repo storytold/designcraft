@@ -975,6 +975,78 @@ mod sample_color_tests {
         let [r, g, b, _] = swatch_color(&s, &fill).to_rgba8(1.0);
         assert!(r > g.saturating_add(150) && r > b.saturating_add(150), "red from opaque SVG half, got [{r}, {g}, {b}]");
     }
+
+    #[test]
+    fn sampling_passes_through_transparent_fills_zero_opacity_corners_and_targets() {
+        let blue_png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![0, 0, 255, 255] }.to_png();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect x="0" y="0" width="100" height="100" fill="#ff0000"/></svg>"##;
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let bg = s
+            .execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(&blue_png), "name": "bg.png", "x": 50, "y": 50, "width": 200}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let front = s
+            .execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(svg), "name": "fg.svg", "x": 72, "y": 72, "width": 144}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let target = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+
+        let assert_blue = |r: &serde_json::Value, why: &str| {
+            assert_eq!(r["from"].as_u64(), Some(bg), "{why}: {r}");
+            // With transparency on the spread the CMYK blend space softens pure blue, so check dominance.
+            let [red, green, blue, _] = Color::from_hex(r["color"].as_str().unwrap()).unwrap().to_rgba8(1.0);
+            assert!(blue > red.saturating_add(60) && blue > green.saturating_add(60), "{why}: {r}");
+        };
+
+        // 1. A gradient fill with zero-opacity stops does not cover the image behind it.
+        s.execute(
+            "object.gradient",
+            &json!({
+                "ids": [front],
+                "stops": [
+                    {"location": 0, "color": "#000000", "opacity": 0},
+                    {"location": 100, "color": "#000000", "opacity": 0}
+                ]
+            }),
+        )
+        .unwrap();
+        let r = s.execute("color.sample", &json!({"at": [180, 100]})).unwrap();
+        assert_blue(&r, "transparent gradient fill passes through to blue image");
+
+        // 2. A zero-opacity filled frame or zero-opacity group ancestor does not block sampling.
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [front]})).unwrap();
+        assert!(s.execute("color.sample", &json!({"at": [180, 100]})).is_err(), "opaque fill blocks before opacity=0");
+        s.execute("object.opacity", &json!({"ids": [front], "opacity": 0.0})).unwrap();
+        let r = s.execute("color.sample", &json!({"at": [180, 100]})).unwrap();
+        assert_blue(&r, "zero-opacity front SVG passes through to blue image");
+        s.execute("object.opacity", &json!({"ids": [front], "opacity": 1.0})).unwrap();
+        let buddy = s.execute("frame.create", &json!({"rect": [420, 420, 440, 440]})).unwrap()["id"].as_u64().unwrap();
+        let grp = s.execute("object.group", &json!({"ids": [front, buddy]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        assert!(s.execute("color.sample", &json!({"at": [180, 100]})).is_err(), "opaque group blocks before opacity=0");
+        s.execute("object.opacity", &json!({"ids": [grp], "opacity": 0.0})).unwrap();
+        let r = s.execute("color.sample", &json!({"at": [180, 100]})).unwrap();
+        assert_blue(&r, "zero-opacity group ancestor passes through to blue image");
+        s.execute("object.opacity", &json!({"ids": [grp], "opacity": 1.0})).unwrap();
+
+        // 3. Rounded-corner cutout on a covering frame passes through to the image behind it.
+        let cover = s.execute("frame.create", &json!({"rect": [60, 150, 160, 250]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [cover]})).unwrap();
+        s.execute("object.cornerOptions", &json!({"ids": [cover], "shape": "rounded", "size": 40.0})).unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        assert!(s.execute("color.sample", &json!({"at": [110, 200]})).is_err(), "interior of rounded frame blocks");
+        let r = s.execute("color.sample", &json!({"at": [64, 154]})).unwrap();
+        assert_blue(&r, "outside rounded corner cutout passes through to blue image");
+
+        // 4. A selected colouring target overlapping an image does not block its own sample.
+        s.execute("selection.set", &json!({"ids": [cover]})).unwrap();
+        let r = s.execute("color.sample", &json!({"at": [110, 200]})).unwrap();
+        assert_blue(&r, "selected overlapping target is excluded from discovery blockers");
+    }
 }
 
 #[cfg(test)]

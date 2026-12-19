@@ -228,7 +228,14 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
     let at = crate::cmd::point_param(p, "at").ok_or_else(|| bad(ID, "missing at"))?;
     let sr = crate::cmd::spread_param(p, ID)?;
     let st = s.doc()?;
-    let Some((from, file_color)) = image_color_at(&st.doc, sr, at) else {
+    // The objects being coloured are left out, so a selected object over the point doesn't block
+    // discovery of a graphic beneath it or tint its own sample.
+    let mut hidden = if p.get("ids").is_some() || p.get("id").is_some() || st.selection.text.is_none() {
+        crate::cmd::targets(s, p).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let Some((from, file_color)) = image_color_at(&st.doc, sr, at, &hidden) else {
         // No opaque image pixel there (an empty part of an image frame, a transparent pixel): the
         // Eyedropper applies the clicked object's attributes instead.
         return match p.get("matchFrom") {
@@ -239,13 +246,6 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => Err(bad(ID, "no placed image under the point")),
         };
-    };
-    // The objects being coloured are left out, so a selected object over the point doesn't tint
-    // its own sample.
-    let mut hidden = if p.get("ids").is_some() || p.get("id").is_some() || st.selection.text.is_none() {
-        crate::cmd::targets(s, p).unwrap_or_default()
-    } else {
-        vec![]
     };
     // The sampled image, and every group or frame holding it, stays: leaving it out would sample
     // the bare paper instead of the image.
@@ -304,20 +304,56 @@ enum SampleHit {
     Pass,
 }
 
+/// Whether `fill` paints any visible opacity at `inner` inside `bp` (matching `draw_body_fill`).
+fn fill_covers(d: &designcraft_doc::Document, fill: &designcraft_doc::Fill, bp: &designcraft_geom::BezPath, inner: designcraft_geom::Point) -> bool {
+    use designcraft_geom::Shape as _;
+    if fill.is_none() {
+        return false;
+    }
+    if let Some(g) = designcraft_color::swatch::resolve_gradient(&d.swatches, &fill.swatch) {
+        if g.stops.is_empty() {
+            return false;
+        }
+        let bounds = bp.bounding_box();
+        let t = match g.kind {
+            designcraft_color::GradientKind::Radial => {
+                let (c, rx, ry) = fill.radial_ellipse(bounds);
+                let (rx, ry) = (rx.max(1e-3), ry.max(1e-3));
+                ((inner.x - c.x) / rx).hypot((inner.y - c.y) / ry)
+            }
+            _ => {
+                let (a, b) = fill.linear_axis(bounds);
+                let ab = b - a;
+                let len2 = ab.hypot2();
+                if len2 > 1e-12 { (inner - a).dot(ab) / len2 } else { 0.0 }
+            }
+        };
+        if !t.is_finite() {
+            return false;
+        }
+        let (_, alpha) = g.sample(t.clamp(0.0, 1.0) as f32);
+        return alpha.is_finite() && (alpha.clamp(0.0, 1.0) * 255.0).round() >= 1.0;
+    }
+    d.resolve_color(&fill.swatch, fill.tint).is_some()
+}
+
 /// The pixel of the placed graphic (raster image, SVG, PDF or EPS) at `at` on spread `sr`, as its
 /// preview draws it: the frontmost visible graphic whose frame shows that point (locked ones too,
-/// as sampling changes nothing). `(frame, colour)`; `None` when a filled frame or non-graphic
-/// asset covers the point, or no opaque graphic pixel lies under it.
+/// as sampling changes nothing). `(frame, colour)`; `None` when a covering fill or non-graphic
+/// asset blocks the point, or no opaque graphic pixel lies under it. Items in `excluded` do not
+/// block graphics behind them, though a graphic in `excluded` (or inside an excluded group) can
+/// still be sampled itself.
 pub(crate) fn image_color_at(
     d: &designcraft_doc::Document,
     sr: designcraft_doc::SpreadRef,
     at: designcraft_geom::Point,
+    excluded: &[designcraft_doc::ItemId],
 ) -> Option<(designcraft_doc::ItemId, designcraft_color::Color)> {
     let sp = d.spread(sr)?;
     let mut items: Vec<&designcraft_doc::Item> = sp.items.iter().map(|i| &**i).collect();
     items.sort_by_key(|i| d.layer_rank(i.layer));
     for it in items.into_iter().rev().filter(|it| d.layer(it.layer).is_none_or(|l| l.visible)) {
-        match sample_item(d, it, designcraft_geom::Affine::IDENTITY, at, 0) {
+        match sample_item(d, it, designcraft_geom::Affine::IDENTITY, at, excluded, 0) {
             SampleHit::Pixel(id, color) => return Some((id, color)),
             SampleHit::Blocked => return None,
             SampleHit::Pass => {}
@@ -331,37 +367,56 @@ fn sample_item(
     it: &designcraft_doc::Item,
     outer: designcraft_geom::Affine,
     at: designcraft_geom::Point,
+    excluded: &[designcraft_doc::ItemId],
     depth: usize,
 ) -> SampleHit {
     use designcraft_doc::Content;
-    if it.hidden || depth > 64 {
+    if it.hidden || it.opacity.is_nan() || it.opacity <= 0.0 || depth > 64 {
         return SampleHit::Pass;
     }
     let xf = outer * it.xf;
+    let excluded_self = excluded.contains(&it.id);
     match &it.content {
         // Only the active state of a multi-state object shows.
         Content::Group { .. } => {
-            if it.has_nested_items()
-                && !designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, xf.inverse() * at)
-            {
-                return SampleHit::Pass;
-            }
+            let nested = it.has_nested_items();
+            let inner = xf.inverse() * at;
+            let bp = if nested {
+                let bp = designcraft_render::stroked_path(it);
+                if !designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) {
+                    return SampleHit::Pass;
+                }
+                Some(bp)
+            } else {
+                None
+            };
             let shown: Vec<_> = it.shown_children().collect();
             for c in shown.into_iter().rev() {
-                match sample_item(d, c, xf, at, depth + 1) {
+                match sample_item(d, c, xf, at, excluded, depth + 1) {
                     SampleHit::Pass => {}
-                    hit => return hit,
+                    SampleHit::Pixel(id, color) => return SampleHit::Pixel(id, color),
+                    // A child blocker hides earlier siblings inside this group, but an excluded
+                    // group will be hidden when sampling anything behind it.
+                    SampleHit::Blocked => return if excluded_self { SampleHit::Pass } else { SampleHit::Blocked },
                 }
             }
-            if it.has_nested_items() && !it.fill.is_none() { SampleHit::Blocked } else { SampleHit::Pass }
+            if !excluded_self
+                && let Some(bp) = &bp
+                && fill_covers(d, &it.fill, bp, inner)
+            {
+                SampleHit::Blocked
+            } else {
+                SampleHit::Pass
+            }
         }
         Content::Graphic(g) => {
             let inner = xf.inverse() * at;
-            if !designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, inner) {
+            let bp = designcraft_render::stroked_path(it);
+            if !designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) {
                 return SampleHit::Pass;
             }
             if !d.assets.get(&g.asset).is_some_and(|a| a.is_graphic()) {
-                return SampleHit::Blocked;
+                return if excluded_self { SampleHit::Pass } else { SampleHit::Blocked };
             }
             // A clipping path hides the image outside it.
             let clipped = g.clip_region().is_some_and(|(region, even_odd)| {
@@ -374,12 +429,15 @@ fn sample_item(
                     return SampleHit::Pixel(it.id, designcraft_color::Color::rgb8(r, gr, b));
                 }
             }
-            if !it.fill.is_none() { SampleHit::Blocked } else { SampleHit::Pass }
+            if !excluded_self && fill_covers(d, &it.fill, &bp, inner) { SampleHit::Blocked } else { SampleHit::Pass }
         }
         _ => {
-            if !it.fill.is_none()
-                && designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, xf.inverse() * at)
-            {
+            if excluded_self || it.fill.is_none() {
+                return SampleHit::Pass;
+            }
+            let inner = xf.inverse() * at;
+            let bp = designcraft_render::stroked_path(it);
+            if designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) && fill_covers(d, &it.fill, &bp, inner) {
                 SampleHit::Blocked
             } else {
                 SampleHit::Pass
