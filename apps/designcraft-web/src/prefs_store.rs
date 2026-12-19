@@ -27,7 +27,7 @@ pub(crate) fn decode_ui(stored: Option<&str>) -> Option<ReadPreferences> {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY, decode, decode_ui};
+    use super::{KEY, UI_KEY, decode, decode_ui};
     use designcraft_engine::{Prefs, SaveFormat};
 
     #[test]
@@ -45,7 +45,9 @@ mod tests {
 
     #[test]
     fn stored_interface_preferences_come_back_and_bad_ones_give_defaults() {
-        let ui = designcraft_ui_egui::UiState { language: "de".into(), ..Default::default() };
+        assert_ne!(KEY, UI_KEY, "the two kinds of preferences are stored apart");
+        let mut ui = designcraft_ui_egui::UiState::default();
+        ui.language = "de".into();
         let json = serde_json::to_string(&ui).unwrap();
         assert_eq!(decode_ui(Some(&json)).unwrap().ui.language, "de");
         assert!(decode_ui(None).is_none(), "nothing stored: defaults");
