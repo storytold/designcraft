@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use designcraft_doc::{Story, Table};
@@ -278,74 +277,95 @@ pub(crate) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> 
     }
 }
 
-/// `name` and every style based on it through any number of styles, in list order. A loop in the
-/// chain ends the walk. Deleting a style changes what every one of these resolves to, however deep.
-fn all_descendants<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
-    let styles: Vec<_> = styles.collect();
-    // The first style of a name is the one, as the resolver's lookup finds it.
-    let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
-    for (n, base) in &styles {
-        based_on.entry(n).or_insert(*base);
-    }
-    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (n, base) in &based_on {
-        if let Some(b) = base {
-            children.entry(b).or_default().push(n);
+/// What a change of the style catalogs does to the uses of a deleted style: `Some(replacement)`
+/// moves them to it, `None` leaves them to the command.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Follow<'a> {
+    /// A deleted cell style and what happens to the cells holding it as their `style`.
+    pub cell: Option<(&'a str, Option<&'a str>)>,
+    /// A deleted table style and what happens to its tables (`Some` holds the name they store).
+    pub table: Option<(&'a str, Option<&'a str>)>,
+}
+
+impl Follow<'_> {
+    /// The style name a table stored as `name` holds after the change; `None`: left to the command.
+    fn table_after(&self, name: &str) -> Option<String> {
+        match self.table {
+            Some((gone, to)) if gone == name => to.map(str::to_string),
+            _ => Some(name.to_string()),
         }
     }
-    let mut family: HashSet<&str> = HashSet::from([name]);
-    let mut pending = vec![name];
-    while let Some(parent) = pending.pop() {
-        for child in children.get(parent).into_iter().flatten() {
-            if family.insert(child) {
-                pending.push(child);
+
+    /// Whether the cells holding `style` are left to the command.
+    fn leaves_cell(&self, style: &str) -> bool {
+        matches!(self.cell, Some((gone, None)) if gone == style)
+    }
+
+    /// The direct style a cell's direct style `name` becomes.
+    fn cell_after(&self, name: &str) -> String {
+        match self.cell {
+            Some((gone, Some(to))) if gone == name => to.to_string(),
+            _ => name.to_string(),
+        }
+    }
+}
+
+/// How one table follows a catalog change: its style name after, its resolved table style before
+/// and after, and the owner cells whose chain changes, with their chains and `style` after.
+struct TableMove {
+    name: String,
+    old_ts: designcraft_doc::TableStyle,
+    new_ts: designcraft_doc::TableStyle,
+    cells: Vec<((usize, usize), designcraft_doc::CellChain, designcraft_doc::CellChain, String)>,
+}
+
+/// The move of `t` from the catalogs `before` to `after`, or `None` when nothing of it resolves
+/// differently. Unlinked cells and the uses `f` leaves to the command stay out.
+fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles, cells_changed: bool, f: Follow<'_>, t: &Table) -> Option<TableMove> {
+    use designcraft_doc::CellChain;
+    let name = f.table_after(&t.style)?;
+    let old_ts = before.table_style_of(t);
+    let new_ts = after.table_style_named(&name);
+    let mut cells = Vec::new();
+    if cells_changed || old_ts != new_ts {
+        let mut owners = t.owners();
+        owners.sort_unstable();
+        owners.dedup();
+        for (r, c) in owners {
+            let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
+            let old = CellChain::build(&before.cell, &old_ts, t, r, c, &cell.style, false);
+            let direct = old.direct.as_deref().map(|d| f.cell_after(d)).unwrap_or_default();
+            let new = CellChain::build(&after.cell, &new_ts, t, r, c, &direct, false);
+            if old != new {
+                let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
+                cells.push(((r, c), old, new, style));
             }
         }
     }
-    styles.iter().map(|(n, _)| *n).filter(|n| family.contains(n)).map(str::to_string).collect()
+    (name != t.style || old_ts != new_ts || !cells.is_empty()).then_some(TableMove { name, old_ts, new_ts, cells })
 }
 
-/// Re-apply cell styles named in `names` to every cell using them (after a style edit).
-pub(super) fn reapply_cell_styles(d: &mut Document, names: &[String]) {
-    let styles: Vec<_> = names.iter().map(|name| designcraft_doc::resolve_cell_style(&d.styles.cell, name)).collect();
+/// After the style catalogs changed from `before` to the document's, every table and cell whose
+/// styles resolve differently moves to them keeping its overrides (`restyle_table` and
+/// `restyle_cell` with keep), and `f` moves the uses of a deleted style to its replacement.
+pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, f: Follow<'_>) {
+    let after = Arc::clone(&d.styles);
+    let cells_changed = before.cell != after.cell;
     change_document_tables(
         d,
-        |t| t.cells.iter().any(|c| names.contains(&c.style)),
+        |t| table_move(before, &after, cells_changed, f, t).is_some(),
         |t| {
-            for cell in &mut t.cells {
-                if names.contains(&cell.style)
-                    && let Some(cs) = styles.iter().find(|x| x.name == cell.style)
-                {
-                    cs.apply_to(cell);
+            let Some(m) = table_move(before, &after, cells_changed, f, t) else { return };
+            designcraft_doc::restyle_table(t, &m.old_ts, &m.new_ts, true);
+            t.style = m.name;
+            for ((r, c), old, new, style) in m.cells {
+                if let Some(cell) = t.cell_mut(r, c) {
+                    designcraft_doc::restyle_cell(cell, &old, &new, true);
+                    cell.style = style;
                 }
             }
         },
     );
-}
-
-/// Include descendants when editing an inherited style, with the resolver's depth limit.
-pub(super) fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
-    let styles: Vec<_> = styles.collect();
-    // The first style of a name is the one, as the resolver's lookup finds it.
-    let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
-    for (n, base) in &styles {
-        based_on.entry(n).or_insert(*base);
-    }
-    styles
-        .iter()
-        .filter(|(candidate, _)| {
-            let mut current = Some(*candidate);
-            for _ in 0..32 {
-                let Some(current_name) = current else { return false };
-                if current_name == name {
-                    return true;
-                }
-                current = based_on.get(current_name).copied().flatten();
-            }
-            false
-        })
-        .map(|(name, _)| (*name).to_string())
-        .collect()
 }
 
 /// The `rename` of a style edit: the new name when it differs, checked. Built-in styles
@@ -476,16 +496,16 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(sc) = &shortcut {
             crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
         }
+        let before = Arc::clone(&d.styles);
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         cell_style_fields(cs, &p, stroke, ID)?;
         if let Some(sc) = shortcut {
             cs.shortcut = sc;
         }
         if sets_attributes(&p) {
-            let names = dependent_styles(&name, d.styles.cell.iter().map(|cs| (cs.name.as_str(), cs.based_on.as_deref())));
-            reapply_cell_styles(d, &names);
+            follow_styles(d, &before, Follow::default());
         }
-        // Last: the cells just re-applied carry the old name.
+        // Last: the cells just restyled carry the old name.
         if let Some(new) = &rename {
             rename_cell_style(d, &name, new);
         }
@@ -774,29 +794,18 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(sc) = &shortcut {
             crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
         }
+        let before = Arc::clone(&d.styles);
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         table_style_fields(ts, &p, strokes, ID)?;
         if let Some(sc) = shortcut {
             ts.shortcut = sc;
         }
         if sets_attributes(&p) {
-            let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
-            let styles: Vec<_> = names.iter().map(|name| d.styles.resolve_table_style(name)).collect();
-            let cells = d.styles.cell.clone();
-            // Tables on [Basic Table] store no style name.
-            let uses =
-                |ts: &designcraft_doc::TableStyle, t: &Table| ts.name == t.style || (t.style.is_empty() && ts.name == designcraft_doc::BASIC_TABLE);
-            change_document_tables(
-                d,
-                |t| styles.iter().any(|ts| uses(ts, t)),
-                |t| {
-                    if let Some(ts) = styles.iter().find(|ts| uses(ts, t)) {
-                        ts.apply_to(t, &cells);
-                    }
-                },
-            );
+            // Tables keep their overrides and the cell styles applied to their cells directly;
+            // cells holding a region style follow a region that names another style.
+            follow_styles(d, &before, Follow::default());
         }
-        // Last: the tables just re-applied carry the old name.
+        // Last: the tables just restyled carry the old name.
         if let Some(new) = &rename {
             rename_table_style(d, &name, new);
         }
@@ -959,11 +968,10 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("no cell style `{repl}`")));
         }
         let chain: Vec<_> = d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())).collect();
-        let based = all_descendants(&name, chain.iter().copied());
         // A replacement based on the deleted style, directly or through others, takes the deleted
         // style's parent, so the styles based on the deleted one can be based on it.
         let detach = descends_from(&repl, &name, &chain);
-        let before = d.styles.clone();
+        let before = Arc::clone(&d.styles);
         let st = d.styles_mut();
         if detach && let Some(r) = st.cell.iter_mut().find(|c| c.name == repl) {
             r.based_on = parent.clone().filter(|b| *b != repl);
@@ -979,45 +987,27 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         st.cell.retain(|c| c.name != name);
-        let mut based = based;
-        if detach {
-            // The replacement took the deleted style's parent, so it and the styles below it resolve
-            // differently, also beyond the resolver's depth from the deleted style.
-            let after = dependent_styles(&repl, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())));
-            // Only users whose resolved style changed: re-applying the others would drop their own overrides.
-            let extra: Vec<_> = after
-                .into_iter()
-                .filter(|n| !based.contains(n))
-                .filter(|n| designcraft_doc::resolve_cell_style(&before.cell, n) != designcraft_doc::resolve_cell_style(&d.styles.cell, n))
-                .collect();
-            based.extend(extra);
-        }
-        // Its cells take the replacement; cells of the styles based on it follow their new parent.
-        let to = designcraft_doc::resolve_cell_style(&d.styles.cell, &repl);
-        let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
-        let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| designcraft_doc::resolve_cell_style(&d.styles.cell, n)).collect();
-        let uses = |c: &designcraft_doc::Cell| c.style == name || based.iter().any(|b| b.name == c.style);
-        change_document_tables(
-            d,
-            |t| t.cells.iter().any(uses),
-            |t| {
-                for cell in &mut t.cells {
-                    if cell.style == name {
-                        // The built-in style is no style: the cells keep their look, even when it was edited.
-                        if repl == designcraft_doc::NO_CELL_STYLE {
-                            if strip {
-                                strip_cell_style(&gone, cell);
-                            }
-                            cell.style.clear();
-                        } else {
-                            to.apply_to(cell);
+        // The built-in style is no style: the cells holding the deleted one keep their look, even
+        // when the built-in was edited. Any other replacement applies to them, keeping overrides.
+        let keep_look = repl == designcraft_doc::NO_CELL_STYLE;
+        // Every other cell whose styles resolve differently now (styles based on the deleted one,
+        // also beyond the resolver's depth from it) follows, keeping its overrides.
+        follow_styles(d, &before, Follow { cell: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
+        if keep_look {
+            let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
+            change_document_tables(
+                d,
+                |t| t.cells.iter().any(|c| c.style == name),
+                |t| {
+                    for cell in t.cells.iter_mut().filter(|c| c.style == name) {
+                        if strip {
+                            strip_cell_style(&gone, cell);
                         }
-                    } else if let Some(b) = based.iter().find(|b| b.name == cell.style) {
-                        b.apply_to(cell);
+                        cell.style.clear();
                     }
-                }
-            },
-        );
+                },
+            );
+        }
         ok()
     })
 }
@@ -1034,9 +1024,8 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("no table style `{repl}`")));
         }
         let chain: Vec<_> = d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())).collect();
-        let based = all_descendants(&name, chain.iter().copied());
         let detach = descends_from(&repl, &name, &chain);
-        let before = d.styles.clone();
+        let before = Arc::clone(&d.styles);
         let st = d.styles_mut();
         if detach && let Some(r) = st.table.iter_mut().find(|t| t.name == repl) {
             r.based_on = parent.clone().filter(|b| *b != repl);
@@ -1048,37 +1037,25 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if st.default_table == name {
             st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.clone() };
         }
-        let mut based = based;
-        if detach {
-            // As for cell styles: the replacement and what is based on it resolve differently now.
-            let after = dependent_styles(&repl, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())));
-            let extra: Vec<_> = after
-                .into_iter()
-                .filter(|n| !based.contains(n))
-                .filter(|n| before.resolve_table_style(n) != d.styles.resolve_table_style(n))
-                .collect();
-            based.extend(extra);
+        // The built-in style is no style: the tables using the deleted one keep their look, even
+        // when the built-in was edited. Any other replacement applies to them, keeping overrides
+        // and directly applied cell styles.
+        let keep_look = repl == designcraft_doc::BASIC_TABLE;
+        // Every other table whose style resolves differently now follows, keeping its overrides.
+        follow_styles(d, &before, Follow { table: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
+        if keep_look {
+            let gone = before.resolve_table_style(&name);
+            change_document_tables(
+                d,
+                |t| t.style == name,
+                |t| {
+                    if strip {
+                        strip_table_style(&gone, &before.cell, t);
+                    }
+                    t.style.clear();
+                },
+            );
         }
-        // Its tables take the replacement; tables of the styles based on it follow their new parent.
-        let to = d.styles.resolve_table_style(&repl);
-        let gone = before.resolve_table_style(&name);
-        let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| d.styles.resolve_table_style(n)).collect();
-        let cells = d.styles.cell.clone();
-        let uses = |t: &designcraft_doc::Table| t.style == name || based.iter().any(|b| b.name == t.style);
-        change_document_tables(d, uses, |t| {
-            if t.style == name && repl == designcraft_doc::BASIC_TABLE {
-                // The built-in style is no style: the tables keep their look, even when it was edited.
-                if strip {
-                    strip_table_style(&gone, &cells, t);
-                }
-                t.style.clear();
-                return;
-            }
-            let style = if t.style == name { Some(&to) } else { based.iter().find(|b| b.name == t.style) };
-            if let Some(style) = style {
-                style.apply_to(t, &cells);
-            }
-        });
         ok()
     })
 }
@@ -1286,11 +1263,10 @@ mod style_tests {
     /// table style `table`, inside the cell (1, 1) of that table, and returns a reader of the copy.
     fn nest_table(s: &mut Session, sid: u64, cell: &str, table_style: &str) -> impl Fn(&Session) -> designcraft_doc::Table + use<> {
         s.edit(|d, _| {
+            let styles = std::sync::Arc::clone(&d.styles);
             let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
             let outer = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
-            let mut inner = designcraft_doc::Table::clone(&outer.clone());
-            inner.cells[0].style = cell.to_string();
-            inner.style = table_style.to_string();
+            let inner = designcraft_doc::Table::clone(&styled_copy(&styles, outer, cell, table_style));
             let idx = outer.cells.len() - 1;
             outer.cells[idx].text.tables.insert(1, std::sync::Arc::new(inner));
             Ok(())
@@ -1324,11 +1300,18 @@ mod style_tests {
         assert_eq!(inner(&s).options.border.weight, 5.0);
     }
 
-    /// A copy of `t` with its cell (0, 0) in cell style `cell` and the table in `table_style`.
-    fn styled_copy(t: &designcraft_doc::Table, cell: &str, table_style: &str) -> std::sync::Arc<designcraft_doc::Table> {
+    /// A copy of `t` with the table style `table_style` and then the cell style `cell` on its cell
+    /// (0, 0) applied, with their values.
+    fn styled_copy(
+        styles: &designcraft_doc::Styles,
+        t: &designcraft_doc::Table,
+        cell: &str,
+        table_style: &str,
+    ) -> std::sync::Arc<designcraft_doc::Table> {
         let mut copy = t.clone();
-        copy.cells[0].style = cell.to_string();
+        styles.resolve_table_style(table_style).apply_to(&mut copy, &styles.cell);
         copy.style = table_style.to_string();
+        designcraft_doc::resolve_cell_style(&styles.cell, cell).apply_to(&mut copy.cells[0]);
         std::sync::Arc::new(copy)
     }
 
@@ -1340,10 +1323,11 @@ mod style_tests {
         s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
         s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
         s.edit(|d, _| {
+            let styles = std::sync::Arc::clone(&d.styles);
             let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
             let outer = (**st.tables.values().next().unwrap()).clone();
             let mut note = designcraft_doc::Story::new(st.id);
-            note.tables.insert(1, styled_copy(&outer, "A", "T"));
+            note.tables.insert(1, styled_copy(&styles, &outer, "A", "T"));
             st.notes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 1, text: note.clone() }));
             st.endnotes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 2, text: note }));
             Ok(())
@@ -1380,10 +1364,11 @@ mod style_tests {
         // The table in the cell uses neither style; only the one inside it does.
         let _middle = nest_table(&mut s, sid, "Plain", "");
         s.edit(|d, _| {
+            let styles = std::sync::Arc::clone(&d.styles);
             let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
             let outer = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
             let middle = std::sync::Arc::make_mut(outer.cells.last_mut().unwrap().text.tables.get_mut(&1).unwrap());
-            let deep = styled_copy(middle, "A", "T");
+            let deep = styled_copy(&styles, middle, "A", "T");
             middle.cells.last_mut().unwrap().text.tables.insert(1, deep);
             Ok(())
         })

@@ -265,7 +265,7 @@ impl CellStyle {
         out
     }
 
-    fn sets(&self, a: CellAttr) -> bool {
+    pub(super) fn sets(&self, a: CellAttr) -> bool {
         match a {
             CellAttr::Fill => self.fill.is_some(),
             CellAttr::FillTint => self.fill_tint.is_some(),
@@ -410,7 +410,7 @@ impl TableStyle {
         out
     }
 
-    fn sets(&self, a: TableAttr) -> bool {
+    pub(super) fn sets(&self, a: TableAttr) -> bool {
         match a {
             TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => !self.border_edge(a.side()).is_empty(),
             TableAttr::RowFills => !self.row_fill_attrs().is_empty(),
@@ -531,6 +531,148 @@ impl TableStyle {
                 TableAttr::SpaceBefore => self.space_before = Some(o.space_before),
                 TableAttr::SpaceAfter => self.space_after = Some(o.space_after),
             }
+        }
+    }
+}
+
+/// Stores `v` in `slot`; true when that changed it.
+fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
+    if *slot == v {
+        return false;
+    }
+    *slot = v;
+    true
+}
+
+/// The stroke attributes that move an edge from `old` to `new`: what `old` sets and `new` leaves
+/// open takes `base`'s value, then `new` applies. Attributes neither sets are left out.
+fn moved_edge(old: &CellStrokeAttrs, new: &CellStrokeAttrs, base: &CellStroke) -> CellStrokeAttrs {
+    let mut out = old.taken_from(base);
+    out.merge(new);
+    out
+}
+
+impl CellStyle {
+    /// `over` laid on this style: what `over` sets wins, the rest stays. Insets and edges end as
+    /// per-side values (`inset_overrides`, `strokes`).
+    pub(super) fn layer(&mut self, over: &CellStyle) {
+        let insets: [Option<f64>; 4] = std::array::from_fn(|i| over.inset(i).or(self.inset(i)));
+        let edges: [CellStrokeAttrs; 4] = std::array::from_fn(|i| {
+            let mut edge = self.edge(i);
+            edge.merge(&over.edge(i));
+            edge
+        });
+        self.insets = None;
+        self.inset_overrides = insets;
+        self.stroke = None;
+        self.strokes = edges;
+        if over.fill.is_some() {
+            self.fill = over.fill.clone();
+        }
+        if over.fill_tint.is_some() {
+            self.fill_tint = over.fill_tint;
+        }
+        if over.vj.is_some() {
+            self.vj = over.vj;
+        }
+        if over.first_baseline.is_some() {
+            self.first_baseline = over.first_baseline;
+        }
+        if over.first_baseline_min.is_some() {
+            self.first_baseline_min = over.first_baseline_min;
+        }
+        if over.paragraph_style.is_some() {
+            self.paragraph_style = over.paragraph_style.clone();
+        }
+    }
+
+    /// Moves attribute `a` of `cell` from this style to `new`: the value `new` sets, else
+    /// `blank`'s. An edge changes only in the stroke attributes either style sets; it keeps its
+    /// precedence over the table border while `new` sets it or it still differs from `blank`'s.
+    /// True when the cell changed.
+    pub(super) fn move_attr(&self, new: &CellStyle, a: CellAttr, cell: &mut Cell, blank: &Cell) -> bool {
+        match a {
+            CellAttr::Fill => set(&mut cell.fill, new.fill.clone().unwrap_or_else(|| blank.fill.clone())),
+            CellAttr::FillTint => set(&mut cell.fill_tint, new.fill_tint.unwrap_or(blank.fill_tint)),
+            CellAttr::InsetTop | CellAttr::InsetLeft | CellAttr::InsetBottom | CellAttr::InsetRight => {
+                let i = a.side();
+                set(&mut cell.insets[i], new.inset(i).unwrap_or(blank.insets[i]))
+            }
+            CellAttr::Vj => set(&mut cell.vj, new.vj.unwrap_or(blank.vj)),
+            CellAttr::FirstBaseline => set(&mut cell.first_baseline, new.first_baseline.unwrap_or(blank.first_baseline)),
+            CellAttr::FirstBaselineMin => set(&mut cell.first_baseline_min, new.first_baseline_min.unwrap_or(blank.first_baseline_min)),
+            CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight => {
+                let i = a.side();
+                let to = new.edge(i);
+                let mut stroke = cell.strokes[i].clone();
+                moved_edge(&self.edge(i), &to, &blank.strokes[i]).apply_to(&mut stroke);
+                let (over, defined) = if !to.is_empty() {
+                    (true, true)
+                } else if stroke == blank.strokes[i] {
+                    (blank.border_overrides[i], blank.stroke_defined[i])
+                } else {
+                    (cell.border_overrides[i], cell.stroke_defined[i])
+                };
+                let changed = set(&mut cell.strokes[i], stroke);
+                set(&mut cell.border_overrides[i], over) | set(&mut cell.stroke_defined[i], defined) | changed
+            }
+            CellAttr::ParagraphStyle => {
+                let want = new.paragraph_style.clone().unwrap_or_else(|| blank.text.paras.first().map(|p| p.style.clone()).unwrap_or_default());
+                if cell.text.paras.iter().all(|p| p.style == want) {
+                    return false;
+                }
+                for p in &mut cell.text.paras {
+                    p.style = want.clone();
+                }
+                cell.text.rev = cell.text.rev.wrapping_add(1);
+                true
+            }
+        }
+    }
+}
+
+impl TableStyle {
+    /// [`CellStyle::move_attr`] for table options: attribute `a` of `t` moves from this style to
+    /// `new`, the value `new` sets over `blank`'s. A border side changes only in the stroke
+    /// attributes either style sets; fills and stroke patterns are replaced whole. True when the
+    /// options changed.
+    pub(super) fn move_attr(&self, new: &TableStyle, a: TableAttr, t: &mut Table, blank: &crate::table::TableOptions) -> bool {
+        let o = &mut t.options;
+        match a {
+            TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {
+                let i = a.side();
+                let mut borders = std::array::from_fn::<_, 4, _>(|j| o.border_for(j).clone());
+                moved_edge(&self.border_edge(i), &new.border_edge(i), blank.border_for(i)).apply_to(&mut borders[i]);
+                if borders[i] == *o.border_for(i) {
+                    return false;
+                }
+                // The legacy uniform accessor stays representative, as `apply_only` keeps it.
+                o.border = borders[0].clone();
+                o.borders = borders.map(Some);
+                true
+            }
+            TableAttr::RowFills => {
+                let mut want = blank.alt_rows.clone();
+                new.row_fill_attrs().apply_to(&mut want);
+                set(&mut o.alt_rows, want)
+            }
+            TableAttr::ColumnFills => {
+                let mut want = blank.alt_cols.clone();
+                new.column_fills.apply_to(&mut want);
+                set(&mut o.alt_cols, want)
+            }
+            TableAttr::RowStrokes => {
+                let mut want = blank.row_strokes.clone();
+                new.row_strokes.apply_to(&mut want);
+                set(&mut o.row_strokes, want)
+            }
+            TableAttr::ColumnStrokes => {
+                let mut want = blank.column_strokes.clone();
+                new.column_strokes.apply_to(&mut want);
+                set(&mut o.column_strokes, want)
+            }
+            TableAttr::SpaceBefore => set(&mut o.space_before, new.space_before.unwrap_or(blank.space_before)),
+            TableAttr::SpaceAfter => set(&mut o.space_after, new.space_after.unwrap_or(blank.space_after)),
         }
     }
 }

@@ -1,19 +1,16 @@
 //! Redefine Style: a cell or table style takes the formatting in which its source cell or table
-//! differs from it, and every cell or table using the style follows.
+//! differs from it, and every cell or table using the style follows, keeping its overrides.
 
-use designcraft_doc::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, TableAttr, TableStyle};
+use std::sync::Arc;
 
-use super::styles::{change_document_tables, dependent_styles, reapply_cell_styles};
+use designcraft_doc::{CellAttr, CellStyle, NO_CELL_STYLE, TableAttr, TableStyle};
+
+use super::styles::{Follow, follow_styles};
 use super::target::{in_table, target};
-use super::{Result, Session, Table, Value, bad, json};
+use super::{Result, Session, Value, bad, json};
 
 const CELL: &str = "style.cell.redefine";
 const TABLE: &str = "style.table.redefine";
-
-/// A table's style name; tables on [Basic Table] store none.
-fn style_name(t: &Table) -> &str {
-    if t.style.is_empty() { BASIC_TABLE } else { &t.style }
-}
 
 /// The cell style the target's first owner cell uses, redefined from that cell, and the
 /// attributes that changed.
@@ -66,39 +63,31 @@ pub(super) fn can_redefine_table(s: &Session) -> std::result::Result<(), String>
 }
 
 /// `style.cell.redefine`: the style of the target's first owner cell takes that cell's values
-/// for the attributes it sets and the cell overrides; cells using it or a style based on it follow.
+/// for the attributes it sets and the cell overrides; cells using it or a style based on it follow,
+/// so the source cell ends with no overrides of them and other cells keep theirs.
 pub(super) fn cell_redefine(s: &mut Session, p: &Value) -> Result<Value> {
     let (style, attrs) = cell_plan(s, p)?;
     s.edit(|d, _| {
         let name = style.name.clone();
+        let before = Arc::clone(&d.styles);
         let slot = d.styles_mut().cell.iter_mut().find(|cs| cs.name == name).ok_or_else(|| bad(CELL, format!("no cell style `{name}`")))?;
         *slot = style;
-        let names = dependent_styles(&name, d.styles.cell.iter().map(|cs| (cs.name.as_str(), cs.based_on.as_deref())));
-        reapply_cell_styles(d, &names);
+        follow_styles(d, &before, Follow::default());
         Ok(json!({"name": name, "attrs": attrs}))
     })
 }
 
 /// `style.table.redefine`: the target table's style takes the table's values for the options it
-/// sets and the table overrides; tables using it or a style based on it follow.
+/// sets and the table overrides; tables using it or a style based on it follow, keeping their
+/// overrides.
 pub(super) fn table_redefine(s: &mut Session, p: &Value) -> Result<Value> {
     let (style, attrs) = table_plan(s, p)?;
     s.edit(|d, _| {
         let name = style.name.clone();
+        let before = Arc::clone(&d.styles);
         let slot = d.styles_mut().table.iter_mut().find(|ts| ts.name == name).ok_or_else(|| bad(TABLE, format!("no table style `{name}`")))?;
         *slot = style;
-        let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
-        let styles: Vec<_> = names.iter().map(|n| d.styles.resolve_table_style(n)).collect();
-        let cells = d.styles.cell.clone();
-        change_document_tables(
-            d,
-            |t| styles.iter().any(|ts| ts.name == style_name(t)),
-            |t| {
-                if let Some(ts) = styles.iter().find(|ts| ts.name == style_name(t)) {
-                    ts.apply_to(t, &cells);
-                }
-            },
-        );
+        follow_styles(d, &before, Follow::default());
         Ok(json!({"name": name, "attrs": attrs}))
     })
 }
