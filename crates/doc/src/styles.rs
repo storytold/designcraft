@@ -465,6 +465,13 @@ impl AltFillsAttrs {
             return;
         }
         let mut value = fills.clone().unwrap_or_default();
+        self.set_on(&mut value);
+        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
+        *fills = (value.first > 0).then_some(value);
+    }
+
+    /// Writes the attributes set here into `value`, which stays a pattern whatever its counts.
+    pub(crate) fn set_on(&self, value: &mut crate::table::AltFills) {
         if let Some(v) = self.first {
             value.first = v;
         }
@@ -489,8 +496,6 @@ impl AltFillsAttrs {
         if let Some(v) = self.skip_last {
             value.skip_last = v;
         }
-        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
-        *fills = (value.first > 0).then_some(value);
     }
 }
 

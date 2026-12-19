@@ -762,22 +762,27 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 
 /// The fill pattern that moves `cur` from `old` to `new`: each attribute either style sets takes
 /// its value under `new` (`new` over `blank`), the others keep `cur`'s. No fills under `new` read
-/// as a zero count; a table with no fills, or with the pattern `old` gives over `blank` (which
-/// may be one `old` created), takes the pattern `new` gives.
-fn moved_fills(old: &AltFillsAttrs, new: &AltFillsAttrs, blank: &Option<AltFills>, cur: &Option<AltFills>) -> Option<AltFills> {
+/// as a zero count, and a zero first count from the styles turns the pattern off; the table's
+/// own zero first count with a second run still paints, so it stays. A table with no fills takes
+/// the pattern `new` gives, and so does one whose pattern is exactly the one `old` creates over
+/// `blank` when `whole` (`old` holds every part the style sets, none left out as the table's own).
+fn moved_fills(old: &AltFillsAttrs, new: &AltFillsAttrs, blank: &Option<AltFills>, cur: &Option<AltFills>, whole: bool) -> Option<AltFills> {
     let mut want = blank.clone();
     new.apply_to(&mut want);
-    let mut from_old = blank.clone();
-    old.apply_to(&mut from_old);
-    if cur.is_none() || (from_old.is_some() && same_fills(cur, &from_old)) {
-        return want;
+    let Some(mut out) = cur.clone() else { return want };
+    if whole && !old.is_empty() {
+        let mut created = blank.clone();
+        old.apply_to(&mut created);
+        if created.as_ref() == Some(&out) {
+            return want;
+        }
     }
     let mut moved = old.clone();
     moved.merge(new);
     let off = AltFills { first: 0, ..AltFills::default() };
-    let mut out = cur.clone();
-    moved.held(want.as_ref().unwrap_or(&off)).apply_to(&mut out);
-    out
+    let held = moved.held(want.as_ref().unwrap_or(&off));
+    held.set_on(&mut out);
+    (held.first.is_none() || out.first > 0).then_some(out)
 }
 
 /// [`moved_fills`] for a stroke pattern. Zero counts at the default strokes, where `new` gives no
@@ -958,8 +963,10 @@ impl TableStyle {
 
     /// [`CellStyle::move_attr`] for table options: attribute `a` of `t` moves from this style to
     /// `new`, the value `new` sets over `blank`'s. A border side, fill pattern or stroke pattern
-    /// changes only in the attributes either style sets. True when the options changed.
-    pub(super) fn move_attr(&self, new: &TableStyle, a: TableAttr, t: &mut Table, blank: &crate::table::TableOptions) -> bool {
+    /// changes only in the attributes either style sets. `whole`: this style holds every part the
+    /// table's style sets (not one from [`Self::keeping_overrides`]), so a fill pattern exactly as
+    /// this style creates it goes when `new` gives none. True when the options changed.
+    pub(super) fn move_attr(&self, new: &TableStyle, a: TableAttr, t: &mut Table, blank: &crate::table::TableOptions, whole: bool) -> bool {
         let o = &mut t.options;
         match a {
             TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {
@@ -975,11 +982,11 @@ impl TableStyle {
                 true
             }
             TableAttr::RowFills => {
-                let want = moved_fills(&self.row_fill_attrs(), &new.row_fill_attrs(), &blank.alt_rows, &o.alt_rows);
+                let want = moved_fills(&self.row_fill_attrs(), &new.row_fill_attrs(), &blank.alt_rows, &o.alt_rows, whole);
                 set(&mut o.alt_rows, want)
             }
             TableAttr::ColumnFills => {
-                let want = moved_fills(&self.column_fills, &new.column_fills, &blank.alt_cols, &o.alt_cols);
+                let want = moved_fills(&self.column_fills, &new.column_fills, &blank.alt_cols, &o.alt_cols, whole);
                 set(&mut o.alt_cols, want)
             }
             TableAttr::RowStrokes => {

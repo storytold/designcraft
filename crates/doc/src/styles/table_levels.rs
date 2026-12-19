@@ -126,9 +126,9 @@ pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bo
             continue;
         }
         if !overrides.contains(&a) {
-            changed |= old.move_attr(new, a, t, &blank);
+            changed |= old.move_attr(new, a, t, &blank, true);
         } else if let Some((from, to)) = old.keeping_overrides(new, a, t) {
-            changed |= from.move_attr(&to, a, t, &blank);
+            changed |= from.move_attr(&to, a, t, &blank, false);
         }
     }
     changed
