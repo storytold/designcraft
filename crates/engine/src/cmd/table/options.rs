@@ -92,14 +92,16 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let caption = parse_caption(s, p)?;
     let p = p.clone();
     let mut out = edit_table(s, &g, CMD, |t| {
+        // Header and footer counts first: lowering one turns rows into body rows, which the body
+        // count then settles.
+        if header_rows.is_some() || footer_rows.is_some() {
+            t.set_header_footer_counts(header_rows.unwrap_or(t.header_rows()), footer_rows.unwrap_or(t.footer_rows()));
+        }
         if let Some(n) = body_rows {
             t.set_body_row_count(n);
         }
         if let Some(n) = columns {
             t.set_column_count(n);
-        }
-        if header_rows.is_some() || footer_rows.is_some() {
-            t.set_header_footer_counts(header_rows.unwrap_or(t.header_rows()), footer_rows.unwrap_or(t.footer_rows()));
         }
         let ncols = t.ncols();
         let o = &mut t.options;

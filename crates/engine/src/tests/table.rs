@@ -1994,6 +1994,12 @@ fn header_columns_track_column_edits() {
     assert!(inserted > two);
     s.execute("table.deleteColumn", &at([1, 1])).unwrap();
     assert!(header_cols(&mut s) < inserted);
+
+    // Header columns on the right stay as they are when Table Setup adds columns.
+    s.execute("table.options", &json!({"story": sid, "table": tid, "headerColumnsSide": "right"})).unwrap();
+    let right = header_cols(&mut s);
+    s.execute("table.options", &json!({"story": sid, "table": tid, "columns": 8})).unwrap();
+    assert_eq!(header_cols(&mut s), right);
     check(&s);
 }
 
@@ -2065,6 +2071,7 @@ fn table_options_and_insert_refuse_or_clamp_junk() {
         let t = s.execute("table.get", &target).unwrap();
         let ncols = t["columns"].as_array().map_or(0, Vec::len) as u64;
         assert!(r.is_err() || t["headerColumns"].as_u64().is_some_and(|n| n < ncols), "{junk}: {t}");
+        assert!(junk.get("headerColumns").is_some() || r.is_err(), "{junk} is refused");
     }
     for rect in [json!([f64::NAN, 0, 100, 100]), json!([0, 0, 0.5, 100]), json!([1, 2, 3]), json!("wide")] {
         assert!(s.execute("table.insert", &json!({"rect": rect})).is_err(), "{rect}");

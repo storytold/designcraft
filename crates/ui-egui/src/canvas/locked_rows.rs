@@ -25,7 +25,7 @@ pub(super) fn lock_cursor(app: &DesignApp, resp: &egui::Response, xf: &Xf, p: Po
 /// Puts "This row is hidden by Skip First" (or Skip Last) in the status bar once, when the text
 /// cursor moves into such a row, so the bar's live region announces it.
 pub(super) fn note_hidden_row(app: &mut DesignApp, ctx: &egui::Context) {
-    let id = egui::Id::new(("canvas_hidden_row", app.pane));
+    let id = egui::Id::unique("canvas_hidden_row").with(app.pane);
     let note = app.session.hidden_row_note();
     let at = note.map(|(story, c, _)| (story, c));
     let last: Option<(StoryId, CellAddr)> = ctx.data(|d| d.get_temp(id)).flatten();

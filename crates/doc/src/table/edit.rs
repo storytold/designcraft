@@ -224,11 +224,14 @@ impl Table {
     /// columns take the last column's width.
     pub fn set_column_count(&mut self, n: usize) {
         let have = self.ncols();
-        let Some(width) = self.columns.last().map(|c| c.width) else { return };
+        // Header columns at the logical end stay there: columns come and go on their body side.
+        let (b0, b1) = self.header_col_block();
+        let end = if b0 < b1 && b1 == have { b0 } else { have };
+        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return };
         if n > have {
-            self.insert_cols(have, n - have, width);
+            self.insert_cols_beside(end, n - have, width, end - 1);
         } else if n < have {
-            self.delete_cols(n, have - n);
+            self.delete_cols(end.saturating_sub(have - n), have - n);
         }
     }
 

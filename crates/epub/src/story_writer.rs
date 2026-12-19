@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
+use designcraft_doc::numbering::ListCounters;
 use designcraft_doc::{AssetId, ListType, XREF_MARK};
 
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
@@ -128,6 +130,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     generated_bytes: usize,
     /// The cross-reference destinations read so far.
     targets: XrefTargets<'a>,
+    /// Where the named lists of the table cell written next start (its host story's counters).
+    cell_lists: Option<Arc<ListCounters>>,
 }
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
@@ -151,6 +155,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             note_refs: std::collections::HashMap::new(),
             generated_bytes: MAX_GENERATED_BYTES,
             targets: XrefTargets::new(doc),
+            cell_lists: None,
         }
     }
 
@@ -195,6 +200,9 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> = st.runs().collect();
         let ranges = st.para_ranges();
         let mut labels = ListLabels::new(doc, st, &ranges);
+        if let Some(counters) = self.cell_lists.take() {
+            labels = labels.starting_from(&counters);
+        }
         let xrefs = StoryXrefs::new(st);
         // Caption paragraphs are written inside their table's `caption`, not at their story place.
         // Past the nesting limit tables are left out, so their captions stay ordinary paragraphs.
@@ -296,19 +304,19 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if last_after.contains_key(&t.id) {
                     waiting = Some(t);
                 } else {
-                    self.table(t, &std::mem::take(&mut caption), depth + 1, out);
+                    self.table(t, &std::mem::take(&mut caption), labels.cell_starts(t.id), depth + 1, out);
                 }
             }
             if let Some(t) = waiting.filter(|t| cap_table == Some(t.id) && last_after.get(&t.id) == Some(&pi)) {
                 close_blocks(&mut list, &mut pre, &mut caption);
                 in_caption = false;
                 waiting = None;
-                self.table(t, &std::mem::take(&mut caption), depth + 1, out);
+                self.table(t, &std::mem::take(&mut caption), labels.cell_starts(t.id), depth + 1, out);
             }
         }
         close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
         if let Some(t) = waiting {
-            self.table(t, &std::mem::take(&mut caption), depth + 1, out);
+            self.table(t, &std::mem::take(&mut caption), labels.cell_starts(t.id), depth + 1, out);
         }
     }
 
@@ -544,7 +552,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
     /// A table: `caption` (its caption paragraphs' markup) as `caption`, header rows as `thead` of
     /// column headers, footer rows as `tfoot`, cells of header columns in the body and footer as row
     /// headers, merged cells as row and column spans (kept within their row group).
-    fn table(&mut self, t: &Table, caption: &str, depth: usize, out: &mut String) {
+    fn table(&mut self, t: &Table, caption: &str, cell_lists: &[Option<Arc<ListCounters>>], depth: usize, out: &mut String) {
         let (nr, nc) = (t.nrows(), t.ncols());
         if nr.checked_mul(nc) != Some(t.cells.len()) {
             return;
@@ -591,6 +599,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                     } else {
                         ("td", None)
                     };
+                    // The cell's named lists number on from the host story's.
+                    self.cell_lists = cell_lists.get(i).cloned().flatten();
                     self.table_cell(&cell.text, tag, (rs, cs), depth, out);
                 }
                 out.push_str("</tr>\n");
