@@ -818,22 +818,20 @@ fn in_use(doc: &designcraft_doc::Document, kind: StyleKind, names: &[String]) ->
     if kind == StyleKind::Object {
         return doc.placed_items().iter().any(|it| named(&it.object_style));
     }
-    let mut pending: Vec<&designcraft_doc::Story> = doc.stories.values().map(AsRef::as_ref).collect();
-    while let Some(s) = pending.pop() {
-        let used = match kind {
-            StyleKind::Paragraph => s.paras.iter().any(|f| named(&f.style)),
-            StyleKind::Character => s.chars.iter().any(|r| named(&r.format.style)),
-            StyleKind::Cell => s.tables.values().any(|t| t.cells.iter().any(|c| named(&c.style))),
-            StyleKind::Table => s.tables.values().any(|t| named(&t.style)),
-            StyleKind::Object => false,
-        };
-        if used {
-            return true;
-        }
-        pending.extend(s.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
-        pending.extend(s.notes.iter().chain(&s.endnotes).map(|n| &n.text));
+    let mut used = false;
+    for story in doc.stories.values() {
+        story.for_each_text(&mut |s: &designcraft_doc::Story| {
+            used = used
+                || match kind {
+                    StyleKind::Paragraph => s.paras.iter().any(|f| named(&f.style)),
+                    StyleKind::Character => s.chars.iter().any(|r| named(&r.format.style)),
+                    StyleKind::Cell => s.tables.values().any(|t| t.cells.iter().any(|c| named(&c.style))),
+                    StyleKind::Table => s.tables.values().any(|t| named(&t.style)),
+                    StyleKind::Object => false,
+                };
+        });
     }
-    false
+    used
 }
 
 /// The prompt over the replacement: what the uses take, or "Replace with:" when nothing uses the styles.
