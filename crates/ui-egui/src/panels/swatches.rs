@@ -1653,7 +1653,13 @@ mod framework {
         if let Some(c) = new {
             let mut stops = stops_json(g);
             set_stop_color(&mut stops, i, color_json(&c));
-            let _ = app.run("object.gradient", json!({"stops": stops, "target": target}));
+            // Cells have no gradient strokes: a cell gradient is always the fill's.
+            let params = if crate::panels::colors_affect_cells(app) {
+                json!({"stops": stops, "target": "fill", "cells": true})
+            } else {
+                json!({"stops": stops, "target": target})
+            };
+            let _ = app.run("object.gradient", params);
         }
     }
 

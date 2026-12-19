@@ -170,6 +170,8 @@ fn separator_field(ui: &mut Ui, d: &mut Dialog, lang: &str, key: &str, label: &s
 struct FillAxis {
     pattern: &'static str,
     on: &'static str,
+    /// The draft key that keeps Custom shown once the user picked it.
+    custom: &'static str,
     option: &'static str,
     title: &'static str,
     /// The Alternating Pattern select's label.
@@ -185,6 +187,7 @@ const FILL_AXES: [FillAxis; 2] = [
     FillAxis {
         pattern: "rows",
         on: "rowsOn",
+        custom: "rowsCustom",
         option: "altRows",
         title: "Rows",
         switch: "Alternating Row Fills",
@@ -197,6 +200,7 @@ const FILL_AXES: [FillAxis; 2] = [
     FillAxis {
         pattern: "cols",
         on: "colsOn",
+        custom: "colsCustom",
         option: "altCols",
         title: "Columns",
         switch: "Alternating Column Fills",
@@ -234,10 +238,14 @@ fn preset_entries(lang: &str, columns: bool) -> Vec<Entry<String>> {
     entries
 }
 
-/// The choice a pattern shows: None while it is off, a preset while both runs have that preset's count, else Custom.
-fn shown_preset(on: bool, pattern: &Map<String, Value>) -> String {
+/// The choice a pattern shows: None while it is off, Custom while the user picked Custom, a preset while both runs
+/// have that preset's count, else Custom.
+fn shown_preset(on: bool, custom: bool, pattern: &Map<String, Value>) -> String {
     if !on {
         return PRESET_NONE.into();
+    }
+    if custom {
+        return PRESET_CUSTOM.into();
     }
     let count = |key: &str| pattern.get(key).and_then(Value::as_u64);
     match (count("first"), count("next")) {
@@ -247,27 +255,32 @@ fn shown_preset(on: bool, pattern: &Map<String, Value>) -> String {
 }
 
 /// The Alternating Pattern select. A preset switches the pattern on and sets both runs to its count, keeping colours
-/// and strokes; Custom switches it on with the counts as they are; None switches it off. Returns whether the pattern is
-/// on after this pass.
-fn preset_select(ui: &mut Ui, label: &str, salt: (&str, &str), entries: &[Entry<String>], on: bool, pattern: &mut Map<String, Value>) -> bool {
-    let shown = shown_preset(on, pattern);
-    let out = Select::new(label.to_owned(), Bind::given(shown.clone()), entries).id_salt(("alternating_pattern", salt.0, salt.1)).show(ui);
-    let mut next = shown.clone();
-    for event in out.events {
-        event.apply(&mut next);
-    }
-    if next == shown {
-        return on;
-    }
+/// and strokes; Custom switches it on with the counts as they are and keeps showing Custom (`custom`, kept in the
+/// draft beside the pattern) until another choice; None switches it off. Returns whether the pattern is on and whether
+/// it shows Custom by the user's pick after this pass.
+fn preset_select(
+    ui: &mut Ui,
+    label: &str,
+    salt: (&str, &str),
+    entries: &[Entry<String>],
+    (on, custom): (bool, bool),
+    pattern: &mut Map<String, Value>,
+) -> (bool, bool) {
+    let shown = shown_preset(on, custom, pattern);
+    let out = Select::new(label.to_owned(), Bind::given(shown), entries).id_salt(("alternating_pattern", salt.0, salt.1)).show(ui);
+    // A pick of the choice already shown still counts: picking Custom over counts that read as Custom keeps it.
+    let Some(next) = out.events.committed() else {
+        return (on, custom);
+    };
     match next.as_str() {
-        PRESET_NONE => false,
-        PRESET_CUSTOM => true,
+        PRESET_NONE => (false, false),
+        PRESET_CUSTOM => (true, true),
         count => {
             if let Ok(n) = count.parse::<u64>() {
                 pattern.insert("first".into(), json!(n));
                 pattern.insert("next".into(), json!(n));
             }
-            true
+            (true, false)
         }
     }
 }
@@ -302,9 +315,8 @@ fn table_options_draft(
     Ok(st.doc.clone())
 }
 
-/// Send the patterns in `params` (those that differ from the table's) to the dialog's table as one `table.options`,
-/// with `preserveLocal: false` when one of them is set and Preserve Local Formatting is unchecked. Nothing changed
-/// sends nothing. Refuses once the document the dialog opened in has changed.
+/// Send the patterns in `params` to the dialog's table as one `table.options`, with `preserveLocal: false` when one of
+/// them is set and Preserve Local Formatting is unchecked. An empty `params` sends nothing. Refuses once the document the dialog opened in has changed.
 fn apply_table_options(app: &mut DesignApp, d: &Dialog, title: &str, mut params: Map<String, Value>) -> Result<Value, String> {
     // The saved table id may name another table once the document has changed (undo restores the id counter).
     match super::dialog_document(app, d) {
@@ -352,13 +364,15 @@ pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, Strin
     Ok(Value::Null)
 }
 
-/// Apply the Alternating Fills directions that differ from the table's, as one `table.options`.
+/// Apply the Alternating Fills directions that differ from the table's, as one `table.options`. With Preserve Local
+/// Formatting unchecked, every direction that is on is sent, changed or not, so OK clears the cells formatted since.
 pub(crate) fn confirm_alternating_fills(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
+    let replace = !d.b("preserveLocal");
     let mut params = Map::new();
     for axis in &FILL_AXES {
         let value = if d.b(axis.on) { d.fields.get(axis.pattern).cloned().unwrap_or(Value::Null) } else { Value::Null };
-        if seed[axis.option] != value {
+        if seed[axis.option] != value || (replace && !value.is_null()) {
             params.insert(axis.option.into(), value);
         }
     }
@@ -379,12 +393,16 @@ fn alternating_fills(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option
                 let before = pattern.clone();
                 let entries = preset_entries(&lang, axis.columns);
                 let label = tr(axis.switch);
-                let mut next = on;
+                let custom = d.b(axis.custom);
+                let (mut next, mut next_custom) = (on, custom);
                 Field::new(label.clone()).id_salt(("alternating_fills_pattern", axis.pattern)).show(ui, |ui, _| {
-                    next = preset_select(ui, &label, ("fills", axis.pattern), &entries, on, &mut pattern);
+                    (next, next_custom) = preset_select(ui, &label, ("fills", axis.pattern), &entries, (on, custom), &mut pattern);
                 });
                 if next != on {
                     d.fields.insert(axis.on.into(), json!(next));
+                }
+                if next_custom != custom {
+                    d.fields.insert(axis.custom.into(), json!(next_custom));
                 }
                 FieldGroup::new(tr(axis.switch)).id_salt(("alternating_fills_fields", axis.pattern)).enabled(next).show(ui, |ui, _| {
                     for (run, label, min) in [("first", axis.first, 1.0), ("next", axis.next, 0.0)] {
@@ -494,12 +512,14 @@ pub(crate) fn open_alternating_strokes(app: &mut DesignApp, axis: &str) -> Resul
     Ok(Value::Null)
 }
 
-/// Apply the stroke pattern when it differs from the table's, as one `table.options`.
+/// Apply the stroke pattern when it differs from the table's, as one `table.options`. With Preserve Local Formatting
+/// unchecked, a pattern that is on is sent, changed or not, so OK clears the cells formatted since.
 fn confirm_alternating_strokes(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let axis = stroke_axis(d);
     let value = if d.b("on") { d.fields.get("pattern").cloned().unwrap_or(Value::Null) } else { Value::Null };
+    let replace = !d.b("preserveLocal");
     let mut params = Map::new();
-    if d.fields.get("seed").unwrap_or(&Value::Null) != &value {
+    if d.fields.get("seed").unwrap_or(&Value::Null) != &value || (replace && !value.is_null()) {
         params.insert(axis.option.into(), value);
     }
     apply_table_options(app, d, axis.title, params)
@@ -516,11 +536,12 @@ fn alternating_strokes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     let before = pattern.clone();
     let entries = preset_entries(&lang, axis.columns);
     let salt = format!("strokes_{}", axis.key);
-    let mut next_on = on;
+    let custom = d.b("custom");
+    let (mut next_on, mut next_custom) = (on, custom);
     Stack::new().id_salt(("alternating_strokes_form", axis.key)).fill_width().show(ui, |ui, _| {
         let label = tr("Alternating Pattern");
         Field::new(label.clone()).id_salt(("alternating_strokes_pattern", axis.key)).show(ui, |ui, _| {
-            next_on = preset_select(ui, &label, ("strokes", axis.key), &entries, on, &mut pattern);
+            (next_on, next_custom) = preset_select(ui, &label, ("strokes", axis.key), &entries, (on, custom), &mut pattern);
         });
         for (run, title, stroke_key, min) in [("first", "First", "firstStroke", 1.0), ("next", "Next", "nextStroke", 0.0)] {
             GroupBox::new(tr(title), None).id_salt(("alternating_strokes_run", axis.key, run)).show(ui, |ui, _| {
@@ -530,7 +551,7 @@ fn alternating_strokes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                 });
                 let current = pattern.get(stroke_key).cloned().unwrap_or(Value::Null);
                 let id = format!("alternating_strokes_{}_{run}", axis.key);
-                if let Some((key, value)) = stroke::stroke_fields(app, ui, &id, &current, next_on) {
+                if let Some((key, value)) = stroke::table_stroke_fields(app, ui, &id, &current, next_on) {
                     let mut edited = current.as_object().cloned().unwrap_or_default();
                     edited.insert(key.into(), if key == "type" { stroke_type_param(value) } else { value });
                     pattern.insert(stroke_key.into(), Value::Object(edited));
@@ -547,6 +568,9 @@ fn alternating_strokes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     });
     if next_on != on {
         d.fields.insert("on".into(), json!(next_on));
+    }
+    if next_custom != custom {
+        d.fields.insert("custom".into(), json!(next_custom));
     }
     if pattern != before {
         d.fields.insert("pattern".into(), Value::Object(pattern));
