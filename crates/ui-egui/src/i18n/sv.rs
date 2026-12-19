@@ -1328,6 +1328,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Document Endnote Options…", "Alternativ för dokumentets slutnoter…"),
     ("Document Preferences", "Inställningar för dokument"),
     ("Document Presets", "Dokumentförinställningar"),
+    ("Define…", "Definiera…"),
     ("Document…", "Dokument…"),
     ("Edit Parents", "Redigera mallsidor"),
     ("Edit Story", "Redigera text"),

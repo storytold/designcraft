@@ -581,6 +581,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Document Footnote Options…", "אפשרויות הערות שוליים במסמך…"),
     ("Document Preferences", "העדפות מסמך"),
     ("Document Presets", "הגדרות מסמך קבועות מראש"),
+    ("Define…", "הגדרה…"),
     ("Document…", "מסמך…"),
     ("Dynamic Spelling", "בדיקת איות דינמית"),
     ("Edit Parents", "עריכת עמודי אב"),
