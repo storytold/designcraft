@@ -1,7 +1,9 @@
 //! Window › Styles › Table Styles and Cell Styles: the document's table or cell styles as a list. A click applies a
 //! style to the target table or cells, a double click opens its options; in the Table Styles panel with no table at
-//! the insertion point, a double click makes the style the default for new tables first. Rows, menus and the footer
-//! are the `framework` helpers of the Paragraph and Object Styles panels.
+//! the insertion point, a double click makes the style the default for new tables first. Alt-click applies a style and
+//! clears overrides; in Table Styles, Alt+Shift-click also clears the cells' own cell styles. The current style shows
+//! `+` when the target differs from it, with the differing attributes in its tooltip. Rows, menus and the footer are
+//! the `framework` helpers of the Paragraph and Object Styles panels.
 
 use craft_ui_panels::sections::Section;
 use craft_ui_widgets::buttons::{Button, ButtonOutput};
@@ -63,6 +65,14 @@ impl Kind {
         if self.is_cell() { "style.cell.redefine" } else { "style.table.redefine" }
     }
 
+    fn clear_overrides(self) -> &'static str {
+        if self.is_cell() { "style.cell.clearOverrides" } else { "style.table.clearOverrides" }
+    }
+
+    fn break_link(self) -> &'static str {
+        if self.is_cell() { "style.cell.breakLink" } else { "style.table.breakLink" }
+    }
+
     fn first_name(self) -> &'static str {
         if self.is_cell() { "Cell Style 1" } else { "Table Style 1" }
     }
@@ -99,30 +109,116 @@ impl Current {
     }
 }
 
-/// The current style of the target table (Table Styles) or of the target cells' owner cells (Cell Styles); `None`
-/// without a target table.
-fn current(app: &mut DesignApp, kind: Kind) -> Option<Current> {
+/// The target table and its selected cells: story, table, and the range's first row, first column, last row and last
+/// column.
+type Target = (u64, u64, usize, usize, usize, usize);
+
+/// The current style of the target table (Table Styles) or of the target cells' owner cells (Cell Styles), with the
+/// target; `None` without a target table.
+fn current(app: &mut DesignApp, kind: Kind) -> Option<(Current, Target)> {
     let info = app.session.execute("table.get", &json!({"cells": false})).ok()?;
     let story = StoryId(info["story"].as_u64()?);
     let id = info["table"].as_u64()?;
     let at = |k: &str| info["range"][k].as_u64().map(|v| v as usize);
     let range = CellRange { r0: at("r0")?, c0: at("c0")?, r1: at("r1")?, c1: at("c1")? };
+    let target = (story.0, id, range.r0, range.c0, range.r1, range.c1);
     let st = app.session.active()?;
     let t = st.doc.story(story)?.tables.get(&id)?;
     let table_style = if t.style.is_empty() { designcraft_doc::BASIC_TABLE } else { t.style.as_str() };
     if !kind.is_cell() {
-        return Some(Current::Style { name: table_style.to_owned(), from_table: false });
+        return Some((Current::Style { name: table_style.to_owned(), from_table: false }, target));
     }
     let owners = t.selected_owners(range);
     let styles: Vec<&str> = owners.iter().filter_map(|&(r, c)| t.cell(r, c)).map(|c| c.style.as_str()).collect();
     let first = *styles.first()?;
     if styles.iter().any(|s| *s != first) {
-        return Some(Current::Mixed);
+        return Some((Current::Mixed, target));
     }
     let regions = st.doc.styles.resolve_table_style(table_style);
     let from_table = !first.is_empty() && owners.iter().all(|&(r, c)| regions.region_styles(t, r, c).last().map(String::as_str) == Some(first));
     let name = if first.is_empty() { designcraft_doc::NO_CELL_STYLE } else { first };
-    Some(Current::Style { name: name.to_owned(), from_table })
+    Some((Current::Style { name: name.to_owned(), from_table }, target))
+}
+
+/// What differs from the styles at the target, as `table.styleOverrides` reports it: the attribute names of the
+/// table's overrides and of the owner cells' overrides (their union), and the cells' region style.
+#[derive(Clone, Debug, Default)]
+struct Overrides {
+    table: Vec<String>,
+    cells: Vec<String>,
+    region: Option<String>,
+}
+
+impl Overrides {
+    fn of(&self, kind: Kind) -> &[String] {
+        if kind.is_cell() { &self.cells } else { &self.table }
+    }
+}
+
+/// The overrides at `target`. The query runs again only when the document, its revision or the target changes, and
+/// both panels share its answer.
+fn overrides(app: &mut DesignApp, ctx: &egui::Context, target: Target) -> Overrides {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision)), target).hash(&mut hasher);
+    let key = hasher.finish();
+    let id = egui::Id::new("table_style_overrides");
+    if let Some((cached, found)) = ctx.data(|d| d.get_temp::<(u64, Overrides)>(id))
+        && cached == key
+    {
+        return found;
+    }
+    let names = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect() };
+    let found = app
+        .session
+        .execute("table.styleOverrides", &json!({}))
+        .ok()
+        .map(|v| Overrides {
+            table: names(&v["table"]["overrides"]),
+            cells: names(&v["cells"]["overrides"]),
+            region: v["cells"]["region"].as_str().map(str::to_owned),
+        })
+        .unwrap_or_default();
+    ctx.data_mut(|d| d.insert_temp(id, (key, found.clone())));
+    found
+}
+
+/// The attributes a style can set, by the names `table.styleOverrides` reports, with their labels, in the order the
+/// tooltip lists them.
+const ATTR_LABELS: [(&str, &str); 24] = [
+    ("fill", "Fill"),
+    ("fillTint", "Tint"),
+    ("insetTop", "Top Inset"),
+    ("insetLeft", "Left Inset"),
+    ("insetBottom", "Bottom Inset"),
+    ("insetRight", "Right Inset"),
+    ("vj", "Vertical Justification"),
+    ("firstBaseline", "First Baseline"),
+    ("firstBaselineMin", "First Baseline Minimum"),
+    ("strokeTop", "Top Stroke"),
+    ("strokeLeft", "Left Stroke"),
+    ("strokeBottom", "Bottom Stroke"),
+    ("strokeRight", "Right Stroke"),
+    ("paragraphStyle", "Paragraph Style"),
+    ("borderTop", "Top Border"),
+    ("borderLeft", "Left Border"),
+    ("borderBottom", "Bottom Border"),
+    ("borderRight", "Right Border"),
+    ("rowFills", "Row Fills"),
+    ("columnFills", "Column Fills"),
+    ("rowStrokes", "Row Strokes"),
+    ("columnStrokes", "Column Strokes"),
+    ("spaceBefore", "Space Before"),
+    ("spaceAfter", "Space After"),
+];
+
+/// "Overrides: Fill, Top Inset" for the overridden attributes `names`; `None` when there are none.
+fn overrides_text(lang: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let labels: Vec<&str> = ATTR_LABELS.iter().filter(|(n, _)| names.iter().any(|x| x == n)).map(|(_, label)| crate::i18n::tr(lang, label)).collect();
+    Some(format!("{}{}", crate::i18n::tr(lang, "Overrides: "), labels.join(", ")))
 }
 
 /// The panel's caption: the current style, "(Mixed)", or a cell style the table style gives "{name} (from table
@@ -151,6 +247,14 @@ enum Step {
     Delete(String),
     /// Redefine the current style from the target; announced, as the change happens away from the focus.
     Redefine,
+    /// Clear the target's overrides; announced.
+    ClearOverrides,
+    /// Break the target's link to the named style; announced.
+    BreakLink(String),
+}
+
+fn announce(ctx: &egui::Context, text: String) {
+    craft_ui::runtime::access::announce(ctx, text, craft_ui::runtime::access::Politeness::Polite);
 }
 
 fn run(id: &'static str, params: Value) -> Step {
@@ -170,7 +274,19 @@ fn finish_steps(app: &mut DesignApp, ctx: &egui::Context, kind: Kind, steps: Vec
                     let lang = app.ui.language.clone();
                     let name = crate::i18n::style_name(&lang, name);
                     let text = crate::i18n::tr(&lang, "Redefined {name}").replace("{name}", name);
-                    craft_ui::runtime::access::announce(ctx, text, craft_ui::runtime::access::Politeness::Polite);
+                    announce(ctx, text);
+                }
+            }
+            Step::ClearOverrides => {
+                if app.run(kind.clear_overrides(), json!({})).is_ok() {
+                    announce(ctx, crate::i18n::tr(&app.ui.language, "Cleared overrides").to_owned());
+                }
+            }
+            Step::BreakLink(name) => {
+                if app.run(kind.break_link(), json!({})).is_ok() {
+                    let lang = app.ui.language.clone();
+                    let text = crate::i18n::tr(&lang, "Broke link to {name}").replace("{name}", crate::i18n::style_name(&lang, &name));
+                    announce(ctx, text);
                 }
             }
         }
@@ -188,12 +304,19 @@ struct Panel<'a> {
     /// The default table style (Table Styles only).
     default: Option<&'a str>,
     groups: &'a [String],
+    /// "Overrides: …" when the target differs from the current style.
+    overrides: Option<&'a str>,
 }
 
 fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    let current = current(app, kind);
+    let (current, found) = match current(app, kind) {
+        Some((c, target)) => (Some(c), overrides(app, ui.ctx(), target)),
+        None => (None, Overrides::default()),
+    };
+    let over = !found.of(kind).is_empty();
+    let over_text = overrides_text(&lang, found.of(kind));
     let icon = Tokens::get(ui.ctx()).icon;
     let platform = app.keymap.platform();
     let doc = app.session.active().map(|st| {
@@ -228,9 +351,20 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let current_name = current.as_ref().and_then(Current::name).map(str::to_owned);
     // The style Delete acts on: the current one, unless it is a built-in one.
     let deletable = current_name.clone().filter(|n| !n.starts_with('['));
-    let editable_current = current_name.clone().filter(|n| n != designcraft_doc::NO_CELL_STYLE);
-    let can_redefine =
-        designcraft_engine::cmd::find_command(kind.redefine()).is_some_and(|c| (c.enabled)(&app.session).is_ok()) && current_name.is_some();
+    // [No table style] (a table whose link was broken) is no style to edit or copy.
+    let editable_current = current_name.clone().filter(|n| n != designcraft_doc::NO_CELL_STYLE && n != designcraft_doc::NO_TABLE_STYLE);
+    let can_redefine = designcraft_engine::cmd::find_command(kind.redefine()).is_some_and(|c| (c.enabled)(&app.session).is_ok())
+        && current_name.as_deref().is_some_and(|n| n != designcraft_doc::NO_TABLE_STYLE);
+    // The style whose link Break Link to Style breaks: a table style other than the built-in ones, or the cells' cell
+    // style, their own or their region's. Mixed cells have one at least.
+    let linked: Option<String> = match &current {
+        Some(Current::Style { name, .. }) if kind.is_cell() => {
+            (name != designcraft_doc::NO_CELL_STYLE).then(|| name.clone()).or_else(|| found.region.clone())
+        }
+        Some(Current::Style { name, .. }) => (name != designcraft_doc::BASIC_TABLE && name != designcraft_doc::NO_TABLE_STYLE).then(|| name.clone()),
+        Some(Current::Mixed) => Some(tr("(Mixed)")),
+        None => None,
+    };
     let panel = Panel {
         lang: &lang,
         kind,
@@ -238,6 +372,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
         target,
         default: (!kind.is_cell()).then_some(default.as_str()),
         groups: &groups,
+        overrides: over_text.as_deref(),
     };
     let mut steps: Vec<Step> = Vec::new();
     let mut create = None;
@@ -245,7 +380,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
         Stack::new().id_salt("table_styles").fill_width().show(ui, |ui, _| {
             match &current {
                 Some(c) => {
-                    Text::new(caption(&lang, c, false)).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(caption(&lang, c, over)).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 }
                 None if has_doc => {
                     let hint = Text::new(tr("Place the insertion point in a table to apply a style"))
@@ -269,6 +404,8 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                 });
             }
             Row::new().id_salt("table_styles_footer").fill_width().show(ui, |ui, _| {
+                let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
+                Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
                 let menu_label = tr(kind.menu_label());
                 let opener = glyph_button(ui, "table_styles_menu_opener", "menu", &menu_label, has_doc, true);
                 let _ = Menu::new(menu_label).id_salt(("table_styles_menu", kind)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
@@ -296,7 +433,32 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                     if item(ui, "sort", tr("Sort By Name"), true) {
                         steps.push(run("style.sort", json!({"kind": kind.key()})));
                     }
+                    Divider::horizontal().show(ui);
+                    if item(ui, "clear_overrides", tr("Clear Overrides"), over) {
+                        steps.push(Step::ClearOverrides);
+                    }
+                    if kind.is_cell() && item(ui, "clear_undefined", tr("Clear Attributes Not Defined By Style"), target) {
+                        steps.push(run("style.cell.clearUndefined", json!({})));
+                    }
+                    if item(ui, "break_link", tr("Break Link to Style"), linked.is_some())
+                        && let Some(n) = &linked
+                    {
+                        steps.push(Step::BreakLink(n.clone()));
+                    }
+                    Divider::horizontal().show(ui);
+                    for (id, label) in [
+                        ("app.loadCellStyles", "Load Cell Styles…"),
+                        ("app.loadTableStyles", "Load Table Styles…"),
+                        ("app.loadTableAndCellStyles", "Load Table and Cell Styles…"),
+                    ] {
+                        if item(ui, id, tr(label), has_doc) {
+                            steps.push(run(id, json!({})));
+                        }
+                    }
                 });
+                if glyph_button(ui, "table_styles_clear", "style-clear", &tr("Clear Overrides"), over, false).clicked() && over {
+                    steps.push(Step::ClearOverrides);
+                }
                 let new = glyph_button(ui, "table_styles_new", "style-new", &tr("Create New Style"), has_doc, false);
                 if new.clicked() {
                     create = Some(new.mods.alt);
@@ -319,8 +481,22 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     finish_steps(app, &ctx, kind, steps);
 }
 
+/// Apply the named style; `clear_overrides` also clears the overrides, `clear_cell_styles` (Table Styles) the cells'
+/// own cell styles.
+fn apply(kind: Kind, n: &str, clear_overrides: bool, clear_cell_styles: bool) -> Step {
+    let mut params = json!({"name": n});
+    if clear_overrides {
+        params["clearOverrides"] = json!(true);
+    }
+    if clear_cell_styles && !kind.is_cell() {
+        params["clearCellStyles"] = json!(true);
+    }
+    run(kind.apply(), params)
+}
+
 /// What a click on a row asks for. The first click of a double click applies the style (with a target), the second
 /// opens its options; in Table Styles with no target, the second makes the style the default for new tables first.
+/// Alt clears overrides as it applies; Alt+Shift in Table Styles also clears the cells' own cell styles.
 fn click_steps(panel: &Panel<'_>, n: &str, out: &ButtonOutput) -> Vec<Step> {
     let editable = n != designcraft_doc::NO_CELL_STYLE;
     let mut steps = Vec::new();
@@ -332,13 +508,14 @@ fn click_steps(panel: &Panel<'_>, n: &str, out: &ButtonOutput) -> Vec<Step> {
             steps.push(Step::Options(n.to_owned()));
         }
     } else if out.clicked() && panel.target {
-        steps.push(run(panel.kind.apply(), json!({"name": n})));
+        steps.push(apply(panel.kind, n, out.mods.alt, out.mods.alt && out.mods.shift));
     }
     steps
 }
 
 /// One style: the row button with its shortcut dimmed at the end and, in Table Styles, the default style's mark; its
-/// context menu holds edit, apply, duplicate, move to group and delete.
+/// context menu holds edit, the apply variants, duplicate, move to group and delete. The current style reads
+/// "{name}+" when the target differs from it, and its tooltip and description list the differing attributes.
 fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<&(String, String)>), icon: egui::Color32, steps: &mut Vec<Step>) {
     let lang = panel.lang;
     let kind = panel.kind;
@@ -346,9 +523,12 @@ fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<
     let shown = n.rsplit('/').next().unwrap_or(n);
     let label = if n.contains('/') { shown } else { crate::i18n::style_name(lang, shown) };
     let is_current = panel.current == Some(n);
+    let overrides = panel.overrides.filter(|_| is_current);
+    let row_label = format!("{label}{}", if overrides.is_some() { "+" } else { "" });
     let is_default = panel.default == Some(n);
     let editable = n != designcraft_doc::NO_CELL_STYLE;
     let description: Vec<String> = [
+        overrides.map(str::to_owned),
         is_current.then(|| tr("Current style")),
         is_default.then(|| tr("Default style for new tables")),
         shortcut.map(|(_, spoken)| format!("{} {spoken}", tr("Shortcut"))),
@@ -357,13 +537,17 @@ fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<
     .flatten()
     .collect();
     let line = Row::new().id_salt(("table_style_row_line", kind, n.to_owned())).fill_width().show(ui, |ui, _| {
-        let button = Button::new(label.to_owned())
+        let button = Button::new(row_label.clone())
             .id_salt(("table_style_row", kind, n.to_owned()))
             .variant(if is_current { CURRENT } else { Variant::GHOST })
             .selected(is_current)
             .align(HAlign::Start)
             .sizing(Sizing::FillWidth);
         let button = if description.is_empty() { button } else { button.description(description.join(", ")) };
+        let button = match overrides {
+            Some(text) => button.tooltip(text.to_owned()),
+            None => button,
+        };
         let out = button.show(ui);
         if let Some((shown, _)) = shortcut {
             Text::new(shown.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -389,6 +573,19 @@ fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<
         }
         if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), label), panel.target) {
             steps.push(run(kind.apply(), json!({"name": n})));
+        }
+        // The modifier clicks as menu items, so the keyboard reaches them.
+        if item(ui, "apply_clear", tr("Apply \"{name}\", Clear Overrides").replace("{name}", label), panel.target) {
+            steps.push(apply(kind, n, true, false));
+        }
+        if !kind.is_cell() {
+            if item(ui, "apply_clear_cells", tr("Apply \"{name}\", Clear Cell Styles").replace("{name}", label), panel.target) {
+                steps.push(apply(kind, n, false, true));
+            }
+            let both = tr("Apply \"{name}\", Clear Cell Styles and Overrides").replace("{name}", label);
+            if item(ui, "apply_clear_all", both, panel.target) {
+                steps.push(apply(kind, n, true, true));
+            }
         }
         if item(ui, "duplicate", tr("Duplicate Style"), editable) {
             steps.push(run(kind.duplicate(), json!({"name": n})));
