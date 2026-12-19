@@ -416,6 +416,31 @@ fn whole_shown_height(heights: &[f64], header: usize, body_end: usize, o: &desig
     heights[start..end].iter().sum()
 }
 
+/// Row groups that must stay together: end (exclusive) of the group starting at each row.
+fn row_groups(table: &Table, owners: &[(usize, usize)]) -> Vec<usize> {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
+    let mut group_end: Vec<usize> = (0..nr).map(|r| r + 1).collect();
+    let mut r = 0;
+    while r < nr {
+        let mut e = r + 1;
+        let mut i = r;
+        while i < e {
+            for c in 0..nc {
+                if is_owner(i, c) {
+                    e = e.max((i + table.cells[i * nc + c].row_span.max(1) as usize).min(nr));
+                }
+            }
+            i += 1;
+        }
+        for g in group_end.iter_mut().take(e).skip(r) {
+            *g = e;
+        }
+        r = e;
+    }
+    group_end
+}
+
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
 /// when it doesn't fit the remaining frames (overset). `first_row_met` is the (frame, column) a
 /// Keep with Next chain was sent on to with the first body row: that row's start option is met
@@ -528,27 +553,7 @@ pub(crate) fn place_table(
             }
         }
     }
-    // Row groups that must stay together: end (exclusive) of the group starting at each row.
-    let mut group_end: Vec<usize> = (0..nr).map(|r| r + 1).collect();
-    {
-        let mut r = 0;
-        while r < nr {
-            let mut e = r + 1;
-            let mut i = r;
-            while i < e {
-                for c in 0..nc {
-                    if is_owner(i, c) {
-                        e = e.max((i + table.cells[i * nc + c].row_span.max(1) as usize).min(nr));
-                    }
-                }
-                i += 1;
-            }
-            for g in group_end.iter_mut().take(e).skip(r) {
-                *g = e;
-            }
-            r = e;
-        }
-    }
+    let group_end = row_groups(table, &owners);
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
