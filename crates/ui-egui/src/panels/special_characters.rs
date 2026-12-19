@@ -8,6 +8,10 @@ use designcraft_doc::story;
 use egui::{Align2, FontId, Rect, Sense, vec2};
 use serde_json::json;
 
+use craft_ui_widgets::contract::Show as _;
+use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::style::TypeRole;
+
 use crate::DesignApp;
 use crate::canvas::hidden_marks::paint_sample;
 use crate::theme::Tokens;
@@ -280,7 +284,6 @@ fn list(ui: &mut egui::Ui, id: egui::Id, lang: &str, items: &[&Entry], pass: &mu
 
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let lang = app.ui.language.clone();
-    let t = Tokens::get(ui.ctx());
     let id = egui::Id::unique("special_characters_panel");
     let as_grid = app.ui.special_characters_grid;
     let mut pass = Pass { selected: ui.data(|d| d.get_temp::<Option<char>>(id)).flatten(), insert: None };
@@ -292,7 +295,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical().id_salt("special_characters_scroll").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
         for section in Section::ALL {
             let items: Vec<&Entry> = entries.iter().filter(|e| e.section == section).collect();
-            ui.label(egui::RichText::new(crate::i18n::tr(&lang, section.title())).strong().color(t.text_strong));
+            Text::new(crate::i18n::tr(&lang, section.title()).to_owned()).role(TypeRole::BodyStrong).show(ui);
             if as_grid {
                 grid(ui, id, &lang, &items, &mut pass);
             } else {
@@ -304,11 +307,14 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 
     if as_grid {
         let current = pass.selected.and_then(|c| entries.iter().find(|e| e.ch == c));
-        let info = ui.label(info_line(&lang, current));
+        let info = Text::new(info_line(&lang, current)).show(ui);
         // A change of the selected character is announced.
         ui.ctx().accesskit_node_builder(info.id, |b| b.set_live(egui::accesskit::Live::Polite));
     }
-    ui.label(egui::RichText::new(crate::i18n::tr(&lang, "Click to select, double-click to insert at the text cursor")).small().color(t.text_dim));
+    Text::new(crate::i18n::tr(&lang, "Click to select, double-click to insert at the text cursor").to_owned())
+        .role(TypeRole::Caption)
+        .shade(Shade::Muted)
+        .show(ui);
     ui.add_space(8.0);
 
     if let Some(c) = pass.insert
