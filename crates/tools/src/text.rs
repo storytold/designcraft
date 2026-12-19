@@ -50,6 +50,8 @@ pub struct TypeTool {
     preedit: Option<Preedit>,
     /// A press on a table row or column border: a drag resizes it.
     border: Option<BorderDrag>,
+    /// A press on a table's lower-end corner: a drag resizes the whole table.
+    corner: Option<CornerDrag>,
     /// A press on a table's top edge, start edge, or top-start corner: selects columns, rows, or
     /// the whole table, and extends across tracks while dragged.
     edge: Option<EdgeSelect>,
@@ -299,6 +301,78 @@ impl BorderDrag {
     }
 }
 
+/// A table's lower-end corner under the pointer, and the frame's canvas → inner-space mapping.
+#[derive(Clone, Copy)]
+struct CornerDrag {
+    frame: u64,
+    story: u64,
+    hit: compose::table::CornerHit,
+    /// Canvas → frame inner space.
+    inv: Affine,
+    /// Press point in frame inner space.
+    start: Point,
+    begun: bool,
+    cursor: Cursor,
+}
+
+/// The lower-end corner of a one-fragment table near canvas point `pos`, in an unlocked text
+/// frame. It wins over the bottom and end edges that meet there.
+fn corner_at(cx: &ToolContext, pos: Point) -> Option<CornerDrag> {
+    let (_, id) = cx.hit(pos)?;
+    let it = cx.doc.item(id)?;
+    if it.locked {
+        return None;
+    }
+    let sid = it.text_frame()?.story;
+    let story = cx.doc.story(sid)?;
+    if story.tables.is_empty() {
+        return None;
+    }
+    let xf = cx.item_canvas_xf(id)? * cx.doc.text_xf(it);
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return None;
+    }
+    let inv = xf.inverse();
+    let start = inv * pos;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    let fi = cs.frames.iter().position(|f| f.frame == id)?;
+    let hit = compose::table::hit_table_corner(&cs, fi, &story.tables, start, cx.tol(4.0) / det.sqrt())?;
+    // The diagonal the corner moves along (outwards: end and down), as the canvas shows it.
+    let out = Point::new(if hit.mirrored { -1.0 } else { 1.0 }, 1.0);
+    let v = (xf * out) - (xf * Point::ORIGIN);
+    let cursor = if v.x * v.y >= 0.0 { Cursor::ResizeNwSe } else { Cursor::ResizeNeSw };
+    Some(CornerDrag { frame: id.0, story: sid.0, hit, inv, start, begun: false, cursor })
+}
+
+impl CornerDrag {
+    /// Begin (once) and preview the table resize for the pointer at canvas `pos`.
+    fn drag(&mut self, pos: Point, proportional: bool) -> Vec<Action> {
+        let d = (self.inv * pos) - self.start;
+        let dx = if self.hit.mirrored { -d.x } else { d.x };
+        if !(dx.is_finite() && d.y.is_finite()) {
+            return vec![];
+        }
+        let mut out = vec![];
+        if !self.begun {
+            self.begun = true;
+            out.push(Action::Begin("Resize Table".into()));
+        }
+        out.push(Action::Preview(
+            "table.resizeTable".into(),
+            json!({
+                "frame": self.frame,
+                "story": self.story,
+                "table": self.hit.table,
+                "dx": dx,
+                "dy": d.y,
+                "proportional": proportional,
+            }),
+        ));
+        out
+    }
+}
+
 /// Are whole rows or whole columns of a table selected?
 fn whole_rows_or_cols(cx: &ToolContext) -> bool {
     let Some(ts) = cx.selection.cells else { return false };
@@ -412,9 +486,16 @@ impl TypeTool {
         self.cell_drag = None;
         self.unit = None;
         self.border = None;
+        self.corner = None;
         self.edge = None;
         self.convert = None;
         self.deselect = false;
+        if ev.kind == PointerKind::Down
+            && let Some(c) = corner_at(cx, ev.pos)
+        {
+            self.corner = Some(c);
+            return vec![];
+        }
         let on_border = border_at(cx, ev.pos);
         if ev.kind == PointerKind::Down
             && let Some(b) = on_border
@@ -492,6 +573,13 @@ impl TypeTool {
 
     fn pointer_drag(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         let Some(a) = self.start else { return vec![] };
+        if let Some(c) = self.corner.as_mut() {
+            // A click with a little wobble must not resize.
+            if !c.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
+                return vec![];
+            }
+            return c.drag(ev.pos, ev.mods.shift);
+        }
         if let Some(b) = self.border.as_mut() {
             // A click with a little wobble must not resize.
             if !b.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
@@ -614,6 +702,9 @@ impl TypeTool {
     fn pointer_up(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         self.guides.clear();
         let start = self.start.take();
+        if let Some(c) = self.corner.take() {
+            return if c.begun { vec![Action::Commit] } else { vec![] };
+        }
         if let Some(b) = self.border.take() {
             return if b.begun { vec![Action::Commit] } else { vec![] };
         }
@@ -672,6 +763,12 @@ impl Tool for TypeTool {
     }
 
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
+        if key == ToolKey::Escape
+            && let Some(c) = self.corner.take()
+        {
+            self.start = None;
+            return if c.begun { vec![Action::Cancel] } else { vec![] };
+        }
         if key == ToolKey::Escape
             && let Some(b) = self.border.take()
         {
@@ -754,6 +851,9 @@ impl Tool for TypeTool {
     }
 
     fn cursor(&self, cx: &ToolContext, p: Point, _m: Mods) -> Cursor {
+        if let Some(c) = self.corner.as_ref().copied().or_else(|| if self.start.is_none() { corner_at(cx, p) } else { None }) {
+            return c.cursor;
+        }
         if let Some(b) = self.border.as_ref().copied().or_else(|| if self.start.is_none() { border_at(cx, p) } else { None }) {
             return b.cursor();
         }
@@ -764,7 +864,7 @@ impl Tool for TypeTool {
     }
 
     fn busy(&self) -> bool {
-        self.drawing || self.border.is_some() || self.edge.is_some()
+        self.drawing || self.border.is_some() || self.corner.is_some() || self.edge.is_some()
     }
 
     fn clear_document_gesture(&mut self) -> bool {
@@ -777,7 +877,10 @@ impl Tool for TypeTool {
         if self.border.as_ref().is_some_and(|b| !b.begun) {
             self.border = None;
         }
-        if !self.drawing && self.border.is_none() {
+        if self.corner.as_ref().is_some_and(|c| !c.begun) {
+            self.corner = None;
+        }
+        if !self.drawing && self.border.is_none() && self.corner.is_none() {
             self.start = None;
         }
         had_edge

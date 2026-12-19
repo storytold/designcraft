@@ -3653,3 +3653,25 @@ fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle()
     let right_mid = at(108.0, 204.0);
     assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
 }
+
+/// A press on the lower-end corner of a table laid out in one fragment resizes the whole table,
+/// not the bottom or end edge that meet there.
+#[test]
+fn corner_drag_previews_resize_table() {
+    let (d, id) = table_frame(0.0);
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let r = cs.frames[0].tables[0].rect;
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let corner = xf * Point::new(r.x1 + 1.0, r.y1 + 1.0);
+    let dragged = xf * Point::new(r.x1 + 21.0, r.y1 + 11.0);
+    let mut t = create("type");
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, corner.x, corner.y)).is_empty());
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
+    let Some(Action::Preview(cmd, p)) = a.last() else { panic!("{a:?}") };
+    assert_eq!(cmd, "table.resizeTable");
+    assert!(p["dx"].as_f64().unwrap() > 0.0 && p["dy"].as_f64().unwrap() > 0.0, "{p}");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y)), vec![Action::Commit]);
+}
