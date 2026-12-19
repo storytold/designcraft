@@ -4913,6 +4913,10 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
                 prefs["saveFormat"] = json!(format);
             }
+            // When Pasting from Other Applications (Clipboard Handling): only a choice the dialog shows.
+            if let Some(paste) = Some(d.s("clipboardPaste")).filter(|p| p == "formatted" || p == "textOnly") {
+                prefs["clipboardPaste"] = json!(paste);
+            }
             // No document open: the Units & Increments new documents start with, saved with the
             // rest in one `prefs.set` (which checks everything before it changes anything). A value
             // that doesn't read, or that it refuses, keeps the dialog open to be fixed, with no
