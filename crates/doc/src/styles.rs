@@ -432,7 +432,8 @@ impl AltFillsAttrs {
         }
     }
 
-    fn from_fills(fills: &crate::table::AltFills) -> Self {
+    /// Every attribute of `fills`, as a style that sets the whole pattern holds it.
+    pub fn from_fills(fills: &crate::table::AltFills) -> Self {
         Self {
             first: Some(fills.first),
             first_color: Some(fills.first_color.clone()),
