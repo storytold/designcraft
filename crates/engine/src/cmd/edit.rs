@@ -191,6 +191,8 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     // Footnotes, endnotes, editorial notes, cross-references and tables cannot be pasted into cells or footnotes.
     if use_clip && let Some((slice, _, source)) = clip {
         let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
+        // Type on a path can't hold a table: its tables come in as their text.
+        let tables_as_text = if story_on_path(&s.doc()?.doc, t.story) { tables_to_text(&mut slice) } else { 0 };
         return s.edit(|d, sel| {
             adopt_text(d, &mut slice, &source);
             let (end, r, slice_len) = {
@@ -207,7 +209,11 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 d.adjust_text_ranges(t.story, r, slice_len);
             }
             sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
-            Ok(json!({"pos": end, "formatted": true}))
+            let mut result = json!({"pos": end, "formatted": true});
+            if tables_as_text > 0 {
+                result["tablesAsText"] = json!(tables_as_text);
+            }
+            Ok(result)
         });
     }
     let text = if own { s.clipboard.as_ref().and_then(|c| copy_formats::copied_text(&c.doc)) } else { text };
@@ -308,6 +314,27 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
         *sel = Selection::items(vec![id]);
         Ok(json!({"id": id.0, "story": sid.0}))
     })
+}
+
+/// Whether `story` runs through a frame of type on a path, which can't hold a table.
+pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_doc::StoryId) -> bool {
+    doc.story(story)
+        .is_some_and(|st| st.frames.iter().any(|&id| doc.item(id).and_then(|it| it.text_frame()).is_some_and(|tf| tf.options.path.is_some())))
+}
+
+/// Replaces each table in `st` with its text, cells separated by tabs and rows by returns, as
+/// Convert Table to Text does; the text takes the format at the table's anchor. Returns how many
+/// tables it replaced.
+pub(crate) fn tables_to_text(st: &mut designcraft_doc::Story) -> usize {
+    let (mut from, mut n) = (0, 0);
+    while let Some(i) = st.text.get(from..).and_then(|rest| rest.find(TABLE_ANCHOR)) {
+        let a = from + i;
+        let text = st.para_table(st.para_at(a)).map(|t| t.text_with("\t", "\n")).unwrap_or_default();
+        st.replace(a..a + TABLE_ANCHOR.len_utf8(), &text);
+        from = a + text.len();
+        n += 1;
+    }
+    n
 }
 
 fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {

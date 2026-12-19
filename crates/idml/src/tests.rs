@@ -7321,3 +7321,32 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
         assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
 }
+
+#[test]
+fn a_table_in_a_path_story_imports_as_text() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 100.0), lid, "Along", ParaFormat::default()).unwrap();
+    let it = d.item_mut(fid).unwrap();
+    it.shape = Shape::Path;
+    it.path = shapes::line(designcraft_geom::Point::new(40.0, 80.0), designcraft_geom::Point::new(400.0, 80.0));
+    it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
+    t.cell_mut(0, 0).unwrap().text.insert(0, "Left");
+    t.cell_mut(0, 1).unwrap().text.insert(0, "Right");
+    d.story_mut(sid).unwrap().insert_table(5, t);
+    let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+    r.document.check().unwrap();
+    let path_story = r
+        .document
+        .spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .find_map(|it| it.text_frame().filter(|tf| tf.options.path.is_some()).map(|tf| tf.story))
+        .expect("type on a path");
+    let story = r.document.story(path_story).unwrap();
+    assert!(story.tables.is_empty() && !story.text.contains(st::TABLE_ANCHOR), "{:?}", story.text);
+    assert!(story.text.contains("Left") && story.text.contains("Right"), "{:?}", story.text);
+    let name = r.story_ids.iter().find(|(_, v)| **v == path_story).map(|(k, _)| k.as_str()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
+}

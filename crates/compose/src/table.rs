@@ -372,7 +372,7 @@ pub(crate) fn place_table(
     notes: &mut crate::notes::Notes,
     opts: &ComposeOptions,
 ) -> bool {
-    if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 {
+    if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 || !skip_path_frames(cur, frames) {
         return false;
     }
     let col_rect = |cur: &Cursor| cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
@@ -507,7 +507,7 @@ pub(crate) fn place_table(
         let mut found = None;
         while found.is_none() {
             cur.next_column(cols);
-            if cur.fi >= frames.len() {
+            if !skip_path_frames(cur, frames) {
                 break;
             }
             let c = col_rect(cur);
@@ -626,7 +626,7 @@ pub(crate) fn place_table(
             }
             None => cur.next_column(cols),
         }
-        if cur.fi >= frames.len() {
+        if !skip_path_frames(cur, frames) {
             return false;
         }
         col = col_rect(cur);
@@ -667,6 +667,15 @@ pub(crate) fn place_table(
     cur.after_table = true;
     cur.pending = o.space_after;
     true
+}
+
+/// Type on a path sets one line along the path, so a table never goes there: the cursor moves on
+/// to the next frame that is not on a path. False when no frame is left.
+fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
+    while frames.get(cur.fi).is_some_and(|f| f.opts.path.is_some()) {
+        cur.next_frame();
+    }
+    cur.fi < frames.len()
 }
 
 /// Start Row: where a row must begin, unless it already begins there: at the top of a column

@@ -17253,3 +17253,130 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+#[test]
+fn a_table_skips_a_path_frame_in_its_thread() {
+    let (mut d, sid, on_path) = doc_with("After", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    let it = d.item_mut(on_path).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::line(designcraft_geom::Point::ZERO, designcraft_geom::Point::new(200.0, 0.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 0.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let lid = d.default_layer();
+    let (boxed, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 500.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(on_path, boxed).unwrap();
+    // One short row: it would fit the line along the path.
+    let mut table = designcraft_doc::Table::new(77, 1, 2, 0, 0, 100.0);
+    table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    table.rows[0].height = 10.0;
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let path_index = cs.frames.iter().position(|f| f.frame == on_path).unwrap();
+    let with_table: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(k, _)| k).collect();
+    assert!(!with_table.is_empty(), "the table is set");
+    assert!(with_table.iter().all(|&k| k > path_index), "no table fragment on the path: {with_table:?}");
+}
+
+/// A story in 8 pt type on 11 pt leading (first baseline 10 pt below each frame's top) threaded
+/// through frames of `heights`, ending in a table whose rows are exactly `rows` high, with no
+/// space around it. Returns the frames in thread order and the table's paragraph.
+fn text_then_table(text: &str, heights: &[f64], rows: &[f64]) -> (Document, StoryId, Vec<ItemId>, usize) {
+    let (mut d, sid, first) = baseline_fit_doc(text, heights[0]);
+    let options = d.item(first).unwrap().text_frame().unwrap().options.clone();
+    let lid = d.default_layer();
+    let mut ids = vec![first];
+    for (k, h) in heights.iter().enumerate().skip(1) {
+        let y = 130.0 * k as f64;
+        let (next, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, y, 200.0, y + h), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(next).unwrap().text_frame_mut().unwrap().options = options.clone();
+        d.thread(*ids.last().unwrap(), next).unwrap();
+        ids.push(next);
+    }
+    let mut table = designcraft_doc::Table::new(77, rows.len(), 2, 0, 0, 150.0);
+    table.options.space_before = 0.0;
+    table.options.space_after = 0.0;
+    for (row, h) in table.rows.iter_mut().zip(rows) {
+        row.mode = designcraft_doc::RowHeightMode::Exactly;
+        row.height = *h;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    (d, sid, ids, i)
+}
+
+/// Index in the composed frames of the frame holding the table's first fragment.
+fn first_fragment_frame(cs: &ComposedStory) -> usize {
+    cs.frames.iter().position(|f| f.tables.iter().any(|t| t.first)).unwrap()
+}
+
+/// Index in the composed frames of the frame holding paragraph `pi`'s last line.
+fn last_line_frame(cs: &ComposedStory, pi: usize) -> usize {
+    cs.frames.iter().rposition(|f| f.lines.iter().any(|l| l.para == pi)).unwrap()
+}
+
+#[test]
+fn a_kept_heading_moves_with_the_first_row_of_a_split_table() {
+    // Frame 1 has no room for a 25 pt row below the last line; frame 2 holds the heading and the
+    // first rows, frame 3 the rest.
+    let (frames, rows) = ([48.0, 69.0, 120.0], [25.0; 4]);
+    let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &frames, &rows);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert!(cs.frames.iter().flat_map(|f| &f.tables).any(|t| !t.first), "the table splits");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the heading goes on with the first row");
+    let heading = cs.frames[fi].lines.iter().rfind(|l| l.para == i - 1).unwrap();
+    let first = cs.frames[fi].tables.iter().find(|t| t.first).unwrap();
+    assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
+
+    // A heading and a short bridge paragraph, both kept with the next, go on together.
+    let (mut d, sid, _, i) = text_then_table("One\nHeading\nBridge", &frames, &rows);
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 2].para.keep_with_next = Some(1);
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert_eq!(last_line_frame(&cs, i - 2), fi, "the heading goes on");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the bridge goes on");
+}
+
+/// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
+/// a 45 pt row fits a frame alone, never below a heading moved to its top.
+const NO_ROOM_FOR_HEADING_AND_ROW: [f64; 4] = [48.0, 48.0, 48.0, 20.0];
+
+#[test]
+fn moving_a_heading_never_oversets_a_table_that_fitted() {
+    let (mut d, sid, ids, i) = text_then_table("One\u{2028}Two\nHeading", &NO_ROOM_FOR_HEADING_AND_ROW, &[45.0, 45.0]);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "the table is set, as without the keep");
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
+    assert!(first_fragment_frame(&cs) > 0);
+    assert!(cs.frames[0].lines.iter().filter(|l| l.para == i - 1).all(|l| l.keep_violation), "the broken keep is flagged");
+}
+
+#[test]
+fn a_chain_at_a_frame_top_is_not_moved() {
+    // The second frame would hold the heading and the first row.
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[48.0, 69.0, 48.0, 20.0], &[45.0, 45.0]);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the first frame is not left empty");
+    assert!(first_fragment_frame(&cs) > 0);
+}
+
+#[test]
+fn a_tracked_deleted_paragraph_does_not_pull_the_heading_forward() {
+    let (mut d, sid, _, i) = text_then_table("One\nL1\u{2028}L2\nGone", &NO_ROOM_FOR_HEADING_AND_ROW, &[45.0, 45.0]);
+    let st = d.story_mut(sid).unwrap();
+    let gone = st.para_ranges()[i - 1].clone();
+    st.format_chars(gone.start..gone.end + 1, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    st.paras[i - 2].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+}

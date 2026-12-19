@@ -26,11 +26,20 @@ fn table_style_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<(design
     Ok(Some((styles.resolve_table_style(name), styles.cell.clone())))
 }
 
+/// Type on a path sets one line along the path, so a table can't go in its story.
+fn refuse_path(s: &Session, t: &TextSel, cmd: &str) -> Result<()> {
+    if crate::cmd::edit::story_on_path(&s.doc()?.doc, t.story) {
+        return Err(bad(cmd, "a table can't be placed in text on a path"));
+    }
+    Ok(())
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| bad("table.insert", "no insertion point"))?;
     if t.cell.is_some() {
         return Err(bad("table.insert", "tables can't be nested in cells"));
     }
+    refuse_path(s, &t, "table.insert")?;
     // A size that is given but is not one a table can have used to be corrected in silence:
     // `{"rows": 0}` made a table with one row, `-1` and `1.5` made the default four, and 10000
     // was capped at 500. Named `given` rather than `count`, which this module already imports
@@ -111,6 +120,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
     if t.cell.is_some() {
         return Err(bad(ID, "select text outside tables"));
     }
+    refuse_path(s, &t, ID)?;
     let (col_sep, row_sep) = (separator(p, "columnSeparator", "\t", ID)?, separator(p, "rowSeparator", "\n", ID)?);
     // With one separator for both, InDesign fills rows of Number of Columns cells.
     let per_row = match p.get("columns") {
