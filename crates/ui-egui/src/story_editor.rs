@@ -333,12 +333,11 @@ enum CellItem {
     Graphic(String),
 }
 
-/// A cell a table block lists: its grid position, and whether it holds a graphic, which has no field to focus.
+/// A cell a table block lists: its grid position.
 #[derive(Clone, Copy, Debug)]
 struct CellSpot {
     row: usize,
     col: usize,
-    graphic: bool,
 }
 
 /// A table of the story or of a cell's text, as the editor lists it. Its cells' fields are built while they show
@@ -602,10 +601,7 @@ fn table_item(l: &Lister, h: &HostText, range: &std::ops::Range<usize>, (id, par
     for placed in frags.iter().flat_map(|frag| frag.cells.iter()).filter(|placed| !placed.repeated) {
         item.placements.entry((placed.row, placed.col)).or_insert_with(|| placed.text.clone());
     }
-    item.cells = arranged(table, item.view.arrange)
-        .into_iter()
-        .map(|(row, col)| CellSpot { row, col, graphic: table.cell(row, col).is_some_and(|cell| cell.graphic.is_some()) })
-        .collect();
+    item.cells = arranged(table, item.view.arrange).into_iter().map(|(row, col)| CellSpot { row, col }).collect();
     item
 }
 
@@ -2570,7 +2566,7 @@ mod framework_tests {
     }
 
     /// `app`'s editor body alone in a panel of `size`.
-    fn harness(app: DesignApp, size: egui::Vec2) -> Window {
+    fn harness(mut app: DesignApp, size: egui::Vec2) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;

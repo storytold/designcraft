@@ -22,6 +22,7 @@ pub(crate) enum Block {
 
 impl Block {
     /// The bytes of the story the block covers.
+    #[cfg(test)]
     pub(crate) fn range(&self) -> Range<usize> {
         match self {
             Block::Text(range) | Block::Table { range, .. } => range.clone(),
