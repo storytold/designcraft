@@ -421,6 +421,7 @@ impl Cache {
                 placed,
                 starts,
                 cell: false,
+                list_starts: None,
             },
             &others.iter().map(|o| &**o).collect::<Vec<_>>(),
             before.as_ref().map(|(story, composed, trace)| Reuse { story, composed, trace }),

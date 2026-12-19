@@ -67,6 +67,30 @@ fn caption_runs(doc: &Document, st: &Story, ranges: &[std::ops::Range<usize>]) -
     (of, last_after)
 }
 
+/// How a paragraph with export tag `tag` writes its list `label`: the `ol`/`ul` it belongs to, the
+/// label as text when a browser wouldn't draw it by itself, and its number when it reads as a
+/// browser's own "1." ("01." is not one: a browser would write "1.").
+fn list_form<'l>(tag: &str, list_type: ListType, label: Option<&'l str>) -> (Option<&'static str>, Option<&'l str>, Option<u32>) {
+    let number = label.and_then(|l| {
+        let digits = l.trim_end().strip_suffix('.')?;
+        digits.parse::<u32>().ok().filter(|n| n.to_string() == digits)
+    });
+    let drawn = tag == "li"
+        && match list_type {
+            ListType::Numbers => number.is_some(),
+            ListType::Bullets => label.is_some_and(|l| l.trim_end() == "\u{2022}"),
+            ListType::None => false,
+        };
+    let as_text = label.filter(|_| !drawn);
+    let list_tag = (tag == "li").then_some(match list_type {
+        ListType::Numbers if as_text.is_none() => "ol",
+        ListType::Numbers => "ol style=\"list-style:none\"",
+        ListType::Bullets if as_text.is_none() => "ul",
+        ListType::Bullets | ListType::None => "ul style=\"list-style:none\"",
+    });
+    (list_tag, as_text, number)
+}
+
 /// Writes stories with their tables and notes, numbering notes across the stories of one export.
 pub(crate) struct StoryWriter<'a, 'f> {
     doc: &'a Document,
@@ -215,25 +239,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if !continues_pre && pre.take().is_some() {
                     out.push_str("</pre>\n");
                 }
-                // The number of a label that reads as a browser's own "1.".
-                // "01." is not one: a browser would write "1.".
-                let number = label.as_deref().and_then(|l| {
-                    let digits = l.trim_end().strip_suffix('.')?;
-                    digits.parse::<u32>().ok().filter(|n| n.to_string() == digits)
-                });
-                let drawn = tag == "li"
-                    && match props.list_type {
-                        ListType::Numbers => number.is_some(),
-                        ListType::Bullets => label.as_deref().is_some_and(|l| l.trim_end() == "\u{2022}"),
-                        ListType::None => false,
-                    };
-                let as_text = label.as_deref().filter(|_| !drawn);
-                let list_tag = (tag == "li").then_some(match props.list_type {
-                    ListType::Numbers if as_text.is_none() => "ol",
-                    ListType::Numbers => "ol style=\"list-style:none\"",
-                    ListType::Bullets if as_text.is_none() => "ul",
-                    ListType::Bullets | ListType::None => "ul style=\"list-style:none\"",
-                });
+                let (list_tag, as_text, number) = list_form(tag, props.list_type, label.as_deref());
                 if list != list_tag {
                     close_list(&mut list, out);
                     if let Some(l) = list_tag {
