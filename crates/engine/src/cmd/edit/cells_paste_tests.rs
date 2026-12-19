@@ -77,6 +77,36 @@ fn a_grid_that_does_not_fit_changes_nothing() {
 }
 
 #[test]
+fn copied_cells_paste_into_another_table_with_their_fills() {
+    let (mut s, sid, tid) = table(3, 3);
+    let copied = [(0, 0), (0, 1), (1, 0), (1, 1)];
+    for (r, c) in copied {
+        s.execute("table.setCell", &json!({"row": r, "col": c, "text": format!("cell {r}{c}"), "fill": "[Black]"})).unwrap();
+    }
+    let source = tbl(&s, sid, tid);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    // A second table, in a frame of its own.
+    let r = s.execute("frame.create", &json!({"rect": [36, 520, 336, 700], "content": "text"})).unwrap();
+    let sid2 = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "Other"})).unwrap();
+    let tid2 = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"rows": [0, 2], "cols": [0, 2], "text": "new"})).unwrap();
+    let before = tbl(&s, sid2, tid2);
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let after = tbl(&s, sid2, tid2);
+    for (r, c) in copied {
+        let (cell, from) = (after.cell(r, c).unwrap(), source.cell(r, c).unwrap());
+        assert_eq!(cell.text.text, from.text.text, "{r},{c}");
+        assert_eq!(cell.fill, from.fill, "{r},{c}");
+        assert_ne!(cell.fill, before.cell(r, c).unwrap().fill, "{r},{c}");
+    }
+    assert_eq!(after.cell(2, 2), before.cell(2, 2), "outside the copied cells");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
 fn a_merged_target_drops_the_covered_values_and_keeps_the_merge() {
     let (mut s, sid, tid) = table(2, 3);
     s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();

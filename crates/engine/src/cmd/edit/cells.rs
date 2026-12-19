@@ -1,7 +1,9 @@
 //! Paste over table cells: tab-separated text fills a cell range from its top-left cell
-//! (TBL-P06 rules P2–P5). Copied cells (P1) reuse [`paste_over`] with their own cell writer.
+//! (TBL-P06 rules P2–P5), and copied cells or a copied table replace the cells they land on (P1).
 
-use designcraft_doc::{Cell, CellAddr, CellRange, Selection, StoryId, Table, TableSel, TextSel};
+use std::sync::Arc;
+
+use designcraft_doc::{Cell, CellAddr, CellRange, Document, Selection, Story, StoryId, Table, TableSel, TextSel};
 use serde_json::{Value, json};
 
 use crate::{Result, Session};
@@ -95,12 +97,26 @@ fn target_table<'a>(s: &'a Session, target: &CellTarget) -> Result<&'a Table> {
 /// the merges it touches, is the cell selection. Returns
 /// `{"cells", "rows", "cols", "skipped", "warnings"?}`.
 pub(super) fn paste_over(s: &mut Session, target: &CellTarget, rows: usize, cols: usize, mut write: impl FnMut(&mut Cell, usize, usize) -> bool) -> Result<Value> {
+    paste_over_with(s, target, rows, cols, |_| Ok(()), |_: &(), cell, i, j| write(cell, i, j))
+}
+
+/// [`paste_over`] with a first step in the same undo step, after the fit check: `prep` readies the
+/// document (brings in what the pasted cells name) and its result goes to every `write`.
+fn paste_over_with<T>(
+    s: &mut Session,
+    target: &CellTarget,
+    rows: usize,
+    cols: usize,
+    prep: impl FnOnce(&mut Document) -> Result<T>,
+    mut write: impl FnMut(&T, &mut Cell, usize, usize) -> bool,
+) -> Result<Value> {
     if rows == 0 || cols == 0 {
         return Err(bad("the clipboard holds no text"));
     }
     check_fit(target_table(s, target)?, target.r0, target.c0, rows, cols)?;
     let CellTarget { story, table, r0, c0, .. } = *target;
     s.edit(|d, sel| {
+        let ready = prep(d)?;
         let st = d.story_mut(story).ok_or_else(|| bad("no story"))?;
         let t = st.table_mut(table).ok_or_else(|| bad("no table"))?;
         let owners = t.owners();
@@ -114,7 +130,7 @@ pub(super) fn paste_over(s: &mut Session, target: &CellTarget, rows: usize, cols
                     continue;
                 }
                 match t.cell_mut(r, c) {
-                    Some(cell) if write(cell, i, j) => cells += 1,
+                    Some(cell) if write(&ready, cell, i, j) => cells += 1,
                     _ => skipped += 1,
                 }
             }
@@ -154,6 +170,8 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
 ///   them from the top-left selected cell.
 /// - P3: with an insertion point in a cell and no cells selected, text holding a TAB does the
 ///   same from that cell; other text inserts at the caret.
+/// - P1: with cells selected, cells or a whole table copied here replace the cells from the
+///   top-left selected cell; P6: with text selected in a cell instead, that paste is refused.
 /// - Paste without Formatting (`formatted` false) never fills cells.
 pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) -> Result<Option<Value>> {
     if !formatted || s.active().is_none() {
@@ -161,9 +179,9 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     }
     // The text copied here, while the system clipboard still holds it (the rule of `paste_text`).
     let own = s.text_clipboard.clone().filter(|(_, p, _)| text.is_none_or(|x| x.replace("\r\n", "\n") == *p));
-    // P1 and P6, a copied table or cells: TBL-010.
-    if own.as_ref().is_some_and(|(slice, _, _)| super::lone_table(slice).is_some()) {
-        return Ok(None);
+    // P1 and P6: cells or a whole table copied here.
+    if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| super::lone_table(slice).is_some()) {
+        return paste_copied_cells(s, slice, source);
     }
     let text = match (text, own) {
         (Some(x), _) => x.to_string(),
@@ -190,4 +208,45 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     }
     let field = |i: usize, j: usize| grid.get(i).and_then(|row| row.get(j)).map_or("", String::as_str);
     paste_over(s, &target, rows, cols, |cell, i, j| write_text(cell, field(i, j))).map(Some)
+}
+
+const NO_NESTED_TABLES: &str = "tables can't be nested in cells yet; select cells to paste over them";
+
+/// P1: the table in `slice` (copied from `source`) pasted over the selected cells, each copied
+/// cell replacing the owner cell it lands on (P4-4). A copied cell range's slice holds its cut-out
+/// table ([`super::cells_copy::copied_cells`]), a whole-table copy's slice that table. With no
+/// cells selected and text selected in a cell, refused (P6); elsewhere `None` (P7: the copy pastes
+/// as a table at the caret).
+fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document>) -> Result<Option<Value>> {
+    let Some(target) = cell_target(s, false) else {
+        let sel = &s.doc()?.selection;
+        let in_cell = sel.cells.is_none() && sel.text.and_then(|t| t.cell).is_some_and(|c| c.footnote_id().is_none());
+        return if in_cell { Err(bad(NO_NESTED_TABLES)) } else { Ok(None) };
+    };
+    let Some(copy) = super::lone_table(slice) else { return Ok(None) };
+    let (rows, cols) = (copy.nrows(), copy.ncols());
+    let (mut slice, source) = ((**slice).clone(), source.clone());
+    paste_over_with(
+        s,
+        &target,
+        rows,
+        cols,
+        // The swatches, styles and graphics the copied cells name, and fresh ids for the objects
+        // anchored in their text, as a text paste brings them; the copy may come from another
+        // document.
+        move |d| {
+            super::adopt_text(d, &mut slice, &source);
+            super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))
+        },
+        |pasted: &Arc<Table>, cell, i, j| write_copied(cell, pasted.cell(i, j)),
+    )
+    .map(Some)
+}
+
+/// P4-4: the copied cell replaces `cell` whole (text, fill, strokes, insets, style, graphic),
+/// keeping `cell`'s spans: merges stay where they are in the target, and none come across.
+fn write_copied(cell: &mut Cell, copied: Option<&Cell>) -> bool {
+    let Some(copied) = copied else { return false };
+    *cell = Cell { row_span: cell.row_span, col_span: cell.col_span, ..copied.clone() };
+    true
 }
