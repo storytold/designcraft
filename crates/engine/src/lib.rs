@@ -530,13 +530,11 @@ pub struct Prefs {
     /// Preferences › File Handling: minutes between document recovery saves.
     pub recovery_minutes: f64,
     /// Document presets as builds before the preset store kept them, by name (`title`).
-    /// [`presets::migrate_legacy`] copies them into the store once; nothing writes them since, and
-    /// they stay so an older build still finds its presets.
+    /// [`presets::migrate_legacy`] copies them into the store once (the store records that it
+    /// did); nothing writes them since, and they stay so an older build still finds its presets.
     pub document_presets: Vec<designcraft_doc::build::NewDocument>,
     /// Export presets as builds before the preset store kept them; as `document_presets`.
     pub export_presets: Vec<cmd::export_batch::ExportPreset>,
-    /// The two lists above are in the preset store ([`presets::migrate_legacy`]).
-    pub presets_migrated: bool,
     /// The default preset of each preset kind: kind id to preset name.
     pub preset_defaults: std::collections::BTreeMap<String, String>,
     /// Preferences › File Handling › Create Links When Placing Text Files: placed text files are
@@ -680,7 +678,6 @@ impl Default for Prefs {
         Prefs {
             document_presets: Vec::new(),
             export_presets: Vec::new(),
-            presets_migrated: false,
             preset_defaults: Default::default(),
             show_hidden_characters: false,
             typographers_quotes: true,
@@ -730,6 +727,9 @@ pub struct Session {
     /// Bumped by every change to presets, so callers rebuild what they show from the store only
     /// when it changes.
     pub presets_revision: u64,
+    /// The user presets read from [`Session::preset_place`], shared by every reader until
+    /// `presets_revision` changes.
+    pub(crate) preset_cache: presets::Cache,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
     /// UID of the active document when the current tool gesture/state was established.
@@ -835,6 +835,7 @@ impl Session {
             prefs: Prefs::default(),
             preset_place: presets::Place::default(),
             presets_revision: 0,
+            preset_cache: presets::Cache::default(),
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
             tool_doc: None,
