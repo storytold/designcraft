@@ -557,7 +557,7 @@ impl Renderer {
                 if let Some(g) = &c.graphic {
                     self.draw_graphic(ctx, f, g, xf * Affine::translate((c.clip.x0, c.clip.y0)));
                 } else if let Some(cft) = c.text.frames.first() {
-                    self.draw_text(ctx, f, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()));
+                    self.draw_text(ctx, f, &c.text, cft, xf * c.text_xf());
                 }
                 if c.clip_contents {
                     ctx.set_transform(f.view * xf);

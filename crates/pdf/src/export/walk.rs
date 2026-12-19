@@ -671,7 +671,7 @@ fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&It
         }
         for cell in frame.tables.iter().flat_map(|t| &t.cells) {
             if let Some(frame) = cell.text.frames.first() {
-                pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+                pending.push((frame, transform * cell.text_xf(), false));
             }
         }
     }
