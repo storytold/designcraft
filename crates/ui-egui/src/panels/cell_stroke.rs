@@ -303,7 +303,12 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
         ui.data_mut(|d| d.insert_temp(key, edges));
     }
     ui.add_space(6.0);
-    let values = current(app, &edges);
+    let mut values = current(app, &edges);
+    // Overprint is set in Cell Options, not in the Stroke panel.
+    if let Some(o) = values.as_object_mut() {
+        o.remove("overprint");
+        o.remove("gapOverprint");
+    }
     let any = edges.iter().any(|on| *on);
     let changed = framework::stroke_fields(app, ui, "csp", &values, any);
     if let Some((k, v)) = changed
@@ -324,6 +329,7 @@ pub(crate) mod framework {
         Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Input, MeasureCx, Name, PaintUi, PartsCx, Pointer as _,
         Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
     };
+    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::form::{Field, FieldGroup};
     use craft_ui_widgets::pickers::Select;
     use craft_ui_widgets::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
@@ -583,8 +589,9 @@ pub(crate) mod framework {
     }
 
     /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v` (`table.getCellStroke`
-    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields). Returns the attribute the
-    /// user changed.
+    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields), plus Overprint Stroke and
+    /// Overprint Gap when `v` has an `overprint` key (the caller opts in). The gap fields are disabled while the type
+    /// is solid, which draws no gap. Returns the attribute the user changed.
     pub(crate) fn stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
         let lang = app.ui.language.clone();
         let custom: Vec<String> = app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
@@ -600,21 +607,43 @@ pub(crate) mod framework {
                     out = Some(("type", value));
                 }
             });
+            let overprints = v.as_object().is_some_and(|o| o.contains_key("overprint"));
+            // A mixed type (null) may include gapped strokes, so the gap stays editable.
+            let gap = !is_solid(&v["type"]);
             // A field names its control with its label and adds the colon itself: the labels are the controls' names.
-            for (name, key, tint_name, tint_key) in [("Color", "color", "Tint", "tint"), ("Gap Color", "gapColor", "Gap Tint", "gapTint")] {
-                Field::new(tr(&lang, name).to_owned()).id_salt((id, key)).show(ui, |ui, _| {
+            for (name, key, tint_name, tint_key, overprint_name, overprint_key, on) in [
+                ("Color", "color", "Tint", "tint", "Overprint Stroke", "overprint", true),
+                ("Gap Color", "gapColor", "Gap Tint", "gapTint", "Overprint Gap", "gapOverprint", gap),
+            ] {
+                Field::new(tr(&lang, name).to_owned()).id_salt((id, key)).enabled(on).show(ui, |ui, _| {
                     if let Some(swatch) = swatch_select(app, ui, &format!("{id}_{key}"), tr(&lang, name), v[key].as_str()) {
                         out = Some((key, json!(swatch)));
                     }
                 });
-                Field::new(tr(&lang, tint_name).to_owned()).id_salt((id, tint_key)).show(ui, |ui, _| {
+                Field::new(tr(&lang, tint_name).to_owned()).id_salt((id, tint_key)).enabled(on).show(ui, |ui, _| {
                     if let Some(t) = percent_field(ui, &format!("{id}_{tint_key}"), tr(&lang, tint_name), v[tint_key].as_f64()) {
                         out = Some((tint_key, json!(t / 100.0)));
                     }
                 });
+                let salt = format!("{id}_{overprint_key}");
+                if overprints && let Some(next) = overprint_check(ui, &salt, tr(&lang, overprint_name), v[overprint_key].as_bool(), on) {
+                    out = Some((overprint_key, json!(next)));
+                }
             }
         });
         out
+    }
+
+    /// `type` names the solid stroke: `"solid"` or `{"kind": "solid"}`.
+    fn is_solid(kind: &Value) -> bool {
+        kind.as_str().or_else(|| kind["kind"].as_str()) == Some("solid")
+    }
+
+    /// A tri-state check box (`None` shows mixed). Returns the state the user set.
+    fn overprint_check(ui: &mut Ui, id: &str, label: &str, value: Option<bool>, enabled: bool) -> Option<bool> {
+        let shown = value.map_or(Mixed::Mixed, Mixed::Same);
+        let out = Checkbox::new(Bind::given(shown)).label(label.to_owned()).id_salt(("cell_stroke_overprint", id)).enabled(enabled).show(ui);
+        out.events.committed().copied().filter(|next| Some(*next) != value)
     }
 }
 

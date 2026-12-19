@@ -85,6 +85,9 @@ impl<'a> Ex<'a> {
             if row.keep_with_next {
                 re.set("KeepWithNextRow", "true");
             }
+            if row.max_height != designcraft_doc::DEFAULT_MAX_ROW_HEIGHT {
+                re.set("MaximumHeight", num(row.max_height));
+            }
             el.push(re);
         }
         for (c, col) in t.columns.iter().enumerate() {
@@ -130,6 +133,31 @@ impl<'a> Ex<'a> {
                     .attr("FirstBaselineOffset", names::first_baseline_out(cell.first_baseline))
                     .attr("MinimumFirstBaselineOffset", num(cell.first_baseline_min))
                     .attr("RotationAngle", num(cell.rotation));
+                if cell.fill_overprint {
+                    ce.set("OverprintFill", "true");
+                }
+                if cell.paragraph_spacing_limit != 0.0 {
+                    ce.set("ParagraphSpacingLimit", num(cell.paragraph_spacing_limit));
+                }
+                // A text cell keeps its graphic options for when it becomes a graphic cell.
+                let graphic = cell.graphic.is_some();
+                if graphic || cell.graphic_insets.is_some() {
+                    let insets = cell.graphic_box_insets();
+                    for (i, side) in ["Top", "Left", "Bottom", "Right"].iter().enumerate() {
+                        ce.set(&format!("Graphic{side}Inset"), num(insets[i]));
+                    }
+                }
+                if graphic || !cell.clip_graphic {
+                    ce.set("ClipContentToGraphicCell", bool_s(cell.clip_graphic));
+                }
+                if graphic {
+                    // Older readers know only `ClipContentToCell`. It is also read as the text switch when
+                    // `ClipContentToTextCell` is absent, so a graphic cell states both.
+                    ce.set("ClipContentToCell", bool_s(cell.clip_graphic));
+                }
+                if graphic || cell.clip_text {
+                    ce.set("ClipContentToTextCell", bool_s(cell.clip_text));
+                }
                 for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
                     // Do not turn absent native defaults into explicit shared-edge candidates.
                     if cell.stroke_defined[i]
@@ -138,6 +166,12 @@ impl<'a> Ex<'a> {
                         || cell.strokes[i] != designcraft_doc::CellStroke::default()
                     {
                         self.cell_stroke_attrs(&mut ce, side, &cell.strokes[i]);
+                        if cell.strokes[i].overprint {
+                            ce.set(&format!("{side}StrokeOverprint"), "true");
+                        }
+                        if cell.strokes[i].gap_overprint {
+                            ce.set(&format!("{side}StrokeGapOverprint"), "true");
+                        }
                     }
                     let priority = if cell.border_overrides[i] && !cell.stroke_defined[i] {
                         cell.stroke_priorities[i].max(1)
@@ -153,8 +187,6 @@ impl<'a> Ex<'a> {
                 if let Some(g) = &cell.graphic
                     && let Some(object) = self.cell_graphic_el(g)
                 {
-                    // The cell clips its graphic on screen and in PDF; IDML does so only when asked.
-                    ce.set("ClipContentToCell", bool_s(true));
                     let mut range = self.csr_el(&CharFormat::default());
                     range.push(object);
                     match paras.first_mut() {
