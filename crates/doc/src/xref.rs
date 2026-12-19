@@ -53,20 +53,36 @@ pub fn expand_edited(text: &str, page: &str) -> String {
     text.replace(PAGE_NUM_BLOCK, page)
 }
 
-/// A cross-reference format: building blocks between literal text.
+/// A cross-reference format: building blocks between literal text, with an optional format-wide
+/// character style and optional per-component `<cs name="Style">…</cs>` spans.
 ///
 /// Blocks: `<fullPara />`, `<paraText />` (without the list number), `<paraNum />`,
 /// `<pageNum />`, `<txtAnchrName />`, `<chapNum />`, `<fileName />`,
-/// `<partialPara delim="x" includeDelim="false" />`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// `<partialPara delim="x" includeDelim="false" />`, `<cs name="Style">…</cs>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XrefFormat {
     pub name: String,
     pub definition: String,
+    /// Optional character style applied to the entire cross-reference (`None` = inherit surrounding text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_style: Option<String>,
+}
+
+/// One run of expanded cross-reference text, with an optional character style name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XrefSpan {
+    pub text: String,
+    pub char_style: Option<String>,
+}
+
+/// Normalize a cross-reference character style name (`None` for empty or `[None]`).
+pub fn normalize_char_style(style: Option<&str>) -> Option<String> {
+    style.map(str::trim).filter(|s| !s.is_empty() && *s != crate::NO_CHAR_STYLE).map(str::to_owned)
 }
 
 pub fn default_formats() -> Vec<XrefFormat> {
-    let f = |name: &str, definition: &str| XrefFormat { name: name.into(), definition: definition.into() };
+    let f = |name: &str, definition: &str| XrefFormat { name: name.into(), definition: definition.into(), char_style: None };
     vec![
         f("Full Paragraph & Page Number", "\"<fullPara />\" on page <pageNum />"),
         f("Full Paragraph", "\"<fullPara />\""),
@@ -93,15 +109,119 @@ pub struct XrefValues {
     pub file_name: String,
 }
 
-/// Expand a format definition.
+/// Expand a format definition to plain text (character-style tags are stripped).
 pub fn expand(definition: &str, v: &XrefValues) -> String {
     expand_within(definition, v, usize::MAX).unwrap_or_default()
 }
 
 /// [`expand`], giving up (`None`) once the text is over `max` bytes.
 pub fn expand_within(definition: &str, v: &XrefValues, max: usize) -> Option<String> {
-    let mut out = String::new();
+    let spans = expand_styled_within(definition, None, v, max)?;
+    let total: usize = spans.iter().map(|s| s.text.len()).sum();
+    let mut out = String::with_capacity(total);
+    for s in spans {
+        out.push_str(&s.text);
+    }
+    Some(out)
+}
+
+/// Expand a format definition into styled runs, with `default_style` beneath any `<cs name="…">…</cs>` spans.
+pub fn expand_styled(definition: &str, default_style: Option<&str>, v: &XrefValues) -> Vec<XrefSpan> {
+    expand_styled_within(definition, default_style, v, usize::MAX).unwrap_or_default()
+}
+
+/// [`expand_styled`], giving up (`None`) once the total text is over `max` bytes.
+pub fn expand_styled_within(definition: &str, default_style: Option<&str>, v: &XrefValues, max: usize) -> Option<Vec<XrefSpan>> {
+    const MAX_STYLE_DEPTH: usize = 32;
+    let mut spans: Vec<XrefSpan> = Vec::new();
+    let mut style_stack: Vec<Option<String>> = vec![normalize_char_style(default_style)];
+    let mut total: usize = 0;
+    let mut prev = ' ';
     let mut rest = definition;
+    let mut push = |chunk: &str, style: &Option<String>| -> bool { push_styled_chunk(&mut spans, &mut total, &mut prev, style, chunk, max) };
+
+    while let Some(i) = rest.find('<') {
+        let cur = style_stack.last().cloned().flatten();
+        if !push(&rest[..i], &cur) {
+            return None;
+        }
+        let Some(j) = tag_end(&rest[i..]) else {
+            if !push(&rest[i..], &cur) {
+                return None;
+            }
+            rest = "";
+            break;
+        };
+        let raw_tag = rest[i + 1..i + j].trim();
+        if let Some(closing) = raw_tag.strip_prefix('/') {
+            let close_name = closing.split_whitespace().next().unwrap_or("");
+            if close_name == "cs" {
+                if style_stack.len() > 1 {
+                    style_stack.pop();
+                }
+            } else if !push(&rest[i..i + j + 1], &cur) {
+                return None;
+            }
+            rest = &rest[i + j + 1..];
+            continue;
+        }
+        let self_closing = raw_tag.ends_with('/');
+        let tag = raw_tag.trim_end_matches('/').trim();
+        let name = tag.split_whitespace().next().unwrap_or("");
+        let ok = match name {
+            "cs" => {
+                if !self_closing && style_stack.len() < MAX_STYLE_DEPTH {
+                    let next = normalize_char_style(attr(tag, "name").as_deref());
+                    style_stack.push(next);
+                }
+                true
+            }
+            "fullPara" => {
+                if !v.para_num.is_empty() {
+                    push(&v.para_num, &cur) && push(" ", &cur) && push(&v.para, &cur)
+                } else {
+                    push(&v.para, &cur)
+                }
+            }
+            "paraText" => push(&v.para, &cur),
+            "paraNum" => push(&v.para_num, &cur),
+            "pageNum" => push(&v.page, &cur),
+            "txtAnchrName" => push(&v.anchor_name, &cur),
+            "chapNum" => push(&v.chapter, &cur),
+            "fileName" => push(&v.file_name, &cur),
+            "partialPara" => {
+                let delim = attr(tag, "delim").unwrap_or_default();
+                let include = attr(tag, "includeDelim").is_some_and(|x| x == "true");
+                let slice = match (!delim.is_empty()).then(|| v.para.find(&delim)).flatten() {
+                    Some(k) => &v.para[..if include { k + delim.len() } else { k }],
+                    None => &v.para,
+                };
+                push(slice, &cur)
+            }
+            _ => push(&rest[i..i + j + 1], &cur),
+        };
+        if !ok {
+            return None;
+        }
+        rest = &rest[i + j + 1..];
+    }
+    let cur = style_stack.last().cloned().flatten();
+    if !push(rest, &cur) {
+        return None;
+    }
+    Some(spans)
+}
+
+/// Update `<cs name="…">` tags in `definition` when character style `from` is renamed to `to`
+/// (or deleted, when `to` is `[None]` or empty, which removes the matching `<cs>`/`</cs>` pair).
+pub fn rename_char_style(definition: &mut String, from: &str, to: &str) {
+    if !definition.contains("<cs") {
+        return;
+    }
+    let remove = to.is_empty() || to == crate::NO_CHAR_STYLE;
+    let mut out = String::with_capacity(definition.len());
+    let mut stripped_stack: Vec<bool> = Vec::new();
+    let mut rest = definition.as_str();
     while let Some(i) = rest.find('<') {
         out.push_str(&rest[..i]);
         let Some(j) = tag_end(&rest[i..]) else {
@@ -109,39 +229,66 @@ pub fn expand_within(definition: &str, v: &XrefValues, max: usize) -> Option<Str
             rest = "";
             break;
         };
-        let tag = rest[i + 1..i + j].trim().trim_end_matches('/').trim();
-        let name = tag.split_whitespace().next().unwrap_or("");
-        match name {
-            "fullPara" => {
-                if !v.para_num.is_empty() {
-                    out.push_str(&v.para_num);
-                    out.push(' ');
-                }
-                out.push_str(&v.para);
+        let raw_slice = &rest[i..i + j + 1];
+        let raw_tag = rest[i + 1..i + j].trim();
+        if let Some(closing) = raw_tag.strip_prefix('/')
+            && closing.split_whitespace().next() == Some("cs")
+        {
+            let stripped = stripped_stack.pop().unwrap_or(false);
+            if !stripped {
+                out.push_str(raw_slice);
             }
-            "paraText" => out.push_str(&v.para),
-            "paraNum" => out.push_str(&v.para_num),
-            "pageNum" => out.push_str(&v.page),
-            "txtAnchrName" => out.push_str(&v.anchor_name),
-            "chapNum" => out.push_str(&v.chapter),
-            "fileName" => out.push_str(&v.file_name),
-            "partialPara" => {
-                let delim = attr(tag, "delim").unwrap_or_default();
-                let include = attr(tag, "includeDelim").is_some_and(|x| x == "true");
-                match (!delim.is_empty()).then(|| v.para.find(&delim)).flatten() {
-                    Some(k) => out.push_str(&v.para[..if include { k + delim.len() } else { k }]),
-                    None => out.push_str(&v.para),
+        } else {
+            let self_closing = raw_tag.ends_with('/');
+            let tag = raw_tag.trim_end_matches('/').trim();
+            if tag.split_whitespace().next() == Some("cs") && !self_closing {
+                let matched = attr(tag, "name").as_deref() == Some(from);
+                if matched && remove {
+                    stripped_stack.push(true);
+                } else {
+                    stripped_stack.push(false);
+                    if matched {
+                        out.push_str(&format!("<cs name=\"{to}\">"));
+                    } else {
+                        out.push_str(raw_slice);
+                    }
                 }
+            } else {
+                out.push_str(raw_slice);
             }
-            _ => out.push_str(&rest[i..i + j + 1]),
         }
         rest = &rest[i + j + 1..];
-        if out.len() > max {
-            return None;
-        }
     }
     out.push_str(rest);
-    Some(typographic_quotes(&out)).filter(|s| s.len() <= max)
+    *definition = out;
+}
+
+/// Append `chunk` to `spans` with typographic quotes, enforcing the `max` byte budget.
+fn push_styled_chunk(spans: &mut Vec<XrefSpan>, total: &mut usize, prev: &mut char, style: &Option<String>, chunk: &str, max: usize) -> bool {
+    if chunk.is_empty() {
+        return true;
+    }
+    let mut transformed = String::with_capacity(chunk.len());
+    for c in chunk.chars() {
+        let emitted = match c {
+            '"' if prev.is_whitespace() || matches!(*prev, '(' | '[') => '\u{201C}',
+            '"' => '\u{201D}',
+            c => c,
+        };
+        *prev = c;
+        let next = total.saturating_add(emitted.len_utf8());
+        if next > max {
+            return false;
+        }
+        *total = next;
+        transformed.push(emitted);
+    }
+    if let Some(last) = spans.last_mut().filter(|s| &s.char_style == style) {
+        last.text.push_str(&transformed);
+    } else {
+        spans.push(XrefSpan { text: transformed, char_style: style.clone() });
+    }
+    true
 }
 
 /// Byte index of the `>` that ends the tag starting at `s`, skipping quoted attribute values.
@@ -156,21 +303,6 @@ fn tag_end(s: &str) -> Option<usize> {
         }
     }
     s.find('>')
-}
-
-/// Straight double quotes in format text become typographer's quotes.
-fn typographic_quotes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut prev = ' ';
-    for c in s.chars() {
-        out.push(match c {
-            '"' if prev.is_whitespace() || matches!(prev, '(' | '[') => '\u{201C}',
-            '"' => '\u{201D}',
-            c => c,
-        });
-        prev = c;
-    }
-    out
 }
 
 fn attr(tag: &str, key: &str) -> Option<String> {
@@ -501,5 +633,37 @@ mod tests {
         s.delete(0..8);
         s.check().unwrap();
         assert!(s.anchors.is_empty());
+    }
+
+    #[test]
+    fn expand_styled_splits_cs_spans_and_inherits_default_style() {
+        let v = XrefValues { para: "Intro".into(), page: "7".into(), ..Default::default() };
+        let def = "\"<cs name=\"Italic\"><paraText /></cs>\" on <cs name=\"Bold\">page <pageNum /></cs>";
+        let spans = expand_styled(def, Some("Base"), &v);
+        assert_eq!(
+            spans,
+            vec![
+                XrefSpan { text: "\u{201C}".into(), char_style: Some("Base".into()) },
+                XrefSpan { text: "Intro".into(), char_style: Some("Italic".into()) },
+                XrefSpan { text: "\u{201D} on ".into(), char_style: Some("Base".into()) },
+                XrefSpan { text: "page 7".into(), char_style: Some("Bold".into()) },
+            ]
+        );
+        // Plain expansion strips character-style tags while preserving typographic quotes.
+        assert_eq!(expand(def, &v), "\u{201C}Intro\u{201D} on page 7");
+        // Stray closing tag and deep nesting stay safe and respect the byte budget.
+        assert_eq!(expand("a </cs> b", &v), "a  b");
+        let deep = format!("{}ok{}", "<cs name=\"A\">".repeat(64), "</cs>".repeat(64));
+        assert_eq!(expand(&deep, &v), "ok");
+        assert!(expand_styled_within(def, None, &v, 5).is_none());
+    }
+
+    #[test]
+    fn rename_char_style_updates_and_unwraps_cs_tags() {
+        let mut def = "<cs name=\"Emph\"><paraText /></cs> <cs name=\"Keep\"><cs name=\"Emph\"><pageNum /></cs></cs>".to_string();
+        rename_char_style(&mut def, "Emph", "Italic");
+        assert_eq!(def, "<cs name=\"Italic\"><paraText /></cs> <cs name=\"Keep\"><cs name=\"Italic\"><pageNum /></cs></cs>");
+        rename_char_style(&mut def, "Italic", crate::NO_CHAR_STYLE);
+        assert_eq!(def, "<paraText /> <cs name=\"Keep\"><pageNum /></cs>");
     }
 }

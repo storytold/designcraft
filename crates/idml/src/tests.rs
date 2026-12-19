@@ -1679,6 +1679,7 @@ fn round_trips_cross_references() {
     d.xref_formats.push(designcraft_doc::XrefFormat {
         name: "Mine".into(),
         definition: "(<partialPara delim=\":\" includeDelim=\"true\" />, p. <pageNum />)".into(),
+        char_style: None,
     });
     d.check().unwrap();
     let back = import_idml(&export_idml(&d)).unwrap();
@@ -1693,6 +1694,30 @@ fn round_trips_cross_references() {
     let mine = back.xref_format("Mine").unwrap();
     assert_eq!(mine.definition, d.xref_format("Mine").unwrap().definition);
     assert_eq!(back.xref_formats.len(), d.xref_formats.len());
+}
+
+#[test]
+fn cross_reference_format_character_styles_round_trip_through_idml() {
+    let mut d = Document::new(&NewDocument::default());
+    for name in ["Bold", "Italic"] {
+        d.styles_mut().character.push(designcraft_doc::CharacterStyle {
+            name: name.into(),
+            based_on: None,
+            chars: Default::default(),
+            shortcut: String::new(),
+        });
+    }
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "Styled Ref".into(),
+        definition: "<cs name=\"Italic\"><paraText /></cs> on <cs name=\"Bold\">page <pageNum /></cs>".into(),
+        char_style: Some("Italic".into()),
+    });
+    d.check().unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    let fmt = back.xref_format("Styled Ref").expect("format survived IDML round-trip");
+    assert_eq!(fmt.char_style.as_deref(), Some("Italic"));
+    assert_eq!(fmt.definition, "<cs name=\"Italic\"><paraText /></cs> on <cs name=\"Bold\">page <pageNum /></cs>");
 }
 
 /// A cross-reference source sits either inside a character range (holding the text directly) or at
@@ -7228,7 +7253,7 @@ fn only_exactly_generated_cross_reference_text_is_regenerated() {
     let lid = d.default_layer();
     let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Results\nSee", ParaFormat::default()).unwrap();
     let target = d.paragraph_anchor(sid, 0).unwrap();
-    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Page".into(), definition: "Page <pageNum />".into() });
+    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Page".into(), definition: "Page <pageNum />".into(), char_style: None });
     for t in ["Page <pageNum />, revised", "Page <pageNum />", "Seite <pageNum />"] {
         let st = d.story_mut(sid).unwrap();
         let end = st.len();

@@ -3669,6 +3669,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "justification" => crate::i18n::tr(&app.ui.language, "Justification"),
         "hyphenation" => crate::i18n::tr(&app.ui.language, "Hyphenation Settings"),
         "insertXref" => crate::i18n::tr(&app.ui.language, "New Cross-Reference"),
+        "xrefFormats" => crate::i18n::tr(&app.ui.language, "Cross-Reference Formats"),
         "findFont" => crate::i18n::tr(&app.ui.language, "Find/Replace Font"),
         "polygonSettings" => crate::i18n::tr(&app.ui.language, "Polygon Settings"),
         "userDictionary" => crate::i18n::tr(&app.ui.language, "User Dictionary"),
@@ -3985,16 +3986,22 @@ pub fn cancel(app: &mut DesignApp) {
     {
         app.status(e);
     }
-    if let Some(d) = d
-        && d.id == "preferences"
-    {
-        if let Some(lang) = d.fields.get("openedLanguage").and_then(Value::as_str)
-            && lang != app.ui.language
+    if let Some(d) = d {
+        if d.id == "xrefFormats"
+            && let Some(Value::Object(prev)) = d.fields.get("_returnTo")
         {
-            let _ = app.run("app.language", json!({"lang": lang}));
+            app.ui.dialog = Some(Dialog::new("insertXref", Value::Object(prev.clone())));
+            return;
         }
-        // The theme shown while choosing goes back too.
-        app.appearance.drop_draft();
+        if d.id == "preferences" {
+            if let Some(lang) = d.fields.get("openedLanguage").and_then(Value::as_str)
+                && lang != app.ui.language
+            {
+                let _ = app.run("app.language", json!({"lang": lang}));
+            }
+            // The theme shown while choosing goes back too.
+            app.appearance.drop_draft();
+        }
     }
 }
 
@@ -5253,6 +5260,50 @@ fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, Str
     app.run("footnote.options", p)
 }
 
+/// Build the Cross-Reference Formats dialog seeded from `doc.xref_formats`, optionally preselecting
+/// `selected_name`, carrying live destination `preview` values and a saved `New Cross-Reference`
+/// draft (`return_to`) to restore on OK or Cancel.
+pub(crate) fn xref_formats_dialog(
+    doc: &designcraft_doc::Document,
+    selected_name: Option<&str>,
+    preview: Option<&designcraft_doc::xref::XrefValues>,
+    return_to: Option<Map<String, Value>>,
+) -> Dialog {
+    let entries: Vec<Value> = doc
+        .xref_formats
+        .iter()
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "definition": f.definition,
+                "charStyle": f.char_style,
+                "originalName": f.name,
+            })
+        })
+        .collect();
+    let selected = selected_name.and_then(|name| doc.xref_formats.iter().position(|f| f.name == name)).unwrap_or(0);
+    let mut fields = Map::new();
+    fields.insert("formats".into(), Value::Array(entries));
+    fields.insert("selected".into(), json!(selected));
+    if let Some(v) = preview {
+        fields.insert(
+            "_preview".into(),
+            json!({
+                "para": v.para,
+                "paraNum": v.para_num,
+                "page": v.page,
+                "anchorName": v.anchor_name,
+                "chapter": v.chapter,
+                "fileName": v.file_name,
+            }),
+        );
+    }
+    if let Some(ret) = return_to {
+        fields.insert("_returnTo".into(), Value::Object(ret));
+    }
+    Dialog::new("xrefFormats", Value::Object(fields))
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -5276,6 +5327,35 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             };
             app.run("xref.insert", params)
+        }
+        "xrefFormats" => {
+            let formats = d.fields.get("formats").cloned().unwrap_or_else(|| json!([]));
+            let r = app.run("xref.setFormats", json!({"formats": formats}));
+            if let Err(e) = &r {
+                let mut d = d.clone();
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return r;
+            }
+            if let Some(Value::Object(prev)) = d.fields.get("_returnTo") {
+                let mut ret = Dialog::new("insertXref", Value::Object(prev.clone()));
+                let selected_idx = d.fields.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let chosen = d
+                    .fields
+                    .get("formats")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.get(selected_idx))
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                if let Some(name) = chosen {
+                    ret.fields.insert("format".into(), json!(name));
+                }
+                app.ui.dialog = Some(ret);
+            }
+            r
         }
         "footnoteOptions" => confirm_footnote_options(app, d),
         "alert" => Ok(Value::Null),

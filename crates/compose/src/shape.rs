@@ -132,6 +132,8 @@ struct Piece {
     /// A note reference set in a composite font: its label is shaped alone, each part in the
     /// composite entry's font.
     composite_note: bool,
+    /// A cross-reference whose expanded spans carry character styles: each span is shaped in its style.
+    styled_xref: bool,
 }
 
 /// The style of each byte of a shaped run: `(first byte, style)` in story order.
@@ -197,6 +199,8 @@ pub struct SubstCtx {
     pub note_mark_styles: HashMap<usize, String>,
     /// Cross-reference texts by story byte of the cross-reference mark.
     pub xrefs: HashMap<usize, String>,
+    /// Styled cross-reference spans by story byte of the mark, when any span carries a character style.
+    pub xref_spans: HashMap<usize, Vec<designcraft_doc::xref::XrefSpan>>,
     /// Anchored objects by story byte of their mark.
     pub objects: HashMap<usize, ObjectSpec>,
     /// Conditions currently hidden (conditional text with only these isn't shown).
@@ -506,12 +510,13 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
         let auto_leading = table.env_for(auto_leading, style);
         let deleted = props.change == designcraft_doc::ChangeMark::Deleted;
         if deleted || (!props.conditions.is_empty() && props.conditions.iter().all(|c| sub.hidden_conditions.contains(c))) {
-            pieces.push(Piece { range: a..b, props, style, env: auto_leading, hidden: true, composite_note: false });
+            pieces.push(Piece { range: a..b, props, style, env: auto_leading, hidden: true, composite_note: false, styled_xref: false });
             continue;
         }
         let is_ref = |c: char| c == designcraft_doc::FOOTNOTE_REF || c == designcraft_doc::ENDNOTE_REF;
-        if !story.text[a..b].contains(is_ref) {
-            pieces.push(Piece { range: a..b, props, style, env: auto_leading, hidden: false, composite_note: false });
+        let has_styled_xref = !sub.xref_spans.is_empty() && story.text[a..b].contains(designcraft_doc::XREF_MARK);
+        if !story.text[a..b].contains(is_ref) && !has_styled_xref {
+            pieces.push(Piece { range: a..b, props, style, env: auto_leading, hidden: false, composite_note: false, styled_xref: false });
             continue;
         }
         // Footnote references take the reference position / character style; endnote references
@@ -529,15 +534,45 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
         let eprops = styles.resolve_char(&resolved_base, &ef);
         let estyle = table.intern(db, &eprops);
         let eenv = table.env_for(auto_leading, estyle);
+        let is_cut = |c: char| is_ref(c) || (has_styled_xref && c == designcraft_doc::XREF_MARK);
         let mut k = a;
-        for (i, m) in story.text[a..b].match_indices(is_ref) {
+        for (i, m) in story.text[a..b].match_indices(is_cut) {
             let i = a + i;
+            if m.starts_with(designcraft_doc::XREF_MARK) && !sub.xref_spans.contains_key(&i) {
+                continue;
+            }
             if k < i {
-                pieces.push(Piece { range: k..i, props: props.clone(), style, env: auto_leading, hidden: false, composite_note: false });
+                pieces.push(Piece {
+                    range: k..i,
+                    props: props.clone(),
+                    style,
+                    env: auto_leading,
+                    hidden: false,
+                    composite_note: false,
+                    styled_xref: false,
+                });
             }
             let e = i + m.len();
-            if m.starts_with(designcraft_doc::ENDNOTE_REF) {
-                pieces.push(Piece { range: i..e, props: eprops.clone(), style: estyle, env: eenv, hidden: false, composite_note: false });
+            if m.starts_with(designcraft_doc::XREF_MARK) {
+                pieces.push(Piece {
+                    range: i..e,
+                    props: props.clone(),
+                    style,
+                    env: input.auto_leading,
+                    hidden: false,
+                    composite_note: false,
+                    styled_xref: true,
+                });
+            } else if m.starts_with(designcraft_doc::ENDNOTE_REF) {
+                pieces.push(Piece {
+                    range: i..e,
+                    props: eprops.clone(),
+                    style: estyle,
+                    env: eenv,
+                    hidden: false,
+                    composite_note: false,
+                    styled_xref: false,
+                });
             } else {
                 // A custom mark's own character style, on top of the reference's.
                 let marked = sub.note_mark_styles.get(&i).map(|ms| {
@@ -559,15 +594,31 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
                 if styles.composite_font(&rprops.font_family).is_some() {
                     // Shaped entry by entry below, from the run's env: the composite font's own
                     // name is never an installed family, so `renv` would force glyph fallback.
-                    pieces.push(Piece { range: i..e, props: rprops.clone(), style: rstyle, env: auto_leading, hidden: false, composite_note: true });
+                    pieces.push(Piece {
+                        range: i..e,
+                        props: rprops.clone(),
+                        style: rstyle,
+                        env: auto_leading,
+                        hidden: false,
+                        composite_note: true,
+                        styled_xref: false,
+                    });
                 } else {
-                    pieces.push(Piece { range: i..e, props: rprops.clone(), style: rstyle, env: renv, hidden: false, composite_note: false });
+                    pieces.push(Piece {
+                        range: i..e,
+                        props: rprops.clone(),
+                        style: rstyle,
+                        env: renv,
+                        hidden: false,
+                        composite_note: false,
+                        styled_xref: false,
+                    });
                 }
             }
             k = e;
         }
         if k < b {
-            pieces.push(Piece { range: k..b, props, style, env: auto_leading, hidden: false, composite_note: false });
+            pieces.push(Piece { range: k..b, props, style, env: auto_leading, hidden: false, composite_note: false, styled_xref: false });
         }
     }
     (pieces, auto_tcy)
@@ -595,6 +646,56 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                 g.hidden_text = true;
                 (g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 glyphs.push(g);
+            }
+            i += 1;
+            continue;
+        }
+        if first.styled_xref {
+            let at = first.range.start;
+            let begin = glyphs.len();
+            if let Some(spans) = sub.xref_spans.get(&at) {
+                for span in spans {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    let props = match &span.char_style {
+                        Some(cs) => styles.resolve_char(&first.props, &designcraft_doc::CharFormat { style: cs.clone(), over: Default::default() }),
+                        None => first.props.clone(),
+                    };
+                    let style = table.intern(db, &props);
+                    let env = table.env_for(first.env, style);
+                    let face = db.face(&props.font_family, &props.font_style);
+                    let seg_begin = glyphs.len();
+                    shape_segment(
+                        db,
+                        &story.text,
+                        first.range.clone(),
+                        Some(&span.text),
+                        &props,
+                        &face,
+                        env,
+                        &StyleRuns(&[(at, style)]),
+                        &mut glyphs,
+                        sub.upright(),
+                    );
+                    // Preserve breakable spaces at span boundaries (shape_segment marks them only for gi > 0).
+                    if seg_begin > begin
+                        && span.text.starts_with(' ')
+                        && let Some(first_glyph) = glyphs.get_mut(seg_begin)
+                    {
+                        first_glyph.ch = ' ';
+                    }
+                }
+            }
+            if glyphs.len() == begin {
+                let face = db.face(&first.props.font_family, &first.props.font_style);
+                let mut g = control_glyph(&face, &first.props, first.env, first.style, at, designcraft_doc::XREF_MARK);
+                g.adv = 0.0;
+                glyphs.push(g);
+            } else {
+                for (index, glyph) in glyphs[begin..].iter_mut().enumerate() {
+                    glyph.len = if index == 0 { first.range.len() } else { 0 };
+                }
             }
             i += 1;
             continue;
@@ -655,6 +756,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
             && first.props.jidori == 0
             && !pieces[j].hidden
             && !pieces[j].composite_note
+            && !pieces[j].styled_xref
             && pieces[j].range.start == pieces[j - 1].range.end
             && pieces[j].env.glyph_fallback == first.env.glyph_fallback
             && shaping_key(&pieces[j].props) == key

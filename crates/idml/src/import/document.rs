@@ -161,9 +161,51 @@ impl<'r> Importer<'r> {
     pub(super) fn xref_format(&mut self, e: &El) {
         let values = craft_idml::model::CrossReferenceFormatValues::from_el(&crate::xml::to_craft(e));
         let name = values.name;
+        let style_of = |el: &El| {
+            el.get("AppliedCharacterStyle")
+                .filter(|s| *s != "n")
+                .and_then(|r| designcraft_doc::xref::normalize_char_style(Some(&self.listed_char_style_ref(r))))
+        };
+        let char_style = style_of(e);
+        // BuildingBlock elements appear in the same order as `values.blocks`; collect their styles.
+        let mut block_styles = e
+            .children
+            .iter()
+            .filter_map(|n| match n {
+                crate::xml::Node::El(child) if child.local() == "BuildingBlock" => Some(child),
+                _ => None,
+            })
+            .filter(|child| {
+                matches!(
+                    child.get("BlockType"),
+                    Some(
+                        "CustomStringBuildingBlock"
+                            | "FullParagraphBuildingBlock"
+                            | "ParagraphTextBuildingBlock"
+                            | "ParagraphNumberBuildingBlock"
+                            | "PageNumberBuildingBlock"
+                            | "BookmarkNameBuildingBlock"
+                            | "ChapterNumberBuildingBlock"
+                            | "FileNameBuildingBlock"
+                            | "PartialParagraphBuildingBlock"
+                    )
+                )
+            })
+            .map(style_of);
         let mut def = String::new();
+        let mut open_style: Option<String> = None;
         for block in values.blocks {
             use craft_idml::model::CrossReferenceBuildingBlock as Block;
+            let bstyle = block_styles.next().flatten();
+            if bstyle != open_style {
+                if open_style.is_some() {
+                    def.push_str("</cs>");
+                }
+                if let Some(cs) = &bstyle {
+                    def.push_str(&format!("<cs name=\"{cs}\">"));
+                }
+                open_style = bstyle;
+            }
             match block {
                 Block::CustomText(text) => def.push_str(&text),
                 Block::FullParagraph => def.push_str("<fullPara />"),
@@ -178,12 +220,18 @@ impl<'r> Importer<'r> {
                 }
             }
         }
+        if open_style.is_some() {
+            def.push_str("</cs>");
+        }
         if let Some(me) = values.self_id {
             self.xref_format_names.insert(me.to_string(), name.clone());
         }
         match self.xref_formats.iter_mut().find(|f| f.name == name) {
-            Some(f) => f.definition = def,
-            None => self.xref_formats.push(designcraft_doc::XrefFormat { name, definition: def }),
+            Some(f) => {
+                f.definition = def;
+                f.char_style = char_style;
+            }
+            None => self.xref_formats.push(designcraft_doc::XrefFormat { name, definition: def, char_style }),
         }
     }
 

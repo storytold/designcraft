@@ -885,7 +885,7 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         rename(&mut st.default_character);
         rename(&mut d.footnote_options.ref_char_style);
     }
-    // The tables of contents' and TOC styles' character styles ([None] is stored as no style).
+    // The tables of contents', TOC styles', and cross-reference formats' character styles ([None] is stored as no style).
     if !para {
         for e in toc_settings(&mut d.tocs, &mut d.toc_styles).flat_map(|(entries, _)| entries.iter_mut()) {
             for n in [&mut e.page_number_style, &mut e.separator_style] {
@@ -893,6 +893,12 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
                     *n = Some(to.to_string()).filter(|t| t != designcraft_doc::NO_CHAR_STYLE);
                 }
             }
+        }
+        for f in &mut d.xref_formats {
+            if f.char_style.as_deref() == Some(from) {
+                f.char_style = designcraft_doc::xref::normalize_char_style(Some(to));
+            }
+            designcraft_doc::xref::rename_char_style(&mut f.definition, from, to);
         }
     }
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
