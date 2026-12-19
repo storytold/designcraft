@@ -324,9 +324,10 @@ fn line_end_is_justified(c: char, sp: &Spacing) -> bool {
 
 /// Is the line from the break at item `from` to the forced break at item `to` empty: only spaces
 /// and forced breaks, started by the paragraph start or a forced break (not the fill glue before
-/// one, whose "line" is the break itself)?
+/// one, whose "line" is the break itself, nor a hyphen or other penalty: a line that ends in a
+/// hyphen and then holds only the forced break is the hyphen's line, not an empty one)?
 fn is_empty_line(items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
-    (from == 0 || items[from].kind == Kind::Penalty) && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
+    (from == 0 || (items[from].kind == Kind::Penalty && items[from].p <= -INF)) && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
 }
 
 /// Does the line layout leave the line from item `from` to the forced break at item `to` unjustified:

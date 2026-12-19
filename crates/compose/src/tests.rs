@@ -17226,6 +17226,19 @@ fn an_empty_justified_line_does_not_unbalance_the_paragraph() {
     assert_eq!(double[4..], single[3..], "second half");
 }
 
+/// A line that ends in a hyphen and fills the measure, then a forced line break, is one line: the
+/// hyphen is a break opportunity, but breaking there leaves the forced break alone on a line of its
+/// own. That line is not a doubled line break, so it must not be exempt from the rating as an
+/// empty line (which made the break after the hyphen free and added an empty line).
+#[test]
+fn a_justified_line_ending_in_a_hyphen_before_a_forced_break_leaves_no_empty_line() {
+    let measure = eight_word_measure() * 0.79;
+    let head = GREEK.split(' ').take(14).collect::<Vec<_>>().join(" ");
+    let lines = justified_line_texts(&format!("{head}-\u{2028}{GREEK}"), measure);
+    assert!(lines.iter().all(|l| !l.trim_matches('\u{2028}').is_empty()), "an empty line: {lines:?}");
+    assert!(lines.iter().any(|l| l.ends_with("-\u{2028}")), "the hyphen keeps its forced break: {lines:?}");
+}
+
 #[test]
 fn a_justified_line_ending_after_a_right_indent_tab_is_not_rated() {
     let measure = eight_word_measure();
