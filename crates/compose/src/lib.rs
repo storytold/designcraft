@@ -1699,8 +1699,8 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         // A frame grid's rows start at the top of the text area and replace the baseline grid, in
         // every frame of the story: type on a path has no rows and follows neither grid.
         let frame_grid = st.frame_grid.as_ref().filter(|_| tf.options.path.is_none()).map(|g| {
-            let g = g.sanitized();
-            FrameRows { top: area.y0, cell: g.cell(false).1, pitch: g.row_pitch(false) }
+            let (cell, pitch) = g.rows(false);
+            FrameRows { top: area.y0, cell, pitch }
         });
         let grid = if st.frame_grid.is_some() { None } else { grid };
         // A non-rectangular frame keeps the top inset inward from its outline; its rectangular text

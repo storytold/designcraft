@@ -62,24 +62,28 @@ pub struct FrameGrid {
     pub char_aki: f64,
     /// Line aki: space between rows.
     pub line_aki: f64,
+    /// The format Apply Grid Format copies into the text. Boxed so a story is no larger than it
+    /// was without it: the importer builds a story at each level of nested tables and notes.
+    pub format: Box<GridFormat>,
+}
+
+/// The format of a frame grid, which Apply Grid Format copies into the text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GridFormat {
     /// The grid's font family and style; `None` leaves the text's own.
     pub font: Option<String>,
     pub font_style: Option<String>,
-    /// The format Apply Grid Format copies into the paragraphs: line alignment, the grid alignment
-    /// (`None`: lines don't align to the grid) and the character alignment.
+    /// Line alignment, the grid alignment (`None`: lines don't align to the grid) and the
+    /// character alignment.
     pub line_alignment: LineAlignment,
     pub grid_alignment: Option<CharacterAlignment>,
     pub character_alignment: CharacterAlignment,
 }
 
-impl Default for FrameGrid {
+impl Default for GridFormat {
     fn default() -> Self {
-        FrameGrid {
-            size: 12.0,
-            h_scale: 1.0,
-            v_scale: 1.0,
-            char_aki: 0.0,
-            line_aki: 6.0,
+        GridFormat {
             font: None,
             font_style: None,
             line_alignment: LineAlignment::default(),
@@ -89,10 +93,22 @@ impl Default for FrameGrid {
     }
 }
 
+impl Default for FrameGrid {
+    fn default() -> Self {
+        FrameGrid { size: 12.0, h_scale: 1.0, v_scale: 1.0, char_aki: 0.0, line_aki: 6.0, format: Box::default() }
+    }
+}
+
 impl FrameGrid {
     /// The grid with every number finite and in range: a hostile file or parameter can't make
     /// cells of no size, rows that overlap backwards, or sizes that overflow.
     pub fn sanitized(&self) -> FrameGrid {
+        let [size, h_scale, v_scale, char_aki, line_aki] = self.numbers();
+        FrameGrid { size, h_scale, v_scale, char_aki, line_aki, format: self.format.clone() }
+    }
+
+    /// The size, scales and aki, finite and in range.
+    fn numbers(&self) -> [f64; 5] {
         let fin = |v: f64, d: f64| if v.is_finite() { v } else { d };
         let size = fin(self.size, 12.0).clamp(0.5, MAX_GRID_SIZE);
         let h_scale = fin(self.h_scale, 1.0).clamp(0.01, 10.0);
@@ -100,14 +116,15 @@ impl FrameGrid {
         // Aki may overlap cells by at most 90 % of their smaller side, so rows and cells always
         // move forward, whichever way the text runs.
         let overlap = -0.9 * size * h_scale.min(v_scale);
-        FrameGrid {
-            size,
-            h_scale,
-            v_scale,
-            char_aki: fin(self.char_aki, 0.0).clamp(overlap, MAX_GRID_SIZE),
-            line_aki: fin(self.line_aki, 0.0).clamp(overlap, MAX_GRID_SIZE),
-            ..self.clone()
-        }
+        [size, h_scale, v_scale, fin(self.char_aki, 0.0).clamp(overlap, MAX_GRID_SIZE), fin(self.line_aki, 0.0).clamp(overlap, MAX_GRID_SIZE)]
+    }
+
+    /// The rows of the sanitized grid: a cell's extent across lines and the distance from one row
+    /// to the next. Composition asks this of every frame, so it copies no format.
+    pub fn rows(&self, vertical: bool) -> (f64, f64) {
+        let [size, h_scale, v_scale, _, line_aki] = self.numbers();
+        let cell = size * if vertical { h_scale } else { v_scale };
+        (cell, cell + line_aki)
     }
 
     /// Cell extent (along the line, across lines). Vertical text runs along the glyphs' height.
@@ -128,11 +145,14 @@ mod tests {
 
     #[test]
     fn hostile_grids_are_brought_into_range() {
-        let g = FrameGrid { size: f64::NAN, h_scale: 0.0, v_scale: f64::INFINITY, char_aki: -1e9, line_aki: 1e12, ..Default::default() }.sanitized();
+        let hostile = FrameGrid { size: f64::NAN, h_scale: 0.0, v_scale: f64::INFINITY, char_aki: -1e9, line_aki: 1e12, ..Default::default() };
+        let g = hostile.sanitized();
         assert!(g.size > 0.0 && g.size <= MAX_GRID_SIZE, "{g:?}");
         assert!(g.h_scale > 0.0 && g.h_scale.is_finite() && g.v_scale > 0.0 && g.v_scale.is_finite(), "{g:?}");
         assert!(g.char_aki > -g.size && g.line_aki <= MAX_GRID_SIZE, "{g:?}");
         assert!(g.row_pitch(false) > 0.0);
+        // The rows composition asks for are the sanitized grid's, in both directions.
+        assert_eq!((hostile.rows(false), hostile.rows(true)), ((g.cell(false).1, g.row_pitch(false)), (g.cell(true).1, g.row_pitch(true))));
         // A flat cell can't take a line aki that runs the rows backwards.
         let flat = FrameGrid { size: 0.0, v_scale: 0.0, line_aki: -1e9, ..Default::default() }.sanitized();
         assert!(flat.row_pitch(false) > 0.0 && flat.row_pitch(true) > 0.0, "{flat:?}");

@@ -96,7 +96,7 @@ impl<'r> Importer<'r> {
             direction: if source.right_to_left() { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight },
             vertical: source.vertical(),
             optical_margin,
-            frame_grid: frame_grid_in(&source),
+            frame_grid: None,
             rev: 0,
             tables,
             notes,
@@ -109,6 +109,7 @@ impl<'r> Importer<'r> {
             link: None,
             file_link: None,
         };
+        read_frame_grid(&mut st, &source);
         st.fix_notes();
         st.fix_marks();
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
@@ -381,7 +382,7 @@ impl<'r> Importer<'r> {
                     b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
                 }
             }
-            "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" | "GridDataInformation" => {}
+            "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
             _ => {
                 if let craft_idml::model::TextNode::Other(other) = node {
                     let nested = craft_idml::model::Story::from_el(other);
@@ -602,18 +603,22 @@ impl StoryBuilder {
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
 
-/// The frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`: its
-/// `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid Format
-/// copies), with our defaults for what it leaves out. Other stories have none.
-fn frame_grid_in(story: &craft_idml::model::Story) -> Option<designcraft_doc::FrameGrid> {
-    if story.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
-        return None;
+/// Gives `st` the frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`:
+/// its `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid
+/// Format copies), with our defaults for what it leaves out. Other stories have none.
+///
+/// Its own call, so the grid's locals stay out of `story_from_model`, which runs once for each
+/// level of nested tables and notes.
+#[inline(never)]
+fn read_frame_grid(st: &mut Story, source: &craft_idml::model::Story) {
+    if source.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
+        return;
     }
-    let data = story.children.iter().find_map(|c| match c {
+    let data = source.children.iter().find_map(|c| match c {
         craft_idml::model::TextNode::Other(e) if e.local() == "GridDataInformation" => Some(crate::xml::from_craft(e.clone())),
         _ => None,
     });
-    Some(grid_data_in(data.as_ref()))
+    st.frame_grid = Some(grid_data_in(data.as_ref()));
 }
 
 /// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
@@ -631,16 +636,16 @@ pub(super) fn grid_data_in(gd: Option<&El>) -> designcraft_doc::FrameGrid {
         set(&mut g.v_scale, "VerticalScale", 100.0);
         set(&mut g.char_aki, "CharacterAki", 1.0);
         set(&mut g.line_aki, "LineAki", 1.0);
-        g.font = gd.prop("AppliedFont").and_then(|f| names::font_family_in(&f));
-        g.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
+        g.format.font = gd.prop("AppliedFont").and_then(|f| names::font_family_in(&f));
+        g.format.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
         if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {
-            g.line_alignment = v;
+            g.format.line_alignment = v;
         }
         if let Some(v) = gd.get("GridAlignment") {
-            g.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
+            g.format.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
         }
         if let Some(v) = gd.get("CharacterAlignment").and_then(crate::cjk::grid_character_alignment_in) {
-            g.character_alignment = v;
+            g.format.character_alignment = v;
         }
     }
     g.sanitized()

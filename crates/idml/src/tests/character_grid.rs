@@ -61,8 +61,8 @@ fn a_frame_grid_story_imports_with_its_grid_and_format() {
     let g = grid_of(&grid_doc("FrameGridType", GRID)).expect("a frame grid");
     assert_eq!((g.size, g.char_aki, g.line_aki), (10.0, 1.0, 5.0));
     assert!((g.h_scale - 0.9).abs() < 1e-9 && (g.v_scale - 1.1).abs() < 1e-9, "{g:?}");
-    assert_eq!((g.font.as_deref(), g.font_style.as_deref()), (Some("Test Mincho"), Some("W3")));
-    assert_eq!((g.line_alignment, g.grid_alignment, g.character_alignment), (L::CenterJustify, Some(A::EmTop), A::IcfBottom));
+    assert_eq!((g.format.font.as_deref(), g.format.font_style.as_deref()), (Some("Test Mincho"), Some("W3")));
+    assert_eq!((g.format.line_alignment, g.format.grid_alignment, g.format.character_alignment), (L::CenterJustify, Some(A::EmTop), A::IcfBottom));
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn only_a_frame_grid_story_has_a_grid() {
     // A frame grid story without one takes the defaults; Grid Alignment None is kept.
     assert_eq!(grid_of(&grid_doc("FrameGridType", "")), Some(FrameGrid::default()));
     let none = grid_of(&grid_doc("FrameGridType", r#"<GridDataInformation GridAlignment="None"/>"#)).unwrap();
-    assert_eq!(none.grid_alignment, None);
+    assert_eq!(none.format.grid_alignment, None);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn hostile_grids_import_in_range() {
     .unwrap();
     assert_eq!(g, g.sanitized());
     assert!(g.row_pitch(false) > 0.0 && g.row_pitch(true) > 0.0, "{g:?}");
-    assert_eq!((g.line_alignment, g.character_alignment), (L::default(), A::EmCenter), "unknown values keep the defaults");
+    assert_eq!((g.format.line_alignment, g.format.character_alignment), (L::default(), A::EmCenter), "unknown values keep the defaults");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn a_frame_grid_round_trips() {
         let sid = *d.stories.keys().next().unwrap();
         let st = d.story_mut(sid).unwrap();
         let g = st.frame_grid.as_mut().unwrap();
-        (g.line_alignment, g.grid_alignment) = (line, None);
+        (g.format.line_alignment, g.format.grid_alignment) = (line, None);
         assert_eq!(grid_of(&import_idml(&export_idml(&d)).unwrap()), grid_of(&d), "{line:?}");
     }
 }
@@ -123,18 +123,18 @@ fn the_documents_frame_grid_round_trips() {
     let d = grid_doc_with("TextFrameType", "", prefs);
     let g = &d.settings.frame_grid;
     assert!((g.size - 9.212_598).abs() < 1e-5 && (g.line_aki - 6.909_449).abs() < 1e-5, "{g:?}");
-    assert_eq!((g.font.as_deref(), g.font_style.as_deref(), g.grid_alignment), (Some("Test Mincho"), Some("R"), Some(A::EmCenter)));
+    assert_eq!(
+        (g.format.font.as_deref(), g.format.font_style.as_deref(), g.format.grid_alignment),
+        (Some("Test Mincho"), Some("R"), Some(A::EmCenter))
+    );
     let xml = zip_text(&export_idml(&d), "Resources/Preferences.xml");
     assert!(xml.contains("<StoryGridDataInformation FontStyle=\"R\""), "{xml}");
     // Lengths come back to the 9 decimals IDML numbers are written with; a second export is the same.
     let back = import_idml(&export_idml(&d)).unwrap();
     let h = &back.settings.frame_grid;
     assert!((h.size - g.size).abs() < 1e-6 && (h.line_aki - g.line_aki).abs() < 1e-6, "{h:?}");
-    assert_eq!(
-        (&h.font, &h.font_style, h.line_alignment, h.grid_alignment, h.character_alignment),
-        (&g.font, &g.font_style, g.line_alignment, g.grid_alignment, g.character_alignment)
-    );
+    assert_eq!(h.format, g.format);
     assert_eq!(zip_text(&export_idml(&back), "Resources/Preferences.xml"), xml);
     // Without one, the document keeps ours.
-    assert_eq!(grid_doc("TextFrameType", "").settings.frame_grid, FrameGrid::default());
+    assert_eq!(*grid_doc("TextFrameType", "").settings.frame_grid, FrameGrid::default());
 }
