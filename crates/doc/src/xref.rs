@@ -199,7 +199,7 @@ impl Story {
         self.xrefs.get(self.marks_before(XREF_MARK, pos)).map(|x| &**x)
     }
 
-    fn next_anchor_id(&self) -> u64 {
+    pub(crate) fn next_anchor_id(&self) -> u64 {
         let base = self.id.0 << 24;
         self.anchors.iter().filter(|a| a.id >> 24 == self.id.0).map(|a| a.id + 1).max().unwrap_or(base + 1).max(base + 1)
     }
