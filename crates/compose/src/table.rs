@@ -1190,12 +1190,14 @@ fn boundary_stroke<'a>(
 /// The table's alternating row stroke for the line between source rows `above` and `below`:
 /// only a line between two consecutive body rows is governed, body row `i` (0 = first body
 /// row) governing the line below it, counted table-wide so a split table keeps alternating.
+/// There is one governable line fewer than body rows, so Skip Last 1 frees the line above the
+/// last body row as Skip First 1 frees the line below the first.
 fn row_pattern_stroke(table: &Table, above: usize, below: usize) -> Option<&CellStroke> {
     let body = table.body_rows();
     if above.checked_add(1) != Some(below) || !body.contains(&above) || !body.contains(&below) {
         return None;
     }
-    table.options.row_strokes.as_ref()?.stroke_for(above - body.start, body.len())
+    table.options.row_strokes.as_ref()?.stroke_for(above - body.start, body.len().saturating_sub(1))
 }
 
 /// The table's alternating column stroke for logical column boundary `boundary` (0 = start),
@@ -1205,7 +1207,7 @@ fn column_pattern_stroke(table: &Table, boundary: usize) -> Option<&CellStroke> 
     if boundary == 0 || boundary >= n {
         return None;
     }
-    table.options.column_strokes.as_ref()?.stroke_for(boundary - 1, n)
+    table.options.column_strokes.as_ref()?.stroke_for(boundary - 1, n - 1)
 }
 
 /// One stretch of a cell side, against one neighbouring cell or the outside of the table.

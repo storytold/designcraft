@@ -1,4 +1,4 @@
-use designcraft_doc::{AltStrokes, TextDirection};
+use designcraft_doc::{AltStrokes, CellStroke, TextDirection};
 
 use super::cell::StrokeEdit;
 use super::target::{color_param, edit_table, target};
@@ -115,9 +115,11 @@ fn owner_cells(t: &Table) -> Vec<(usize, usize, usize, usize)> {
 }
 
 /// Edge `side` (top, left, bottom, right) of the cell at (r, c) no longer supplies its stroke, so
-/// the table's pattern or border draws there. The stroke values stay.
+/// the table's pattern or border draws there. The stroke resets too: IDML export writes any
+/// non-default edge and import defines it again, and the edge would return once the pattern is off.
 fn release_edge(t: &mut Table, r: usize, c: usize, side: usize) {
     if let Some(cell) = t.cell_mut(r, c) {
+        cell.strokes[side] = CellStroke::default();
         cell.stroke_defined[side] = false;
         cell.border_overrides[side] = false;
         cell.stroke_priorities[side] = 0;
@@ -128,6 +130,7 @@ fn clear_fill(t: &mut Table, r: usize, c: usize) {
     if let Some(cell) = t.cell_mut(r, c) {
         cell.fill = designcraft_color::swatch::NONE.into();
         cell.fill_tint = 1.0;
+        cell.gradient_angle = None;
     }
 }
 
@@ -159,7 +162,7 @@ fn release_local(t: &mut Table, what: &Release) {
         }
         if let Some(a) = o.row_strokes.as_ref().filter(|_| what.row_strokes) {
             // Body row i governs the line below it, for every body row but the last.
-            let governs = |row: usize| body.contains(&row) && row + 1 < body.end && a.stroke_for(row - body.start, nb).is_some();
+            let governs = |row: usize| body.contains(&row) && row + 1 < body.end && a.stroke_for(row - body.start, nb.saturating_sub(1)).is_some();
             if governs(last_row) {
                 release_edge(t, r, c, 2);
             }
@@ -169,7 +172,7 @@ fn release_local(t: &mut Table, what: &Release) {
         }
         if let Some(a) = o.column_strokes.as_ref().filter(|_| what.column_strokes) {
             // Logical column j governs the line on its end side, for every column but the last.
-            let governs = |col: usize| col + 1 < nc && a.stroke_for(col, nc).is_some();
+            let governs = |col: usize| col + 1 < nc && a.stroke_for(col, nc.saturating_sub(1)).is_some();
             if governs(last_col) {
                 release_edge(t, r, c, end);
             }

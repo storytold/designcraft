@@ -116,6 +116,36 @@ fn a_table_round_trips_with_merges_header_edges_fill_and_run_formatting() {
     }
 }
 
+#[test]
+fn a_cell_gradient_keeps_its_angle_through_copy_and_paste() {
+    use designcraft_color::{Gradient, GradientKind, GradientStop};
+    let mut d = Document::new(&NewDocument::default());
+    let fade = Gradient {
+        kind: GradientKind::Linear,
+        stops: vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))],
+    };
+    d.swatches.push(Swatch { name: "Fade".into(), value: SwatchValue::Gradient { gradient: fade }, locked: false, named: true, hidden: false });
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "", ParaFormat::default()).unwrap();
+    let mut source = Table::new(7, 2, 2, 0, 0, 300.0);
+    let cell = source.cell_mut(0, 0).unwrap();
+    (cell.fill, cell.gradient_angle) = ("Fade".into(), Some(90.0));
+    d.story_mut(sid).unwrap().insert_table(0, source.clone());
+
+    let cache = designcraft_compose::Cache::new();
+    let mut w = Writer::new(&d, &cache, co::Generator { app: "DesignCraft".into(), version: "test".into() });
+    let (written, _) = table_out(&mut w, sid, &source);
+    let node = w.node(co::NodeKind::Table(written));
+    w.payload.nodes.push(node);
+    let decoded = bundle::decode(&bundle::encode(&w.payload, &Limits::DEFAULT).expect("encodes"), &Limits::DEFAULT).expect("decodes");
+    let mut r = Reader::new(Document::new(&NewDocument::default()), &decoded.payload, decoded.report.clone());
+    let co::NodeKind::Table(pasted) = &decoded.payload.nodes[0].kind else { panic!("a table node") };
+    let t = table_in(&mut r, pasted, 9).expect("reads");
+    assert!(!r.report.dropped().contains(&co::Feature::Gradient), "{:?}", r.report.dropped());
+    let angle = t.cell(0, 0).unwrap().gradient_angle;
+    assert!(angle.is_some_and(|a| (a - 90.0).abs() < 1e-6), "the pasted cell keeps its angle: {angle:?}");
+}
+
 /// Every node of `nodes` and of their groups.
 fn walk<'a>(nodes: &'a [co::Node], out: &mut Vec<&'a co::Node>) {
     for n in nodes {

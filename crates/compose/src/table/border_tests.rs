@@ -360,7 +360,7 @@ fn row_patterns_alternate_body_lines_and_column_patterns_reach_the_header() {
     for cell in &mut table.cells {
         cell.strokes = std::array::from_fn(|_| CellStroke::default());
     }
-    table.options.row_strokes = Some(row_pattern(1, 1, 3.0, 0.5));
+    table.options.row_strokes = Some(designcraft_doc::AltStrokes { skip_last: 1, ..row_pattern(1, 1, 3.0, 0.5) });
     let column = uniform_pattern(2.0);
     let column_weight = column.first_stroke.weight;
     table.options.column_strokes = Some(column);
@@ -374,6 +374,7 @@ fn row_patterns_alternate_body_lines_and_column_patterns_reach_the_header() {
     assert!(below(1, 1) > below(2, 1), "the first run is heavier than the next");
     assert_eq!(below(3, 1), below(1, 1), "the third body line starts the pattern again");
     assert_eq!(below(0, 1), CellStroke::default().weight, "the header/body line keeps the cell stroke");
+    assert_eq!(below(5, 1), CellStroke::default().weight, "Skip Last 1 frees the line above the last body row");
     assert_eq!(below(2, 0), supplied, "a cell that supplies the edge wins over the pattern");
     let header = rect(0, 0);
     let in_header = |s: &&StrokeSeg| s.a.x == header.x1 && s.b.x == header.x1 && s.a.y <= header.y0 && s.b.y >= header.y1;

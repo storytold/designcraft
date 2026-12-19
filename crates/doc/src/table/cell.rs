@@ -196,7 +196,8 @@ impl Default for AltStrokes {
 
 impl AltStrokes {
     /// The stroke this pattern gives grid line `i` of the `n` lines it can govern (body row `i`'s
-    /// bottom line, or logical column `i`'s end line), as [`AltFills::fill_for`] picks a fill.
+    /// bottom line, or logical column `i`'s end line: one line fewer than body rows or columns, so
+    /// the skips count from both ends alike), as [`AltFills::fill_for`] picks a fill.
     /// `None` leaves the line to the cells; an invisible stroke still governs it (drawn as nothing).
     pub fn stroke_for(&self, i: usize, n: usize) -> Option<&CellStroke> {
         let (sf, sl) = (self.skip_first as usize, self.skip_last as usize);

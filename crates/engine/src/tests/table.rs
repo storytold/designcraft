@@ -2037,6 +2037,11 @@ fn turning_off_preserve_local_clears_only_governed_cells() {
     off["preserveLocal"] = json!(false);
     s.execute("table.options", &off).unwrap();
     assert_eq!(state(&s), ((true, true), (false, false, false)), "the skipped row keeps its fill and edge; the governed one loses both");
+    let t = only_table(&s);
+    let fresh = doc::Cell::default().strokes[2].clone();
+    let edge = |r: usize, side: usize| t.cell(r, 0).unwrap().strokes[side].clone();
+    assert_ne!(edge(0, 2), fresh, "the skipped row's own edge stays");
+    assert!(edge(1, 2) == fresh && edge(2, 0) == fresh, "the governed edge resets, so it can't return through IDML or when the pattern is off");
 }
 
 #[test]
