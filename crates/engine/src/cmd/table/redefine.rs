@@ -1,0 +1,93 @@
+//! Redefine Style: a cell or table style takes the formatting in which its source cell or table
+//! differs from it, and every cell or table using the style follows, keeping its overrides.
+
+use std::sync::Arc;
+
+use designcraft_doc::{CellAttr, CellStyle, NO_CELL_STYLE, TableAttr, TableStyle};
+
+use super::styles::{Follow, follow_styles};
+use super::target::{in_table, target};
+use super::{Result, Session, Value, bad, json};
+
+const CELL: &str = "style.cell.redefine";
+const TABLE: &str = "style.table.redefine";
+
+/// The cell style the target's first owner cell uses, redefined from that cell, and the
+/// attributes that changed.
+fn cell_plan(s: &Session, p: &Value) -> Result<(CellStyle, Vec<CellAttr>)> {
+    let g = target(s, p, CELL)?;
+    let d = &s.doc()?.doc;
+    let t = d.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(CELL, "no table"))?;
+    let cell = t.selected_owners(g.range).into_iter().next().and_then(|(r, c)| t.cell(r, c)).ok_or_else(|| bad(CELL, "no cell"))?;
+    let Some(own) = d.styles.cell.iter().find(|cs| cs.name == cell.style && cs.name != NO_CELL_STYLE) else {
+        return Err(bad(CELL, "the cell has no cell style to redefine"));
+    };
+    let resolved = designcraft_doc::resolve_cell_style(&d.styles.cell, &own.name);
+    let attrs = resolved.differs(cell);
+    if attrs.is_empty() {
+        return Err(bad(CELL, "the cell matches its style; nothing to redefine"));
+    }
+    let mut own = own.clone();
+    own.redefine_from(&resolved, cell, &attrs);
+    Ok((own, attrs))
+}
+
+/// The table style the target table uses, redefined from that table, and the attributes that
+/// changed. A table with no style ("", shown as [Basic Table]) has nothing to redefine.
+fn table_plan(s: &Session, p: &Value) -> Result<(TableStyle, Vec<TableAttr>)> {
+    let g = target(s, p, TABLE)?;
+    let d = &s.doc()?.doc;
+    let t = d.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(TABLE, "no table"))?;
+    let name = t.style.as_str();
+    let Some(own) = d.styles.table.iter().find(|ts| !name.is_empty() && ts.name == name) else {
+        return Err(bad(TABLE, "the table has no table style to redefine"));
+    };
+    let resolved = d.styles.resolve_table_style(name);
+    let attrs = resolved.differs(t);
+    if attrs.is_empty() {
+        return Err(bad(TABLE, "the table matches its style; nothing to redefine"));
+    }
+    let mut own = own.clone();
+    own.redefine_from(&resolved, t, &attrs);
+    Ok((own, attrs))
+}
+
+pub(super) fn can_redefine_cell(s: &Session) -> std::result::Result<(), String> {
+    in_table(s)?;
+    cell_plan(s, &Value::Null).map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub(super) fn can_redefine_table(s: &Session) -> std::result::Result<(), String> {
+    in_table(s)?;
+    table_plan(s, &Value::Null).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `style.cell.redefine`: the style of the target's first owner cell takes that cell's values
+/// for the attributes it sets and the cell overrides; cells using it or a style based on it follow,
+/// so the source cell ends with no overrides of them and other cells keep theirs.
+pub(super) fn cell_redefine(s: &mut Session, p: &Value) -> Result<Value> {
+    let (style, attrs) = cell_plan(s, p)?;
+    s.edit(|d, _| {
+        let name = style.name.clone();
+        let before = Arc::clone(&d.styles);
+        let slot = d.styles_mut().cell.iter_mut().find(|cs| cs.name == name).ok_or_else(|| bad(CELL, format!("no cell style `{name}`")))?;
+        *slot = style;
+        follow_styles(d, &before, Follow::default());
+        Ok(json!({"name": name, "attrs": attrs}))
+    })
+}
+
+/// `style.table.redefine`: the target table's style takes the table's values for the options it
+/// sets and the table overrides; tables using it or a style based on it follow, keeping their
+/// overrides.
+pub(super) fn table_redefine(s: &mut Session, p: &Value) -> Result<Value> {
+    let (style, attrs) = table_plan(s, p)?;
+    s.edit(|d, _| {
+        let name = style.name.clone();
+        let before = Arc::clone(&d.styles);
+        let slot = d.styles_mut().table.iter_mut().find(|ts| ts.name == name).ok_or_else(|| bad(TABLE, format!("no table style `{name}`")))?;
+        *slot = style;
+        follow_styles(d, &before, Follow::default());
+        Ok(json!({"name": name, "attrs": attrs}))
+    })
+}

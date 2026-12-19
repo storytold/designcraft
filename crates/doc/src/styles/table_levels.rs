@@ -1,0 +1,186 @@
+//! Formatting levels of a table: which values of a cell or table come from its styles and which
+//! are local overrides, and moving a cell or table from one set of styles to another.
+//!
+//! A cell resolves, highest first: its own values (overrides), its direct cell style, the region
+//! cell styles of its table style (header/footer rows, then left/right column, then body rows).
+//! A table resolves: its own options (overrides), then its table style.
+
+use super::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
+use crate::table::{Cell, Table, TableOptions};
+
+/// The resolved cell styles that format one cell, lowest precedence first: the region styles its
+/// table style gives it, then its direct style.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellChain {
+    /// Resolved through their based-on chains; a region naming a missing style is left out.
+    pub styles: Vec<CellStyle>,
+    /// The name of the direct style, when the cell has one (`styles` ends with it).
+    pub direct: Option<String>,
+}
+
+impl CellChain {
+    /// The chain of the cell at row `r`, column `c` of `t` under the resolved table style `ts`
+    /// (from [`Styles::table_style_of`]) and the cell style catalog `cells`, with `direct` as the
+    /// cell's style name. `direct` counts as a direct style when non-empty and not the name of the
+    /// winning (last) region style. An `unlinked` cell has an empty chain.
+    pub fn build(cells: &[CellStyle], ts: &TableStyle, t: &Table, r: usize, c: usize, direct: &str, unlinked: bool) -> Self {
+        if unlinked {
+            return Self::default();
+        }
+        let mut styles: Vec<CellStyle> = ts
+            .region_styles(t, r, c)
+            .iter()
+            .filter(|name| cells.iter().any(|s| s.name == **name))
+            .map(|name| resolve_cell_style(cells, name))
+            .collect();
+        let is_region = styles.last().is_some_and(|s| s.name == direct);
+        let direct = (!direct.is_empty() && direct != NO_CELL_STYLE && !is_region).then(|| direct.to_string());
+        if let Some(name) = &direct {
+            styles.push(resolve_cell_style(cells, name));
+        }
+        Self { styles, direct }
+    }
+
+    /// The chain the cell at `r`, `c` of `t` has now: its table's style, its `style` and `unlinked`.
+    pub fn of_cell(styles: &Styles, t: &Table, r: usize, c: usize) -> Self {
+        let Some(cell) = t.cell(r, c) else { return Self::default() };
+        Self::build(&styles.cell, &styles.table_style_of(t), t, r, c, &cell.style, cell.unlinked)
+    }
+
+    /// The name of the winning region style (the last region style), if any.
+    pub fn region(&self) -> Option<&str> {
+        let regions = self.styles.len().saturating_sub(usize::from(self.direct.is_some()));
+        self.styles.get(regions.checked_sub(1)?).map(|s| s.name.as_str())
+    }
+
+    /// The chain as one style: each style laid over the ones before it.
+    fn layered(&self) -> CellStyle {
+        let mut out = CellStyle::default();
+        for s in &self.styles {
+            out.layer(s);
+        }
+        out
+    }
+
+    /// The attributes any style of the chain defines, in vocabulary order.
+    pub fn defined(&self) -> Vec<CellAttr> {
+        self.layered().defined()
+    }
+
+    /// `Cell::default()` attribute values with each style's defined attributes applied in order.
+    /// Text, spans, graphic, rotation and diagonal are those of a new cell.
+    pub fn expected(&self) -> Cell {
+        let mut cell = Cell::default();
+        self.layered().apply_only(&mut cell, &CellAttr::ALL);
+        cell
+    }
+
+    /// The attributes the chain defines where `cell` holds another value than [`Self::expected`],
+    /// in vocabulary order. `paragraphStyle` is an override when any paragraph has another style
+    /// than the chain's paragraph style.
+    pub fn overrides(&self, cell: &Cell) -> Vec<CellAttr> {
+        self.layered().differs(cell)
+    }
+}
+
+/// Moves `cell` from `old` to `new`. Overrides are the cell's overrides under `old` when `keep`,
+/// else none. Every attribute `old` or `new` defines that is not an override takes its expected
+/// value under `new` (a new cell's value when `new` leaves it open); overrides keep the cell's
+/// value. Paragraph styles are set per paragraph; character and paragraph overrides inside the
+/// text stay. `cell.style` and `cell.unlinked` are left to the caller. True when a value changed.
+pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: bool) -> bool {
+    let (from, to) = (old.layered(), new.layered());
+    let overrides = if keep { from.differs(cell) } else { Vec::new() };
+    let blank = Cell::default();
+    let mut changed = false;
+    for a in CellAttr::ALL {
+        if (from.sets(a) || to.sets(a)) && !overrides.contains(&a) {
+            changed |= from.move_attr(&to, a, cell, &blank);
+        }
+    }
+    changed
+}
+
+/// The table options the resolved table style `ts` defines where `t` holds another value than
+/// `TableOptions::default()` with `ts` applied, in vocabulary order.
+pub fn table_overrides(ts: &TableStyle, t: &Table) -> Vec<TableAttr> {
+    ts.differs(t)
+}
+
+/// [`restyle_cell`] for table options: moves `t` from the resolved table style `old` to `new`.
+/// Cells and `t.style` are left as they are. True when a value changed.
+pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bool) -> bool {
+    let overrides = if keep { old.differs(t) } else { Vec::new() };
+    let blank = TableOptions::default();
+    let mut changed = false;
+    for a in TableAttr::ALL {
+        if (old.sets(a) || new.sets(a)) && !overrides.contains(&a) {
+            changed |= old.move_attr(new, a, t, &blank);
+        }
+    }
+    changed
+}
+
+/// The owner cells of `t`, once each, in row-major order.
+fn owner_cells(t: &Table) -> Vec<(usize, usize)> {
+    let mut owners = t.owners();
+    owners.sort_unstable();
+    owners.dedup();
+    owners
+}
+
+/// Moves every owner cell of `t` from the chains under (`old_cells`, `old_ts`) to the chains under
+/// (`new_cells`, `new_ts`) with [`restyle_cell`], each cell keeping its direct style, or dropping
+/// it when `clear_cell_styles`. A cell's `style` ends as its direct style, else the new winning
+/// region style ("" when none). `clear_cell_styles` also clears `unlinked`; otherwise unlinked
+/// cells are not touched. Table options are not touched (see [`restyle_table`]). True when a cell
+/// changed.
+pub fn restyle_table_cells(
+    t: &mut Table,
+    old_cells: &[CellStyle],
+    old_ts: &TableStyle,
+    new_cells: &[CellStyle],
+    new_ts: &TableStyle,
+    keep: bool,
+    clear_cell_styles: bool,
+) -> bool {
+    let mut changed = false;
+    for (r, c) in owner_cells(t) {
+        let Some(cell) = t.cell(r, c) else { continue };
+        if cell.unlinked && !clear_cell_styles {
+            continue;
+        }
+        let old = CellChain::build(old_cells, old_ts, t, r, c, &cell.style, cell.unlinked);
+        let direct = if clear_cell_styles { "" } else { old.direct.as_deref().unwrap_or_default() };
+        let new = CellChain::build(new_cells, new_ts, t, r, c, direct, false);
+        let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
+        let Some(cell) = t.cell_mut(r, c) else { continue };
+        changed |= restyle_cell(cell, &old, &new, keep);
+        if cell.style != style {
+            cell.style = style;
+            changed = true;
+        }
+        if cell.unlinked {
+            cell.unlinked = false;
+            changed = true;
+        }
+    }
+    changed
+}
+
+impl Styles {
+    /// The resolved table style `t` uses: "" is [Basic Table]; [No table style] (a broken link)
+    /// is a style that sets nothing and gives no region styles.
+    pub fn table_style_of(&self, t: &Table) -> TableStyle {
+        self.table_style_named(&t.style)
+    }
+
+    /// [`Self::table_style_of`] for a table whose `style` is `name`.
+    pub fn table_style_named(&self, name: &str) -> TableStyle {
+        match name {
+            "" => self.resolve_table_style(BASIC_TABLE),
+            NO_TABLE_STYLE => TableStyle { name: NO_TABLE_STYLE.into(), ..TableStyle::default() },
+            name => self.resolve_table_style(name),
+        }
+    }
+}

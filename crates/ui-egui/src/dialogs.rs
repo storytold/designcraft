@@ -45,7 +45,7 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
-pub(crate) use table_forms::open_alternating_fills;
+pub(crate) use table_forms::{open_alternating_fills, open_with_default_style};
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -3652,7 +3652,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
-        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(d)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
@@ -5172,10 +5172,29 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let rows = d.fields.get(key).and_then(Value::as_array).into_iter().flatten();
                 rows.filter(|row| row["on"] != false).filter_map(|row| row["name"].as_str()).collect()
             };
-            app.run(
+            let done = app.run(
                 "style.load",
-                json!({"path": d.s("path"), "paragraph": checked("paragraph"), "character": checked("character"), "conflicts": d.s("conflicts")}),
-            )
+                json!({
+                    "path": d.s("path"),
+                    "paragraph": checked("paragraph"),
+                    "character": checked("character"),
+                    "table": checked("table"),
+                    "cell": checked("cell"),
+                    "conflicts": d.s("conflicts"),
+                }),
+            )?;
+            // The styles land in panels away from the dialog, so the status bar says how many came.
+            let n: usize = ["paragraph", "character", "cell", "table"]
+                .iter()
+                .map(|kind| {
+                    let r = &done[*kind];
+                    let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
+                    len("added") + len("replaced") + len("renamed")
+                })
+                .sum();
+            let text = crate::i18n::tr(&app.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
+            app.status(text);
+            Ok(done)
         }
         "importOptions" => app.open_file(
             "file.place",

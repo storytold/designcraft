@@ -249,10 +249,11 @@ impl serde::Serialize for HashCell<'_> {
             style,
             graphic,
             diagonal,
+            unlinked,
         } = self.0;
         (
             (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
-            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal),
+            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal, unlinked),
         )
             .serialize(s)
     }
