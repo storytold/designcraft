@@ -225,6 +225,10 @@ struct Importer<'r> {
     table_warnings: usize,
     /// Whether the file has already been told its tables ran out of cells between them.
     table_budget_spent: bool,
+    /// Bytes of composite font names the grids of this import hold. The name is written once and
+    /// each grid that refers to it holds a copy, so a file chooses how much that comes to (noted
+    /// in review).
+    grid_font_bytes: usize,
     settings: DocSettings,
     default_margins: Option<(Margins, Columns)>,
     swatches: Vec<Swatch>,
@@ -363,6 +367,7 @@ impl<'r> Importer<'r> {
             table_cells: 0,
             table_warnings: 0,
             table_budget_spent: false,
+            grid_font_bytes: 0,
             settings: DocSettings::default(),
             default_margins: None,
             swatches: specials,

@@ -603,6 +603,10 @@ impl StoryBuilder {
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
 
+/// Most bytes of composite font names the grids of one file may hold between them: room for a
+/// name of a few dozen bytes in every story a package can have.
+const MAX_GRID_FONT_BYTES: usize = 4 << 20;
+
 impl<'r> Importer<'r> {
     /// Gives `st` the frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`:
     /// its `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid
@@ -611,7 +615,7 @@ impl<'r> Importer<'r> {
     /// Its own call, so the grid's locals stay out of `story_from_model`, which runs once for each
     /// level of nested tables and notes.
     #[inline(never)]
-    fn read_frame_grid(&self, st: &mut Story, source: &craft_idml::model::Story) {
+    fn read_frame_grid(&mut self, st: &mut Story, source: &craft_idml::model::Story) {
         if source.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
             return;
         }
@@ -622,10 +626,31 @@ impl<'r> Importer<'r> {
         st.frame_grid = Some(self.grid_data_in(data.as_ref()));
     }
 
+    /// The name of composite font `id` for a grid that refers to it, or `None` once the grids of
+    /// this file hold [`MAX_GRID_FONT_BYTES`] of such names: that grid is read without a font of
+    /// its own, and the file is told once.
+    fn grid_composite_font(&mut self, id: &str) -> Option<String> {
+        let name = self.composite_names.get(id)?;
+        let held = self.grid_font_bytes.saturating_add(name.len());
+        if held > MAX_GRID_FONT_BYTES {
+            // Spent for good, so the warning is said once and no later grid is read differently
+            // from the one before it.
+            if self.grid_font_bytes != usize::MAX {
+                self.grid_font_bytes = usize::MAX;
+                self.warnings.push(format!(
+                    "the frame grids in this file name composite fonts in more than {MAX_GRID_FONT_BYTES} bytes between them: the rest were read without a composite font of their own"
+                ));
+            }
+            return None;
+        }
+        self.grid_font_bytes = held;
+        Some(name.clone())
+    }
+
     /// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
     /// frame grids), with our defaults for what it leaves out. Its font is read as the text's is: a
     /// composite font by its reference.
-    pub(super) fn grid_data_in(&self, gd: Option<&El>) -> designcraft_doc::FrameGrid {
+    pub(super) fn grid_data_in(&mut self, gd: Option<&El>) -> designcraft_doc::FrameGrid {
         let mut g = designcraft_doc::FrameGrid::default();
         if let Some(gd) = gd {
             let set = |v: &mut f64, k: &str, scale: f64| {
@@ -640,7 +665,7 @@ impl<'r> Importer<'r> {
             set(&mut g.line_aki, "LineAki", 1.0);
             g.format.font = gd.prop("AppliedFont").and_then(|f| {
                 let family = f.split('\t').next().unwrap_or(&f).trim_matches(['\n', '\r']);
-                self.composite_names.get(family.trim()).cloned().or_else(|| names::font_family_in(family))
+                if self.composite_names.contains_key(family.trim()) { self.grid_composite_font(family.trim()) } else { names::font_family_in(family) }
             });
             g.format.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
             if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {

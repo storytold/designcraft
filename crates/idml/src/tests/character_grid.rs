@@ -22,9 +22,18 @@ fn grid_doc_with(frame_type: &str, grid: &str, prefs: &str) -> Document {
 
 /// [`grid_doc_with`] with `map` added to its designmap.
 fn grid_doc_in(frame_type: &str, grid: &str, prefs: &str, map: &str) -> Document {
+    import_idml_with(&grid_package(frame_type, grid, prefs, map, 1), &|_| None).unwrap()
+}
+
+/// The package of [`grid_doc_in`], with `stories` stories like its one; the frame holds the first.
+fn grid_package(frame_type: &str, grid: &str, prefs: &str, map: &str, stories: usize) -> Vec<u8> {
+    let ids: Vec<String> = (1..=stories).map(|i| format!("s{i}")).collect();
+    let parts: Vec<String> = ids.iter().map(|id| format!("Stories/Story_{id}.xml")).collect();
+    let list = ids.join(" ");
+    let includes: String = parts.iter().map(|p| format!(r#"<idPkg:Story src="{p}"/>"#)).collect();
     let designmap = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Document {NS} Self="d" StoryList="s1" Name="grid.indd"><idPkg:Graphic src="Resources/Graphic.xml"/><idPkg:Styles src="Resources/Styles.xml"/><idPkg:Preferences src="Resources/Preferences.xml"/><Layer Self="L1" Name="Layer 1" Visible="true" Locked="false"/><idPkg:Spread src="Spreads/Spread_sp1.xml"/><idPkg:Story src="Stories/Story_s1.xml"/>{map}</Document>"#
+<Document {NS} Self="d" StoryList="{list}" Name="grid.indd"><idPkg:Graphic src="Resources/Graphic.xml"/><idPkg:Styles src="Resources/Styles.xml"/><idPkg:Preferences src="Resources/Preferences.xml"/><Layer Self="L1" Name="Layer 1" Visible="true" Locked="false"/><idPkg:Spread src="Spreads/Spread_sp1.xml"/>{includes}{map}</Document>"#
     );
     let prefs =
         format!(r#"<idPkg:Preferences {NS}><DocumentPreference PageWidth="400" PageHeight="600" FacingPages="false"/>{prefs}</idPkg:Preferences>"#);
@@ -37,18 +46,21 @@ fn grid_doc_in(frame_type: &str, grid: &str, prefs: &str, map: &str) -> Document
 <TextFrame Self="t1" ParentStory="s1" PreviousTextFrame="n" NextTextFrame="n" ItemLayer="L1" ItemTransform="1 0 0 1 0 -300"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{pts}</PathPointArray></GeometryPathType></PathGeometry></Properties></TextFrame>
 </Spread></idPkg:Spread>"#
     );
-    let story = format!(
-        r#"<idPkg:Story {NS}><Story Self="s1"><StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="12" FrameType="{frame_type}" StoryOrientation="Horizontal" StoryDirection="LeftToRightDirection"/>{grid}<InCopyExportOption IncludeGraphicProxies="true" IncludeAllResources="false"/><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>原稿用紙</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#
-    );
-    let bytes = zip_files(&[
-        ("designmap.xml", &designmap),
+    let story = |id: &str| {
+        format!(
+            r#"<idPkg:Story {NS}><Story Self="{id}"><StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="12" FrameType="{frame_type}" StoryOrientation="Horizontal" StoryDirection="LeftToRightDirection"/>{grid}<InCopyExportOption IncludeGraphicProxies="true" IncludeAllResources="false"/><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>原稿用紙</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#
+        )
+    };
+    let stories: Vec<String> = ids.iter().map(|id| story(id)).collect();
+    let mut files = vec![
+        ("designmap.xml", designmap.as_str()),
         ("Resources/Graphic.xml", GRAPHIC),
         ("Resources/Styles.xml", STYLES),
-        ("Resources/Preferences.xml", &prefs),
-        ("Spreads/Spread_sp1.xml", &spread),
-        ("Stories/Story_s1.xml", &story),
-    ]);
-    import_idml_with(&bytes, &|_| None).unwrap()
+        ("Resources/Preferences.xml", prefs.as_str()),
+        ("Spreads/Spread_sp1.xml", spread.as_str()),
+    ];
+    files.extend(parts.iter().map(String::as_str).zip(stories.iter().map(String::as_str)));
+    zip_files(&files)
 }
 
 const GRID: &str = r#"<GridDataInformation FontStyle="W3" PointSize="10" CharacterAki="1" LineAki="5" HorizontalScale="90" VerticalScale="110" LineAlignment="CenterLineJustify" GridAlignment="AlignEmTop" CharacterAlignment="AlignICFBottom"><Properties><AppliedFont type="string">Test Mincho</AppliedFont></Properties></GridDataInformation>"#;
@@ -172,4 +184,28 @@ fn a_grids_font_is_a_composite_font_or_a_listed_one() {
     let d = grid_doc_with("FrameGridType", &own("Story Grid Only"), &documents(&own("Document Grid Only")));
     let fonts = zip_text(&export_idml(&d), "Resources/Fonts.xml");
     assert!(fonts.contains("Story Grid Only") && fonts.contains("Document Grid Only"), "{fonts}");
+}
+
+/// A composite font's name is written once and every grid that refers to it holds a copy, so a file
+/// chooses how much is copied; past a budget the grids are read without it (noted in review).
+#[test]
+fn the_grids_of_a_file_copy_a_composite_fonts_name_only_within_a_budget() {
+    let reference = r#"<AppliedFont type="object">CompositeFont/c</AppliedFont>"#;
+    let grid = GRID.replace(r#"<AppliedFont type="string">Test Mincho</AppliedFont>"#, reference);
+    let import = |name: &str, stories: usize| {
+        let composite = format!(r#"<CompositeFont Self="CompositeFont/c" Name="{name}"/>"#);
+        crate::import_idml_report(&grid_package("FrameGridType", &grid, "", &composite, stories), &|_| None).unwrap()
+    };
+    let with_font =
+        |r: &crate::Imported| r.document.stories.values().filter(|s| s.frame_grid.as_ref().is_some_and(|g| g.format.font.is_some())).count();
+    let warned = |r: &crate::Imported| r.warnings.iter().filter(|w| w.contains("composite font")).count();
+
+    let name = "n".repeat(1 << 20);
+    let few = import(&name, 2);
+    assert_eq!((with_font(&few), warned(&few)), (2, 0), "{:?}", few.warnings);
+    let many = import(&name, 40);
+    assert!((1..40).contains(&with_font(&many)), "{} grids hold a copy", with_font(&many));
+    assert_eq!(warned(&many), 1, "said once: {:?}", many.warnings);
+    // The grids past the budget are still grids, without a font of their own.
+    assert_eq!(many.document.stories.values().filter(|s| s.frame_grid.is_some()).count(), 40);
 }
