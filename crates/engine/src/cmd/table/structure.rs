@@ -26,9 +26,18 @@ fn table_style_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<(design
     Ok(Some((styles.resolve_table_style(name), styles.cell.clone())))
 }
 
-/// The default width of a new table: the width of the text column at the caret.
-fn insert_width(s: &Session, t: &TextSel) -> f64 {
-    column_width(s, t)
+/// The default width of a new table: the width of the text column at the caret, or, in a table
+/// cell, the cell's content width (the columns it spans less its left and right insets), at least
+/// `cols` minimum tracks wide.
+fn insert_width(s: &Session, t: &TextSel, cols: usize) -> f64 {
+    let Some(c) = t.cell.filter(|c| c.footnote_id().is_none()) else { return column_width(s, t) };
+    let cell_width = s.doc().ok().and_then(|d| d.doc.story(t.story)).and_then(|st| st.find_table(c.table)).and_then(|tb| {
+        let cell = tb.cell(c.row, c.col)?;
+        let span = (cell.col_span.max(1) as usize).min(tb.columns.len().saturating_sub(c.col));
+        let across: f64 = tb.columns.iter().skip(c.col).take(span).sum();
+        Some(across - cell.insets[1] - cell.insets[3])
+    });
+    cell_width.unwrap_or_else(|| column_width(s, t)).max(cols as f64 * super::MIN_TRACK)
 }
 
 /// Refuse a table insertion point in a cell the new table can't go into.
@@ -70,7 +79,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let header = given("headerRows", None, 0, 0..=MAX_HEADER_FOOTER_ROWS)?;
     let footer = given("footerRows", None, 0, 0..=MAX_HEADER_FOOTER_ROWS)?;
     let style = table_style_param(s, p, "table.insert")?;
-    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &t));
+    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &t, cols));
     let explicit_dir = match p.get("direction") {
         None | Some(Value::Null) => None,
         Some(Value::String(dir)) => match dir.as_str() {

@@ -2039,3 +2039,26 @@ fn converting_a_table_to_text_keeps_its_nested_tables() {
     assert_eq!(st.table_parent(inner), Some(None), "the nested table is anchored in the story's own text");
     assert_eq!(st.tables[&inner].cell(0, 0).unwrap().text.text, "Inner", "with its content");
 }
+
+#[test]
+fn a_nested_table_fits_its_cell() {
+    // The width of a table inserted into the first cell of a two-column table whose cells have
+    // `insets`, and that cell's content width.
+    let nested = |insets: Option<f64>| {
+        let (mut s, sid, _) = session_with_frame();
+        let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        if let Some(n) = insets {
+            s.execute("table.setCell", &json!({"table": outer, "row": 0, "col": 0, "insets": n})).unwrap();
+        }
+        let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+        let o = st.find_table(outer).unwrap();
+        let c = o.cell(0, 0).unwrap();
+        (st.find_table(inner).unwrap().columns.iter().sum::<f64>(), o.columns[0] - c.insets[1] - c.insets[3])
+    };
+    let (plain, content) = nested(None);
+    assert!(plain <= content + 1e-6, "the nested table fits its cell: {plain} in {content}");
+    let (padded, padded_content) = nested(Some(20.0));
+    assert!(padded <= padded_content + 1e-6, "also with larger insets: {padded} in {padded_content}");
+    assert!(padded < plain, "larger insets make the nested table narrower: {padded} < {plain}");
+}
