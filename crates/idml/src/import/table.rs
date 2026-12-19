@@ -163,20 +163,20 @@ impl<'r> Importer<'r> {
             let span = |key| model_cell.values.prop(key).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(1.0).max(1.0) as usize;
             let rs = span("RowSpan").min(nr - r);
             let cs = span("ColumnSpan").min(nc - c);
-            let mut cell = t.cell(r, c).cloned().unwrap_or_default();
+            // Edited in place: a `Cell` on this frame would grow the stack each nested table uses.
+            let Some(cell) = t.cell_mut(r, c) else {
+                continue;
+            };
             let cell_el = crate::xml::from_craft(model_cell.to_el());
             let cell_style =
                 model_cell.values.get("AppliedCellStyle").map(|r| self.cell_style_ref(r)).unwrap_or_else(|| designcraft_doc::NO_CELL_STYLE.into());
             if cell_style != designcraft_doc::NO_CELL_STYLE {
-                designcraft_doc::resolve_cell_style(&self.styles.cell, &cell_style).apply_to(&mut cell);
+                designcraft_doc::resolve_cell_style(&self.styles.cell, &cell_style).apply_to(cell);
             }
             cell.style = if cell_style == designcraft_doc::NO_CELL_STYLE { String::new() } else { cell_style };
             let default_para = cell.text.paras.first().cloned().unwrap_or_default();
             cell.text = self.story_with_para(StoryId(0), &cell_el, default_para);
-            self.read_cell_attrs(&mut cell, &options, &model_cell.values, border_unset);
-            if let Some(slot) = t.cell_mut(r, c) {
-                *slot = cell;
-            }
+            self.read_cell_attrs(cell, &options, &model_cell.values, border_unset);
             if rs > 1 || cs > 1 {
                 regions.push(CellRange { r0: r, c0: c, r1: (r + rs - 1).min(nr - 1), c1: (c + cs - 1).min(nc - 1) });
             }
