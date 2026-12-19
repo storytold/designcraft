@@ -17304,6 +17304,10 @@ fn table_numbers_count_up_through_the_story_and_repeat_with_the_header() {
         let end = st.len();
         st.insert_table(end, t);
     }
+    // The anchor paragraphs are plain: a numbered one takes a number of its own.
+    for p in d.story_mut(sid).unwrap().paras.iter_mut().filter(|p| p.table.is_some()) {
+        p.para = ParaAttrs::default();
+    }
     // Story order: the caption, then the three tables, so the numbers rise in that order.
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);

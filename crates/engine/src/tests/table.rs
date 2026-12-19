@@ -557,7 +557,8 @@ fn rows_columns_merge_and_options() {
     s.execute("table.deleteColumn", &json!({"cols": [0, 0]})).unwrap();
     check(&s);
     let t = s.execute("table.get", &json!({})).unwrap();
-    assert_eq!((t["rows"].as_array().unwrap().len(), t["columns"].as_array().unwrap().len()), (4, 3));
+    // Five body rows, one header row added by `headerRows`, one row deleted.
+    assert_eq!((t["rows"].as_array().unwrap().len(), t["columns"].as_array().unwrap().len()), (5, 3));
     s.execute("table.delete", &json!({})).unwrap();
     check(&s);
     let st = s.doc().unwrap();
@@ -971,7 +972,7 @@ fn explicit_cell_edges_win_imported_priorities_and_keep_undo_and_file_roundtrip(
 }
 
 #[test]
-fn perimeter_edits_override_imported_sides_and_uniform_border_clears_side_options() {
+fn perimeter_edits_override_imported_sides_and_a_border_edit_reaches_every_side() {
     let (mut s, sid, _) = session_with_frame();
     let r = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
     let tid = r["table"].as_u64().unwrap();
@@ -992,7 +993,7 @@ fn perimeter_edits_override_imported_sides_and_uniform_border_clears_side_option
     let before = t.clone();
     s.execute("table.options", &json!({"border": {"weight": 3}})).unwrap();
     let t = table_for(&s, sid, tid);
-    assert!(t.options.borders.iter().all(Option::is_none));
+    assert!(t.options.borders.iter().all(|b| b.as_ref().is_some_and(|b| b.weight == 3.0)), "every side takes the edited weight");
     assert_eq!(t.options.border.weight, 3.0);
     let composed = s.cache.get(&s.doc().unwrap().doc, doc::StoryId(sid), None);
     let frag = composed.frames.iter().flat_map(|f| &f.tables).next().unwrap();
