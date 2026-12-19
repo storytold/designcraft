@@ -136,7 +136,7 @@ fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&design
         return;
     }
     let shown = Value::Object(stroke_shown(d, own, key));
-    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &shown, true) {
+    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &shown, true, None) {
         let mut edits = d.fields.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
         edits.insert(attribute.into(), value);
         d.fields.insert(key.into(), Value::Object(edits));

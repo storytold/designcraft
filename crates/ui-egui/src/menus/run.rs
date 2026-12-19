@@ -458,6 +458,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.cellOptionsRowsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("rowsColumns")),
         "app.diagonalLinesDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("diagonalLines")),
         "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
+        "app.tableOptionsDialog" => crate::dialogs::open_table_options(app, p),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
             let hide = p.get("hidden").and_then(Value::as_bool).unwrap_or(true);
@@ -656,13 +657,8 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("convertTableToText", p.clone()));
             Ok(Value::Null)
         }
-        "app.insertTableDialog" => {
-            if app.session.active().is_none_or(|d| d.selection.text.is_none()) {
-                return Some(Err("place the insertion point in a text frame to create a table".into()));
-            }
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("insertTable", p.clone()));
-            Ok(Value::Null)
-        }
+        "app.insertTableDialog" => crate::dialogs::table_forms::open_insert_table(app, p),
+        "app.createTableDialog" => crate::dialogs::table_forms::open_create_table(app, p),
         "app.rubyDialog" => {
             let Some(st) = app.session.active() else { return Some(Err("no document open".into())) };
             let cur = st.selection.text.and_then(|t| {

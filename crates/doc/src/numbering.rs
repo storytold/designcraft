@@ -13,6 +13,7 @@ use crate::ids::{ItemId, StoryId};
 use crate::item::Item;
 use crate::notes::NoteRestart;
 use crate::story::Story;
+use crate::{Document, ListType, ParaProps, Table};
 
 /// Where document-wide numbering starts in each story ([`crate::Document::number_starts`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -31,6 +32,55 @@ pub struct NumberStarts {
     endnotes: HashMap<StoryId, u32>,
     /// The number after the last endnote (what stories without endnotes get).
     endnote_end: u32,
+}
+
+/// Counters of named lists, by list name.
+pub type ListCounters = HashMap<String, ListCounter>;
+
+/// Calls `visit` with the cell's index (`row * columns + column`) and attributes for every
+/// paragraph a named list numbers in the owner cells of `table`, in row-major order. Covered cells
+/// hold no text of their own, and a header row counts once however often it repeats.
+pub fn visit_cell_list_paras(doc: &Document, table: &Table, visit: &mut dyn FnMut(usize, &ParaProps)) {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    let owners = table.owners();
+    for i in 0..nr * nc {
+        if owners.get(i).copied() != Some((i / nc, i % nc)) {
+            continue;
+        }
+        let Some(cell) = table.cells.get(i) else { continue };
+        let ranges = cell.text.para_ranges();
+        let deleted = cell.text.deleted_paras(&ranges);
+        for (k, (para, range)) in cell.text.paras.iter().zip(&ranges).enumerate() {
+            if range.is_empty() || deleted.get(k).copied().unwrap_or(false) {
+                continue;
+            }
+            let (pp, _) = doc.styles.resolve_para(para);
+            if pp.list_type == ListType::Numbers && !pp.list_name.is_empty() {
+                visit(i, &pp);
+            }
+        }
+    }
+}
+
+/// Numbers the named-list paragraphs of `table`'s cells through `counters` (the host story's
+/// counters at the table's anchor; `init` gives a list's counter when the host hasn't reached it
+/// yet) and returns, per cell index, the counters of the lists the cell uses as they stand where
+/// the cell starts. A cell that numbers no named list has `None`.
+pub fn cell_list_starts(
+    doc: &Document,
+    table: &Table,
+    counters: &mut ListCounters,
+    init: &dyn Fn(&str) -> ListCounter,
+) -> Vec<Option<Arc<ListCounters>>> {
+    let mut starts: Vec<ListCounters> = vec![ListCounters::new(); table.nrows() * table.ncols()];
+    visit_cell_list_paras(doc, table, &mut |cell, pp| {
+        let counter = counters.entry(pp.list_name.clone()).or_insert_with(|| init(&pp.list_name));
+        if let Some(seen) = starts.get_mut(cell) {
+            seen.entry(pp.list_name.clone()).or_insert_with(|| counter.clone());
+        }
+        counter.advance(pp);
+    });
+    starts.into_iter().map(|s| (!s.is_empty()).then(|| Arc::new(s))).collect()
 }
 
 impl NumberStarts {
@@ -131,18 +181,31 @@ impl crate::Document {
             }
             out.order.insert(st.id, pos);
             let mut touched: BTreeSet<usize> = BTreeSet::new();
-            for (p, r) in st.paras.iter().zip(st.para_ranges()) {
+            let ranges = st.para_ranges();
+            let deleted = st.deleted_paras(&ranges);
+            for (k, (p, r)) in st.paras.iter().zip(&ranges).enumerate() {
                 if r.is_empty() {
                     continue;
                 }
                 let (pp, _) = self.styles.resolve_para(p);
-                if pp.list_type != crate::ListType::Numbers {
-                    continue;
-                }
-                let Ok(i) = names.binary_search(&pp.list_name.as_str()) else { continue };
-                if let Some(n) = counters.get_mut(i) {
+                if pp.list_type == crate::ListType::Numbers
+                    && let Ok(i) = names.binary_search(&pp.list_name.as_str())
+                    && let Some(n) = counters.get_mut(i)
+                {
                     n.advance(&pp);
                     touched.insert(i);
+                }
+                // The table's cells number on from its anchor paragraph, unless a tracked
+                // deletion removes that paragraph from the layout.
+                if let Some(table) = st.para_table(k).filter(|_| !deleted.get(k).copied().unwrap_or(false)) {
+                    visit_cell_list_paras(self, table, &mut |_, cp| {
+                        if let Ok(i) = names.binary_search(&cp.list_name.as_str())
+                            && let Some(n) = counters.get_mut(i)
+                        {
+                            n.advance(cp);
+                            touched.insert(i);
+                        }
+                    });
                 }
             }
             for i in touched {
@@ -251,5 +314,27 @@ mod tests {
         assert_eq!(n.lists_in(a).collect::<Vec<_>>(), [("Steps", ListCounter::default())]);
         assert_eq!(n.lists_in(e).collect::<Vec<_>>(), [("Steps", n.list(e, "Steps"))]);
         assert_ne!(n.list(e, "Steps"), ListCounter::default());
+    }
+
+    #[test]
+    fn named_lists_run_through_a_tables_cells() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        d.settings.lists.push(NumberedList { name: "Tables".into(), continue_across_stories: true });
+        let a = story(&mut d, 0, "intro", "Other");
+        let b = story(&mut d, 1, "later", "Tables");
+        // Two cells number the list; the third, plain cell adds nothing.
+        let mut t = crate::Table::new(5, 2, 2, 1, 0, 100.0);
+        let para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("Tables".into()), ..Default::default() };
+        for (r, c) in [(0, 0), (1, 0)] {
+            let cell = t.cell_mut(r, c).unwrap();
+            cell.text.insert(0, "x");
+            cell.text.paras[0].para = para.clone();
+        }
+        t.cell_mut(0, 1).unwrap().text.insert(0, "plain");
+        let end = d.story(a).unwrap().len();
+        d.story_mut(a).unwrap().insert_table(end, t);
+        let n = d.number_starts();
+        let pp = ParaProps { list_type: ListType::Numbers, list_name: "Tables".into(), ..ParaProps::default() };
+        assert_eq!(n.list(b, "Tables").advance(&pp), 3, "the story after the table goes on from its two numbered cells");
     }
 }

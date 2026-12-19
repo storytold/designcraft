@@ -154,7 +154,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             follows_ref = after_ref.is_some();
             let after_ref = after_ref.filter(|_| !chosen_position);
             fmt.over.change = Some(designcraft_doc::ChangeMark::Inserted);
+            let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(at) } else { None };
             st.insert_with(at, &text, fmt);
+            if let Some(c) = caption {
+                st.finish_caption_typing(c, at, &text);
+            }
             if let Some(after) = after_ref {
                 raise_after_note_ref(st, at, &text, after);
             }
@@ -173,7 +177,12 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let after_ref = after_note_ref(st, r.start, footnote_position);
         follows_ref = after_ref.is_some();
         let after_ref = after_ref.filter(|_| !chosen_position);
+        // A return at a table caption's outer end types past the caption.
+        let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(r.start) } else { None };
         st.replace(r.clone(), &text);
+        if let Some(c) = caption {
+            st.finish_caption_typing(c, r.start, &text);
+        }
         if let Some(f) = &typing
             && !text.is_empty()
         {

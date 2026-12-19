@@ -23,7 +23,8 @@ mod merge;
 mod story;
 
 pub use cell::{
-    AltFills, AltStrokes, Cell, CellDiagonal, CellStroke, Column, DEFAULT_MAX_ROW_HEIGHT, DiagonalLines, Row, RowHeightMode, RowKind, TableOptions,
+    AltFills, AltStrokes, Break, CaptionPosition, Cell, CellDiagonal, CellStroke, Column, DEFAULT_MAX_ROW_HEIGHT, DiagonalLines, HeaderSide, Row,
+    RowHeightMode, RowKind, StrokeOrder, TableOptions,
 };
 pub use grid::CellRange;
 
