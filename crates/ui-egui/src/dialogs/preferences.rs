@@ -684,12 +684,17 @@ mod tests {
     }
 
     /// The app's dialog host with the framework installed, as the desktop shell runs it.
-    fn open(mut app: DesignApp) -> Window {
+    fn open(app: DesignApp) -> Window {
+        open_at(app, 1.0)
+    }
+
+    /// [`open`] on a display of `pixels_per_point`.
+    fn open_at(mut app: DesignApp, pixels_per_point: f32) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1100.0, 900.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1100.0, 900.0)).with_pixels_per_point(pixels_per_point).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
@@ -800,6 +805,24 @@ mod tests {
         let h = open(app);
         assert!(h.query_by_role_and_label(Role::ListItem, "Grids").is_none(), "Grids belong to a document");
         assert!(h.query_by_role_and_label(Role::ListItem, "Units & Increments").is_some());
+    }
+
+    /// The theme list's "Built-in" heading under the pointer: the list gives every row its "More" button, revealed on
+    /// hover, and a heading row declares no parts, so the hovered heading must not paint one (a debug assertion in
+    /// `PaintUi::face_with`). The pointer comes in from the page's right edge, where its scroll bar is, at 2x.
+    #[test]
+    fn hovering_the_theme_lists_heading_paints_no_undeclared_part() {
+        let mut h = open_at(with_preferences("interface"), 2.0);
+        h.set_size(vec2(1100.0, 520.0));
+        steps(&mut h, 4);
+        let heading = h.query_all_by_label("Built-in").next().expect("the theme list's Built-in heading").rect();
+        let dialog = h.query_all_by_role(Role::Dialog).next().expect("Preferences").rect();
+        let mut x = dialog.right();
+        while x > heading.left() {
+            event(&mut h, Event::PointerMoved(egui::pos2(x, heading.center().y)));
+            steps(&mut h, 1);
+            x -= 4.0;
+        }
     }
 
     #[test]
