@@ -48,17 +48,13 @@ fn visible_table<'a>(
 fn caption_runs(doc: &Document, st: &Story, ranges: &[std::ops::Range<usize>]) -> (Vec<Option<u64>>, BTreeMap<u64, usize>) {
     let mut of = vec![None; st.paras.len()];
     let mut last_after = BTreeMap::new();
-    for (pi, (r, pf)) in ranges.iter().zip(&st.paras).enumerate() {
+    for (r, pf) in ranges.iter().zip(&st.paras) {
         let Some(text) = st.text.get(r.clone()) else { continue };
         let base = doc.styles.resolve_para(pf).1;
         let Some(t) = visible_table(doc, st, pf, &base, r, text) else { continue };
-        let flagged = |i: &usize| st.paras.get(*i).is_some_and(|p| p.caption_of == Some(t.id) && p.table.is_none());
-        let run: Vec<usize> = match t.options.caption_position {
-            designcraft_doc::CaptionPosition::Before => (0..pi).rev().take_while(flagged).collect(),
-            designcraft_doc::CaptionPosition::After => (pi + 1..st.paras.len()).take_while(flagged).collect(),
-        };
+        let run = st.caption_paras(t.id);
         if t.options.caption_position == designcraft_doc::CaptionPosition::After
-            && let Some(&last) = run.last()
+            && let Some(&last) = run.iter().max()
         {
             last_after.insert(t.id, last);
         }
