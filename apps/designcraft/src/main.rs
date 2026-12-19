@@ -230,8 +230,9 @@ fn load_prefs(app: &mut DesignApp) {
     // Engine preferences (Preferences dialog, favourites…) live beside the UI state.
     if let Some(p) = prefs_path().map(|p| p.with_file_name("prefs.json"))
         && let Ok(bytes) = std::fs::read(&p)
-        && let Ok(prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
+        && let Ok(mut prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
     {
+        prefs.sanitize();
         app.session.prefs = prefs;
     }
 }

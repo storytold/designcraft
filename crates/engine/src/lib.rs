@@ -545,6 +545,12 @@ pub struct Prefs {
     /// Preferences › Units & Increments set with no document open: what new documents start
     /// with, as InDesign's application defaults. A document keeps its own once made.
     pub default_units: DefaultUnits,
+    /// The rest of Preferences set with no document open (grids, guide colours, pasteboard,
+    /// Advanced Type, Appearance of Black, glyph fallback): what new documents start with, in
+    /// `document.preferences` keys (`cmd::prefs::DOCUMENT_DEFAULT_KEYS`) and value shapes. Only
+    /// keys that differ from the factory settings are kept.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub document_defaults: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Units & Increments for new documents (Preferences with no document open), in the keys
@@ -611,6 +617,30 @@ impl Prefs {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_string());
         self.trim_recent_files();
+    }
+
+    /// Gives a new document the defaults set with no document open: the units
+    /// (`DefaultUnits::apply`), then each of `document_defaults`. A preset sets page geometry
+    /// only, so the document defaults apply to its documents too. An entry the settings refuse
+    /// is skipped.
+    pub fn apply_new_document(&self, settings: &mut designcraft_doc::DocSettings, preset: bool) {
+        self.default_units.apply(settings, preset);
+        for (k, v) in &self.document_defaults {
+            let entry = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+            if let Ok(st) = cmd::prefs::merged_settings(settings, &entry) {
+                *settings = st;
+            }
+        }
+    }
+
+    /// Drops the `document_defaults` entries that aren't new-document defaults or that the
+    /// settings refuse, so one bad entry in `prefs.json` loses only itself.
+    pub fn sanitize(&mut self) {
+        let factory = designcraft_doc::DocSettings::default();
+        self.document_defaults.retain(|k, v| {
+            let entry = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+            cmd::prefs::merged_settings(&factory, &entry).is_ok()
+        });
     }
 
     /// Drop the entries beyond `recent_files_max` (capped at `MAX_RECENT_FILES`).
@@ -702,6 +732,7 @@ impl Default for Prefs {
             recent_files_max: 20,
             save_format: SaveFormat::Designcraft,
             default_units: DefaultUnits::default(),
+            document_defaults: serde_json::Map::new(),
         }
     }
 }

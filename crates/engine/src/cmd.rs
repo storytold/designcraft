@@ -60,7 +60,7 @@ pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
-mod prefs;
+pub mod prefs;
 mod prepress;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
