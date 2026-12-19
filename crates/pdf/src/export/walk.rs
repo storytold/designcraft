@@ -621,8 +621,8 @@ impl Exporter<'_> {
 }
 
 /// The top-level items the export draws on spread `si`, back to front, each with its parent's
-/// transform and, for a parent page's item, the page it shows on: for each exported layer, the
-/// parent pages' items of each page, then the spread's own items.
+/// transform and, for a parent page's item, the page it shows on. For each exported layer,
+/// draw the inherited parent artwork in spread stacking order, then the spread's own items.
 fn spread_items(doc: &Document, si: usize) -> Vec<(Affine, &Item, Option<usize>)> {
     let Some(sp) = doc.spreads.get(si) else { return Vec::new() };
     let first = doc.first_page_of_spread(si);
