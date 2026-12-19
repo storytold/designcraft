@@ -1972,3 +1972,89 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+// TBL-P05 navigation
+
+fn cell_range(s: &Session) -> doc::CellRange {
+    s.doc().unwrap().selection.cells.expect("a cell selection").range
+}
+
+#[test]
+fn shift_arrows_grow_and_shrink_the_cell_range_from_its_anchor() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 4})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    let shift = |s: &mut Session, dir: &str| {
+        s.execute("text.move", &json!({"dir": dir, "extend": true})).unwrap();
+    };
+    shift(&mut s, "right");
+    let start = cell_range(&s);
+    assert_eq!((start.r1 - start.r0 + 1) * (start.c1 - start.c0 + 1), 2, "the cell and its right neighbour: {start:?}");
+    shift(&mut s, "right");
+    shift(&mut s, "right");
+    shift(&mut s, "left");
+    let r = cell_range(&s);
+    assert_eq!((r.r0, r.r1, r.c0), (start.r0, start.r1, start.c0), "the anchor corner stays: {r:?}");
+    assert_eq!(r.c1 - r.c0, start.c1 - start.c0 + 1, "one column wider than the start: {r:?}");
+    shift(&mut s, "down");
+    let grown = cell_range(&s);
+    assert!(grown.r1 > r.r1 && (grown.c0, grown.c1) == (r.c0, r.c1), "{grown:?}");
+}
+
+#[test]
+fn row_in_frame_moves_stay_inside_the_frame_s_rows() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap();
+    let b = s.execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 400, 250], "content": "unassigned"})).unwrap();
+    s.execute("text.thread", &json!({"from": a["id"], "to": b["id"]})).unwrap();
+    s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 20, "cols": 2, "headerRows": 1})).unwrap();
+    for row in 0..21 {
+        s.execute("table.setRowHeight", &json!({"row": row, "height": 20, "mode": "exactly"})).unwrap();
+    }
+    // The page of each table row (body row n is table row n): 1 in frame a, 2 in frame b, null overset.
+    let mut pages = vec![json!(1)];
+    for n in 1..=20 {
+        pages.push(s.execute("table.goToRow", &json!({"row": n})).unwrap()["page"].clone());
+    }
+    let in_b = pages.iter().position(|p| *p == json!(2)).expect("a row in frame b");
+    let overset = pages.iter().position(Value::is_null).expect("an overset row");
+
+    // Go to Row leaves the caret in the row's first cell, shown in frame b.
+    s.execute("table.goToRow", &json!({"row": in_b})).unwrap();
+    let first = s.execute("table.moveToCell", &json!({"to": "firstRowInFrame"})).unwrap();
+    assert_eq!(first["frame"], b["id"]);
+    let last = s.execute("table.moveToCell", &json!({"to": "lastRowInFrame"})).unwrap();
+    assert_eq!(last["frame"], b["id"]);
+    let (first, last) = (first["row"].as_u64().unwrap() as usize, last["row"].as_u64().unwrap() as usize);
+    assert!(first <= in_b && in_b <= last, "{first} ≤ {in_b} ≤ {last}");
+    assert!(pages[first] == json!(2) && pages[last] == json!(2), "rows frame b shows, not the repeated header: {first}, {last}");
+    assert_eq!(pages[first - 1], json!(1), "the row before is in frame a");
+    assert!(s.doc().unwrap().selection.cells.is_none());
+
+    s.execute("table.goToRow", &json!({"row": overset})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    for to in ["firstRowInFrame", "lastRowInFrame"] {
+        assert!(s.execute("table.moveToCell", &json!({"to": to})).is_err(), "{to} from an overset row");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+}
+
+#[test]
+fn cell_moves_refuse_junk_directions() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    for (id, key) in [("table.moveToCell", "to"), ("table.extendSelection", "dir")] {
+        for junk in [None, Some(json!(null)), Some(json!(3)), Some(json!(["left"])), Some(json!("sideways")), Some(json!(""))] {
+            let mut p = json!({});
+            if let Some(v) = junk {
+                p[key] = v;
+            }
+            assert!(s.execute(id, &p).is_err(), "{id} {p}");
+            assert_eq!(s.doc().unwrap().selection, before, "{id} {p} leaves the selection");
+        }
+    }
+}
