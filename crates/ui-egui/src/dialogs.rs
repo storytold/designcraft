@@ -3652,7 +3652,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
-        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(d)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),

@@ -595,7 +595,7 @@ const PATTERNS: [Pattern; 4] = [
     pattern("rowStrokes", true, "Row Strokes", ROW_LABELS),
     pattern("columnStrokes", true, "Column Strokes", COLUMN_LABELS),
     pattern("altRows", false, "Alternating Row Fills", ROW_LABELS),
-    pattern("altColumns", false, "Alternating Column Fills", COLUMN_LABELS),
+    pattern("altCols", false, "Alternating Column Fills", COLUMN_LABELS),
 ];
 
 /// The settings of an alternating stroke pattern as its command parameter names them.
