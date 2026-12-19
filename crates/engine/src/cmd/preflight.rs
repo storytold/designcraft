@@ -80,7 +80,7 @@ fn missing_glyphs(
         let owner = owner.unwrap_or(f.frame);
         for g in f.lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.visible && (g.gid == 0 || g.face.is_placeholder())) {
             let c = g.rendered_char;
-            if c.is_control() || c.is_whitespace() || ('\u{E000}'..='\u{E1FF}').contains(&c) {
+            if c.is_control() || c.is_whitespace() || designcraft_doc::is_story_marker(c) {
                 continue;
             }
             match out.iter_mut().find(|(face, _, item)| *face == g.face && *item == owner) {

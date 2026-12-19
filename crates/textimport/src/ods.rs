@@ -39,8 +39,8 @@ fn cell_display(cell: &craft_ods::Cell) -> String {
         }
     };
     // Drop private-use characters (U+E000–U+E1FF) reserved for story markers.
-    if text.chars().any(|c| ('\u{E000}'..='\u{E1FF}').contains(&c)) {
-        text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
+    if text.chars().any(designcraft_doc::is_story_marker) {
+        designcraft_doc::without_markers(&text).collect()
     } else {
         text
     }

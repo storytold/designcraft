@@ -83,7 +83,7 @@ fn clipboard_text(st: &crate::DocState) -> Option<TextSel> {
 
 /// Plain text of a story slice: markers and anchored objects dropped, footnote text omitted.
 fn plain(st: &designcraft_doc::Story) -> String {
-    st.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
+    designcraft_doc::without_markers(&st.text).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
 }
 
 /// Copy the selected text with its formatting. Returns its plain text (for the system clipboard).
@@ -246,7 +246,7 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
 /// characters (U+E000–U+E1FF) that stories use as markers for breaks, footnotes, tables and
 /// variables, since a stray one would be read as a marker without its payload.
 fn outside_text(text: &str) -> Result<String> {
-    let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !designcraft_doc::is_story_marker(*c)).collect();
     if text.is_empty() { Err(super::bad("edit.paste", "the clipboard holds no text")) } else { Ok(text) }
 }
 
@@ -982,7 +982,7 @@ mod paste_tests {
     fn anchored_texts(s: &Session, host: ItemId) -> Vec<String> {
         let d = &s.doc().unwrap().doc;
         // Without the marks the text holds for what is anchored in it.
-        let text = |x: &designcraft_doc::Story| -> String { x.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect() };
+        let text = |x: &designcraft_doc::Story| -> String { designcraft_doc::without_markers(&x.text).collect() };
         let mut out = Vec::new();
         let mut todo = vec![d.item(host).unwrap().text_frame().unwrap().story];
         while let Some(sid) = todo.pop() {

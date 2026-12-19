@@ -374,7 +374,7 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
             let Some((ei, e)) = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style) else { continue };
             let text: String = st.text[r.clone()]
                 .chars()
-                .filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c))
+                .filter(|c| !designcraft_doc::is_story_marker(*c))
                 .map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c })
                 .collect();
             let text = text.trim().to_string();
