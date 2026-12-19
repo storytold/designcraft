@@ -325,9 +325,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.newDocumentDialog" => {
-            // In the default units (Preferences with no document open).
-            let fields = crate::new_document::defaults_for(&app.session.default_new_document());
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("newDocument", fields));
+            app.ui.dialog = Some(crate::new_document::opening_dialog(app));
             Ok(Value::Null)
         }
         "app.openDialog" => match p.get("path").and_then(Value::as_str) {

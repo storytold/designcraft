@@ -292,7 +292,7 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 }
             }
             CollectionEvent::Delete(keys) => {
-                delete = keys.iter().filter_map(|at| list.get(*at)).find(|card| card.key != DEFAULT_CARD).map(|card| card.nd.title.clone());
+                delete = keys.iter().filter_map(|at| list.get(*at)).find_map(|card| card.saved.clone());
             }
             _ => {}
         }
@@ -301,7 +301,7 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         let chosen = list.iter().find(|card| card.key == current && card.key != DEFAULT_CARD);
         let label = tr(app, "Delete Preset");
         if Button::new(label).id_salt("new_document_delete_preset").enabled(chosen.is_some()).show(ui).clicked() {
-            delete = chosen.map(|card| card.nd.title.clone());
+            delete = chosen.and_then(|card| card.saved.clone());
         }
     }
     if let Some(name) = delete

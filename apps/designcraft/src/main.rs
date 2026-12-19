@@ -747,9 +747,11 @@ fn main() -> std::process::ExitCode {
                 }
                 load_prefs(&mut app);
                 // Named presets live in files beside the preferences; the legacy lists in prefs.json move there once.
-                // Without saved preferences they stay in the session's in-memory place.
-                if !no_prefs() {
-                    app.session.set_preset_place(designcraft_engine::presets::Place::Folder(profile::config_dir()));
+                // Without saved preferences or a config folder they stay in the session's in-memory place.
+                if !no_prefs()
+                    && let Some(dir) = profile::config_dir()
+                {
+                    app.session.set_preset_place(designcraft_engine::presets::Place::Folder(Some(dir)));
                     designcraft_engine::presets::migrate_legacy(&mut app.session);
                 }
                 // The theme the Craft apps share; without saved preferences it stays in memory.

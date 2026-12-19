@@ -29,14 +29,17 @@ enum Note {
 }
 
 /// Open the dialog: the export preset `preset` when given (its name filled in as the name to save under, so Save Preset
-/// replaces it), else the last job used (or the Print + Screen preset), on `layouts` when given.
+/// replaces it), else the default export preset (`preset.setDefault`), else the last job used (or the Print + Screen
+/// preset), on `layouts` when given.
 pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>, preset: Option<&str>) {
     let chosen = preset.and_then(|name| presets(app).into_iter().find(|p| p.name == name));
     let editing = chosen.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-    let (job, preset) = match (chosen, app.ui.export_batch.clone()) {
-        (Some(p), _) => (p.job, p.name),
-        (None, Some(j)) => (j, String::new()),
-        (None, None) => {
+    let fallback = designcraft_engine::presets::default::<ExportJob>(&app.session);
+    let (job, preset) = match (chosen, fallback, app.ui.export_batch.clone()) {
+        (Some(p), _, _) => (p.job, p.name),
+        (None, Some((name, job)), _) => (job, name),
+        (None, None, Some(j)) => (j, String::new()),
+        (None, None, None) => {
             let p = builtin_presets().into_iter().next().unwrap_or_default();
             (p.job, p.name)
         }
@@ -51,15 +54,33 @@ pub(crate) fn open_copy(app: &mut DesignApp, job: ExportJob, name: &str) {
 }
 
 fn open_on(app: &mut DesignApp, mut job: ExportJob, layouts: Option<Vec<String>>, preset: &str, preset_name: &str) {
-    let names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
     if let Some(l) = layouts {
         job.layouts = l;
     }
-    job.layouts.retain(|l| names.contains(l));
-    if job.layouts.len() == names.len() {
-        job.layouts.clear();
+    // A preset being edited or copied keeps the layouts it names, also ones this document lacks, so Save Preset writes
+    // its choice back as it was; the preview and the export use the layouts this document has.
+    if preset_name.is_empty() {
+        job = for_document(app, job);
     }
     app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset, "presetName": preset_name})));
+}
+
+/// The active document's layout names, in document order.
+fn layout_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default()
+}
+
+/// `job` on the active document: only the layouts it has, and none named (every layout) when that is all of them or
+/// none of them.
+fn for_document(app: &DesignApp, mut job: ExportJob) -> ExportJob {
+    let names = layout_names(app);
+    if !job.layouts.iter().any(String::is_empty) {
+        job.layouts.retain(|l| names.contains(l));
+        if job.layouts.len() == names.len() {
+            job.layouts.clear();
+        }
+    }
+    job
 }
 
 fn job_of(d: &Dialog) -> ExportJob {
@@ -348,7 +369,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let mut version_generation = d.fields.get("_sdkVersionGeneration").and_then(Value::as_u64).unwrap_or(0);
     let mut job = job_of(d);
     let before = job.clone();
-    let layout_names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
+    let layout_names = layout_names(app);
 
     // ---- Preset.
     let mut manage = false;
@@ -401,22 +422,27 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     if layout_names.len() > 1 {
         controls.row(ui, "export_layouts", true, |ui| {
             for name in &layout_names {
-                let mut on = job.layouts.is_empty() || job.layouts.contains(name);
+                // Naming none of this document's layouts is every layout here, as the export reads it (`for_document`).
+                let every = !job.layouts.iter().any(|l| l.is_empty() || layout_names.contains(l));
+                let mut on = every || job.layouts.contains(name);
                 if controls.check(ui, name, &mut on) {
-                    let mut chosen: Vec<String> = if job.layouts.is_empty() { layout_names.clone() } else { job.layouts.clone() };
+                    let mut chosen: Vec<String> =
+                        if every { layout_names.iter().chain(&job.layouts).cloned().collect() } else { job.layouts.clone() };
                     if on {
                         chosen.push(name.clone());
                     } else {
                         chosen.retain(|x| x != name);
                     }
+                    // A preset's layouts this document lacks stay after the ones it has.
+                    let others: Vec<String> = chosen.iter().filter(|n| !n.is_empty() && !layout_names.contains(n)).cloned().collect();
                     // In document order; every layout chosen is "all" (it follows new layouts too).
                     let ordered: Vec<String> = layout_names.iter().filter(|n| chosen.contains(n)).cloned().collect();
-                    job.layouts = if ordered.len() == layout_names.len() {
+                    job.layouts = if ordered.len() == layout_names.len() && others.is_empty() {
                         vec![]
                     } else if ordered.is_empty() {
                         vec![String::new()]
                     } else {
-                        ordered
+                        ordered.into_iter().chain(others).collect()
                     };
                 }
             }
@@ -548,7 +574,8 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
         let preview = if job.layouts.iter().any(String::is_empty) {
             Err("Choose at least one layout.".to_string())
         } else {
-            app.session.execute("file.exportBatch", &json!({"job": job, "dryRun": true})).map_err(|e| e.to_string())
+            let shown = for_document(app, job.clone());
+            app.session.execute("file.exportBatch", &json!({"job": shown, "dryRun": true})).map_err(|e| e.to_string())
         };
         let (files, error) = match preview {
             Ok(r) => {
@@ -595,7 +622,7 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
         let preset = d.s("preset");
         return crate::presets_dialog::open(app, PRESET_KIND, Some(&preset), Some(back));
     }
-    let job = job_of(d);
+    let job = for_document(app, job_of(d));
     if job.layouts.iter().any(String::is_empty) {
         let e = "Choose at least one layout.".to_string();
         reopen(app, d, &e);

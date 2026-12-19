@@ -11,19 +11,19 @@ const PREFIX: &str = "designcraft.section.";
 /// Added to a section's key for the text it held when that text no longer parsed.
 const UNREADABLE: &str = ".unreadable";
 
-/// Sections in local storage. Each section is read from storage once per page load and kept parsed in memory, since
-/// the preset store reads the whole section for every preset it looks at. It holds no `Storage` handle (not `Send`):
-/// each storage access looks storage up, and without storage (a private window that refuses it) a read finds nothing
-/// and a write is kept for this page only.
+/// Sections in local storage. The preset store reads the whole section for every preset it looks at, so each section
+/// is kept parsed in memory beside the text it was parsed from; a read fetches the text again and parses it only when
+/// it changed (another tab saved). It holds no `Storage` handle (not `Send`): each storage access looks storage up,
+/// and without storage (a private window that refuses it) reads and writes stay in memory for this page.
 #[derive(Default)]
-pub(crate) struct LocalSections(Mutex<HashMap<String, Section>>);
+pub(crate) struct LocalSections(Mutex<HashMap<String, Cached>>);
 
-/// A section as local storage held it at its first use, then as last written.
-enum Section {
-    Table(toml::Table),
-    /// Text that doesn't parse: reads as absent, and is kept under the backup key before a write replaces it.
-    Unreadable(String),
-    Missing,
+/// What a section reads as, and the local storage text that was current when it was set (`None`: no item, or no
+/// storage). While storage still holds that text, reads return `table`: also a table this page couldn't write.
+struct Cached {
+    text: Option<String>,
+    /// `None` for a missing section or text that doesn't parse.
+    table: Option<toml::Table>,
 }
 
 fn storage() -> Option<web_sys::Storage> {
@@ -34,51 +34,51 @@ fn item(key: &str) -> String {
     format!("{PREFIX}{key}")
 }
 
-fn load(key: &str) -> Section {
-    match storage().and_then(|storage| storage.get_item(&item(key)).ok().flatten()) {
-        None => Section::Missing,
-        Some(text) => match text.parse::<toml::Table>() {
-            Ok(table) => Section::Table(table),
-            Err(_) => Section::Unreadable(text),
-        },
-    }
-}
-
 /// Keeps a section's unreadable `text` under its backup key, unless a backup is already there, so a write doesn't
-/// wipe every preset of every kind that a damaged section still holds.
-fn keep_unreadable(storage: &web_sys::Storage, key: &str, text: &str) {
+/// wipe every preset of every kind that a damaged section still holds. Returns whether a backup is there now.
+fn keep_unreadable(storage: &web_sys::Storage, key: &str, text: &str) -> bool {
     let backup = format!("{}{UNREADABLE}", item(key));
     if matches!(storage.get_item(&backup), Ok(Some(_))) {
-        return;
+        return true;
     }
     log::warn!("the settings section `{key}` in local storage no longer reads; its text is kept under `{backup}`");
-    if storage.set_item(&backup, text).is_err() {
-        log::warn!("could not keep the unreadable settings section `{key}` under `{backup}` (storage full or refused)");
-    }
+    storage.set_item(&backup, text).is_ok()
 }
 
 impl SectionStore for LocalSections {
     fn read(&self, key: &str) -> Option<toml::Table> {
+        // `None`: no storage, so this page's copy is all there is.
+        let text = storage().map(|storage| storage.get_item(&item(key)).ok().flatten());
         let mut sections = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match sections.entry(key.to_owned()).or_insert_with(|| load(key)) {
-            Section::Table(table) => Some(table.clone()),
-            Section::Unreadable(_) | Section::Missing => None,
+        if let Some(cached) = sections.get(key)
+            && text.as_ref().is_none_or(|text| *text == cached.text)
+        {
+            return cached.table.clone();
         }
+        let text = text.flatten();
+        let table = text.as_deref().and_then(|text| text.parse::<toml::Table>().ok());
+        sections.insert(key.to_owned(), Cached { text, table: table.clone() });
+        table
     }
 
     fn write(&self, key: &str, table: toml::Table) {
-        let Ok(text) = toml::to_string(&table) else { return };
+        let Ok(new_text) = toml::to_string(&table) else { return };
         let mut sections = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let old = sections.remove(key).unwrap_or_else(|| load(key));
+        let mut text = sections.get(key).and_then(|cached| cached.text.clone());
         if let Some(storage) = storage() {
-            if let Section::Unreadable(old) = &old {
-                keep_unreadable(&storage, key, old);
-            }
-            if storage.set_item(&item(key), &text).is_err() {
+            let current = storage.get_item(&item(key)).ok().flatten();
+            let unreadable = current.as_deref().filter(|old| old.parse::<toml::Table>().is_err());
+            text = current.clone();
+            if unreadable.is_some_and(|old| !keep_unreadable(&storage, key, old)) {
+                // The next write tries again; until then this page reads its own copy.
+                log::error!("could not back up the unreadable settings section `{key}` (storage full or refused); it is left as it is");
+            } else if storage.set_item(&item(key), &new_text).is_ok() {
+                text = Some(new_text);
+            } else {
                 log::warn!("could not keep the settings section `{key}` in local storage (full or refused)");
             }
         }
         // Kept in memory also when storage refused it, so the rest of the page sees the change.
-        sections.insert(key.to_owned(), Section::Table(table));
+        sections.insert(key.to_owned(), Cached { text, table: Some(table) });
     }
 }

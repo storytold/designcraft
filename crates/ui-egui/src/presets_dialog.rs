@@ -663,7 +663,7 @@ fn import_summary(lang: &str, r: &Value) -> String {
     let (added, replaced, skipped, unchanged) = (names("added"), names("replaced"), names("skipped"), names("unchanged"));
     let renamed: Vec<String> =
         r["renamed"].as_array().map(|list| list.iter().filter_map(|v| v["to"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    let count = added.len() + replaced.len();
+    let count = added.len() + replaced.len() + renamed.len();
     let mut parts =
         vec![if count == 1 { tr("Imported 1 preset.").to_owned() } else { tr("Imported {n} presets.").replace("{n}", &count.to_string()) }];
     if !renamed.is_empty() {
@@ -693,7 +693,10 @@ fn export(app: &mut DesignApp, kind: &str, name: &str, source: Option<&str>, pat
     if path.is_some() || app.services.download.is_some() {
         return export_with(app, params);
     }
-    app.ask_save(&format!("{name}.json"), Bound::App, move |app, path| {
+    // A document's preset is read from the active document when the save runs: tie it to the document it was
+    // asked in, so switching documents meanwhile can't export another document's preset.
+    let bound = if source == Some("document") { Bound::Document } else { Bound::App };
+    app.ask_save(&format!("{name}.json"), bound, move |app, path| {
         let mut params = params;
         params["path"] = json!(path);
         export_with(app, params)
