@@ -2681,6 +2681,8 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.paragraphPanel",
         "app.glyphsPanel",
         "app.tablePanel",
+        "app.tableStylesPanel",
+        "app.cellStylesPanel",
         "window.collapseToIcons",
     ];
     let arrangement = ["docking", "dockingHidden", "floating"];
@@ -3454,6 +3456,8 @@ fn reference_workspaces_show_exactly_their_panels() {
                 "character",
                 "characterStyles",
                 "table",
+                "tableStyles",
+                "cellStyles",
                 "story",
                 "dataMerge",
                 "scripts",

@@ -468,8 +468,12 @@ mod tests {
     }
 
     fn event(h: &mut Harness<'_, DesignApp>, event: Option<Event>) {
+        events(h, event.into_iter().collect());
+    }
+
+    fn events(h: &mut Harness<'_, DesignApp>, events: Vec<Event>) {
         let mut raw = std::mem::take(h.input_mut());
-        raw.events.extend(event);
+        raw.events.extend(events);
         let ctx = h.ctx.clone();
         h.state_mut().raw_input_hook(&ctx, &mut raw);
         *h.input_mut() = raw;
@@ -485,10 +489,10 @@ mod tests {
     fn double_click(h: &mut Harness<'_, DesignApp>, label: &str) {
         let at = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect().center();
         event(h, Some(Event::PointerMoved(at)));
+        // Each click's press and release share a frame, so the second press comes within the double-click time.
         for _ in 0..2 {
-            for pressed in [true, false] {
-                event(h, Some(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
-            }
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            events(h, vec![button(true), button(false)]);
         }
         idle(h, 3);
     }
