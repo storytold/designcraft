@@ -33,6 +33,28 @@ fn table_styles(app: &DesignApp) -> Vec<String> {
     app.session.active().map(|st| st.doc.styles.table.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
 }
 
+/// Opens Insert Table or Convert Text to Table (`id`) with the fields `params` gives, as [`default_style_dialog`] makes it.
+pub(crate) fn open_with_default_style(app: &mut DesignApp, id: &str, params: &Value) {
+    app.ui.dialog = Some(default_style_dialog(app, id, params));
+}
+
+/// Insert Table or Convert Text to Table (`id`) with the fields `params` gives. The Table Style starts on the
+/// document's default table style unless `params` names one (`null` included), so OK makes what `table.insert` or
+/// `table.convertFromText` without a style would.
+pub(crate) fn default_style_dialog(app: &DesignApp, id: &str, params: &Value) -> Dialog {
+    let mut d = Dialog::new(id, params.clone());
+    if !d.fields.contains_key("tableStyle")
+        && let Some(st) = app.session.active()
+    {
+        let styles = &st.doc.styles;
+        let default = &styles.default_table;
+        if default != designcraft_doc::BASIC_TABLE && styles.table.iter().any(|t| t.name == *default) {
+            d.fields.insert("tableStyle".into(), json!(default));
+        }
+    }
+    d
+}
+
 /// Table Dimensions (body rows and columns, then header and footer rows, within `table.insert`'s limits) and the Table
 /// Style to apply.
 fn insert_table(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {

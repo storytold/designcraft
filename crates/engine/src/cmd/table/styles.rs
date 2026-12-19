@@ -4,7 +4,7 @@ use std::sync::Arc;
 use designcraft_doc::{Story, Table};
 
 use super::cell::{StrokeEdit, first_baseline_params};
-use super::target::{color_param, edit_table, target};
+use super::target::{edit_table, target};
 use super::{CellStroke, Document, Result, Session, Value, bad, json, ok, str_param};
 
 // ---------- cell and table styles ----------
@@ -18,67 +18,211 @@ fn stroke_param(s: &Session, v: Option<&Value>, cmd: &str) -> Result<Option<Cell
     }
 }
 
-/// Fill in the cell style fields given in `p`.
-fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Option<CellStroke>, cmd: &str) -> Result<()> {
-    if let Some(v) = p.get("basedOn") {
-        cs.based_on = v.as_str().map(str::to_string);
+/// The edges of a style, in the order of `CellStyle::strokes` and `TableStyle::borders`.
+const EDGES: [&str; 4] = ["top", "left", "bottom", "right"];
+
+/// One style edge from `strokes`/`borders`: `None` when absent, `Some(None)` for `null` (the style drops the
+/// edge), else the stroke as `stroke_param` reads it.
+type EdgeParam = Option<Option<CellStroke>>;
+
+/// The per-edge strokes `p[key]` (`strokes` or `borders`): `{top?, left?, bottom?, right?}`, each a stroke
+/// object or `null`.
+fn edge_strokes_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<[EdgeParam; 4]> {
+    let mut out: [EdgeParam; 4] = Default::default();
+    let o = match p.get(key) {
+        None => return Ok(out),
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err(bad(cmd, format!("{key}: {{top?, left?, bottom?, right?}}, each a stroke or null"))),
+    };
+    if let Some(edge) = o.keys().find(|k| !EDGES.contains(&k.as_str())) {
+        return Err(bad(cmd, format!("{key}: unknown edge `{edge}` (top, left, bottom, right)")));
     }
-    if let Some(f) = color_param(p, "fill") {
-        cs.fill = Some(f);
+    for (slot, edge) in out.iter_mut().zip(EDGES) {
+        *slot = match o.get(edge) {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => Some(stroke_param(s, Some(v), cmd).map_err(|e| match e {
+                crate::EngineError::BadParams { cmd, msg } => crate::EngineError::BadParams { cmd, msg: format!("{key}.{edge}: {msg}") },
+                e => e,
+            })?),
+        };
     }
-    if let Some(t) = p.get("tint").and_then(Value::as_f64) {
-        cs.fill_tint = Some(t.clamp(0.0, 1.0) as f32);
+    Ok(out)
+}
+
+/// Set or drop the style edges given in `edges`. Dropping an edge of a uniform stroke keeps the uniform
+/// values on the other edges as their own.
+fn set_edges(uniform: &mut Option<CellStroke>, attrs: &mut [designcraft_doc::CellStrokeAttrs; 4], edges: [EdgeParam; 4]) {
+    if edges.iter().any(|e| matches!(e, Some(None)))
+        && let Some(all) = uniform.take()
+    {
+        for slot in attrs.iter_mut() {
+            let own = std::mem::replace(slot, stroke_attrs(&all));
+            overlay(slot, own);
+        }
+    }
+    for (slot, edge) in attrs.iter_mut().zip(edges) {
+        match edge {
+            None => {}
+            Some(None) => *slot = Default::default(),
+            Some(Some(st)) => *slot = stroke_attrs(&st),
+        }
+    }
+}
+
+/// Lay the attributes `o` sets over `slot`.
+fn overlay(slot: &mut designcraft_doc::CellStrokeAttrs, o: designcraft_doc::CellStrokeAttrs) {
+    slot.weight = o.weight.or(slot.weight);
+    slot.color = o.color.or(slot.color.take());
+    slot.tint = o.tint.or(slot.tint);
+    slot.kind = o.kind.or(slot.kind.take());
+    slot.gap_color = o.gap_color.or(slot.gap_color.take());
+    slot.gap_tint = o.gap_tint.or(slot.gap_tint);
+}
+
+/// The largest cell inset and table space before or after a style takes, in points.
+const MAX_STYLE_POINTS: f64 = 1000.0;
+
+/// `p[key]` as a number clamped to `lo..=hi`: `None` when absent, `Some(None)` for `null` (the style drops the
+/// attribute).
+fn number_attr(p: &Value, key: &str, lo: f64, hi: f64, cmd: &str) -> Result<Option<Option<f64>>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => match v.as_f64() {
+            Some(n) if n.is_finite() => Ok(Some(Some(n.clamp(lo, hi)))),
+            _ => Err(bad(cmd, format!("{key}: a number, or null to remove it"))),
+        },
+    }
+}
+
+/// `p[key]` as a name (a style or swatch): `None` when absent, `Some(None)` for `null`.
+fn name_attr(p: &Value, key: &str, cmd: &str) -> Result<Option<Option<String>>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => Ok(Some(Some(s.clone()))),
+        Some(_) => Err(bad(cmd, format!("{key}: a name, or null to remove it"))),
+    }
+}
+
+/// One cell inset of a style, in points, clamped to 0..=`MAX_STYLE_POINTS`.
+fn inset(v: &Value, what: &str, cmd: &str) -> Result<f64> {
+    v.as_f64().filter(|n| n.is_finite()).map(|n| n.clamp(0.0, MAX_STYLE_POINTS)).ok_or_else(|| bad(cmd, format!("insets: {what} must be a number")))
+}
+
+/// Fill in the cell style fields given in `p`; `null` removes an attribute from the style.
+fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Option<CellStroke>, edges: [EdgeParam; 4], cmd: &str) -> Result<()> {
+    const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+    if let Some(v) = name_attr(p, "basedOn", cmd)? {
+        cs.based_on = v;
+    }
+    if let Some(v) = name_attr(p, "fill", cmd)? {
+        cs.fill = v;
+    }
+    if let Some(v) = number_attr(p, "tint", 0.0, 1.0, cmd)? {
+        cs.fill_tint = v.map(|t| t as f32);
     }
     match p.get("insets") {
-        Some(Value::Number(n)) => {
-            cs.insets = n.as_f64().map(|v| [v.max(0.0); 4]);
+        None => {}
+        Some(Value::Null) => {
+            cs.insets = None;
+            cs.inset_overrides = Default::default();
+        }
+        Some(v @ Value::Number(_)) => {
+            cs.insets = Some([inset(v, "the value", cmd)?; 4]);
             cs.inset_overrides = Default::default();
         }
         Some(Value::Array(a)) if a.len() == 4 => {
-            let v: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).max(0.0)).collect();
-            cs.insets = Some([v[0], v[1], v[2], v[3]]);
+            let mut all = [0.0; 4];
+            for ((slot, v), side) in all.iter_mut().zip(a).zip(SIDES) {
+                *slot = inset(v, &format!("`{side}`"), cmd)?;
+            }
+            cs.insets = Some(all);
             cs.inset_overrides = Default::default();
         }
         // Only the sides named change; the others keep their value and what they inherit.
         Some(Value::Object(o)) => {
-            const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
             if let Some(key) = o.keys().find(|k| !SIDES.contains(&k.as_str())) {
                 return Err(bad(cmd, format!("insets: unknown side `{key}` (top, left, bottom, right)")));
             }
-            for (slot, side) in cs.inset_overrides.iter_mut().zip(SIDES) {
-                if let Some(v) = o.get(side) {
-                    let v = v.as_f64().ok_or_else(|| bad(cmd, format!("insets: `{side}` must be a number")))?;
-                    *slot = Some(v.max(0.0));
+            for (i, side) in SIDES.into_iter().enumerate() {
+                match o.get(side) {
+                    None => {}
+                    Some(Value::Null) => {
+                        // `insets` sets all four sides at once: the other three keep their value as their own.
+                        if let Some(all) = cs.insets.take() {
+                            for (slot, v) in cs.inset_overrides.iter_mut().zip(all) {
+                                slot.get_or_insert(v);
+                            }
+                        }
+                        cs.inset_overrides[i] = None;
+                    }
+                    Some(v) => cs.inset_overrides[i] = Some(inset(v, &format!("`{side}`"), cmd)?),
                 }
             }
         }
-        _ => {}
+        Some(_) => return Err(bad(cmd, "insets: a number, [top, left, bottom, right], {top?, left?, bottom?, right?} or null")),
     }
-    if let Some(v) = p.get("vj") {
-        cs.vj = Some(serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("vj: {e}")))?);
+    match p.get("vj") {
+        None => {}
+        Some(Value::Null) => cs.vj = None,
+        Some(v) => cs.vj = Some(serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("vj: {e}")))?),
     }
     let (first_baseline, first_baseline_min) = first_baseline_params(p, cmd)?;
-    if first_baseline.is_some() {
+    if p.get("firstBaseline").is_some_and(Value::is_null) {
+        cs.first_baseline = None;
+    } else if first_baseline.is_some() {
         cs.first_baseline = first_baseline;
     }
-    if first_baseline_min.is_some() {
+    if p.get("firstBaselineMin").is_some_and(Value::is_null) {
+        cs.first_baseline_min = None;
+    } else if first_baseline_min.is_some() {
         cs.first_baseline_min = first_baseline_min;
     }
-    if let Some(st) = stroke {
+    if p.get("stroke").is_some_and(Value::is_null) {
+        cs.stroke = None;
+        cs.strokes = Default::default();
+    } else if let Some(st) = stroke {
         cs.stroke = Some(st);
         cs.strokes = Default::default();
     }
-    if let Some(ps) = str_param(p, "paragraphStyle") {
-        cs.paragraph_style = Some(ps.to_string());
+    set_edges(&mut cs.stroke, &mut cs.strokes, edges);
+    if let Some(v) = name_attr(p, "paragraphStyle", cmd)? {
+        cs.paragraph_style = v;
     }
     Ok(())
 }
 
+/// Every attribute of `stroke`, as a style edge sets it.
+fn stroke_attrs(stroke: &CellStroke) -> designcraft_doc::CellStrokeAttrs {
+    designcraft_doc::CellStrokeAttrs {
+        weight: Some(stroke.weight),
+        color: Some(stroke.color.clone()),
+        tint: Some(stroke.tint),
+        kind: Some(stroke.kind.clone()),
+        gap_color: Some(stroke.gap_color.clone()),
+        gap_tint: Some(stroke.gap_tint),
+    }
+}
+
+/// The `name` of a new style, trimmed (`fallback` when absent): as for a rename, it can't be
+/// empty or in brackets, which built-in style names take.
+fn create_name(p: &Value, cmd: &str, fallback: &str) -> Result<String> {
+    let Some(name) = str_param(p, "name").map(str::trim) else { return Ok(fallback.to_string()) };
+    if name.is_empty() || name.starts_with('[') {
+        return Err(bad(cmd, format!("can't name a style `{name}`")));
+    }
+    Ok(name.to_string())
+}
+
 pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
-    let base = str_param(p, "name").unwrap_or("Cell Style 1").to_string();
+    const ID: &str = "style.cell.create";
+    let base = create_name(p, ID, "Cell Style 1")?;
+    let shortcut = crate::cmd::style::shortcut::param(ID, p)?.unwrap_or_default();
     let mut cs = designcraft_doc::CellStyle::default();
     if p.get("fromSelection").and_then(Value::as_bool).unwrap_or(false) {
-        let g = target(s, p, "style.cell.create")?;
+        let g = target(s, p, ID)?;
         let d = &s.doc()?.doc;
         let cell = d
             .story(g.story)
@@ -87,21 +231,24 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
                 let (r, c) = t.owner(g.range.r0, g.range.c0);
                 t.cell(r, c)
             })
-            .ok_or_else(|| bad("style.cell.create", "no cell"))?;
+            .ok_or_else(|| bad(ID, "no cell"))?;
         cs.fill = Some(cell.fill.clone());
         cs.fill_tint = Some(cell.fill_tint);
         cs.insets = Some(cell.insets);
         cs.vj = Some(cell.vj);
         cs.first_baseline = Some(cell.first_baseline);
         cs.first_baseline_min = Some(cell.first_baseline_min);
-        cs.stroke = Some(cell.strokes[0].clone());
+        cs.strokes = std::array::from_fn(|i| stroke_attrs(&cell.strokes[i]));
         cs.paragraph_style = cell.text.paras.first().map(|p| p.style.clone());
     }
-    let stroke = stroke_param(s, p.get("stroke"), "style.cell.create")?;
-    cell_style_fields(&mut cs, p, stroke, "style.cell.create")?;
+    let stroke = stroke_param(s, p.get("stroke"), ID)?;
+    let edges = edge_strokes_param(s, p, "strokes", ID)?;
+    cell_style_fields(&mut cs, p, stroke, edges, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
+        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
         cs.name = name.clone();
+        cs.shortcut = shortcut;
         d.styles_mut().cell.push(cs);
         Ok(json!({"name": name}))
     })
@@ -172,7 +319,7 @@ fn change_tables(story: &mut Story, pred: &impl Fn(&Table) -> bool, change: &mut
 }
 
 /// [`change_tables`] over every story of the document, bumping the `rev` of each story with a change.
-fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
+pub(super) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
         // Checked before `story_mut`, which copies a story still shared with the undo history.
         if !d.story(sid).is_some_and(|st| story_has_table(st, &pred)) {
@@ -213,7 +360,7 @@ fn all_descendants<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option
 }
 
 /// Re-apply cell styles named in `names` to every cell using them (after a style edit).
-fn reapply_cell_styles(d: &mut Document, names: &[String]) {
+pub(super) fn reapply_cell_styles(d: &mut Document, names: &[String]) {
     let styles: Vec<_> = names.iter().map(|name| designcraft_doc::resolve_cell_style(&d.styles.cell, name)).collect();
     change_document_tables(
         d,
@@ -231,7 +378,7 @@ fn reapply_cell_styles(d: &mut Document, names: &[String]) {
 }
 
 /// Include descendants when editing an inherited style, with the resolver's depth limit.
-fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
+pub(super) fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
     let styles: Vec<_> = styles.collect();
     // The first style of a name is the one, as the resolver's lookup finds it.
     let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
@@ -358,10 +505,10 @@ fn catalog_after_edit<'a>(
         .collect()
 }
 
-/// Whether an edit sets anything of the style besides its name: only then do the cells and tables
-/// using it take the style again (a rename alone must keep their own overrides).
+/// Whether an edit sets anything of the style besides its name and shortcut: only then do the cells and
+/// tables using it take the style again (a rename alone must keep their own overrides).
 fn sets_attributes(p: &Value) -> bool {
-    p.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "name" | "rename")))
+    p.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "name" | "rename" | "shortcut")))
 }
 
 /// `style.cell.edit`: change a cell style's attributes, based-on or name; a rename follows the
@@ -374,13 +521,21 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "[None] can't be edited; duplicate it to make a style of your own"));
     }
     let stroke = stroke_param(s, p.get("stroke"), ID)?;
+    let edges = edge_strokes_param(s, p, "strokes", ID)?;
+    let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
         let rename = rename_param(&p, &name, ID, "cell", designcraft_doc::NO_CELL_STYLE, |n| d.styles.cell.iter().any(|c| c.name == n))?;
         check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
+        if let Some(sc) = &shortcut {
+            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
+        }
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
-        cell_style_fields(cs, &p, stroke, ID)?;
+        cell_style_fields(cs, &p, stroke, edges, ID)?;
+        if let Some(sc) = shortcut {
+            cs.shortcut = sc;
+        }
         if sets_attributes(&p) {
             let names = dependent_styles(&name, d.styles.cell.iter().map(|cs| (cs.name.as_str(), cs.based_on.as_deref())));
             reapply_cell_styles(d, &names);
@@ -395,7 +550,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Every use of the cell style `from` takes the name `to`: the style itself, the styles based
 /// on it, the table styles naming it in a region and the cells using it.
-fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
+pub(crate) fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
     let st = d.styles_mut();
     for c in &mut st.cell {
         if c.name == from {
@@ -435,6 +590,8 @@ pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> 
     s.edit(|d, _| {
         let mut copy = d.styles.cell.iter().find(|c| c.name == name).cloned().ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
+        // A chord belongs to one style; the copy starts without one.
+        copy.shortcut = Default::default();
         let made = copy.name.clone();
         let mut after: Vec<_> = d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect();
         after.push((made.clone(), copy.based_on.clone()));
@@ -444,9 +601,10 @@ pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> 
     })
 }
 
-fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: Option<CellStroke>) {
-    if let Some(v) = p.get("basedOn") {
-        ts.based_on = v.as_str().map(str::to_string);
+/// Fill in the table style fields given in `p`; `null` removes an attribute from the style.
+fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: TableStyleStrokes, cmd: &str) -> Result<()> {
+    if let Some(v) = name_attr(p, "basedOn", cmd)? {
+        ts.based_on = v;
     }
     for (k, f) in [
         ("header", &mut ts.header),
@@ -455,60 +613,167 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: O
         ("leftColumn", &mut ts.left_column),
         ("rightColumn", &mut ts.right_column),
     ] {
-        if let Some(v) = p.get(k) {
-            *f = v.as_str().map(str::to_string);
+        if let Some(v) = name_attr(p, k, cmd)? {
+            *f = v;
         }
     }
-    // Naming a cell style for a region takes the region off Same as Body; regions not named keep their flag. A
-    // `<region>SameAsBody` flag sent with it wins.
+    // Naming a cell style for a region takes the region off Same as Body, and taking the region out (`null`) takes its
+    // flag out too; regions not named keep their flag. A `<region>SameAsBody` flag sent with it wins.
     for (k, same, flag) in [
         ("header", "headerSameAsBody", &mut ts.header_same_as_body),
         ("footer", "footerSameAsBody", &mut ts.footer_same_as_body),
         ("leftColumn", "leftColumnSameAsBody", &mut ts.left_column_same_as_body),
         ("rightColumn", "rightColumnSameAsBody", &mut ts.right_column_same_as_body),
     ] {
-        if p.get(k).is_some_and(Value::is_string) {
-            *flag = Some(false);
+        match p.get(k) {
+            Some(Value::String(_)) => *flag = Some(false),
+            Some(Value::Null) if p.get(same).is_none() => *flag = None,
+            _ => {}
         }
         if let Some(b) = p.get(same).and_then(Value::as_bool) {
             *flag = Some(b);
         }
     }
-    if let Some(b) = border {
+    if p.get("border").is_some_and(Value::is_null) {
+        ts.border = None;
+        ts.borders = Default::default();
+    } else if let Some(b) = strokes.border {
         ts.border = Some(b);
         ts.borders = Default::default();
     }
-    if let Some(a) = p.get("altRows").and_then(Value::as_object) {
-        let n = |k: &str, d: u32| a.get(k).and_then(Value::as_u64).map_or(d, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        let c = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or(designcraft_color::swatch::NONE).to_string();
-        let t = |k: &str| a.get(k).and_then(Value::as_f64).map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
-        ts.alt_rows = Some(designcraft_doc::AltFills {
-            first: n("first", 1),
-            first_color: c("firstColor"),
-            first_tint: t("firstTint"),
-            next: n("next", 1),
-            next_color: c("nextColor"),
-            next_tint: t("nextTint"),
-            skip_first: n("skipFirst", 0),
-            skip_last: n("skipLast", 0),
-        });
+    set_edges(&mut ts.border, &mut ts.borders, strokes.borders);
+    // `altRows` and `altCols` are whole fill patterns: each replaces what the style had, partial settings
+    // included.
+    match p.get("altRows") {
+        None => {}
+        Some(Value::Null) => {
+            ts.alt_rows = None;
+            ts.row_fills = Default::default();
+        }
+        Some(a @ Value::Object(_)) => {
+            ts.alt_rows = Some(alt_fills(a));
+            ts.row_fills = Default::default();
+        }
+        Some(_) => return Err(bad(cmd, "altRows: {first, firstColor, next, nextColor, …}, or null to remove it")),
     }
-    if let Some(v) = p.get("spaceBefore").and_then(Value::as_f64) {
-        ts.space_before = Some(v);
+    match p.get("altCols") {
+        None => {}
+        Some(Value::Null) => ts.column_fills = Default::default(),
+        Some(a @ Value::Object(_)) => ts.column_fills = designcraft_doc::AltFillsAttrs::from_fills(&alt_fills(a)),
+        Some(_) => return Err(bad(cmd, "altCols: {first, firstColor, next, nextColor, …}, or null to remove it")),
     }
-    if let Some(v) = p.get("spaceAfter").and_then(Value::as_f64) {
-        ts.space_after = Some(v);
+    for (pattern, attrs) in [(strokes.rows, &mut ts.row_strokes), (strokes.columns, &mut ts.column_strokes)] {
+        if let Some(pattern) = pattern {
+            *attrs = pattern.as_ref().map(alt_strokes_attrs).unwrap_or_default();
+        }
+    }
+    if let Some(v) = number_attr(p, "spaceBefore", -MAX_STYLE_POINTS, MAX_STYLE_POINTS, cmd)? {
+        ts.space_before = v;
+    }
+    if let Some(v) = number_attr(p, "spaceAfter", -MAX_STYLE_POINTS, MAX_STYLE_POINTS, cmd)? {
+        ts.space_after = v;
+    }
+    Ok(())
+}
+
+/// A count of an alternating pattern; a count past `u32::MAX` saturates.
+fn pattern_count(a: &Value, key: &str, default: u32) -> u32 {
+    a.get(key).and_then(Value::as_u64).map_or(default, |v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+/// The fill pattern of `altRows` or `altCols`; tints are clamped to 0..1.
+fn alt_fills(a: &Value) -> designcraft_doc::AltFills {
+    let c = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or(designcraft_color::swatch::NONE).to_string();
+    let t = |k: &str| a.get(k).and_then(Value::as_f64).map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
+    designcraft_doc::AltFills {
+        first: pattern_count(a, "first", 1),
+        first_color: c("firstColor"),
+        first_tint: t("firstTint"),
+        next: pattern_count(a, "next", 1),
+        next_color: c("nextColor"),
+        next_tint: t("nextTint"),
+        skip_first: pattern_count(a, "skipFirst", 0),
+        skip_last: pattern_count(a, "skipLast", 0),
     }
 }
 
+/// Every attribute of a stroke pattern, as a style that sets the whole pattern holds it.
+fn alt_strokes_attrs(s: &designcraft_doc::AltStrokes) -> designcraft_doc::AltStrokesAttrs {
+    designcraft_doc::AltStrokesAttrs {
+        first: Some(s.first),
+        next: Some(s.next),
+        first_stroke: stroke_attrs(&s.first_stroke),
+        next_stroke: stroke_attrs(&s.next_stroke),
+        skip_first: Some(s.skip_first),
+        skip_last: Some(s.skip_last),
+    }
+}
+
+/// The table style params that need the document to parse (a stroke type can name a stroke style): `None`
+/// when absent, and for the patterns `Some(None)` for `null`.
+#[derive(Default)]
+struct TableStyleStrokes {
+    border: Option<CellStroke>,
+    borders: [EdgeParam; 4],
+    rows: Option<Option<designcraft_doc::AltStrokes>>,
+    columns: Option<Option<designcraft_doc::AltStrokes>>,
+}
+
+impl TableStyleStrokes {
+    fn parse(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
+        Ok(Self {
+            border: stroke_param(s, p.get("border"), cmd)?,
+            borders: edge_strokes_param(s, p, "borders", cmd)?,
+            rows: alt_strokes_param(s, p, "rowStrokes", cmd)?,
+            columns: alt_strokes_param(s, p, "columnStrokes", cmd)?,
+        })
+    }
+}
+
+/// The stroke pattern `p[key]` (`rowStrokes` or `columnStrokes`), each stroke validated like `border` and
+/// laid over the default pattern's stroke.
+fn alt_strokes_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Option<Option<designcraft_doc::AltStrokes>>> {
+    let a = match p.get(key) {
+        None => return Ok(None),
+        Some(Value::Null) => return Ok(Some(None)),
+        Some(a @ Value::Object(_)) => a,
+        Some(_) => return Err(bad(cmd, format!("{key}: {{first, next, firstStroke, nextStroke, …}}, or null to remove it"))),
+    };
+    let doc = &s.doc()?.doc;
+    let d = designcraft_doc::AltStrokes::default();
+    let stroke = |k: &str, base: CellStroke| -> Result<CellStroke> {
+        match a.get(k).filter(|v| !v.is_null()) {
+            Some(v) => Ok(StrokeEdit::parse(doc, v, cmd)?.apply(base)),
+            None => Ok(base),
+        }
+    };
+    Ok(Some(Some(designcraft_doc::AltStrokes {
+        first: pattern_count(a, "first", 1),
+        next: pattern_count(a, "next", 1),
+        first_stroke: stroke("firstStroke", d.first_stroke)?,
+        next_stroke: stroke("nextStroke", d.next_stroke)?,
+        skip_first: pattern_count(a, "skipFirst", 0),
+        skip_last: pattern_count(a, "skipLast", 0),
+    })))
+}
+
 pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
-    let base = str_param(p, "name").unwrap_or("Table Style 1").to_string();
+    const ID: &str = "style.table.create";
+    let base = create_name(p, ID, "Table Style 1")?;
+    let shortcut = crate::cmd::style::shortcut::param(ID, p)?.unwrap_or_default();
     let mut ts = designcraft_doc::TableStyle::default();
-    let border = stroke_param(s, p.get("border"), "style.table.create")?;
-    table_style_fields(&mut ts, p, border);
+    if p.get("fromSelection").and_then(Value::as_bool).unwrap_or(false) {
+        let g = target(s, p, ID)?;
+        let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+        ts = designcraft_doc::TableStyle::from_table(&t.options);
+    }
+    let strokes = TableStyleStrokes::parse(s, p, ID)?;
+    table_style_fields(&mut ts, p, strokes, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|c| c.name == n), &base);
+        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
         ts.name = name.clone();
+        ts.shortcut = shortcut;
         d.styles_mut().table.push(ts);
         Ok(json!({"name": name}))
     })
@@ -534,23 +799,33 @@ pub(super) fn table_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
-    let border = stroke_param(s, p.get("border"), ID)?;
+    let strokes = TableStyleStrokes::parse(s, p, ID)?;
+    let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
         let rename = rename_param(&p, &name, ID, "table", designcraft_doc::BASIC_TABLE, |n| d.styles.table.iter().any(|t| t.name == n))?;
         check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
+        if let Some(sc) = &shortcut {
+            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
+        }
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
-        table_style_fields(ts, &p, border);
+        table_style_fields(ts, &p, strokes, ID)?;
+        if let Some(sc) = shortcut {
+            ts.shortcut = sc;
+        }
         if sets_attributes(&p) {
             let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
             let styles: Vec<_> = names.iter().map(|name| d.styles.resolve_table_style(name)).collect();
             let cells = d.styles.cell.clone();
+            // Tables on [Basic Table] store no style name.
+            let uses =
+                |ts: &designcraft_doc::TableStyle, t: &Table| ts.name == t.style || (t.style.is_empty() && ts.name == designcraft_doc::BASIC_TABLE);
             change_document_tables(
                 d,
-                |t| styles.iter().any(|ts| ts.name == t.style),
+                |t| styles.iter().any(|ts| uses(ts, t)),
                 |t| {
-                    if let Some(ts) = styles.iter().find(|ts| ts.name == t.style) {
+                    if let Some(ts) = styles.iter().find(|ts| uses(ts, t)) {
                         ts.apply_to(t, &cells);
                     }
                 },
@@ -566,7 +841,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Every use of the table style `from` takes the name `to`: the style itself, the styles based
 /// on it and the tables using it.
-fn rename_table_style(d: &mut Document, from: &str, to: &str) {
+pub(crate) fn rename_table_style(d: &mut Document, from: &str, to: &str) {
     for t in &mut d.styles_mut().table {
         if t.name == from {
             t.name = to.to_string();
@@ -574,6 +849,9 @@ fn rename_table_style(d: &mut Document, from: &str, to: &str) {
         if t.based_on.as_deref() == Some(from) {
             t.based_on = Some(to.to_string());
         }
+    }
+    if d.styles.default_table == from {
+        d.styles_mut().default_table = to.to_string();
     }
     change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
 }
@@ -590,6 +868,8 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
     s.edit(|d, _| {
         let mut copy = d.styles.table.iter().find(|t| t.name == name).cloned().ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|t| t.name == n), &base);
+        // A chord belongs to one style; the copy starts without one.
+        copy.shortcut = Default::default();
         let made = copy.name.clone();
         let mut after: Vec<_> = d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect();
         after.push((made.clone(), copy.based_on.clone()));
@@ -599,8 +879,10 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
     })
 }
 
-/// `name` and `replaceWith` (default `default`) of a style deletion, checked.
-fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String)> {
+/// `name` and `replaceWith` (default `default`) of a style deletion, checked, and whether the
+/// uses lose the deleted style's formatting: `preserveFormatting: false`, read only when the
+/// replacement is the built-in `default`.
+fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String, bool)> {
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing name"))?.to_string();
     let repl = str_param(p, "replaceWith").unwrap_or(default).to_string();
     if name == default {
@@ -609,14 +891,65 @@ fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String)
     if repl == name {
         return Err(bad(cmd, "`replaceWith` can't be the deleted style"));
     }
-    Ok((name, repl))
+    let preserve = match p.get("preserveFormatting") {
+        None => true,
+        Some(Value::Bool(keep)) => *keep,
+        Some(_) => return Err(bad(cmd, "`preserveFormatting` must be true or false")),
+    };
+    let strip = repl == default && !preserve;
+    Ok((name, repl, strip))
+}
+
+/// Deleting with Preserve Formatting off: the attributes `style` (resolved) sets and `cell` does
+/// not override go back to a new cell's values, and the cell loses the style name. Paragraphs
+/// keep their paragraph style.
+fn strip_cell_style(style: &designcraft_doc::CellStyle, cell: &mut designcraft_doc::Cell) {
+    let overridden = style.differs(cell);
+    let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
+    style.reset_only(cell, &attrs);
+    cell.style.clear();
+}
+
+/// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
+/// not override go back to a new table's values, cells still holding a region style `style`
+/// names lose it and the other region styles their place gives them, as in
+/// [`strip_cell_style`], and the table loses the style name.
+fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
+    let overridden = style.differs(t);
+    let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
+    style.reset_only(t, &attrs);
+    // Any region name counts, not only the one the cell's place gives it now: a converted row
+    // keeps the cell style of its old kind.
+    let names: Vec<&String> = [&style.body, &style.header, &style.footer, &style.left_column, &style.right_column]
+        .into_iter()
+        .flatten()
+        .filter(|n| n.as_str() != designcraft_doc::NO_CELL_STYLE)
+        .collect();
+    let nc = t.columns.len();
+    for r in 0..t.rows.len() {
+        for c in 0..nc {
+            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()).filter(|h| names.contains(&h)) else { continue };
+            // The cell holds the highest-precedence style it got, and the lower ones under it:
+            // strip from the top, so a lower style's value for an attribute the top one set reads
+            // as overridden and stays reset.
+            let mut order = vec![held.clone()];
+            order.extend(style.region_styles(t, r, c).into_iter().rev().filter(|n| *n != held));
+            if let Some(cell) = t.cells.get_mut(r * nc + c) {
+                for region in &order {
+                    strip_cell_style(&designcraft_doc::resolve_cell_style(cells, region), cell);
+                }
+            }
+        }
+    }
+    t.style.clear();
 }
 
 /// `style.cell.delete`: the cells using the style, the table styles naming it and the styles
-/// based on it take `replaceWith` (default [None], which keeps the cells' look).
+/// based on it take `replaceWith` (default [None], which keeps the cells' look unless
+/// `preserveFormatting` is false).
 pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.delete";
-    let (name, repl) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
+    let (name, repl, strip) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
     s.edit(|d, _| {
         let parent = d.styles.cell.iter().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?.based_on.clone();
         if !d.styles.cell.iter().any(|c| c.name == repl) {
@@ -658,6 +991,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Its cells take the replacement; cells of the styles based on it follow their new parent.
         let to = designcraft_doc::resolve_cell_style(&d.styles.cell, &repl);
+        let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| designcraft_doc::resolve_cell_style(&d.styles.cell, n)).collect();
         let uses = |c: &designcraft_doc::Cell| c.style == name || based.iter().any(|b| b.name == c.style);
         change_document_tables(
@@ -668,6 +1002,9 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
                     if cell.style == name {
                         // The built-in style is no style: the cells keep their look, even when it was edited.
                         if repl == designcraft_doc::NO_CELL_STYLE {
+                            if strip {
+                                strip_cell_style(&gone, cell);
+                            }
                             cell.style.clear();
                         } else {
                             to.apply_to(cell);
@@ -683,10 +1020,11 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `style.table.delete`: the tables using the style and the styles based on it take
-/// `replaceWith` (default [Basic Table], which keeps the tables' look).
+/// `replaceWith` (default [Basic Table], which keeps the tables' look unless `preserveFormatting`
+/// is false).
 pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.delete";
-    let (name, repl) = delete_params(p, ID, designcraft_doc::BASIC_TABLE)?;
+    let (name, repl, strip) = delete_params(p, ID, designcraft_doc::BASIC_TABLE)?;
     s.edit(|d, _| {
         let parent = d.styles.table.iter().find(|t| t.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?.based_on.clone();
         if !d.styles.table.iter().any(|t| t.name == repl) {
@@ -704,6 +1042,9 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             t.based_on = Some(repl.clone());
         }
         st.table.retain(|t| t.name != name);
+        if st.default_table == name {
+            st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.clone() };
+        }
         let mut based = based;
         if detach {
             // As for cell styles: the replacement and what is based on it resolve differently now.
@@ -717,12 +1058,16 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Its tables take the replacement; tables of the styles based on it follow their new parent.
         let to = d.styles.resolve_table_style(&repl);
+        let gone = before.resolve_table_style(&name);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| d.styles.resolve_table_style(n)).collect();
         let cells = d.styles.cell.clone();
         let uses = |t: &designcraft_doc::Table| t.style == name || based.iter().any(|b| b.name == t.style);
         change_document_tables(d, uses, |t| {
             if t.style == name && repl == designcraft_doc::BASIC_TABLE {
                 // The built-in style is no style: the tables keep their look, even when it was edited.
+                if strip {
+                    strip_table_style(&gone, &cells, t);
+                }
                 t.style.clear();
                 return;
             }
@@ -732,6 +1077,25 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             }
         });
         ok()
+    })
+}
+
+/// `style.table.setDefault`: the table style `table.insert` and `table.convertFromText` apply when
+/// they name none; [Basic Table] resets it to no style.
+pub(super) fn set_default(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "style.table.setDefault";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    let styles = &s.doc()?.doc.styles;
+    if name != designcraft_doc::BASIC_TABLE && !styles.table.iter().any(|t| t.name == name) {
+        return Err(bad(ID, format!("no table style `{name}`")));
+    }
+    let stored = if name == designcraft_doc::BASIC_TABLE { String::new() } else { name.clone() };
+    if styles.default_table == stored {
+        return Ok(json!({"name": name}));
+    }
+    s.edit(|d, _| {
+        d.styles_mut().default_table = stored;
+        Ok(json!({"name": name}))
     })
 }
 
@@ -1112,13 +1476,27 @@ mod style_tests {
     #[test]
     fn only_the_built_in_styles_are_protected_not_every_name_in_brackets() {
         let (mut s, _) = with_table();
-        s.execute("style.cell.create", &json!({"name": "[Custom]"})).unwrap();
-        s.execute("style.table.create", &json!({"name": "[Custom]"})).unwrap();
+        // New styles can't take a name in brackets, but a loaded document can hold such styles.
+        assert!(s.execute("style.cell.create", &json!({"name": "[Custom]"})).is_err());
+        let custom = |name: &str| {
+            (
+                designcraft_doc::CellStyle { name: name.into(), ..Default::default() },
+                designcraft_doc::TableStyle { name: name.into(), ..Default::default() },
+            )
+        };
+        s.edit(|d, _| {
+            let (cell, table) = custom("[Custom]");
+            let styles = d.styles_mut();
+            styles.cell.push(cell);
+            styles.table.push(table);
+            styles.cell.push(custom("[Again]").0);
+            Ok(())
+        })
+        .unwrap();
         s.execute("style.cell.edit", &json!({"name": "[Custom]", "rename": "Custom"})).unwrap();
         s.execute("style.table.edit", &json!({"name": "[Custom]", "rename": "Custom"})).unwrap();
         s.execute("style.cell.delete", &json!({"name": "Custom"})).unwrap();
         s.execute("style.table.delete", &json!({"name": "Custom"})).unwrap();
-        s.execute("style.cell.create", &json!({"name": "[Again]"})).unwrap();
         s.execute("style.cell.delete", &json!({"name": "[Again]"})).unwrap();
         assert!(s.execute("style.cell.delete", &json!({"name": "[None]"})).is_err());
         assert!(s.execute("style.table.edit", &json!({"name": "[Basic Table]", "rename": "Plain"})).is_err());
@@ -1427,13 +1805,13 @@ mod style_tests {
 mod style_alt_rows_tests {
     use serde_json::json;
 
-    use super::table_style_fields;
+    use super::{TableStyleStrokes, table_style_fields};
 
     #[test]
     fn style_alt_rows_counts_saturate() {
         let mut ts = designcraft_doc::TableStyle::default();
         let p = json!({"altRows": {"first": 4294967297u64, "next": 4294967296u64, "skipFirst": 4294967295u64, "skipLast": 3}});
-        table_style_fields(&mut ts, &p, None);
+        table_style_fields(&mut ts, &p, TableStyleStrokes::default(), "style.table.create").unwrap();
         let a = ts.alt_rows.unwrap();
         assert_eq!(a.first, u32::MAX, "first");
         assert_eq!(a.next, u32::MAX, "next");
