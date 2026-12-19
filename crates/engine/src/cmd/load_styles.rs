@@ -680,7 +680,7 @@ fn shallow(src: &Document) -> Option<(Document, Moved)> {
         let group: Vec<&str> = group_of(&name).split('/').take(MAX_GROUP_DEPTH).collect();
         let base = format!("{}/{}", group.join("/"), leaf_of(&name));
         let new = Styles::unique_name(|n| doc.styles.has(kind, n), &base);
-        if super::style::rename_style_of(&mut doc, kind, &name, &new).is_ok() {
+        if super::style::kinds::rename_style_of(&mut doc, kind, &name, &new).is_ok() {
             moved.insert((kind, name), new);
         }
     }
