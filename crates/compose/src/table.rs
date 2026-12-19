@@ -1290,25 +1290,32 @@ impl FoundCell<'_> {
 pub fn find_cell_placed(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<FoundCell<'_>> {
     let mut found = None;
     for (fi, ft) in cs.frames.iter().enumerate() {
-        if search_cell(ft, (table, row, col), fi, designcraft_geom::kurbo::Vec2::ZERO, None, 0, false, &mut found) {
+        if search_cell(
+            ft,
+            (table, row, col),
+            Within { frame: fi, offset: designcraft_geom::kurbo::Vec2::ZERO, clip: None, depth: 0, repeated: false },
+            &mut found,
+        ) {
             break;
         }
     }
     found
 }
 
-/// Depth-first search of `ft`'s tables for a cell; true once a non-repeated placement is found.
-/// `repeated`: a container cell of `ft` is a repeated header or footer cell, so every cell in it is too.
-fn search_cell<'a>(
-    ft: &'a crate::FrameText,
-    (table, row, col): (u64, usize, usize),
+/// Where a nested frame text sits during [`search_cell`].
+#[derive(Clone, Copy)]
+struct Within {
     frame: usize,
     offset: designcraft_geom::kurbo::Vec2,
     clip: Option<Rect>,
     depth: usize,
+    /// A container cell is a repeated header or footer cell, so every cell in it is too.
     repeated: bool,
-    found: &mut Option<FoundCell<'a>>,
-) -> bool {
+}
+
+/// Depth-first search of `ft`'s tables for a cell; true once a non-repeated placement is found.
+fn search_cell<'a>(ft: &'a crate::FrameText, (table, row, col): (u64, usize, usize), at: Within, found: &mut Option<FoundCell<'a>>) -> bool {
+    let Within { frame, offset, clip, depth, repeated } = at;
     for t in &ft.tables {
         if t.table == table
             && let Some(cell) = t.cell(row, col)
@@ -1327,7 +1334,8 @@ fn search_cell<'a>(
             let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
             let shown = c.rect + offset;
             let clip = Some(clip.map_or(shown, |k| k.intersect(shown)));
-            if search_cell(inner, (table, row, col), frame, offset + c.origin.to_vec2(), clip, depth + 1, repeated || c.repeated, found) {
+            let at = Within { frame, offset: offset + c.origin.to_vec2(), clip, depth: depth + 1, repeated: repeated || c.repeated };
+            if search_cell(inner, (table, row, col), at, found) {
                 return true;
             }
         }
