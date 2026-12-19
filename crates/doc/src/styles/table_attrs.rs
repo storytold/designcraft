@@ -416,7 +416,7 @@ impl TableStyle {
     }
 
     /// The row fill attributes this style sets: `row_fills` over the complete `alt_rows`.
-    fn row_fill_attrs(&self) -> AltFillsAttrs {
+    pub(super) fn row_fill_attrs(&self) -> AltFillsAttrs {
         let mut out = self.alt_rows.as_ref().map(AltFillsAttrs::from_fills).unwrap_or_default();
         out.merge(&self.row_fills);
         out

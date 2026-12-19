@@ -31,10 +31,12 @@ fn style_commands_refuse_junk_params() {
     s.execute("file.new", &json!({})).unwrap();
     s.execute("style.cell.create", &json!({"name": "Roomy", "fill": "[Black]", "insets": 4})).unwrap();
     let before = s.doc().unwrap().doc.styles.clone();
-    // Each refused edit also asks to remove the fill, which must not happen either.
+    // Each refused edit also asks for another change (removing the fill), which must not happen either.
     for (cmd, p) in [
         ("style.cell.edit", json!({"name": "Roomy", "fill": null, "insets": {"top": null, "bogus": 1}})),
         ("style.cell.edit", json!({"name": "Roomy", "fill": null, "shortcut": 12})),
+        ("style.cell.edit", json!({"name": "Roomy", "fill": null, "strokes": {"top": {"weight": 2}, "middle": {"weight": 1}}})),
+        ("style.table.edit", json!({"name": "[Basic Table]", "spaceBefore": 9, "borders": {"left": 3}})),
         ("style.sort", json!({"kind": 5})),
     ] {
         assert!(s.execute(cmd, &p).is_err(), "{cmd} {p}");
@@ -111,6 +113,10 @@ fn a_chord_belongs_to_one_style_across_all_kinds() {
     // The paragraph style asking for the table style's chord is refused and keeps its own.
     let err = s.execute("style.paragraph.edit", &json!({"name": "Body Text", "shortcut": "Cmd+Alt+2"})).unwrap_err().to_string();
     assert!(err.contains("Grid"), "{err}");
+    assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"], before);
+
+    // A copy of the table style doesn't take its chord.
+    s.execute("style.table.duplicate", &json!({"name": "Grid"})).unwrap();
     assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"], before);
 }
 

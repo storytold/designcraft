@@ -56,9 +56,9 @@ pub(crate) fn open_options(app: &mut DesignApp, cell: bool, name: &str) {
 
 /// New Cell Style (`cell`) or New Table Style: the options form in new mode, named with the first free "Cell Style N"
 /// or "Table Style N". With a target cell (table) it holds that cell's (table's) look, each attribute set; without one
-/// every attribute is on "(Ignore)".
-pub fn open_new(app: &mut DesignApp, cell: bool) {
-    let Some(st) = app.session.active() else { return };
+/// every attribute is on "(Ignore)". Whether it opened: not without a document.
+pub fn open_new(app: &mut DesignApp, cell: bool) -> bool {
+    let Some(st) = app.session.active() else { return false };
     let styles = &st.doc.styles;
     let taken = |n: &str| if cell { styles.cell.iter().any(|s| s.name == n) } else { styles.table.iter().any(|s| s.name == n) };
     let stem = if cell { "Cell Style" } else { "Table Style" };
@@ -71,6 +71,7 @@ pub fn open_new(app: &mut DesignApp, cell: bool) {
     let mut d = Dialog::new(id, fields);
     d.document = active_document(app);
     app.ui.dialog = Some(d);
+    true
 }
 
 /// The look of the target as a style: the cell the selection starts in (its owner when merged), or the table at the
@@ -98,8 +99,7 @@ fn target_look(app: &DesignApp, cell: bool) -> Option<Value> {
     }
 }
 
-/// A cell style holding `c`'s fill, insets, text placement, stroke and first paragraph style. The stroke is one for all
-/// edges, as the style commands take it: the top edge's.
+/// A cell style holding `c`'s fill, insets, text placement, four edge strokes and first paragraph style.
 fn cell_look(c: &designcraft_doc::Cell) -> CellStyle {
     CellStyle {
         fill: Some(c.fill.clone()),
@@ -108,50 +108,16 @@ fn cell_look(c: &designcraft_doc::Cell) -> CellStyle {
         vj: Some(c.vj),
         first_baseline: Some(c.first_baseline),
         first_baseline_min: Some(c.first_baseline_min),
-        stroke: Some(c.strokes[0].clone()),
+        strokes: std::array::from_fn(|i| CellStrokeAttrs::from_stroke(&c.strokes[i])),
         paragraph_style: c.text.paras.first().map(|p| p.style.clone()),
         ..Default::default()
     }
 }
 
-/// A table style holding `t`'s border (the top side's, one for all sides as the commands take it), alternating fills
-/// and strokes, and space before and after.
+/// A table style holding `t`'s look as `fromSelection` stores it: the four border edges, alternating fills and strokes,
+/// and space before and after.
 fn table_look(t: &designcraft_doc::Table) -> TableStyle {
-    let o = &t.options;
-    let fills =
-        |f: &Option<designcraft_doc::AltFills>| f.as_ref().and_then(|f| serde_json::to_value(f).ok()).and_then(|v| serde_json::from_value(v).ok());
-    let strokes = |s: &Option<designcraft_doc::AltStrokes>| {
-        s.as_ref().map(|s| AltStrokesAttrs {
-            first: Some(s.first),
-            next: Some(s.next),
-            first_stroke: stroke_attrs(&s.first_stroke),
-            next_stroke: stroke_attrs(&s.next_stroke),
-            skip_first: Some(s.skip_first),
-            skip_last: Some(s.skip_last),
-        })
-    };
-    TableStyle {
-        border: Some(o.border_for(0).clone()),
-        row_fills: fills(&o.alt_rows).unwrap_or_default(),
-        column_fills: fills(&o.alt_cols).unwrap_or_default(),
-        row_strokes: strokes(&o.row_strokes).unwrap_or_default(),
-        column_strokes: strokes(&o.column_strokes).unwrap_or_default(),
-        space_before: Some(o.space_before),
-        space_after: Some(o.space_after),
-        ..Default::default()
-    }
-}
-
-/// Every attribute of `s`, set.
-fn stroke_attrs(s: &CellStroke) -> CellStrokeAttrs {
-    CellStrokeAttrs {
-        weight: Some(s.weight),
-        color: Some(s.color.clone()),
-        tint: Some(s.tint),
-        kind: Some(s.kind.clone()),
-        gap_color: Some(s.gap_color.clone()),
-        gap_tint: Some(s.gap_tint),
-    }
+    TableStyle::from_table(&t.options)
 }
 
 /// The delete dialog of cell style (`cell`) or table style `name`.
@@ -309,66 +275,120 @@ fn stroke_attrs_value(a: &CellStrokeAttrs) -> Map<String, Value> {
     v
 }
 
-/// The stroke the dialog shows: the style's, and the edits over it. Empty where the style sets none and nothing was
-/// edited, or where it was put on "(Ignore)".
-fn stroke_shown(d: &Dialog, own: Option<&CellStroke>, key: &str) -> Map<String, Value> {
-    match d.fields.get(key) {
-        Some(Value::Null) => Map::new(),
-        Some(Value::Object(edits)) => {
-            let mut v = stroke_value(own.unwrap_or(&CellStroke::default()));
-            v.extend(edits.iter().map(|(k, x)| (k.clone(), x.clone())));
-            v
-        }
-        _ => own.map(stroke_value).unwrap_or_default(),
-    }
+/// The edges of a style's stroke as the `strokes` and `borders` parameters name them, in the order of
+/// `CellStyle::strokes`, with their labels.
+const EDGES: [(&str, &str); 4] = [("top", "Top"), ("left", "Left"), ("bottom", "Bottom"), ("right", "Right")];
+
+/// Each edge a style sets: its uniform stroke with the edge's own attributes over it, empty where it sets none.
+fn edge_values(uniform: Option<&CellStroke>, edges: &[CellStrokeAttrs; 4]) -> [Map<String, Value>; 4] {
+    std::array::from_fn(|i| {
+        let mut v = uniform.map(stroke_value).unwrap_or_default();
+        v.extend(stroke_attrs_value(&edges[i]));
+        v
+    })
 }
 
-/// Whether the style the dialog has chosen as Based On (else its stored one) gives a stroke: a stroke edited over it
-/// would be a whole stroke from the defaults and replace that one.
-fn base_gives_stroke(app: &DesignApp, d: &Dialog, cell: bool, stored_base: Option<&str>) -> bool {
-    let chosen = d.fields.get("basedOn").and_then(Value::as_str).or(stored_base).filter(|b| !b.is_empty());
-    let Some((base, st)) = chosen.zip(app.session.active()) else { return false };
+/// The edges of the style the form edits (`cell`, else table) and the edges its Based On (the one chosen in the dialog,
+/// else the stored one) gives.
+fn style_edges(app: &DesignApp, d: &Dialog, cell: bool) -> ([Map<String, Value>; 4], [Map<String, Value>; 4]) {
+    let st = app.session.active();
     if cell {
-        designcraft_doc::resolve_cell_style(&st.doc.styles.cell, base).strokes.iter().any(|e| !e.is_empty())
+        let style = draft_cell_style(app, d).unwrap_or_default();
+        let inherited = chosen_base(d, style.based_on.as_deref()).zip(st).map(|(b, st)| {
+            let base = designcraft_doc::resolve_cell_style(&st.doc.styles.cell, &b);
+            edge_values(base.stroke.as_ref(), &base.strokes)
+        });
+        (edge_values(style.stroke.as_ref(), &style.strokes), inherited.unwrap_or_default())
     } else {
-        let resolved = st.doc.styles.resolve_table_style(base);
-        resolved.border.is_some() || resolved.borders.iter().any(|e| !e.is_empty())
+        let style = draft_table_style(app, d).unwrap_or_default();
+        let inherited = chosen_base(d, style.based_on.as_deref()).zip(st).map(|(b, st)| {
+            let base = st.doc.styles.resolve_table_style(&b);
+            edge_values(base.border.as_ref(), &base.borders)
+        });
+        (edge_values(style.border.as_ref(), &style.borders), inherited.unwrap_or_default())
     }
 }
 
-/// Why the stroke fields are not offered: the command replaces all edges with one whole stroke from the defaults, which
-/// would drop edges a style sets one by one (an imported one) and the stroke it inherits from Based On.
-fn stroke_lock(per_edge: &[CellStrokeAttrs; 4], inherits: bool) -> Option<&'static str> {
-    if per_edge.iter().any(|edge| !edge.is_empty()) {
-        Some("This style sets its edges one by one. They stay as they are.")
-    } else if inherits {
-        Some("This style takes its stroke from the style it is based on. Change it there.")
-    } else {
-        None
+/// What edge `i` shows, and whether the style sets it: the edits (the draft's `key` object, `null` for "(Ignore)") over
+/// the style's own edge over what Based On gives over the default edge. An edge the style leaves out shows what Based On
+/// gives, empty when that is nothing.
+fn edge_shown(d: &Dialog, key: &str, own: &Map<String, Value>, inherited: &Map<String, Value>, i: usize) -> (Map<String, Value>, bool) {
+    let under = |over: &[&Map<String, Value>]| {
+        let mut v = stroke_value(&CellStroke::default());
+        v.extend(inherited.clone());
+        for m in over {
+            v.extend((*m).clone());
+        }
+        v
+    };
+    let from_base = || if inherited.is_empty() { Map::new() } else { under(&[]) };
+    match d.fields.get(key).and_then(|edges| edges.get(EDGES[i].0)) {
+        Some(Value::Object(edits)) => (under(&[own, edits]), true),
+        Some(_) => (from_base(), false),
+        None if !own.is_empty() => (under(&[own]), true),
+        None => (from_base(), false),
     }
 }
 
-/// The stroke fields under an "(Ignore)" check box, writing an edit to the draft under `key` (`null` for "(Ignore)");
-/// a style with a `lock` shows its note instead.
-fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&CellStroke>, lock: Option<&str>, key: &str, salt: &str) {
-    if let Some(note) = lock {
-        line(ui, &tr(app, note));
+/// Store an edit of edge `i` in the draft's `key` object.
+fn put_edge(d: &mut Dialog, key: &str, i: usize, edit: Value) {
+    let mut edges = d.fields.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+    edges.insert(EDGES[i].0.into(), edit);
+    d.fields.insert(key.into(), Value::Object(edges));
+}
+
+/// The stroke of a style by edge (`key`: `strokes` or `borders`): an Edge select, then the chosen edge's "(Ignore)"
+/// check box and its stroke fields. Each edge keeps its own setting; an edge on "(Ignore)" that Based On gives shows that
+/// value and says so (`base` names that style), and editing it makes it the style's own.
+fn edges_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool, (key, salt): (&str, &str), base: &str) {
+    let (own, inherited) = style_edges(app, d, cell);
+    let choice_key = format!("{key}Edge");
+    let edge_label = tr(app, "Edge:");
+    let entries: Vec<(String, String)> = EDGES.iter().map(|(k, label)| ((*k).to_owned(), tr(app, label))).collect();
+    let chosen = d.fields.get(&choice_key).and_then(Value::as_str).unwrap_or(EDGES[0].0).to_owned();
+    field(ui, &edge_label, &format!("{salt}_edge"), |ui| {
+        if let Some(picked) = pick(ui, &format!("{salt}_edge_pick"), &edge_label, &chosen, &entries, true) {
+            d.fields.insert(choice_key.clone(), json!(picked));
+        }
+    });
+    let chosen = d.fields.get(&choice_key).and_then(Value::as_str).unwrap_or(EDGES[0].0);
+    let i = EDGES.iter().position(|(k, _)| chosen == *k).unwrap_or(0);
+    let edge_salt = format!("{salt}_{}", EDGES[i].0);
+    let (shown, set) = edge_shown(d, key, &own[i], &inherited[i], i);
+    if let Some(on) = toggle(ui, &format!("{edge_salt}_ignore"), &tr(app, "(Ignore)"), Some(!set), true) {
+        put_edge(d, key, i, if on { Value::Null } else { json!({}) });
         return;
     }
-    let shown = stroke_shown(d, own, key);
-    let ignored = shown.is_empty();
-    if let Some(on) = toggle(ui, &format!("{salt}_ignore"), &tr(app, "(Ignore)"), Some(ignored), true) {
-        d.fields.insert(key.into(), if on { Value::Null } else { json!({}) });
+    if shown.is_empty() {
         return;
     }
-    if ignored {
-        return;
-    }
-    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &Value::Object(shown), true) {
-        let mut edits = d.fields.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, &edge_salt, &Value::Object(shown), true) {
+        let mut edits = d.fields.get(key).and_then(|e| e.get(EDGES[i].0)).and_then(Value::as_object).cloned().unwrap_or_default();
         edits.insert(attribute.into(), value);
-        d.fields.insert(key.into(), Value::Object(edits));
+        put_edge(d, key, i, Value::Object(edits));
     }
+    if !set {
+        inherited_note(app, ui, base);
+    }
+}
+
+/// The edges OK sends under `key`: in new mode every edge the style sets, else each edited edge (`null` for one put on
+/// "(Ignore)"), each a whole stroke as the form shows it. `None` when there are none.
+fn edges_param(app: &DesignApp, d: &Dialog, cell: bool, key: &str) -> Option<Value> {
+    let (own, inherited) = style_edges(app, d, cell);
+    let edited = d.fields.get(key).and_then(Value::as_object);
+    let mut out = Map::new();
+    for (i, (edge, _)) in EDGES.iter().enumerate() {
+        let (shown, set) = edge_shown(d, key, &own[i], &inherited[i], i);
+        if d.b("new") {
+            if set {
+                out.insert((*edge).into(), Value::Object(shown));
+            }
+        } else if edited.is_some_and(|e| e.contains_key(*edge)) {
+            out.insert((*edge).into(), if set { Value::Object(shown) } else { Value::Null });
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// The Style Name, Based On and Shortcut fields every options form starts with. `styles` are the names Based On can
@@ -501,7 +521,6 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
     let (fill_label, tint_label, vj_label, para_label, offset_label, min_label) =
         (tr(app, "Color"), tr(app, "Tint"), tr(app, "Vertical Justification:"), tr(app, "Paragraph Style:"), tr(app, "Offset:"), tr(app, "Min:"));
     let inset_labels = ["Top", "Left", "Bottom", "Right"].map(|l| tr(app, l));
-    let inherits_stroke = style.stroke.is_none() && base_gives_stroke(app, d, true, style.based_on.as_deref());
     let inh = Inherit { own: &own, inherited: &inherited, base: &base_label };
     Stack::new().id_salt("cell_style_options").fill_width().show(ui, |ui, _| {
         Section::new(tr(app, "General")).id_salt("cell_style_general").show(ui, |ui, _| {
@@ -547,7 +566,7 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
         });
         Section::new(tr(app, "Strokes and Fills")).id_salt("cell_style_strokes_fills").show(ui, |ui, _| {
             GroupBox::new(tr(app, "Cell Stroke"), None).id_salt("cell_style_stroke").show(ui, |ui, _| {
-                stroke_form(app, ui, d, style.stroke.as_ref(), stroke_lock(&style.strokes, inherits_stroke), "stroke", "cell_style_stroke");
+                edges_form(app, ui, d, true, ("strokes", "cell_style_stroke"), &base_label);
             });
             GroupBox::new(tr(app, "Cell Fill"), None).id_salt("cell_style_fill").show(ui, |ui, _| {
                 field(ui, &fill_label, "cell_style_fill_color", |ui| {
@@ -639,14 +658,7 @@ fn pattern_values(s: &TableStyle) -> [Value; 4] {
 fn pattern_start(p: &Pattern) -> Value {
     if p.strokes {
         let s = designcraft_doc::AltStrokes { first: 1, next: 1, ..Default::default() };
-        strokes_value(&AltStrokesAttrs {
-            first: Some(s.first),
-            next: Some(s.next),
-            first_stroke: stroke_attrs(&s.first_stroke),
-            next_stroke: stroke_attrs(&s.next_stroke),
-            skip_first: Some(s.skip_first),
-            skip_last: Some(s.skip_last),
-        })
+        strokes_value(&AltStrokesAttrs::from_strokes(&s))
     } else {
         serde_json::to_value(designcraft_doc::AltFills::default()).unwrap_or_default()
     }
@@ -743,7 +755,6 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     // The regions that can take the body's cell style have it as a choice.
     let mut with_same: Vec<(String, String)> = vec![ignore, (SAME_AS_BODY.to_owned(), tr(app, "Same as Body"))];
     with_same.extend(cell_styles.iter().cloned());
-    let inherits_stroke = style.border.is_none() && base_gives_stroke(app, d, false, style.based_on.as_deref());
     let region_labels = REGIONS.map(|(_, label)| format!("{}:", tr(app, label)));
     let (before_label, after_label) = (tr(app, "Space Before:"), tr(app, "Space After:"));
     Stack::new().id_salt("table_style_options").fill_width().show(ui, |ui, _| {
@@ -770,10 +781,11 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                                 d.fields.remove(*key);
                                 d.fields.insert(k.clone(), json!(true));
                             }
+                            // Taking the region out of the style takes its Same as Body flag with it.
                             _ if picked == IGNORE => {
                                 d.fields.insert((*key).into(), Value::Null);
                                 if let Some(k) = &same_key {
-                                    d.fields.insert(k.clone(), json!(false));
+                                    d.fields.remove(k);
                                 }
                             }
                             _ => {
@@ -792,7 +804,7 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
         });
         Section::new(tr(app, "Table Setup")).id_salt("table_style_setup").show(ui, |ui, _| {
             GroupBox::new(tr(app, "Table Border"), None).id_salt("table_style_border").show(ui, |ui, _| {
-                stroke_form(app, ui, d, style.border.as_ref(), stroke_lock(&style.borders, inherits_stroke), "border", "table_style_border");
+                edges_form(app, ui, d, false, ("borders", "table_style_border"), &base_label);
             });
             for (key, label) in [("spaceBefore", &before_label), ("spaceAfter", &after_label)] {
                 field(ui, label, &format!("table_style_{key}"), |ui| {
@@ -891,21 +903,6 @@ fn delete_table_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
 // ---------------------------------------------------------------------------------------------------------------------
 // OK
 
-/// The stroke the edit sends: the whole stroke (the command replaces the style's), from the style's with the edits
-/// over it; `null` for "(Ignore)".
-fn stroke_params(d: &Dialog, own: Option<&CellStroke>, key: &str) -> Option<Value> {
-    match d.fields.get(key)? {
-        Value::Null => Some(Value::Null),
-        _ => Some(Value::Object(stroke_shown(d, own, key))),
-    }
-}
-
-/// Whether a stroke the form holds is left out of OK: typed while the style had none, before the Based On changed to a
-/// style that gives one. The form no longer shows it, and the style keeps inheriting.
-fn drops_stroke(app: &DesignApp, d: &Dialog, cell: bool, own: Option<&CellStroke>, stored_base: Option<&str>) -> bool {
-    own.is_none() && base_gives_stroke(app, d, cell, stored_base)
-}
-
 /// The draft's Shortcut, when it was changed (`""` clears it).
 fn shortcut_param(d: &Dialog) -> Option<Value> {
     d.fields.get("shortcut").filter(|v| v.is_string()).cloned()
@@ -944,9 +941,8 @@ fn create_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
         if !sides.is_empty() {
             params["insets"] = Value::Object(sides);
         }
-        let stroke = stroke_shown(d, style.stroke.as_ref(), "stroke");
-        if !stroke.is_empty() && !drops_stroke(app, d, true, style.stroke.as_ref(), None) {
-            params["stroke"] = Value::Object(stroke);
+        if let Some(edges) = edges_param(app, d, true, "strokes") {
+            params["strokes"] = edges;
         }
     } else {
         let style = draft_table_style(app, d).unwrap_or_default();
@@ -957,9 +953,8 @@ fn create_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
         for (p, own) in PATTERNS.iter().zip(pattern_values(&style)) {
             put(&mut params, p.key, Some(&own));
         }
-        let border = stroke_shown(d, style.border.as_ref(), "border");
-        if !border.is_empty() && !drops_stroke(app, d, false, style.border.as_ref(), None) {
-            params["border"] = Value::Object(border);
+        if let Some(edges) = edges_param(app, d, false, "borders") {
+            params["borders"] = edges;
         }
     }
     params
@@ -974,17 +969,6 @@ fn edit_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
     if rename != name {
         params["rename"] = json!(rename);
     }
-    let (own, stored_base) = app
-        .session
-        .active()
-        .and_then(|st| {
-            if cell {
-                st.doc.styles.cell.iter().find(|c| c.name == name).map(|c| (c.stroke.clone(), c.based_on.clone()))
-            } else {
-                st.doc.styles.table.iter().find(|t| t.name == name).map(|t| (t.border.clone(), t.based_on.clone()))
-            }
-        })
-        .unwrap_or_default();
     let keys: Vec<&str> = if cell {
         CELL_ATTRS.iter().map(|(k, _)| *k).chain(["insets"]).collect()
     } else {
@@ -1003,11 +987,9 @@ fn edit_params(app: &DesignApp, d: &Dialog, cell: bool) -> Value {
     if let Some(sc) = shortcut_param(d) {
         params["shortcut"] = sc;
     }
-    let stroke_key = if cell { "stroke" } else { "border" };
-    if !drops_stroke(app, d, cell, own.as_ref(), stored_base.as_deref())
-        && let Some(s) = stroke_params(d, own.as_ref(), stroke_key)
-    {
-        params[stroke_key] = s;
+    let edges_key = if cell { "strokes" } else { "borders" };
+    if let Some(edges) = edges_param(app, d, cell, edges_key) {
+        params[edges_key] = edges;
     }
     params
 }
@@ -1232,37 +1214,38 @@ mod tests {
         doc.styles_mut().cell.iter_mut().find(|c| c.name == "Edged").unwrap().strokes[1] = edge.clone();
         super::open_options(&mut app, true, "Edged");
         let mut h = open(app);
-        assert!(shows(&h, "This style sets its edges one by one. They stay as they are."));
         click(&mut h, Role::Button, "OK");
         assert_eq!(cell_style(&h, "Edged").unwrap().strokes[1], edge);
     }
 
     #[test]
-    fn a_style_that_inherits_its_stroke_offers_no_partial_stroke_edit() {
+    fn a_style_that_inherits_its_stroke_keeps_inheriting_on_ok() {
         let mut app = app_of();
         app.run("style.cell.create", json!({"name": "Base", "stroke": {"weight": 2, "color": "[Paper]"}})).unwrap();
         app.run("style.cell.create", json!({"name": "Child", "basedOn": "Base"})).unwrap();
         super::open_options(&mut app, true, "Child");
         let mut h = open(app);
-        assert!(shows(&h, "This style takes its stroke from the style it is based on. Change it there."));
+        assert!(shows(&h, "Inherited from Base"));
         click(&mut h, Role::Button, "OK");
-        assert!(cell_style(&h, "Child").unwrap().stroke.is_none(), "the child keeps inheriting");
+        let child = cell_style(&h, "Child").unwrap();
+        assert!(child.stroke.is_none() && child.strokes.iter().all(|e| e.is_empty()), "the child keeps inheriting");
     }
 
     #[test]
-    fn a_stroke_typed_before_a_base_that_gives_one_is_chosen_is_dropped_on_ok() {
+    fn an_edge_typed_before_a_base_that_gives_one_is_chosen_keeps_the_base_values_it_did_not_change() {
         let mut app = app_of();
         app.run("style.cell.create", json!({"name": "Base", "stroke": {"weight": 2, "color": "[Paper]"}})).unwrap();
         app.run("style.cell.create", json!({"name": "Plain"})).unwrap();
         super::open_options(&mut app, true, "Plain");
         let mut h = open(app);
-        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("stroke".into(), json!({"weight": 5}));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("strokes".into(), json!({"top": {"weight": 5}}));
         choose(&mut h, "Based On:", "Base");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none(), "OK is not refused");
         let plain = cell_style(&h, "Plain").unwrap();
         assert_eq!(plain.based_on.as_deref(), Some("Base"));
-        assert!(plain.stroke.is_none(), "the typed stroke is dropped and the style inherits");
+        assert_eq!((plain.strokes[0].weight, plain.strokes[0].color.as_deref()), (Some(5.0), Some("[Paper]")), "the typed edge over the base's");
+        assert!(plain.strokes[1..].iter().all(|e| e.is_empty()), "the other edges keep inheriting");
     }
 
     #[test]

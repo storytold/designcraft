@@ -359,7 +359,7 @@ impl CellStrokeAttrs {
         }
     }
 
-    fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
+    pub fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
         Self {
             weight: Some(stroke.weight),
             color: Some(stroke.color.clone()),
@@ -521,6 +521,18 @@ impl AltStrokesAttrs {
         }
     }
 
+    /// Every attribute of `strokes`, as a style that sets the whole pattern holds it.
+    pub fn from_strokes(strokes: &crate::table::AltStrokes) -> Self {
+        Self {
+            first: Some(strokes.first),
+            next: Some(strokes.next),
+            first_stroke: CellStrokeAttrs::from_stroke(&strokes.first_stroke),
+            next_stroke: CellStrokeAttrs::from_stroke(&strokes.next_stroke),
+            skip_first: Some(strokes.skip_first),
+            skip_last: Some(strokes.skip_last),
+        }
+    }
+
     pub fn apply_to(&self, strokes: &mut Option<crate::table::AltStrokes>) {
         if self.is_empty() {
             return;
@@ -640,6 +652,28 @@ impl CellStyle {
 }
 
 impl TableStyle {
+    /// A style holding the look of a table with options `o`, as a new table style takes it from a table: the four
+    /// border edges, the row and column fills and strokes, and the space before and after, every attribute set.
+    pub fn from_table(o: &crate::table::TableOptions) -> Self {
+        // A table without a fill pattern gives the style a pattern of no rows, which applies as none.
+        let fills = |f: &Option<crate::table::AltFills>| match f {
+            Some(f) => AltFillsAttrs::from_fills(f),
+            None => AltFillsAttrs { first: Some(0), ..Default::default() },
+        };
+        // A table without a stroke pattern has the default one, whose counts of zero draw nothing.
+        let strokes = |s: &Option<crate::table::AltStrokes>| AltStrokesAttrs::from_strokes(&s.clone().unwrap_or_default());
+        Self {
+            borders: std::array::from_fn(|i| CellStrokeAttrs::from_stroke(o.border_for(i))),
+            row_fills: fills(&o.alt_rows),
+            column_fills: fills(&o.alt_cols),
+            row_strokes: strokes(&o.row_strokes),
+            column_strokes: strokes(&o.column_strokes),
+            space_before: Some(o.space_before),
+            space_after: Some(o.space_after),
+            ..Default::default()
+        }
+    }
+
     /// Write the resolved table options, then region cell styles in precedence order:
     /// body, left/right columns, header/footer. Explicit cell formatting is applied later.
     pub fn apply_to(&self, t: &mut crate::table::Table, cells: &[CellStyle]) {
@@ -660,10 +694,9 @@ impl TableStyle {
             t.options.border = borders[0].clone();
             t.options.borders = borders.map(Some);
         }
-        if self.alt_rows.is_some() {
-            t.options.alt_rows = self.alt_rows.clone();
-        }
-        self.row_fills.apply_to(&mut t.options.alt_rows);
+        // The complete legacy pattern with the partial settings over it, written as `apply_only` writes it (a pattern
+        // of no rows is none), so `differs` finds nothing right after.
+        self.row_fill_attrs().apply_to(&mut t.options.alt_rows);
         self.column_fills.apply_to(&mut t.options.alt_cols);
         self.row_strokes.apply_to(&mut t.options.row_strokes);
         self.column_strokes.apply_to(&mut t.options.column_strokes);

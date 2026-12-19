@@ -251,7 +251,8 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
             // The cells change away from the keyboard focus, so screen readers hear what changed.
             Some(applied) => {
                 if app.run(id, params).is_ok() {
-                    let message = crate::i18n::tr(&app.ui.language, applied).replace("{name}", &press.name);
+                    let lang = &app.ui.language;
+                    let message = crate::i18n::tr(lang, applied).replace("{name}", crate::i18n::style_name(lang, &press.name));
                     craft_ui::runtime::access::announce(ctx, message, craft_ui::runtime::access::Politeness::Polite);
                 }
             }

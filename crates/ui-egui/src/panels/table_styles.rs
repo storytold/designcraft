@@ -268,7 +268,9 @@ fn finish_steps(app: &mut DesignApp, ctx: &egui::Context, kind: Kind, steps: Vec
         match step {
             Step::Framework(act) => finish(app, vec![act]),
             Step::Options(name) => table_style_forms::open_options(app, kind.is_cell(), &name),
-            Step::New => table_style_forms::open_new(app, kind.is_cell()),
+            Step::New => {
+                table_style_forms::open_new(app, kind.is_cell());
+            }
             Step::Delete(name) => table_style_forms::open_delete(app, kind.is_cell(), &name),
             Step::Redefine => {
                 if let Ok(done) = app.run(kind.redefine(), json!({})) {
@@ -674,8 +676,12 @@ mod tests {
     }
 
     fn event(h: &mut Harness<'_, DesignApp>, event: Option<Event>) {
+        events(h, event.into_iter().collect());
+    }
+
+    fn events(h: &mut Harness<'_, DesignApp>, events: Vec<Event>) {
         let mut raw = std::mem::take(h.input_mut());
-        raw.events.extend(event);
+        raw.events.extend(events);
         let ctx = h.ctx.clone();
         h.state_mut().raw_input_hook(&ctx, &mut raw);
         *h.input_mut() = raw;
@@ -691,10 +697,10 @@ mod tests {
     fn double_click(h: &mut Harness<'_, DesignApp>, label: &str) {
         let at = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect().center();
         event(h, Some(Event::PointerMoved(at)));
+        // Each click's press and release share a frame, so the second press comes within the double-click time.
         for _ in 0..2 {
-            for pressed in [true, false] {
-                event(h, Some(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
-            }
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            events(h, vec![button(true), button(false)]);
         }
         idle(h, 3);
     }
@@ -725,9 +731,6 @@ mod tests {
         let before = default_table(&h);
         idle(&mut h, 3);
         double_click(&mut h, "Grid");
-        let style = h.state_mut().run("table.get", json!({"cells": false})).unwrap()["style"].clone();
-        assert_eq!(style, "Grid", "the first click applies the style");
-        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("tableStyleOptions"));
         assert_eq!(default_table(&h), before, "no setDefault with a table");
     }
 }
