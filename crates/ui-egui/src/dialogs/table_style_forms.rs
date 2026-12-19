@@ -657,7 +657,9 @@ fn pattern_values(s: &TableStyle) -> [Value; 4] {
 /// The settings a pattern starts with when it is taken off "(Ignore)".
 fn pattern_start(p: &Pattern) -> Value {
     if p.strokes {
-        let s = designcraft_doc::AltStrokes { first: 1, next: 1, ..Default::default() };
+        // Both runs start with the same stroke, so a pattern just turned on is one the table draws.
+        let d = designcraft_doc::AltStrokes::default();
+        let s = designcraft_doc::AltStrokes { first: 1, next: 1, next_stroke: d.first_stroke.clone(), ..d };
         strokes_value(&AltStrokesAttrs::from_strokes(&s))
     } else {
         serde_json::to_value(designcraft_doc::AltFills::default()).unwrap_or_default()
