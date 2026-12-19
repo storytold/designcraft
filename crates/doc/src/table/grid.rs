@@ -124,6 +124,12 @@ impl Table {
         self.header_rows()..self.nrows() - self.footer_rows()
     }
 
+    /// Every grid position, covered cells of merged regions included, in row-major order.
+    pub fn positions(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
+        let nc = self.ncols();
+        (0..self.nrows()).flat_map(move |r| (0..nc).map(move |c| (r, c)))
+    }
+
     /// For every grid position, the (row, col) of the cell that owns it.
     pub fn owners(&self) -> Vec<(usize, usize)> {
         let (nr, nc) = (self.nrows(), self.ncols());

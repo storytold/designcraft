@@ -397,7 +397,7 @@ impl Follow<'_> {
 }
 
 /// How one table follows a catalog change: its style name after, its resolved table style before
-/// and after, and the owner cells whose chain changes.
+/// and after, and the cells whose chain changes.
 struct TableMove {
     name: String,
     old_ts: designcraft_doc::TableStyle,
@@ -405,7 +405,7 @@ struct TableMove {
     cells: Vec<CellMove>,
 }
 
-/// How one owner cell follows: its chains before and after, its `style` after, and whether its
+/// How one cell follows: its chains before and after, its `style` after, and whether its
 /// values move to the new chain (false: they stay, [`Follow::keep_cell_look`]).
 struct CellMove {
     at: (usize, usize),
@@ -424,10 +424,8 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
     let new_ts = after.table_style_named(&name);
     let mut cells = Vec::new();
     if cells_changed || old_ts != new_ts {
-        let mut owners = t.owners();
-        owners.sort_unstable();
-        owners.dedup();
-        for (r, c) in owners {
+        // Covered cells too: merging keeps their formatting for an unmerge to show.
+        for (r, c) in t.positions() {
             let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
             let old = CellChain::build(&before.cell, &old_ts, t, r, c, &cell.style, false);
             let direct = old.direct.as_deref().map(|d| f.cell_after(d)).unwrap_or_default();

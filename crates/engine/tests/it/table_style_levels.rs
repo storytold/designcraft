@@ -58,6 +58,24 @@ fn a_table_style_edit_keeps_a_directly_applied_cell_style() {
     assert_eq!((body.style.as_str(), body.fill.as_str()), ("Wide Body", CYAN), "region cells follow the region");
 }
 
+/// Merging keeps a covered cell's formatting for an unmerge to show, so a style edit reaches the
+/// covered cell too and the unmerged cell shows the edited value.
+#[test]
+fn a_style_edit_reaches_cells_a_merge_covers() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    s.execute("table.merge", &json!({"table": table, "rows": [1, 1], "cols": [0, 1]})).unwrap();
+    let before = cell(&s, sid, table, 1, 1);
+
+    s.execute("style.cell.edit", &json!({"name": "Body", "fill": CYAN})).unwrap();
+    s.execute("table.unmerge", &json!({"table": table, "row": 1, "col": 0})).unwrap();
+    let (owner, uncovered) = (cell(&s, sid, table, 1, 0), cell(&s, sid, table, 1, 1));
+    assert_ne!(uncovered.fill, before.fill, "the uncovered cell follows the edit");
+    assert_eq!(uncovered.fill, owner.fill, "and matches the cell that covered it");
+}
+
 /// A table style that sets only part of the row fill pattern leaves the rest to the table: a
 /// count the table set itself survives an edit of a region cell style and of another table option.
 #[test]

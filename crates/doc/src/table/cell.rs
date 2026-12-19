@@ -294,7 +294,7 @@ impl Cell {
     pub fn with_text(text: &str, para: ParaFormat) -> Cell {
         Cell { text: Story::with_text(StoryId(0), text, para), ..Default::default() }
     }
-    /// A cell with this cell's formatting and no text (new rows / columns, unmerged cells).
+    /// A cell with this cell's formatting and no text (split and merged cells).
     pub fn blank_like(&self) -> Cell {
         let mut c = Cell { row_span: 1, col_span: 1, ..self.clone() };
         let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, ..p }).unwrap_or_default();
@@ -303,6 +303,11 @@ impl Cell {
         c.text.paras[0] = para;
         c.text.chars[0].format = fmt;
         c
+    }
+    /// A new cell with this cell's formatting and no text (new rows / columns), linked to its
+    /// table style's region styles.
+    pub fn new_like(&self) -> Cell {
+        Cell { unlinked: false, ..self.blank_like() }
     }
     pub fn has_fill(&self) -> bool {
         self.fill != designcraft_color::swatch::NONE

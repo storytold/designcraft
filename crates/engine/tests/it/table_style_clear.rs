@@ -57,6 +57,12 @@ fn a_broken_link_stops_style_edits_reaching_the_cell_or_table() {
     assert_eq!(after.cell(0, 0).unwrap().fill, before.cell(0, 0).unwrap().fill, "the unlinked cell keeps its fill");
     assert_ne!(after.cell(1, 1).unwrap().fill, before.cell(1, 1).unwrap().fill, "a body cell still on the region style follows the edit");
 
+    // A row inserted beside the unlinked cell is a new cell, on the region style again.
+    s.execute("table.insertRow", &json!({"table": id, "row": 0, "where": "above"})).unwrap();
+    s.execute("style.cell.edit", &json!({"name": "Body", "insets": 9})).unwrap();
+    let t = table(&s, at);
+    assert_ne!(t.cell(0, 0).unwrap().insets, t.cell(1, 0).unwrap().insets, "the new cell follows the edit, the unlinked one does not");
+
     // A second table stays on Data and shows the edit does reach tables using it.
     let linked = new_table(&mut s);
     s.execute("style.table.apply", &json!({"name": "Data", "table": linked.1})).unwrap();

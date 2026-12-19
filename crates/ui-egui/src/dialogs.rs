@@ -5183,17 +5183,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     "conflicts": d.s("conflicts"),
                 }),
             )?;
-            // The styles land in panels away from the dialog, so the status bar says how many came.
-            let n: usize = ["paragraph", "character", "cell", "table"]
-                .iter()
-                .map(|kind| {
-                    let r = &done[*kind];
-                    let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
-                    len("added") + len("replaced") + len("renamed")
-                })
-                .sum();
-            let text = crate::i18n::tr(&app.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
-            app.status(text);
+            app.status_loaded_styles(&done);
             Ok(done)
         }
         "importOptions" => app.open_file(

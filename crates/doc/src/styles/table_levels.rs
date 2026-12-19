@@ -121,20 +121,13 @@ pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bo
     changed
 }
 
-/// The owner cells of `t`, once each, in row-major order.
-fn owner_cells(t: &Table) -> Vec<(usize, usize)> {
-    let mut owners = t.owners();
-    owners.sort_unstable();
-    owners.dedup();
-    owners
-}
-
-/// Moves every owner cell of `t` from the chains under (`old_cells`, `old_ts`) to the chains under
-/// (`new_cells`, `new_ts`) with [`restyle_cell`], each cell keeping its direct style, or dropping
-/// it when `clear_cell_styles`. A cell's `style` ends as its direct style, else the new winning
-/// region style ("" when none). `clear_cell_styles` also clears `unlinked`; otherwise unlinked
-/// cells are not touched. Table options are not touched (see [`restyle_table`]). True when a cell
-/// changed.
+/// Moves every cell of `t`, covered cells of merged regions included (merging keeps their
+/// formatting for an unmerge to show), from the chains under (`old_cells`, `old_ts`) to the
+/// chains under (`new_cells`, `new_ts`) with [`restyle_cell`], each cell keeping its direct
+/// style, or dropping it when `clear_cell_styles`. A cell's `style` ends as its direct style,
+/// else the new winning region style ("" when none). `clear_cell_styles` also clears `unlinked`;
+/// otherwise unlinked cells are not touched. Table options are not touched (see
+/// [`restyle_table`]). True when a cell changed.
 pub fn restyle_table_cells(
     t: &mut Table,
     old_cells: &[CellStyle],
@@ -145,7 +138,7 @@ pub fn restyle_table_cells(
     clear_cell_styles: bool,
 ) -> bool {
     let mut changed = false;
-    for (r, c) in owner_cells(t) {
+    for (r, c) in t.positions() {
         let Some(cell) = t.cell(r, c) else { continue };
         if cell.unlinked && !clear_cell_styles {
             continue;

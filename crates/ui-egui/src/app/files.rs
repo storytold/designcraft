@@ -193,6 +193,21 @@ impl DesignApp {
         })
     }
 
+    /// Says in the status bar how many styles the `style.load` result `done` brought in: they land
+    /// in panels away from the dialog or file request that loaded them.
+    pub(crate) fn status_loaded_styles(&mut self, done: &Value) {
+        let n: usize = ["paragraph", "character", "cell", "table"]
+            .iter()
+            .map(|kind| {
+                let r = &done[*kind];
+                let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
+                len("added") + len("replaced") + len("renamed")
+            })
+            .sum();
+        let text = crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
+        self.status(text);
+    }
+
     /// Ask an asynchronous host (web) for files for `purpose`; they arrive through the inbox.
     /// `relink:{asset}` relinks that graphic from the chosen file; `relinkFiles` relinks every
     /// missing graphic from the chosen files of the same names.
@@ -481,7 +496,9 @@ impl DesignApp {
                 }
                 _ => {}
             }
-            return self.run("style.load", params);
+            let done = self.run("style.load", params)?;
+            self.status_loaded_styles(&done);
+            return Ok(done);
         }
         // A zipped package (a document with its Document Fonts) opens like the document.
         let layout = opens_as_document(&file.name)

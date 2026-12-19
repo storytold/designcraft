@@ -251,11 +251,11 @@ impl serde::Serialize for HashCell<'_> {
             diagonal,
             unlinked,
         } = self.0;
-        (
-            (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
-            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal, unlinked),
-        )
-            .serialize(s)
+        let head = (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min);
+        let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
+        // A linked cell serializes as it did before `unlinked` existed, so files saved earlier
+        // keep their fingerprints.
+        if *unlinked { (head, tail, true).serialize(s) } else { (head, tail).serialize(s) }
     }
 }
 
