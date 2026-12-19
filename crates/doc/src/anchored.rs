@@ -687,7 +687,7 @@ mod tests {
             title_style: None,
             create_bookmarks: false,
         });
-        let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index }), ..Default::default() };
+        let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index, cell: None }), ..Default::default() };
         assert_eq!(d.toc_at(&sel(host, 0)), Some(0));
         assert_eq!(d.toc_at(&sel(host, 1)), None);
         assert_eq!(d.toc_at(&crate::Selection::default()), None);

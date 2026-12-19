@@ -979,7 +979,7 @@ fn for_each_placed_wrapping_anchored(
             let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
             for o in &ft.objects {
                 if item_has_visible_wrap(doc, &o.object.item, 0) {
-                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index });
+                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index, cell: None });
                     f(owner, &o.object.item, fxf * Affine::translate(o.origin.to_vec2()));
                 }
             }
