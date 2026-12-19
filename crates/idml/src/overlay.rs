@@ -115,6 +115,7 @@ fn same_import(old: &Scan, was: &doc::Story, now: &doc::Story, expected: &[Wante
         direction,
         vertical,
         optical_margin,
+        frame_grid,
         tables,
         notes,
         endnotes,
@@ -131,6 +132,7 @@ fn same_import(old: &Scan, was: &doc::Story, now: &doc::Story, expected: &[Wante
         || *direction != now.direction
         || *vertical != now.vertical
         || *optical_margin != now.optical_margin
+        || *frame_grid != now.frame_grid
         || *tables != now.tables
         || *notes != now.notes
         || *endnotes != now.endnotes
