@@ -76,9 +76,8 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::cmd::table::step_cell(s, true);
     }
     // The caret of a cell selection is in its first cell, so this also covers a selected graphic cell.
-    let st = s.doc()?;
-    if !text.is_empty() && st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
-        return Err(bad("text.insert", crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    if !text.is_empty() {
+        refuse_graphic_cell(s, "text.insert")?;
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;
@@ -192,6 +191,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pos = r.start + text.len() - trail;
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
+        // Typed text goes into the caret's cell; the cells selected before are left, so a
+        // following Backspace edits that text instead of emptying them.
+        if !text.is_empty() {
+            sel.cells = None;
+        }
         if t.cell.is_none() {
             if let Some((range, len)) = auto_edit {
                 d.adjust_text_ranges(t.story, range, len);
@@ -376,7 +380,17 @@ pub fn quote_marks(language: &str) -> [char; 4] {
     }
 }
 
+/// A graphic cell's text is hidden: no edit reaches it.
+fn refuse_graphic_cell(s: &Session, id: &str) -> Result<()> {
+    let st = s.doc()?;
+    if st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
+        return Err(bad(id, crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    }
+    Ok(())
+}
+
 pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
+    refuse_graphic_cell(s, "text.delete")?;
     let tracking = s.doc()?.doc.settings.track_changes;
     s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
@@ -409,6 +423,7 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.selection.cells.is_some() {
         return crate::cmd::table::clear_cells(s, &json!({}));
     }
+    refuse_graphic_cell(s, "text.delete")?;
     let forward = bool_or(p, "forward", false);
     let word = bool_or(p, "word", false);
     let tracking = s.doc()?.doc.settings.track_changes;

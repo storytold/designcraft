@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 
 use designcraft_doc::{ItemId, TextDirection};
 
+use super::selection::entering;
 use super::{CellAddr, CellRange, Result, Selection, Session, StoryId, Table, TableSel, TextSel, Value, bad, json};
 
 /// An arrow key's direction as drawn on screen. In a right-to-left table, `Right` is logically
@@ -180,7 +181,7 @@ pub(super) fn move_to_cell(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let st = s.doc_mut()?;
-    st.selection = Selection::text(TextSel { anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: c.table, row, col }), ..t });
+    st.selection = entering(&st.doc, TextSel { anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: c.table, row, col }), ..t });
     st.bump_revision();
     Ok(json!({"row": row, "col": col, "frame": frame.map(|f| f.0)}))
 }
@@ -204,11 +205,14 @@ pub(crate) fn extend_cells(s: &mut Session, arrow: Arrow) -> Result<Value> {
     let (row, col) = g.owner(c.row, c.col);
     let anchor = g.cell((row, col));
     let (last_row, last_col) = g.last();
-    let from = s.doc()?.selection.cells.filter(|cs| cs.story == t.story && cs.table == c.table).map_or(anchor, |cs| CellRange {
-        r0: cs.range.r0.min(last_row),
-        c0: cs.range.c0.min(last_col),
-        r1: cs.range.r1.min(last_row),
-        c1: cs.range.c1.min(last_col),
+    // A stored range can cover part of a merged cell (`table.select` of one position): it counts whole.
+    let from = s.doc()?.selection.cells.filter(|cs| cs.story == t.story && cs.table == c.table).map_or(anchor, |cs| {
+        tb.expand_range(CellRange {
+            r0: cs.range.r0.min(last_row),
+            c0: cs.range.c0.min(last_col),
+            r1: cs.range.r1.min(last_row),
+            c1: cs.range.c1.min(last_col),
+        })
     });
     // The focus is the range's corner opposite the anchor cell.
     let mut fr = if anchor.r0 <= from.r0 { from.r1 } else { from.r0 };
@@ -277,18 +281,12 @@ pub(crate) fn leave_cell(s: &mut Session, arrow: Arrow) -> Result<Value> {
     };
     let target = g.cell((row, col));
     let graphic = tb.cell(row, col).is_some_and(|x| x.graphic.is_some());
-    let range = tb.expand_range(target);
     let frame = shown(s, t.story, c.table, &(target.r0..=target.r1), t.frame).map(|(f, _)| f);
     let cell = CellAddr { table: c.table, row, col };
     let st = s.doc_mut()?;
     // Entering forward or down starts at the text's start, backward or up at its end.
     let pos = if graphic || matches!(step, Step::Forward | Step::Down) { 0 } else { st.doc.text_story(t.story, Some(cell)).map_or(0, |x| x.len()) };
-    let text = TextSel { anchor: pos, focus: pos, frame, cell: Some(cell), ..t };
-    st.selection = if graphic {
-        Selection { cells: Some(TableSel { story: t.story, table: c.table, range }), text: Some(text), ..Default::default() }
-    } else {
-        Selection::text(text)
-    };
+    st.selection = entering(&st.doc, TextSel { anchor: pos, focus: pos, frame, cell: Some(cell), ..t });
     st.bump_revision();
     Ok(json!({"pos": pos, "cell": {"row": row, "col": col}}))
 }

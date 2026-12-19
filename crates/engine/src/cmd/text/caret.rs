@@ -494,6 +494,8 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // Cell grid directions are visual, so a table move takes the arrow as pressed, before the
     // vertical-text remap below. Footnote text addressed as a cell is no table cell.
     let arrow = t.cell.filter(|c| c.footnote_id().is_none()).and_then(|_| crate::cmd::table::Arrow::parse(&dir));
+    // A graphic cell's text is hidden: its caret is at both ends, so an arrow leaves the cell.
+    let in_graphic_cell = arrow.is_some() && crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell);
     if extend
         && let Some(arrow) = arrow
         && st.selection.cells.is_some()
@@ -555,6 +557,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         "storyEnd" => text.len(),
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
     };
+    let new = if in_graphic_cell { pos } else { new };
     s.typing_format = None;
     if let Some(arrow) = arrow
         && new == pos

@@ -2209,3 +2209,21 @@ fn a_click_in_a_graphic_cell_selects_the_cell() {
     let cell = designcraft_doc::CellAddr { table: tid, row: 1, col: 1 };
     assert!(s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().text.is_empty(), "the hidden text stays empty");
 }
+
+#[test]
+fn backspace_after_typing_over_a_cell_range_removes_only_the_typed_text() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    for row in 0..2 {
+        for col in 0..2 {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "text": format!("r{row}c{col}")})).unwrap();
+        }
+    }
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    for c in s.execute("table.get", &json!({})).unwrap()["cells"].as_array().unwrap() {
+        let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
+        assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) keeps its text");
+    }
+}
