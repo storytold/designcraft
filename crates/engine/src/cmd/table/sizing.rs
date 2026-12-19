@@ -128,7 +128,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let st = s.doc()?;
     check_border_frame(st, p, g.story)?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width).collect()
     } else {
@@ -180,7 +180,7 @@ pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let g = target(s, p, ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     if t.cells.iter().any(|c| c.row_span > 1) {
         return Err(bad(ID, "unmerge cells that span rows first"));
     }

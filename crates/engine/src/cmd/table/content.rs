@@ -17,10 +17,10 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
         && ts.story == sid
         && ts.table == tid
         && tid2 == tid
-        && s.doc()?.doc.story(sid).and_then(|st| st.tables.get(&tid)).is_some_and(|t| t.selected_owners(ts.range).binary_search(&(fr, fc)).is_ok())
+        && s.doc()?.doc.story(sid).and_then(|st| st.find_table(tid)).is_some_and(|t| t.selected_owners(ts.range).binary_search(&(fr, fc)).is_ok())
     {
         let (nr, nc) = {
-            let t = s.doc()?.doc.story(sid).and_then(|st| st.tables.get(&tid)).ok_or_else(|| bad(ID, "no table"))?;
+            let t = s.doc()?.doc.story(sid).and_then(|st| st.find_table(tid)).ok_or_else(|| bad(ID, "no table"))?;
             (t.nrows(), t.ncols())
         };
         let r = ts.range;
@@ -33,7 +33,7 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let n = hi - lo + 1;
             let r2 = s.edit(|d, selm| {
-                let t = d.story_mut(sid).and_then(|st| st.table_mut(tid)).ok_or_else(|| bad(ID, "no table"))?;
+                let t = d.story_mut(sid).and_then(|st| st.find_table_mut(tid)).ok_or_else(|| bad(ID, "no table"))?;
                 let mv = |t: &mut designcraft_doc::Table, a: usize, b: usize| if rows { t.move_row(a, b) } else { t.move_col(a, b) };
                 let new_lo = if target > hi {
                     for _ in 0..n {
@@ -68,7 +68,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     let (nw, nh) = designcraft_render::natural_size(bytes, 0).ok_or_else(|| bad(ID, "invalid image dimensions"))?;
     let fill = p.get("fit").and_then(Value::as_str) == Some("fill");
     // Compute fitting before the edit: a small EPS can overflow in a huge cell.
-    let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let (r, c) = t.owner(g.range.r0, g.range.c0);
     let cell = t.cell(r, c).ok_or_else(|| bad(ID, "no cell"))?;
     let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
@@ -90,7 +90,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
         let fresh = designcraft_doc::AssetId(d.alloc());
         let aid = d.add_asset(designcraft_doc::Asset { id: fresh, ..asset });
         let st = d.story_mut(g.story).ok_or_else(|| bad(ID, "no story"))?;
-        let t = st.table_mut(g.table).ok_or_else(|| bad(ID, "no table"))?;
+        let t = st.find_table_mut(g.table).ok_or_else(|| bad(ID, "no table"))?;
         let cell = t.cell_mut(r, c).ok_or_else(|| bad(ID, format!("no cell {r},{c}")))?;
         cell.graphic = Some(designcraft_doc::Graphic {
             layer_options: None,

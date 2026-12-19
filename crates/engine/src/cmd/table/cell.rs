@@ -392,18 +392,17 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // When every value already matches the target cells, the document is left as it is and no
     // undo step is recorded.
-    let current = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let current = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let mut edited_table = Table::clone(current);
     apply(&mut edited_table);
-    if edited_table == **current {
+    if edited_table == *current {
         return ok();
     }
     // The edited copy takes the table's place, so the table is not copied a second time.
     s.edit(|d, sel| {
-        let st = d.story_mut(g.story).ok_or_else(|| bad(ID, "no story"))?;
+        let st = d.story_mut(g.story).and_then(|st| st.table_host_mut(g.table)).ok_or_else(|| bad(ID, "no table"))?;
         let t = st.tables.get_mut(&g.table).ok_or_else(|| bad(ID, "no table"))?;
         *t = std::sync::Arc::new(edited_table);
-        st.rev = st.rev.wrapping_add(1);
         clamp_selection(d, sel);
         ok()
     })
@@ -416,7 +415,7 @@ pub(super) fn get_cell_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let edges = EdgeSel::parse(p.get("edges"), ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let owners = t.owners();
     let outline = t.expand_range(g.range);
     let rtl = t.options.direction == designcraft_doc::TextDirection::RightToLeft;
@@ -470,7 +469,7 @@ pub(super) fn get_cell_diagonal(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.getCellDiagonal";
     let g = target(s, p, ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let keys = ["lines", "weight", "color", "tint", "type", "gapColor", "gapTint", "inFront"];
     let mut slots: [Option<Value>; 8] = Default::default();
     for (r, c) in t.selected_owners(g.range) {

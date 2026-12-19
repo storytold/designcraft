@@ -221,7 +221,7 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let anchor = match t.cell {
             None => None,
             Some(c) if c.table == designcraft_doc::FOOTNOTE_TABLE => st.note_anchor(c.row as u64),
-            Some(c) => table_anchor(st, c.table),
+            Some(c) => st.outer_table(c.table).and_then(|o| table_anchor(st, o)),
         };
         let cs = s.cache.get(d, t.story, None);
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };

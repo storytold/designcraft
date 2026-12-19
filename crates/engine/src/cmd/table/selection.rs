@@ -7,7 +7,7 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.select")?;
     let (nr, nc) = {
         let st = s.doc()?;
-        let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad("table.select", "no table"))?;
+        let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad("table.select", "no table"))?;
         (t.nrows(), t.ncols())
     };
     let mut r = g.range;
@@ -32,8 +32,13 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
             if !in_story {
                 return Err(bad("table.select", format!("frame {} is not in story {}", fid.0, g.story.0)));
             }
+            // A frame shows a nested table where it shows the outermost table holding it.
+            let mut outer = g.table;
+            while let Some(Some(c)) = st.doc.story(g.story).and_then(|story| story.table_parent(outer)) {
+                outer = c.table;
+            }
             let cs = s.cache.get(&st.doc, g.story, None);
-            let shows_table = cs.frame(fid).is_some_and(|ft| ft.tables.iter().any(|t| t.table == g.table));
+            let shows_table = cs.frame(fid).is_some_and(|ft| ft.tables.iter().any(|t| t.table == outer));
             if !shows_table {
                 return Err(bad("table.select", format!("frame {} does not show table {}", fid.0, g.table)));
             }
@@ -42,7 +47,7 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let st = s.doc_mut()?;
     // The caret goes in the cell that covers the range's first position, a merged one included.
-    let (row, col) = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).map_or((r.r0, r.c0), |t| t.owner(r.r0, r.c0));
+    let (row, col) = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).map_or((r.r0, r.c0), |t| t.owner(r.r0, r.c0));
     // The caret's frame is kept only within the same story.
     let frame = explicit_frame.or_else(|| st.selection.text.filter(|t| t.story == g.story).and_then(|t| t.frame));
     st.selection = Selection {
@@ -68,7 +73,7 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     let n = p.get("row").and_then(Value::as_u64).filter(|&n| n >= 1).ok_or_else(|| bad(ID, "row must be a whole number from 1"))?;
     let (index, owners, nc) = {
         let st = s.doc()?;
-        let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
         let (h, f, nr) = (t.header_rows(), t.footer_rows(), t.nrows());
         let (section, first, count) = match str_param(p, "section").unwrap_or("body") {
             "header" => ("header", 0, h),
@@ -155,7 +160,7 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
     let c = t.cell.ok_or_else(|| bad("table.nextCell", "not in a cell"))?;
     let (owners, nr, nc) = {
         let st = s.doc()?;
-        let tb = st.doc.story(t.story).and_then(|x| x.tables.get(&c.table)).ok_or_else(|| bad("table.nextCell", "no table"))?;
+        let tb = st.doc.story(t.story).and_then(|x| x.find_table(c.table)).ok_or_else(|| bad("table.nextCell", "no table"))?;
         (tb.owners(), tb.nrows(), tb.ncols())
     };
     let cur = c.row * nc + c.col;
@@ -185,7 +190,7 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
 pub(crate) fn one_selected_cell_to_text(s: &mut Session) -> Result<()> {
     let st = s.doc_mut()?;
     let (Some(cs), Some(t)) = (st.selection.cells, st.selection.text) else { return Ok(()) };
-    let Some(tb) = st.doc.story(cs.story).and_then(|x| x.tables.get(&cs.table)) else { return Ok(()) };
+    let Some(tb) = st.doc.story(cs.story).and_then(|x| x.find_table(cs.table)) else { return Ok(()) };
     let (row, col) = tb.owner(cs.range.r0, cs.range.c0);
     if tb.owner(cs.range.r1, cs.range.c1) != (row, col) {
         return Ok(());
@@ -209,7 +214,7 @@ pub(super) fn toggle_selection(s: &mut Session) -> Result<Value> {
             let (row, col) = st
                 .doc
                 .story(cs.story)
-                .and_then(|x| x.tables.get(&cs.table))
+                .and_then(|x| x.find_table(cs.table))
                 .map_or((cs.range.r0, cs.range.c0), |tb| tb.owner(cs.range.r0, cs.range.c0));
             let cell = CellAddr { table: cs.table, row, col };
             let len = st.doc.text_story(cs.story, Some(cell)).map_or(0, |x| x.len());

@@ -1972,3 +1972,70 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }
+
+#[test]
+fn a_nested_table_is_found_and_edited_through_its_parent_cell() {
+    let (mut s, _, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let made = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let inner = made["table"].as_u64().unwrap();
+    check(&s);
+    assert_eq!(made["parent"], json!({"table": outer, "row": 0, "col": 0}));
+    assert_eq!(s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.table), Some(inner), "the caret is in the new table");
+    let outer_before = s.execute("table.get", &json!({"table": outer})).unwrap();
+    assert_eq!(outer_before["cells"][0]["tables"], json!([inner]));
+    let inner_before = s.execute("table.get", &json!({"table": inner})).unwrap();
+    assert_eq!(inner_before["parent"]["table"], outer);
+
+    s.execute("table.setCell", &json!({"table": inner, "fill": "[Black]"})).unwrap();
+    check(&s);
+    let inner_after = s.execute("table.get", &json!({"table": inner})).unwrap();
+    assert_ne!(inner_after["cells"], inner_before["cells"], "the nested table changed");
+    assert_eq!(s.execute("table.get", &json!({"table": outer})).unwrap(), outer_before, "the outer table did not");
+}
+
+#[test]
+fn duplicate_table_ids_are_repaired_on_open() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // The nested table takes its parent's id, as a file written before ids were unique per story
+    // tree can have it.
+    s.edit(|d, _| {
+        let cell = d.text_story_mut(doc::StoryId(sid), Some(doc::CellAddr { table: outer, row: 0, col: 0 })).unwrap();
+        let mut t = (*cell.tables.remove(&inner).unwrap()).clone();
+        t.id = outer;
+        cell.tables.insert(outer, std::sync::Arc::new(t));
+        for p in &mut cell.paras {
+            if p.table == Some(inner) {
+                p.table = Some(outer);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    back.check().unwrap();
+    let st = back.story(doc::StoryId(sid)).unwrap();
+    let first = st.tables.get(&outer).expect("the first table in anchor order keeps its id");
+    let nested: Vec<u64> = first.cell(0, 0).unwrap().text.tables.keys().copied().collect();
+    assert_eq!(nested.len(), 1, "the nested table is still there");
+    assert_ne!(nested[0], outer, "and has an id of its own");
+    assert_eq!(st.table_parent(nested[0]), Some(Some(doc::CellAddr { table: outer, row: 0, col: 0 })));
+}
+
+#[test]
+fn converting_a_table_to_text_keeps_its_nested_tables() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Inner"})).unwrap();
+    s.execute("table.convertToText", &json!({"table": outer})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(outer).is_none(), "the outer table became text");
+    assert_eq!(st.table_parent(inner), Some(None), "the nested table is anchored in the story's own text");
+    assert_eq!(st.tables[&inner].cell(0, 0).unwrap().text.text, "Inner", "with its content");
+}

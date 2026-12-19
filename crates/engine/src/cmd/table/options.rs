@@ -69,9 +69,14 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.get")?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad("table.get", "no table"))?;
+    let story = st.doc.story(g.story).ok_or_else(|| bad("table.get", "no story"))?;
+    let t = story.find_table(g.table).ok_or_else(|| bad("table.get", "no table"))?;
+    // A nested table's anchor is in its parent cell's text.
+    let parent = story.table_parent(g.table).flatten();
+    let anchor = st.doc.text_story(g.story, parent).and_then(|x| x.table_anchor(g.table));
     let mut out = json!({
-        "story": g.story.0, "table": g.table, "anchor": st.doc.story(g.story).and_then(|x| x.table_anchor(g.table)),
+        "story": g.story.0, "table": g.table, "anchor": anchor,
+        "parent": parent.map(|c| json!({"table": c.table, "row": c.row, "col": c.col})),
         "rows": t.rows, "columns": t.columns, "headerRows": t.header_rows(), "footerRows": t.footer_rows(),
         "options": t.options, "range": g.range, "style": t.style,
     });
@@ -82,8 +87,10 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|&(r, c)| owners[r * t.ncols() + c] == (r, c))
             .filter_map(|(r, c)| {
                 let cell = t.cell(r, c)?;
+                let tables: Vec<u64> = cell.text.paras.iter().filter_map(|p| p.table).filter(|id| cell.text.tables.contains_key(id)).collect();
                 Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
-                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style, "diagonal": cell.diagonal}))
+                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style, "diagonal": cell.diagonal,
+                    "tables": tables}))
             })
             .collect();
         out["cells"] = json!(cells);

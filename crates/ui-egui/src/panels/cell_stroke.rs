@@ -215,7 +215,7 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
             let cell = text.cell?;
             (text.story, cell.table, designcraft_doc::CellRange::cell(cell.row, cell.col))
         };
-        let grid = st.doc.story(story)?.tables.get(&table)?;
+        let grid = st.doc.story(story)?.find_table(table)?;
         (range.r0 <= range.r1 && range.c0 <= range.c1 && range.r1 < grid.rows.len() && range.c1 < grid.columns.len())
             .then_some((story.0, table, range.r0, range.r1, range.c0, range.c1))
     });
