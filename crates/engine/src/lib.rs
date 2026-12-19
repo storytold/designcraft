@@ -403,6 +403,11 @@ pub struct Prefs {
     /// Preferences › Units & Increments set with no document open: what new documents start
     /// with, as InDesign's application defaults. A document keeps its own once made.
     pub default_units: DefaultUnits,
+    /// Preferences › Clipboard Handling › When Pasting from Other Applications: whether another
+    /// application's formatted content (another Craft app's objects, an HTML table) pastes with its
+    /// formatting or as the clipboard's plain text. DesignCraft's own copies are unaffected.
+    #[serde(rename = "clipboardPaste")]
+    pub paste_from_other_apps: PasteFrom,
 }
 
 /// Units & Increments for new documents (Preferences with no document open), in the keys
@@ -505,6 +510,17 @@ impl SaveFormat {
     }
 }
 
+/// How content from other applications pastes (Preferences › Clipboard Handling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PasteFrom {
+    /// Text and Formatting: formatted text, tables and objects paste as they were.
+    #[default]
+    Formatted,
+    /// Text Only: the clipboard's plain text.
+    TextOnly,
+}
+
 /// A starter autocorrect list (common English typing slips).
 pub fn default_autocorrect() -> Vec<(String, String)> {
     [
@@ -560,6 +576,7 @@ impl Default for Prefs {
             recent_files_max: 20,
             save_format: SaveFormat::Designcraft,
             default_units: DefaultUnits::default(),
+            paste_from_other_apps: PasteFrom::Formatted,
         }
     }
 }
