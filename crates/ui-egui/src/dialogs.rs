@@ -3710,6 +3710,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
         "colorPicker" => crate::i18n::tr(&app.ui.language, "Color Picker"),
         "swatchOptions" => crate::i18n::tr(&app.ui.language, "Swatch Options"),
+        "deleteSwatch" => crate::i18n::tr(&app.ui.language, "Delete Swatch"),
         "colorGroupOptions" => crate::i18n::tr(&app.ui.language, "Color Group Options"),
         "layerSettings" => crate::i18n::tr(&app.ui.language, "Layer Options"),
         crate::effects_dialog::ID => crate::i18n::tr(&app.ui.language, "Effects"),
@@ -4359,6 +4360,18 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// Delete Swatch's OK: on the document it opened on, the swatch goes and what used it keeps its colour, as an unnamed
+/// colour, or takes the swatch chosen.
+fn confirm_delete_swatch(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    if d.fields.get("doc") != Some(&crate::object_style_dialog::document_key(app)) {
+        return Err("the active document changed after Delete Swatch opened".to_string());
+    }
+    let name = d.s("name");
+    let replace = d.s("replaceWith");
+    let params = if replace.is_empty() { json!({"name": name, "keepColor": true}) } else { json!({"name": name, "replaceWith": replace}) };
+    app.run("swatch.delete", params)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -4491,6 +4504,16 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 "style.character.delete",
                 json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_CHAR_STYLE) } else { json!(replace) }}),
             )
+        }
+        "deleteSwatch" => {
+            let r = confirm_delete_swatch(app, &d);
+            if let Err(e) = &r {
+                // Keep the dialog open with the reason (another document, or a refused replacement).
+                let mut d = d.clone();
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
         }
         "swatchOptions" | "colorGroupOptions" | "layerSettings" => {
             let r = match d.id.as_str() {

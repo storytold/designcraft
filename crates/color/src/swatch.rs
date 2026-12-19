@@ -60,6 +60,15 @@ pub struct Swatch {
 }
 
 impl Swatch {
+    /// Whether this swatch is made from swatch `name`: a tint of it, or a gradient with a stop on it.
+    pub fn is_made_from(&self, name: &str) -> bool {
+        match &self.value {
+            SwatchValue::Tint { base, .. } => base == name,
+            SwatchValue::Gradient { gradient } => gradient.stops.iter().any(|st| st.swatch.as_deref() == Some(name)),
+            _ => false,
+        }
+    }
+
     pub fn color(name: &str, c: Color) -> Self {
         Swatch {
             name: name.into(),

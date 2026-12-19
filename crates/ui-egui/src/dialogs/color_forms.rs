@@ -1,5 +1,5 @@
-//! Framework forms of the colour dialogs: the Color Picker, Swatch Options, Color Group Options, Layer Options and
-//! Color Theme.
+//! Framework forms of the colour dialogs: the Color Picker, Swatch Options, Delete Swatch, Color Group Options, Layer
+//! Options and Color Theme.
 //!
 //! Each form edits the same `Dialog` draft its native body edits, and OK and Cancel go through the host's `confirm` and
 //! `cancel`, so the commands, the document and its undo steps are the native windows'. The Color Picker is the
@@ -8,6 +8,7 @@
 
 use super::framework::Form;
 use super::options::{dialog_color, set_color};
+use super::text_forms::{line, message, pick};
 use super::{PickComp, Picked, nums, picked_of, store_picked};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -36,6 +37,8 @@ use serde_json::{Value, json};
 pub(crate) const COLOR_PICKER: Form = Form::new(color_picker).width(580.0).initial_focus(Initial::Keep);
 /// Swatch Options: the swatch's name and what its kind lets the user change.
 pub(crate) const SWATCH_OPTIONS: Form = Form::new(swatch_options);
+/// Delete Swatch, for a swatch in use: what uses it takes another swatch, or keeps the colour.
+pub(crate) const DELETE_SWATCH: Form = Form::new(delete_swatch).width(380.0).fixed_size();
 /// Color Group Options: the group's name.
 pub(crate) const COLOR_GROUP_OPTIONS: Form = Form::new(color_group_options);
 /// Layer Options: the layer's name, colour and flags.
@@ -372,6 +375,38 @@ fn swatch_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     None
 }
 
+/// The swatches that can take the place of swatch `name` in `doc`: the Swatches panel's others, but not one made from
+/// it, and only colour swatches when tints or gradients are made from it (as `swatch.delete` checks).
+pub(crate) fn replacements(doc: &designcraft_doc::Document, name: &str) -> Vec<String> {
+    let colours_only = doc.swatches.iter().any(|w| w.is_made_from(name));
+    doc.swatches
+        .iter()
+        .filter(|w| w.name != name && !w.hidden && !w.is_made_from(name))
+        .filter(|w| !colours_only || matches!(w.value, designcraft_color::SwatchValue::Color { .. }))
+        .map(|w| w.name.clone())
+        .collect()
+}
+
+/// Delete Swatch: the question, then what the objects and text using the swatch take: its colour, kept as an unnamed
+/// colour (the default, an empty `replaceWith`), or another swatch.
+fn delete_swatch(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let question = tr(app, "Delete the swatch \"{name}\"?").replace("{name}", &name);
+    let prompt = tr(app, "This swatch is in use. What uses it takes:");
+    let mut entries = vec![(String::new(), tr(app, "Its colour, as an unnamed colour"))];
+    entries.extend(replacements(&app.session.active()?.doc, &name).into_iter().map(|n| (n.clone(), n)));
+    let replace = d.s("replaceWith");
+    Stack::new().id_salt("delete_swatch").fill_width().show(ui, |ui, _| {
+        line(ui, &question);
+        message(ui, &prompt, false);
+        if let Some(next) = pick(ui, "delete_swatch_replace", &prompt, &replace, &entries, true) {
+            d.fields.insert("replaceWith".into(), json!(next));
+        }
+        status(app, ui, d);
+    });
+    None
+}
+
 /// Color Group Options: the group's new name.
 fn color_group_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     Stack::new().id_salt("color_group_options").fill_width().show(ui, |ui, _| {
@@ -603,6 +638,46 @@ mod tests {
         assert_eq!(w.undo_steps(), steps + 1, "one undo step");
         w.app.run("edit.undo", json!({})).unwrap();
         assert!(doc(&w).swatch("Brand").is_some());
+    }
+
+    #[test]
+    fn delete_swatch_keeps_the_colour_by_default_gives_the_chosen_swatch_or_cancels() {
+        use super::super::framework::style_forms::tests::{app_of, choose, click, dialog, open, shows};
+        let setup = || {
+            let mut app = app_of();
+            app.run("swatch.create", json!({"name": "Brand", "color": "#c03060"})).unwrap();
+            app.run("swatch.create", json!({"name": "Sea", "color": "#108080"})).unwrap();
+            let id = app.run("frame.create", json!({"rect": [72, 72, 200, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+            app.run("object.fill", json!({"swatch": "Brand", "ids": [id]})).unwrap();
+            let doc = crate::object_style_dialog::document_key(&app);
+            app.ui.dialog = Some(Dialog::new("deleteSwatch", json!({"name": "Brand", "doc": doc})));
+            (app, designcraft_doc::ItemId(id))
+        };
+        let prompt = "This swatch is in use. What uses it takes:";
+        let state = |h: &super::super::framework::style_forms::tests::Window, id| {
+            let d = &h.state().session.active().unwrap().doc;
+            (d.swatch("Brand").map(|w| w.hidden), d.item(id).unwrap().fill.swatch.clone())
+        };
+
+        let (app, id) = setup();
+        let mut h = open(app);
+        assert!(shows(&h, "Delete the swatch \"Brand\"?"));
+        assert!(shows(&h, prompt));
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(state(&h, id), (Some(true), "Brand".into()), "the frame keeps the colour, now unnamed");
+
+        let (app, id) = setup();
+        let mut h = open(app);
+        choose(&mut h, prompt, "Sea");
+        assert_eq!(dialog(&h).s("replaceWith"), "Sea");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(state(&h, id), (None, "Sea".into()), "the swatch is gone and the frame takes Sea");
+
+        let (app, id) = setup();
+        let mut h = open(app);
+        click(&mut h, Role::Button, "Cancel");
+        assert_eq!(state(&h, id), (Some(false), "Brand".into()), "Cancel deletes nothing");
     }
 
     #[test]

@@ -869,6 +869,7 @@ mod framework {
     /// What a row's menu or the panel menu asks for, run after the menus are shown.
     enum Action {
         Run(&'static str, Value),
+        Delete(String),
         ApplyStroke(String),
         ColorTheme,
     }
@@ -883,8 +884,22 @@ mod framework {
                     let _ = crate::panels::apply_swatch(app, true, &name, None);
                 }
                 Action::ColorTheme => crate::menus::activate(app, "swatch.addColorTheme", &Value::Null),
+                Action::Delete(name) => {
+                    delete(app, &name);
+                }
             }
         }
+    }
+
+    /// Delete Swatch: a swatch nothing uses goes at once (true when it went); for one in use, the Delete Swatch dialog
+    /// asks what takes its place.
+    fn delete(app: &mut DesignApp, name: &str) -> bool {
+        if app.session.active().is_some_and(|st| st.doc.swatch_in_use(name)) {
+            let doc = crate::object_style_dialog::document_key(app);
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("deleteSwatch", json!({"name": name, "doc": doc})));
+            return false;
+        }
+        app.run("swatch.delete", json!({"name": name})).is_ok()
     }
 
     /// The Swatches panel: the proxy, Formatting Affects and Tint row, the swatch list and the footer.
@@ -1093,7 +1108,7 @@ mod framework {
                     }
                     Divider::horizontal().show(ui);
                     if item(ui, "Delete Swatch") {
-                        picked = Some(Action::Run("swatch.delete", json!({"name": name})));
+                        picked = Some(Action::Delete(name.clone()));
                     }
                 }
                 picked
@@ -1160,7 +1175,8 @@ mod framework {
     /// InDesign's bottom row: the panel menu, New Color Group, New Swatch and Delete Swatch (the one last picked).
     fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, identity: (u64, u64), fill_cur: Option<&str>) {
         let lang = app.ui.language.clone();
-        let picked: Option<String> = ui.data(|d| d.get_temp(egui::Id::unique(PICKED))).filter(|n: &String| doc.swatch(n).is_some_and(|w| !w.locked));
+        let picked: Option<String> =
+            ui.data(|d| d.get_temp(egui::Id::unique(PICKED))).filter(|n: &String| doc.swatch(n).is_some_and(|w| !w.locked && !w.hidden));
         let front = if app.ui.stroke_front { "stroke" } else { "fill" };
         let button = |ui: &mut Ui, action: FooterAction, target: Option<&str>, label: &str, enabled: bool| {
             IconButton::new(IconSpec::glyph(&action))
@@ -1192,7 +1208,7 @@ mod framework {
         });
         if deleted
             && let Some(name) = &picked
-            && app.run("swatch.delete", json!({"name": name})).is_ok()
+            && delete(app, name)
         {
             ui.data_mut(|d| d.remove::<String>(egui::Id::unique(PICKED)));
         }
@@ -2471,12 +2487,19 @@ mod swatches_header_tests {
         h.get_by_label("Formatting affects container (J)").click();
         h.run_steps(2);
         assert!(!h.state().ui.formatting_affects_text);
-        // Delete Swatch removes the swatch last clicked.
+        // Delete Swatch removes the swatch last clicked. That click made it the frame's stroke, so the Delete Swatch
+        // dialog asks what takes its place, and the stroke follows the answer.
         h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, "Brand"))).click();
         h.run_steps(2);
         h.get_by_label("Delete Swatch").click();
         h.run_steps(2);
+        assert!(h.state().session.doc().unwrap().doc.swatch("Brand").is_some(), "nothing deleted before the answer");
+        let d = h.state_mut().ui.dialog.as_mut().expect("the Delete Swatch dialog");
+        assert_eq!((d.id.as_str(), d.s("name")), ("deleteSwatch", "Brand".to_string()));
+        d.fields.insert("replaceWith".into(), json!("C=100 M=0 Y=0 K=0"));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
         assert!(h.state().session.doc().unwrap().doc.swatch("Brand").is_none());
+        assert_eq!(items(h.state())[0].stroke.swatch, "C=100 M=0 Y=0 K=0");
     }
 
     /// The course's chapter 23: a swatch added as "C=14 M=8 Y=95 K=0" is renamed in the panel by
@@ -2871,6 +2894,11 @@ mod footer_action_tests {
         assert_eq!(undo_len(&h), undo);
         assert!(picked(&h).is_none());
         pick_row(&mut h, "Port Stroke");
+        // The click also filled the selected frame with it; undone, nothing uses it, so Delete Swatch removes it at
+        // once (a swatch in use opens the Delete Swatch dialog instead).
+        h.state_mut().app.run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 2);
+        assert_eq!(picked(&h).as_deref(), Some("Port Stroke"));
         let before = h.state().app.session.active().unwrap().doc.swatches.clone();
         let undo = undo_len(&h);
         let journal = h.state().app.session.journal.len();
@@ -2888,6 +2916,20 @@ mod footer_action_tests {
         undo_once(&mut h);
         assert_eq!(h.state().app.session.active().unwrap().doc.swatches, before);
         assert!(picked(&h).is_none(), "Undo restores the swatch, not a new Delete intent");
+    }
+
+    #[test]
+    fn delete_swatch_on_a_swatch_in_use_asks_what_takes_its_place() {
+        let mut app = app_with_swatches();
+        app.run("object.fill", json!({"swatch": "Port Fill"})).unwrap();
+        let mut h = harness(app);
+        pick_row(&mut h, "Port Fill");
+        let journal = h.state().app.session.journal.len();
+        click_toolbar(&mut h, "Delete Swatch");
+        assert!(calls(&h, journal, "swatch.delete").is_empty(), "nothing deleted before the answer");
+        let d = h.state().app.ui.dialog.as_ref().expect("the Delete Swatch dialog");
+        assert_eq!((d.id.as_str(), d.s("name")), ("deleteSwatch", "Port Fill".to_string()));
+        assert!(h.state().app.session.active().unwrap().doc.swatch("Port Fill").is_some());
     }
 
     #[test]

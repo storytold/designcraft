@@ -329,7 +329,32 @@ impl Document {
                 *v = to.to_string();
             }
         };
-        let n = Names { visit: &rename };
+        self.visit_swatch_refs(&Names { visit: &rename });
+    }
+
+    /// Whether anything uses swatch `name`: a tint based on it, a gradient stop, an ink printed on
+    /// its plate, a style, a new-object default, a page item, text, a table or a note, as
+    /// [`Document::rename_swatch_refs`] follows them. Its colour group and its own ink settings
+    /// (printed as process, its alias) don't count. Walks a copy
+    /// of the document, so it costs about one copy of every page item and story: for a dialog, not
+    /// for every frame.
+    pub fn swatch_in_use(&self, name: &str) -> bool {
+        let found = std::cell::Cell::new(false);
+        let seen = |v: &mut String| {
+            if v == name {
+                found.set(true);
+            }
+        };
+        let mut copy = self.clone();
+        copy.color_groups.clear();
+        copy.inks.to_process.clear();
+        copy.inks.aliases.retain(|(ink, _)| ink != name);
+        copy.visit_swatch_refs(&Names { visit: &seen });
+        found.get()
+    }
+
+    /// Every swatch name the document holds outside the swatch list's own names, through `n`.
+    fn visit_swatch_refs(&mut self, n: &Names) {
         for w in &mut self.swatches {
             match &mut w.value {
                 SwatchValue::Tint { base, .. } => n.s(base),
