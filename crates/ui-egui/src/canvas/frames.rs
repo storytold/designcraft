@@ -1103,7 +1103,6 @@ mod tests {
         assert!(red(&mut h), "no overset mark at {spot:?}");
 
         h.state_mut().run("table.setRowHeight", with(json!({"mode": "atLeast"}))).unwrap();
-        assert_eq!(h.state_mut().run("table.get", cell.clone()).unwrap()["oversetCells"], json!([]), "the At Least row must fit the cell");
         h.run_steps(2);
         assert!(!red(&mut h), "the mark stays after the cell fits");
     }

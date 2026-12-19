@@ -134,7 +134,7 @@ fn longest_line(doc: &Document, story: &designcraft_doc::Story, cs: &ComposedSto
 /// lines, or no room, stays as set (Top).
 fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
     let n = lay.text.frames.first().map_or(0, |f| f.lines.len());
-    if n < 2 || !(room > 0.01) {
+    if n < 2 || room.partial_cmp(&0.01) != Some(std::cmp::Ordering::Greater) {
         return lay.text.clone();
     }
     let mut t = (*lay.text).clone();
@@ -175,7 +175,7 @@ fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
             Some(paras) => {
                 let mut on = lines.iter().enumerate().filter(|(_, l)| paras.contains(&l.para)).map(|(k, _)| k);
                 let Some(first) = on.next() else { continue };
-                (at(first), at(on.last().unwrap_or(first)))
+                (at(first), at(on.next_back().unwrap_or(first)))
             }
             None => (room, room),
         };
@@ -510,6 +510,43 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
     CellLayout { text: Arc::new(cs), content_h, align_h: align_h.max(note_bottom), line_heights }
 }
 
+/// Turned (90 or 270) text, composed along rows as tall as they may grow, becomes one block as long
+/// as its longest line when every row it spans is At Least, and needs nothing in a fixed row.
+fn measure_turned(doc: &Document, table: &Table, layouts: &mut [Option<CellLayout>]) {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    for (i, lay) in layouts.iter_mut().enumerate() {
+        let cell = &table.cells[i];
+        let Some(l) = lay.as_mut().filter(|_| runs_across_rows(cell)) else { continue };
+        let end = (i / nc + cell.row_span.max(1) as usize).min(nr);
+        let grows = table.rows[i / nc..end].iter().all(|row| row.mode == RowHeightMode::AtLeast);
+        // A hair over the line, so the line set again at exactly this length still fits.
+        let h = if grows { longest_line(doc, &cell.text, &l.text) + 0.01 } else { 0.0 };
+        // One block as long as the line: the row-height rules see it as a single line.
+        (l.content_h, l.align_h, l.line_heights) = (h, h, if h > 0.0 { vec![h] } else { vec![] });
+    }
+}
+
+/// Row-spanning cells grow the last At Least row they span, up to its maximum.
+fn grow_spanned_rows(table: &Table, owners: &[(usize, usize)], need: &dyn Fn(usize, usize) -> f64, heights: &mut [f64]) {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    for r in 0..nr {
+        for c in 0..nc {
+            let cell = &table.cells[r * nc + c];
+            if owners[r * nc + c] != (r, c) || cell.row_span <= 1 {
+                continue;
+            }
+            let end = (r + cell.row_span as usize).min(nr);
+            let have: f64 = heights[r..end].iter().sum();
+            let n = need(r, c);
+            if n > have
+                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
+            {
+                heights[i] = (heights[i] + n - have).min(row_max(&table.rows[i]));
+            }
+        }
+    }
+}
+
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
 /// when it doesn't fit the remaining frames (overset).
 #[allow(clippy::too_many_arguments)]
@@ -594,17 +631,7 @@ pub(crate) fn place_table(
         RowHeightMode::AtLeast => row_max(&table.rows[i]),
     };
     let mut layouts = compose_all(host, &tallest);
-    for (i, lay) in layouts.iter_mut().enumerate() {
-        let cell = &table.cells[i];
-        if let Some(l) = lay.as_mut().filter(|_| runs_across_rows(cell)) {
-            let end = (i / nc + cell.row_span.max(1) as usize).min(nr);
-            let grows = table.rows[i / nc..end].iter().all(|row| row.mode == RowHeightMode::AtLeast);
-            // A hair over the line, so the line set again at exactly this length still fits.
-            let h = if grows { longest_line(doc, &cell.text, &l.text) + 0.01 } else { 0.0 };
-            // One block as long as the line: the row-height rules see it as a single line.
-            (l.content_h, l.align_h, l.line_heights) = (h, h, if h > 0.0 { vec![h] } else { vec![] });
-        }
-    }
+    measure_turned(doc, table, &mut layouts);
     // A fragment set on another page than the host's (the table moved on, or broke across a page)
     // sets its cells that show their page again, in the frame it is set in, unless the story is
     // composed for a page. The rows keep the heights measured in the host.
@@ -637,26 +664,11 @@ pub(crate) fn place_table(
             }
         })
         .collect();
-    // Row-spanning cells grow the last row they span (unless it is fixed).
-    for r in 0..nr {
-        for c in 0..nc {
-            let cell = &table.cells[r * nc + c];
-            if !is_owner(r, c) || cell.row_span <= 1 {
-                continue;
-            }
-            let end = (r + cell.row_span as usize).min(nr);
-            let have: f64 = heights[r..end].iter().sum();
-            let n = need(r, c);
-            if n > have
-                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
-            {
-                heights[i] = (heights[i] + n - have).min(row_max(&table.rows[i]));
-            }
-        }
-    }
+    grow_spanned_rows(table, &owners, &need, &mut heights);
     // Turned text is set again along the rows as tall as they now are.
     let final_h = |i: usize| heights[i];
-    for i in (0..nr * nc).filter(|&i| layouts[i].is_some() && runs_across_rows(&table.cells[i])) {
+    let turned: Vec<usize> = (0..nr * nc).filter(|&i| layouts[i].is_some() && runs_across_rows(&table.cells[i])).collect();
+    for i in turned {
         layouts[i] = Some(compose_cell(doc, &table.cells[i], cell_len(i / nc, i % nc, &final_h), &cell_opts, host));
     }
     // Row groups that must stay together: end (exclusive) of the group starting at each row.

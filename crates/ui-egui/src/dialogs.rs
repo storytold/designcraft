@@ -257,7 +257,22 @@ impl Dialog {
             self.fields.remove("status");
             self.announce_status = false;
         }
-        self.fields.insert(key.into(), value);
+        // Cell Options keeps its Diagonal Lines values in `diagonal`: `lines` and `inFront` are only there, and
+        // `diagonal.<key>` names its stroke keys, which share names with the Strokes and Fills keys.
+        let diagonal_key = match key {
+            "lines" | "inFront" => Some(key),
+            _ => key.strip_prefix("diagonal."),
+        };
+        match diagonal_key {
+            Some(k) if self.id == "cellOptions" => {
+                if let Some(Value::Object(diagonal)) = self.fields.get_mut("diagonal") {
+                    diagonal.insert(k.into(), value);
+                }
+            }
+            _ => {
+                self.fields.insert(key.into(), value);
+            }
+        }
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
         })
@@ -3999,7 +4014,7 @@ fn cell_options_params(d: &Dialog) -> Map<String, Value> {
     }
     let fields = d.fields.get("diagonal").and_then(Value::as_object).unwrap_or(&empty);
     let seed = seed.get("diagonal").and_then(Value::as_object).unwrap_or(&empty);
-    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().filter_map(|k| changed(fields, seed, *k).map(|v| ((*k).to_owned(), v))).collect();
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().filter_map(|k| changed(fields, seed, k).map(|v| ((*k).to_owned(), v))).collect();
     if !diagonal.is_empty() {
         params.insert("diagonal".into(), Value::Object(diagonal));
     }
@@ -4016,8 +4031,8 @@ fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
     let grid = |doc: &designcraft_doc::Document| {
         doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table)).map(|t| (t.nrows(), t.ncols(), t.owners()))
     };
-    let now = app.session.active().and_then(|st| grid(&*st.doc));
-    now.is_some() && now == grid(&**before)
+    let now = app.session.active().and_then(|st| grid(&st.doc));
+    now.is_some() && now == grid(before)
 }
 
 /// Whether a refused Cell Options stays open to be corrected: its document is open and its cells are still there.
@@ -4048,7 +4063,12 @@ fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String
     }
     let mut params = cells.clone();
     params.extend(edits);
+    let steps = app.session.active().map(|st| st.history.undo.len());
     let r = app.run("table.setCell", Value::Object(params))?;
+    // The cells may already have every value: then there is no undo step and nothing to announce.
+    if app.session.active().map(|st| st.history.undo.len()) == steps {
+        return Ok(r);
+    }
     let lang = app.ui.language.clone();
     let n = d.fields.get("_cellCount").and_then(Value::as_u64).unwrap_or(0);
     let changed = crate::i18n::tr(&lang, "{n} cells changed").replace("{n}", &n.to_string());
@@ -4676,7 +4696,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 json!({"model": "rgb", "r": r, "g": g, "b": b})
             };
             let mut params = json!({"color": color, "target": d.s("target"), "text": d.b("text")});
-            // Opened from the Swatches panel with cells selected in container mode: the colour goes to those cells.
+            // Opened with cells selected in container mode: the colour goes to those cells.
             if d.b("cells") {
                 params["cells"] = json!(true);
                 params["edges"] = d.fields.get("edges").cloned().unwrap_or(Value::Null);

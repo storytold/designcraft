@@ -101,14 +101,8 @@ impl<'r> Importer<'r> {
         } else {
             designcraft_doc::TextDirection::LeftToRight
         };
-        for (r, re) in rows.iter().enumerate() {
-            let auto = re.auto_grow().unwrap_or(true);
-            t.rows[r].mode = if auto { RowHeightMode::AtLeast } else { RowHeightMode::Exactly };
-            t.rows[r].height = if auto { re.minimum_height().unwrap_or(3.0) } else { re.single_row_height().unwrap_or(12.0) };
-            // Keep Options: unknown values (including the "StartAnywhere" spelling) read as Anywhere.
-            t.rows[r].start = re.values.prop("StartRow").and_then(|v| names::start_para_in(v.trim())).unwrap_or_default();
-            t.rows[r].keep_with_next = re.values.boolean("KeepWithNextRow").unwrap_or(false);
-            t.rows[r].max_height = re.values.num("MaximumHeight").map_or(designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, |v| v.clamp(0.0, 10_000.0));
+        for (row, re) in t.rows.iter_mut().zip(rows) {
+            read_row(row, re);
         }
         for (c, ce) in cols.iter().enumerate() {
             t.columns[c].width = ce.single_column_width().unwrap_or(72.0).max(3.0);
@@ -267,6 +261,19 @@ impl<'r> Importer<'r> {
             cell.border_overrides[i] |= border_unset && hidden;
         }
     }
+}
+
+/// A row's height and kind, Keep Options and Maximum. Kept out of the table reader, which recurses through its
+/// cells' stories, so its stack frame stays small.
+#[inline(never)]
+fn read_row(row: &mut designcraft_doc::Row, re: &craft_idml::model::TableRow) {
+    let auto = re.auto_grow().unwrap_or(true);
+    row.mode = if auto { RowHeightMode::AtLeast } else { RowHeightMode::Exactly };
+    row.height = if auto { re.minimum_height().unwrap_or(3.0) } else { re.single_row_height().unwrap_or(12.0) };
+    // Keep Options: unknown values (including the "StartAnywhere" spelling) read as Anywhere.
+    row.start = re.values.prop("StartRow").and_then(|v| names::start_para_in(v.trim())).unwrap_or_default();
+    row.keep_with_next = re.values.boolean("KeepWithNextRow").unwrap_or(false);
+    row.max_height = re.values.num("MaximumHeight").map_or(designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, |v| v.clamp(0.0, 10_000.0));
 }
 
 /// `degrees` as 0, 90, 180 or 270, and whether it had to be moved to get there (it was not a whole quarter turn).

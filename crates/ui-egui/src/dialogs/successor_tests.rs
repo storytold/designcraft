@@ -399,6 +399,8 @@ fn table_of(h: &egui_kittest::Harness<'_, DesignApp>, id: u64) -> designcraft_do
 fn cell_options_form_applies_only_changed_values_to_the_chosen_edges() {
     let (mut app, table) = table_app();
     select_table(&mut app);
+    // A gapped stroke, so the gap fields are enabled.
+    app.run("table.setCell", json!({"stroke": {"type": "dashed"}})).unwrap();
     app.run("app.cellOptionsDialog", json!({})).unwrap();
     let mut h = kit::harness(app);
     let d = kit::draft(&h);

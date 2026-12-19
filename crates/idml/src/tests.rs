@@ -1527,7 +1527,7 @@ fn round_trips_tables() {
     assert_eq!(bt.options.alt_rows.as_ref().map(|a| a.first_color.as_str()), Some("Brand"));
 }
 
-/// Cell Options: overprints, clipping, graphic insets, Paragraph Spacing Limit and a row's maximum
+/// Cell Options: overprints, clipping, graphic insets and a row's maximum
 /// survive export and import, and cells and rows that set none come back with the defaults.
 #[test]
 fn cell_options_round_trip() {
