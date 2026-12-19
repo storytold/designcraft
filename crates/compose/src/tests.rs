@@ -17166,3 +17166,25 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+/// A repeated header row is locked: only the repeated hit finds it, while its source cell in the
+/// first frame stays an ordinary hit.
+#[test]
+fn a_repeated_cell_is_hit_only_by_the_repeated_hit() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 150.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 350.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(0, filled(9, 2, 1, 300.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let repeat = cs.frames[1].tables[0].cell(0, 0).unwrap();
+    assert!(repeat.repeated, "the header repeats in the second frame");
+    let at = repeat.rect.center();
+    assert!(hit_cell(&cs, 1, at).is_none(), "the repeated cell takes no caret");
+    assert_eq!(table::hit_repeated_cell(&cs, 1, at), Some((77, 0, 0)));
+    let source = cs.frames[0].tables[0].cell(0, 0).unwrap();
+    assert!(!source.repeated);
+    assert_eq!(hit_cell(&cs, 0, source.rect.center()).map(|(t, r, c, _)| (t, r, c)), Some((77, 0, 0)));
+    assert!(table::hit_repeated_cell(&cs, 0, source.rect.center()).is_none());
+}
