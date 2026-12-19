@@ -92,26 +92,69 @@ mod tests {
         assert!(s.execute("script.run", &json!({"text": "nope.command"})).is_err());
     }
 
+    /// A step that loads a test font into the active document, for script text.
+    fn script_font(family: &str) -> String {
+        let font = crate::cmd::base64_encode(&designcraft_fonts::testing::font_with(family, &['H', 'e', 'l', 'o']).unwrap());
+        format!("font.loadDocumentFonts {{\"files\": [{{\"path\": \"Document Fonts/f.ttf\", \"base64\": \"{font}\"}}]}}")
+    }
+
     /// A failed script that undoes back to the saved state with loaded document fonts restores
     /// the saved snapshot of the document it puts back, so the document stays saved.
     #[test]
     fn a_failed_script_restores_the_saved_snapshot_of_a_font_carrying_undo() {
-        use designcraft_fonts::testing::font_with;
-
         const FAMILY: &str = "Script Rollback Font Family";
-        let font = crate::cmd::base64_encode(&font_with(FAMILY, &['H', 'e', 'l', 'o']).unwrap());
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         assert!(!s.doc().unwrap().is_dirty(), "a new document is saved");
-        let text = format!(
-            "frame.create {{\"rect\": [10, 10, 100, 100]}}\nfont.loadDocumentFonts {{\"files\": [{{\"path\": \"Document Fonts/f.ttf\", \"base64\": \"{font}\"}}]}}\nedit.undo\nnope.command"
-        );
+        let text = format!("frame.create {{\"rect\": [10, 10, 100, 100]}}\n{}\nedit.undo\nnope.command", script_font(FAMILY));
         let err = s.execute("script.run", &json!({"text": text})).unwrap_err();
         assert!(err.to_string().contains("nope.command"), "{err}");
         let st = s.doc().unwrap();
         assert_eq!(st.doc.spreads[0].items.len(), 0, "the edit is rolled back");
         assert!(!st.is_dirty(), "the rolled-back document is the saved state again");
         assert!(std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc));
+    }
+
+    /// A failed script restores a dirty document; a later standalone undo back to the saved
+    /// state leaves it saved, even after the script loaded document fonts and undid.
+    #[test]
+    fn a_standalone_undo_after_a_failed_script_reaches_the_saved_state() {
+        const FAMILY: &str = "Script Undo Rollback Font Family";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+        assert!(s.doc().unwrap().is_dirty());
+        let text = format!("{}\nedit.undo\nnope.command", script_font(FAMILY));
+        assert!(s.execute("script.run", &json!({"text": text})).is_err());
+        assert!(s.doc().unwrap().is_dirty(), "the failed script restores the dirty document");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty(), "undo back to the saved state leaves the document saved");
+    }
+
+    /// A failed script restores a dirty document; a later standalone redo back to the saved
+    /// state leaves it saved, even after the script loaded document fonts and redid.
+    #[test]
+    fn a_standalone_redo_after_a_failed_script_reaches_the_saved_state() {
+        const FAMILY: &str = "Script Redo Rollback Font Family";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+        s.execute("frame.create", &json!({"rect": [20, 20, 60, 60]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().is_dirty());
+        let text = format!("{}\nedit.redo\nnope.command", script_font(FAMILY));
+        assert!(s.execute("script.run", &json!({"text": text})).is_err());
+        assert!(s.doc().unwrap().is_dirty(), "the failed script restores the dirty document");
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty(), "redo back to the saved state leaves the document saved");
     }
 
     /// A script that fails after a successful step leaves the document and its history exactly as
