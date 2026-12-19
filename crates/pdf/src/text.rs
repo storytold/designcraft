@@ -380,8 +380,10 @@ impl Exporter<'_> {
             s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
         }
         if let Some(g) = &c.graphic {
-            // Fill Proportionally crops the image to its content box, whatever Clip Contents to Cell says.
-            let crop = if g.auto_fit == designcraft_doc::Fitting::FillProportionally { to_path(&c.clip.to_path(0.1)) } else { None };
+            // With Clip Contents to Cell on, Fill Proportionally crops the image to its content box, as
+            // graphic cells always did; off, it overhangs like any other fit.
+            let crop =
+                if c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally { to_path(&c.clip.to_path(0.1)) } else { None };
             if let Some(crop) = &crop {
                 s.push_clip_path(crop, &krilla::paint::FillRule::NonZero);
             }
