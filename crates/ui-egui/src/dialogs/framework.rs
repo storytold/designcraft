@@ -165,6 +165,16 @@ pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bo
     }
 }
 
+/// What a dialog's title, footer and padding take of the window's height.
+const DIALOG_CHROME_HEIGHT: f32 = 150.0;
+
+/// The height a tall form's body keeps before it scrolls: what the main window leaves under the dialog's title and
+/// footer. The form scrolls in a `Stack` of its own, because the dialog's own body scroll takes no wheel while the dialog
+/// is in an OS window of its own.
+pub(crate) fn body_room(ui: &Ui) -> f32 {
+    (main_window_rect(ui.ctx()).height() - DIALOG_CHROME_HEIGHT).max(120.0)
+}
+
 /// The main window's content rect, which a dialog sizes itself against: a dialog in a window of its own is in another
 /// viewport, whose content is the dialog itself.
 pub(crate) fn main_window_rect(ctx: &egui::Context) -> egui::Rect {
