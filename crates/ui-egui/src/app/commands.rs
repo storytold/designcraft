@@ -82,7 +82,12 @@ impl DesignApp {
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
-            Ok(_) => {}
+            // A Start Row change from a shortcut happens away from focus: say it in the status bar.
+            Ok(v) => {
+                if let Some(msg) = row_start_message(id, &params, v) {
+                    self.status(crate::i18n::tr(&self.ui.language, msg));
+                }
+            }
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
@@ -154,4 +159,22 @@ impl DesignApp {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
     }
+}
+
+/// What a Start Row change says in the status bar.
+fn row_start_message(id: &str, params: &Value, result: &Value) -> Option<&'static str> {
+    let start = match id {
+        "table.setKeepOptions" => params.get("start")?,
+        "text.insert" => result.get("startRow")?,
+        _ => return None,
+    };
+    Some(match start.as_str()? {
+        "anywhere" => "Row starts anywhere",
+        "nextColumn" => "Row starts in next column",
+        "nextFrame" => "Row starts in next frame",
+        "nextPage" => "Row starts on next page",
+        "nextOddPage" => "Row starts on next odd page",
+        "nextEvenPage" => "Row starts on next even page",
+        _ => return None,
+    })
 }
