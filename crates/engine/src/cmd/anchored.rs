@@ -116,6 +116,13 @@ const GRAPHIC_CELL: &str = "this cell holds a graphic; convert it to a text cell
 /// A graphic cell is refused.
 fn story_cell_param(d: &Document, p: &Value, cmd: &str) -> Result<Option<(StoryId, Option<CellAddr>)>> {
     let num = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+    // A cell key that is given but not a whole number is an error, not an absent key, so the
+    // command never falls back to an object outside the cell the caller named.
+    for k in ["table", "row", "col"] {
+        if p.get(k).is_some_and(|v| !v.is_null() && v.as_u64().is_none()) {
+            return Err(bad(cmd, format!("{k} must be a nonnegative integer")));
+        }
+    }
     let cell = match ["table", "row", "col"].map(|k| p.get(k).and_then(Value::as_u64)) {
         [None, None, None] => None,
         [Some(table), Some(row), Some(col)] => Some(CellAddr { table, row: num(row), col: num(col) }),
