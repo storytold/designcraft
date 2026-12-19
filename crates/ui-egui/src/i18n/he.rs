@@ -3317,6 +3317,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Special Characters", "תווים מיוחדים"),
     ("Placed PDF Page…", "עמוד PDF ממוקם…"),
     ("Alternating Fills…", "מילויים לסירוגין…"),
+    ("New Element", "רכיב חדש"),
+    ("Move Element", "העברת רכיב"),
+    ("Delete Element", "מחיקת רכיב"),
+    ("Set Attribute", "הגדרת מאפיין"),
+    ("Add Untagged Items", "הוספת פריטים לא מתויגים"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

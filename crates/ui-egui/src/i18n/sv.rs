@@ -3176,6 +3176,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Duplicate Spreads at End of Document", "Duplicera uppslag i slutet av dokumentet"),
     ("Ruby Adjusts Leading", "Ruby justerar radavstånd"),
     ("These settings are saved as you change them; Cancel doesn't undo them.", "Inställningarna sparas när du ändrar dem; Avbryt ångrar dem inte."),
+    ("New Element", "Nytt element"),
+    ("Move Element", "Flytta element"),
+    ("Delete Element", "Radera element"),
+    ("Set Attribute", "Ange attribut"),
+    ("Add Untagged Items", "Lägg till otaggade objekt"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[
