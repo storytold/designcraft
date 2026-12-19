@@ -5,6 +5,12 @@ use super::{
 };
 use designcraft_doc::StartParagraph;
 
+/// Refuses an `edges` parameter that `table.setCell` would refuse (unknown names, none chosen),
+/// so a caller can check it before changing anything else.
+pub(crate) fn check_stroke_edges(v: Option<&Value>, cmd: &str) -> Result<()> {
+    EdgeSel::parse(v, cmd).map(|_| ())
+}
+
 /// Cell edges chosen for a stroke edit: the target range's four outer sides (physical left and
 /// right) and the lines between its rows and columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -496,10 +502,11 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(i) = &insets {
                 cell.insets = edit_insets(cell.insets, i);
             }
+            // An edit that names no side leaves a cell that follows its text insets following them.
             match &graphic_insets {
-                Some(Some(i)) => cell.graphic_insets = Some(edit_insets(cell.graphic_box_insets(), i)),
+                Some(Some(i)) if i.iter().any(Option::is_some) => cell.graphic_insets = Some(edit_insets(cell.graphic_box_insets(), i)),
                 Some(None) => cell.graphic_insets = None,
-                None => {}
+                _ => {}
             }
             if let Some(c) = clip_text {
                 cell.clip_text = c;

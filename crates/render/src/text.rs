@@ -555,7 +555,7 @@ impl Renderer {
                     ctx.push_clip_layer(&c.rect.to_path(0.1));
                 }
                 if let Some(g) = &c.graphic {
-                    self.draw_graphic(ctx, f, g, xf * Affine::translate((c.clip.x0, c.clip.y0)));
+                    self.draw_cell_graphic(ctx, f, xf, c, g);
                 } else if let Some(cft) = c.text.frames.first() {
                     self.draw_text(ctx, f, &c.text, cft, xf * c.text_xf());
                 }
@@ -576,6 +576,30 @@ impl Renderer {
 }
 
 /// A cell's diagonal lines, clipped to the cell so their caps stay inside it.
+impl Renderer {
+    /// Cell `c`'s graphic `g` at its content box's top left. Fill Proportionally crops it to that
+    /// box, whatever Clip Contents to Cell says.
+    fn draw_cell_graphic(
+        &mut self,
+        ctx: &mut RenderContext,
+        f: &Frame,
+        xf: Affine,
+        c: &designcraft_compose::PlacedCell,
+        g: &designcraft_doc::Graphic,
+    ) {
+        let crop = g.auto_fit == designcraft_doc::Fitting::FillProportionally;
+        if crop {
+            ctx.set_transform(f.view * xf);
+            ctx.push_clip_layer(&c.clip.to_path(0.1));
+        }
+        self.draw_graphic(ctx, f, g, xf * Affine::translate((c.clip.x0, c.clip.y0)));
+        if crop {
+            ctx.set_transform(f.view * xf);
+            ctx.pop_layer();
+        }
+    }
+}
+
 fn draw_cell_diagonals(ctx: &mut RenderContext, f: &Frame, xf: Affine, c: &designcraft_compose::PlacedCell) {
     if c.diagonals.is_empty() {
         return;

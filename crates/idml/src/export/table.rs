@@ -11,6 +11,12 @@ impl<'a> Ex<'a> {
             el.set(&format!("{prefix}StrokeGapColor"), self.sw(&s.gap_color));
             el.set(&format!("{prefix}StrokeGapTint"), tint_value(s.gap_tint));
         }
+        if s.overprint {
+            el.set(&format!("{prefix}StrokeOverprint"), "true");
+        }
+        if s.gap_overprint {
+            el.set(&format!("{prefix}StrokeGapOverprint"), "true");
+        }
     }
 
     /// `<Table>` with rows, columns and cells (cell names are `column:row`).
@@ -126,12 +132,6 @@ impl<'a> Ex<'a> {
                         || cell.strokes[i] != designcraft_doc::CellStroke::default()
                     {
                         self.cell_stroke_attrs(&mut ce, side, &cell.strokes[i]);
-                        if cell.strokes[i].overprint {
-                            ce.set(&format!("{side}StrokeOverprint"), "true");
-                        }
-                        if cell.strokes[i].gap_overprint {
-                            ce.set(&format!("{side}StrokeGapOverprint"), "true");
-                        }
                     }
                     let priority = if cell.border_overrides[i] && !cell.stroke_defined[i] {
                         cell.stroke_priorities[i].max(1)

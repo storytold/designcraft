@@ -218,7 +218,9 @@ impl<'r> Importer<'r> {
                 cell.insets[i] = v.max(0.0);
             }
         }
-        // Any graphic inset given makes the cell's graphic insets its own; a side left out keeps its current value.
+        // Any graphic inset given that differs from the text insets makes the cell's graphic insets its own; a side
+        // left out keeps its current value. Export writes the text insets for a cell without its own, so equal ones
+        // keep the graphic box following the text insets.
         let graphic = ["GraphicTopInset", "GraphicLeftInset", "GraphicBottomInset", "GraphicRightInset"].map(|key| values.num(key));
         if graphic.iter().any(Option::is_some) {
             let mut insets = cell.graphic_box_insets();
@@ -227,7 +229,7 @@ impl<'r> Importer<'r> {
                     *slot = v.clamp(0.0, 8640.0);
                 }
             }
-            cell.graphic_insets = Some(insets);
+            cell.graphic_insets = (insets != cell.insets).then_some(insets);
         }
         // `ClipContentToCell` is the older name of the text cell's switch.
         if let Some(on) = values.boolean("ClipContentToTextCell").or_else(|| values.boolean("ClipContentToCell")) {

@@ -114,27 +114,65 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
 }
 
 /// A red dot inside the bottom-right corner of every table cell whose contents don't fit, in the
-/// visible text frames among `items` (groups walked), repeated header and footer copies included.
+/// visible text frames among `items` (groups walked), repeated header and footer copies and the
+/// cells of tables nested in cells included.
 fn draw_overset_cells(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout, items: &[&std::sync::Arc<Item>]) {
-    let visible = |it: &Item| !it.hidden && doc.layer(it.layer).is_none_or(|l| l.visible);
     let mut frames = Vec::new();
-    for it in items.iter().filter(|it| visible(it)) {
-        text_frames_in(it, 0, &mut frames);
+    for it in items {
+        visible_text_frames(doc, it, 0, &mut frames);
     }
-    for (it, sid) in frames.into_iter().filter(|(it, _)| visible(it)) {
+    for (it, sid) in frames {
         let cs = app.session.cache.get(doc, sid, None);
         let Some(ft) = cs.frame(it.id) else { continue };
-        let mut cells = ft.tables.iter().flat_map(|t| &t.cells).filter(|c| c.overset).peekable();
-        if cells.peek().is_none() {
+        if !any_overset_cell(ft) {
             continue;
         }
         let Some((a, _)) = item_canvas_xf(doc, layout, it.id) else { continue };
-        let m = a * doc.text_xf(it);
-        for c in cells {
-            let corner = xf.to_screen(m * Point::new(c.rect.x1, c.rect.y1));
-            painter.circle_filled(corner - vec2(5.0, 5.0), 2.5, super::marks::OVERSET);
+        overset_cell_dots(painter, xf, ft, a * doc.text_xf(it));
+    }
+}
+
+/// The text frames in `it` and the groups in it, leaving out hidden ones and those on hidden
+/// layers, a hidden group with all it holds.
+fn visible_text_frames<'a>(doc: &Document, it: &'a Item, depth: usize, out: &mut Vec<(&'a Item, designcraft_doc::StoryId)>) {
+    if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    match &it.content {
+        Content::Text(tf) => out.push((it, tf.story)),
+        Content::Group { items } if depth < PORT_GROUP_DEPTH => {
+            for child in items {
+                visible_text_frames(doc, child, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a table cell in `ft`, or in a table nested in one of its cells, is overset.
+fn any_overset_cell(ft: &compose::FrameText) -> bool {
+    ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.overset || c.text.frames.first().is_some_and(any_overset_cell))
+}
+
+/// The overset dots of `ft`'s table cells and of the tables nested in them; `m` maps `ft`'s text
+/// space to the canvas.
+fn overset_cell_dots(painter: &egui::Painter, xf: &Xf, ft: &compose::FrameText, m: Affine) {
+    for c in ft.tables.iter().flat_map(|t| &t.cells) {
+        if c.overset {
+            painter.circle_filled(inside_corner(xf, m, c.rect), 2.5, super::marks::OVERSET);
+        }
+        if let Some(nested) = c.text.frames.first() {
+            overset_cell_dots(painter, xf, nested, m * c.text_xf());
         }
     }
+}
+
+/// The point 5 screen points in from both edges at `r`'s bottom-right corner, with `r` drawn
+/// through `m` and the view, rotated or not.
+fn inside_corner(xf: &Xf, m: Affine, r: DRect) -> Pos2 {
+    let at = |x: f64, y: f64| xf.to_screen(m * Point::new(x, y));
+    let corner = at(r.x1, r.y1);
+    corner + (at(r.x0, r.y1) - corner).normalized() * 5.0 + (at(r.x1, r.y0) - corner).normalized() * 5.0
 }
 
 /// How far, in screen points, an object's edges and port marks paint past its bounds: the 8.5 pt

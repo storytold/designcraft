@@ -110,6 +110,18 @@ pub fn cell_stroke_edges(app: &DesignApp) -> Value {
     cell_stroke::edges_param(&edges)
 }
 
+/// [`cell_stroke_edges`] for a stroke edit on cells. With every line of the proxy turned off there
+/// is nothing to edit: the status bar says so and the error comes back.
+pub fn chosen_cell_stroke_edges(app: &mut DesignApp) -> Result<Value, String> {
+    let edges = cell_stroke_edges(app);
+    if edges.as_array().is_some_and(|a| !a.is_empty()) {
+        return Ok(edges);
+    }
+    let msg = crate::i18n::tr(&app.ui.language, "Choose an edge in the Stroke panel's cell proxy").to_string();
+    app.status_error("Stroke", &msg);
+    Err(msg)
+}
+
 /// Fill and stroke swatches and tints of what colour edits apply to: the text (see
 /// [`colors_affect_text`]), the selected cells (see [`colors_affect_cells`]) or the first
 /// selected object. A value that differs between the cells or edges reads `[None]` with a NaN tint.
@@ -153,7 +165,7 @@ pub fn apply_swatch(app: &mut DesignApp, stroke: bool, swatch: &str, tint: Optio
     remember_swatch(app, swatch);
     if colors_affect_cells(app) {
         let p = if stroke {
-            let mut st = json!({"color": swatch, "edges": cell_stroke_edges(app)});
+            let mut st = json!({"color": swatch, "edges": chosen_cell_stroke_edges(app)?});
             if let Some(t) = tint {
                 st["tint"] = json!(t);
             }
