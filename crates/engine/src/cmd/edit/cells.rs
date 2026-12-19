@@ -129,9 +129,10 @@ fn paste_over_with<T>(
                     skipped += 1;
                     continue;
                 }
-                match t.cell_mut(r, c) {
-                    Some(cell) if write(&ready, cell, i, j) => cells += 1,
-                    _ => skipped += 1,
+                if t.cell_mut(r, c).is_some_and(|cell| write(&ready, cell, i, j)) {
+                    cells += 1;
+                } else {
+                    skipped += 1;
                 }
             }
         }
