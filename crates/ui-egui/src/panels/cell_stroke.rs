@@ -325,11 +325,11 @@ pub(crate) mod framework {
     use crate::DesignApp;
     use crate::i18n::tr;
     use craft_behavior::{HitShape, Metrics, Mixed, NavShape, NumberCodec, PartKey, PartRef, PressPhase, Roving, Sense};
+    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{
         Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Input, MeasureCx, Name, PaintUi, PartsCx, Pointer as _,
         Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
     };
-    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::form::{Field, FieldGroup};
     use craft_ui_widgets::pickers::Select;
     use craft_ui_widgets::primitives::{ContentPainterCx, PaintShape, StrokeWidth};

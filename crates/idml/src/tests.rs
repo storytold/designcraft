@@ -6985,8 +6985,7 @@ fn rotated_cell_text_round_trips_and_other_angles_snap_to_a_quarter_turn() {
 
     // Angles between quarter turns: each goes to the nearest one, and one line says so.
     let mut odd = Document::new(&NewDocument::default());
-    let (_, sid) =
-        odd.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), odd.default_layer(), "", ParaFormat::default()).unwrap();
+    let (_, sid) = odd.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), odd.default_layer(), "", ParaFormat::default()).unwrap();
     let mut t = designcraft_doc::Table::new(8, 1, 3, 0, 0, 300.0);
     for (c, angle) in [100.0, 200.0, -100.0].into_iter().enumerate() {
         t.cell_mut(0, c).unwrap().rotation = angle;

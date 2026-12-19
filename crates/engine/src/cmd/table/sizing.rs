@@ -12,7 +12,11 @@ pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let max = match p.get("maxHeight") {
         None => None,
-        Some(v) => Some(v.as_f64().filter(|m| (0.0..=10000.0).contains(m)).ok_or_else(|| bad("table.setRowHeight", "maxHeight must be a number from 0 to 10000"))?),
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|m| (0.0..=10000.0).contains(m))
+                .ok_or_else(|| bad("table.setRowHeight", "maxHeight must be a number from 0 to 10000"))?,
+        ),
     };
     if h.is_none() && mode.is_none() && max.is_none() {
         return Err(bad("table.setRowHeight", "missing height, mode or maxHeight"));

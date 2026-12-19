@@ -246,7 +246,11 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     }
     if matches!(
         id,
-        "app.cellOptionsTextDialog" | "app.cellOptionsGraphicsDialog" | "app.cellOptionsDialog" | "app.cellOptionsRowsDialog" | "app.diagonalLinesDialog"
+        "app.cellOptionsTextDialog"
+            | "app.cellOptionsGraphicsDialog"
+            | "app.cellOptionsDialog"
+            | "app.cellOptionsRowsDialog"
+            | "app.diagonalLinesDialog"
     ) {
         return enabled(app, "table.setCell");
     }

@@ -1113,7 +1113,8 @@ mod framework {
         let stroke_front = app.ui.stroke_front;
         // With nothing selected InDesign's field reads 100.
         // A tint that differs between the selected cells (NaN) leaves the field empty.
-        let tint = target.map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()).filter(|t| t.is_finite()));
+        let tint = target
+            .map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()).filter(|t| t.is_finite()));
         let (fill, fill_gradient) = crate::widgets::swatch_colors(doc, fill_sw, 1.0);
         let (stroke, stroke_gradient) = crate::widgets::swatch_colors(doc, stroke_sw, 1.0);
         let proxy = Proxy { fill, fill_gradient, stroke, stroke_gradient, stroke_front };
