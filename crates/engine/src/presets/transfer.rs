@@ -9,8 +9,8 @@ use designcraft_doc::presets::{PresetEntry, same_name};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, not_found, not_in_document, noun,
-    partly_done, same_settings, stored, stored_name, user_exists, user_name,
+    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, load_live, not_found,
+    not_in_document, noun, partly_done, same_settings, stored, stored_name, user_exists, user_name,
 };
 use crate::cmd::bad;
 use crate::{Result, Session};
@@ -213,10 +213,8 @@ fn import_into_user<T: PresetKind>(
 ) -> Result<Imported> {
     let folder = folder::<T>(s);
     let existing = stored::<T>(s);
-    let current = |n: &str| match existing.iter().find(|e| same_name(&e.name, n)) {
-        Some(e) => Some(e.usable.then(|| e.value.clone())),
-        None => user_exists(&folder, n).then_some(None),
-    };
+    // Read now, not from the cache: whether a preset may be replaced depends on the file as it is.
+    let current = |n: &str| user_exists(&folder, n).then(|| load_live(&folder, n));
     let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|n: &str| user_name::<T>(n).is_err());
     let added = report.added.len() + report.renamed.len();
     if added > 0 && existing.len() + added > T::MAX_USER {

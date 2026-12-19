@@ -60,23 +60,30 @@ impl crate::presets::PresetKind for NewDocument {
     }
 }
 
-/// A document preset by name (case ignored): the user's, or a built-in.
+/// A document preset by name (case ignored): the user's, or a built-in; also by the spelling the
+/// store gave a name older builds allowed.
 fn find_preset(s: &Session, name: &str) -> Option<NewDocument> {
-    crate::presets::get::<NewDocument>(s, name)
+    crate::presets::get_legacy::<NewDocument>(s, name)
 }
 
-/// The settings `file.new` makes a document with for `p`: its preset, then the settings over it.
-/// Without a preset or `units`, it is in the default units (Preferences with no document).
-fn new_document_settings(s: &Session, p: &Value) -> Result<NewDocument> {
-    let mut nd = match str_param(p, "preset") {
-        Some(name) => find_preset(s, name).ok_or_else(|| bad("file.new", format!("unknown preset `{name}`")))?,
-        None => s.default_new_document(),
+/// The settings `file.new` makes a document with for `p`: its preset (without one, the default
+/// document preset when one is set), then the settings over it, and whether the document's units
+/// are a preset's own. Without a preset or `units`, it is in the default units (Preferences with no
+/// document).
+fn new_document_settings(s: &Session, p: &Value) -> Result<(NewDocument, bool)> {
+    let given = p.get("units").is_some_and(|v| !v.is_null());
+    let (mut nd, own_units) = match str_param(p, "preset") {
+        Some(name) => (find_preset(s, name).ok_or_else(|| bad("file.new", format!("unknown preset `{name}`")))?, true),
+        None => match crate::presets::default::<NewDocument>(s) {
+            Some((_, nd)) => (nd, !given),
+            None => (s.default_new_document(), false),
+        },
     };
     check_binding("file.new", p)?;
     check_units("file.new", p)?;
     apply_settings(&mut nd, p);
     check_size("file.new", &nd)?;
-    Ok(nd)
+    Ok((nd, own_units))
 }
 
 /// A document as `file.new` makes it. Its Basic Paragraph doesn't hyphenate capitalized words, a
@@ -93,11 +100,11 @@ fn new_document(nd: &NewDocument) -> Document {
 }
 
 pub(super) fn file_new(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut nd = new_document_settings(s, p)?;
+    let (mut nd, own_units) = new_document_settings(s, p)?;
     s.untitled += 1;
     nd.title = str_param(p, "title").map(str::to_string).unwrap_or_else(|| format!("Untitled-{}", s.untitled));
     let mut d = new_document(&nd);
-    s.prefs.default_units.apply(&mut d.settings, p.get("preset").is_some_and(|v| !v.is_null()));
+    s.prefs.default_units.apply(&mut d.settings, own_units);
     let i = s.add_document(DocState::new(d, None));
     Ok(json!({"index": i}))
 }
@@ -114,7 +121,7 @@ impl Session {
     /// takes no Untitled number, no undo step and no recovery entry. Settings `file.new` refuses
     /// leave the previous preview as it was. Returns the preview document's uid.
     pub fn preview_new_document(&mut self, p: &Value) -> Result<u64> {
-        let mut nd = new_document_settings(self, p)?;
+        let (mut nd, own_units) = new_document_settings(self, p)?;
         let previous = match self.new_document_preview {
             Some((_, previous)) => previous,
             None => self.active().map(|d| d.uid),
@@ -128,7 +135,7 @@ impl Session {
         }
         nd.title = str_param(p, "title").map(str::to_string).unwrap_or_else(|| self.next_untitled_title());
         let mut d = new_document(&nd);
-        self.prefs.default_units.apply(&mut d.settings, p.get("preset").is_some_and(|v| !v.is_null()));
+        self.prefs.default_units.apply(&mut d.settings, own_units);
         let st = DocState::new(d, None);
         let uid = st.uid;
         match replace.and_then(|i| self.docs.get_mut(i).map(|d| (i, d))) {
@@ -211,7 +218,7 @@ pub(super) fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut nd = NewDocument::default();
     apply_settings(&mut nd, p);
     check_size(CMD, &nd)?;
-    let name = crate::presets::save(s, &name, nd, true).map_err(|e| bad(CMD, e))?;
+    let name = crate::presets::save(s, &crate::presets::legacy_save_name(&name), nd, true).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 

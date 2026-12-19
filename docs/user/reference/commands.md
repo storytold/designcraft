@@ -1122,7 +1122,7 @@ How to read an entry:
 **Document…** · menu: File › New · shortcut: `Cmd+N`
 
 ```text
-{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset; also `preset.*` with kind `document`), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
+{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset; also `preset.*` with kind `document`; without it, the default document preset when preset.setDefault set one), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
 ```
 
 ### `file.newSample`
@@ -1314,7 +1314,7 @@ How to read an entry:
 **Save Export Preset**
 
 ```text
-{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused (also `preset.*` with kind `exportJob`)
+{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go, and the old spelling still finds it (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.savePreset`
@@ -1322,7 +1322,7 @@ How to read an entry:
 **Save Document Preset**
 
 ```text
-{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused (also `preset.*` with kind `document`)
+{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go; `{name}` is the name kept, and the old spelling still finds it (also `preset.*` with kind `document`)
 ```
 
 ### `file.serialize`
@@ -3276,7 +3276,7 @@ How to read an entry:
 **Set Default Preset**
 
 ```text
-{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it
+{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it. `file.new` without `preset` and New Document start from the document default; Export Layouts and Versions opens on the export default
 ```
 
 ### `preset.unembed`

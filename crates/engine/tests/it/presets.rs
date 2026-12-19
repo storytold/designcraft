@@ -25,16 +25,18 @@ fn user_presets(s: &Session) -> usize {
 }
 
 /// Presets an older build kept in prefs.json move into the store and work by name, a name the
-/// store refuses under a name it allows; the old lists are written back as they were, so the older
-/// build still has its presets. Moving them happens once: a later start brings back no preset
-/// deleted since and replaces no preset edited since, also when an older build rewrote prefs.json
-/// without the keys it doesn't know.
+/// store refuses under a name it allows that the old commands still find by the old name; the old
+/// lists are written back as they were, so the older build still has its presets. Moving them
+/// happens once: a later start brings back no preset deleted since and replaces no preset edited
+/// since, also when an older build rewrote prefs.json without the keys it doesn't know. The default
+/// document preset makes `file.new`'s documents and is kept with the presets.
 #[test]
 fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     let legacy = json!({
         "documentPresets": [
             {"title": "Flyer", "width": 400, "height": 600, "pages": 3, "facingPages": false},
             {"title": "[Poster]", "width": 400, "height": 600, "pages": 1, "facingPages": false},
+            {"title": "NUL.old", "width": 500, "height": 300, "pages": 1, "facingPages": false},
         ],
         "exportPresets": [{"name": "Client", "job": {"versions": [{"name": "Web", "format": "png"}]}}],
     });
@@ -44,12 +46,38 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     assert_eq!(user_presets(&s), entries("documentPresets") + entries("exportPresets"), "every legacy preset moves");
 
     s.execute("file.new", &json!({"preset": "flyer"})).unwrap();
-    let flyer = &s.prefs.document_presets[0];
+    let flyer = s.prefs.document_presets[0].clone();
     let d = &s.doc().unwrap().doc;
     assert_eq!((d.settings.page_width, d.settings.page_height, d.page_count()), (flyer.width, flyer.height, flyer.pages));
     let files = s.execute("file.exportBatch", &json!({"preset": "CLIENT", "dryRun": true})).unwrap();
     let paths: Vec<&str> = files["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
     assert!(!paths.is_empty() && paths.iter().all(|p| p.ends_with(".png")), "{paths:?}");
+
+    // The old commands still take the names they took, also ones the store spells another way.
+    let page = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        (d.settings.page_width, d.settings.page_height)
+    };
+    for (i, old) in ["[Poster]", "NUL.old"].into_iter().enumerate() {
+        s.execute("file.new", &json!({"preset": old})).unwrap_or_else(|e| panic!("{old}: {e}"));
+        let p = &s.prefs.document_presets[i + 1];
+        assert_eq!(page(&s), (p.width, p.height), "{old}");
+    }
+    let report = json!({"name": "Q4: Report", "width": 300, "height": 500});
+    run(&mut s, "file.savePreset", report.clone());
+    run(&mut s, "file.new", json!({"preset": "Q4: Report"}));
+    assert_eq!(page(&s), (report["width"].as_f64().unwrap(), report["height"].as_f64().unwrap()));
+
+    // `file.new` without a preset makes the default preset's document; a later start still has it.
+    let factory = NewDocument::default();
+    run(&mut s, "file.new", json!({}));
+    assert_eq!(page(&s), (factory.width, factory.height));
+    run(&mut s, "preset.setDefault", json!({"kind": "document", "name": "flyer"}));
+    run(&mut s, "file.new", json!({}));
+    assert_ne!(page(&s), (factory.width, factory.height), "the default preset's page size");
+    assert_eq!(page(&s), (flyer.width, flyer.height));
+    let again = start(&store, &serde_json::to_value(&s.prefs).unwrap());
+    assert_eq!(presets::default::<NewDocument>(&again).map(|(name, _)| name), Some("Flyer".to_owned()));
 
     let read = serde_json::to_value(serde_json::from_value::<Prefs>(legacy.clone()).unwrap()).unwrap();
     let written = serde_json::to_value(&s.prefs).unwrap();

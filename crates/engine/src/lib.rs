@@ -535,8 +535,6 @@ pub struct Prefs {
     pub document_presets: Vec<designcraft_doc::build::NewDocument>,
     /// Export presets as builds before the preset store kept them; as `document_presets`.
     pub export_presets: Vec<cmd::export_batch::ExportPreset>,
-    /// The default preset of each preset kind: kind id to preset name.
-    pub preset_defaults: std::collections::BTreeMap<String, String>,
     /// Preferences › File Handling › Create Links When Placing Text Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
     pub link_text_files: bool,
@@ -678,7 +676,6 @@ impl Default for Prefs {
         Prefs {
             document_presets: Vec::new(),
             export_presets: Vec::new(),
-            preset_defaults: Default::default(),
             show_hidden_characters: false,
             typographers_quotes: true,
             polygon_sides: 6,
@@ -724,6 +721,8 @@ pub struct Session {
     pub prefs: Prefs,
     /// Where user presets are kept ([`Session::set_preset_place`]).
     pub(crate) preset_place: presets::Place,
+    /// Each preset kind's default preset (`preset.setDefault`), as the place keeps them.
+    pub(crate) preset_defaults: presets::Defaults,
     /// Bumped by every change to presets, so callers rebuild what they show from the store only
     /// when it changes.
     pub presets_revision: u64,
@@ -834,6 +833,7 @@ impl Session {
             script_steps: 0,
             prefs: Prefs::default(),
             preset_place: presets::Place::default(),
+            preset_defaults: presets::Defaults::new(),
             presets_revision: 0,
             preset_cache: presets::Cache::default(),
             cache: Arc::new(Cache::new()),

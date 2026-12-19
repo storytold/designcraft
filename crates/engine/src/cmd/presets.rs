@@ -83,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(noundo "preset.setDefault", "Set Default Preset", [], None,
-        "{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it",
+        "{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it. `file.new` without `preset` and New Document start from the document default; Export Layouts and Versions opens on the export default",
         always, |s, p| {
             const CMD: &str = "preset.setDefault";
             let k = kind_param(p, CMD)?;
@@ -184,24 +184,44 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// A DesignCraft document, packaged or JSON, by its content.
+/// A DesignCraft document, packaged or JSON, by its content. The check reads the first MiB only.
 fn is_native(bytes: &[u8]) -> bool {
     matches!(craft_file_formats::detect("", bytes), Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson))
 }
 
-/// The file `preset.import` reads: its name (for the preset's name and messages) and bytes. A path
-/// is read past the preset file limit only when the file is a document.
-fn import_source(p: &Value, cmd: &str) -> Result<(String, Vec<u8>)> {
+/// A file name with a DesignCraft document's extension.
+fn native_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(craft_file_formats::from_extension(e), Some(craft_file_formats::Format::DesignCraft)))
+}
+
+/// The file `preset.import` reads: its name (for the preset's name and messages), its bytes, and whether it is a
+/// document (by its extension or its content). A document is read whole, within the document size limit, since a JSON
+/// document may name the fields the content check looks for past its first MiB; other files within the preset file
+/// limit.
+fn import_source(p: &Value, cmd: &str) -> Result<(String, Vec<u8>, bool)> {
     let named = str_param(p, "name").map(str::to_owned);
     match (str_param(p, "path"), str_param(p, "base64")) {
         (Some(_), Some(_)) => Err(bad(cmd, "give `path` or `base64`, not both")),
-        (None, Some(b)) => Ok((named.unwrap_or_default(), crate::cmd::base64_decode(b))),
+        (None, Some(b)) => {
+            let name = named.unwrap_or_default();
+            let bytes = crate::cmd::base64_decode(b);
+            let document = native_name(&name) || is_native(&bytes);
+            Ok((name, bytes, document))
+        }
         (Some(path), None) => {
-            let head = crate::io::read_capped(path, MAX_FILE_BYTES).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
-            let bytes =
-                if head.len() as u64 > MAX_FILE_BYTES && is_native(&head) { crate::io::read_file(path).map_err(|e| bad(cmd, e))? } else { head };
+            let whole = || crate::io::read_file(path).map_err(|e| bad(cmd, e));
+            let (bytes, document) = if native_name(path) {
+                (whole()?, true)
+            } else {
+                let head = crate::io::read_capped(path, MAX_FILE_BYTES).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+                let document = is_native(&head);
+                if document && head.len() as u64 > MAX_FILE_BYTES { (whole()?, true) } else { (head, document) }
+            };
             let file_name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
-            Ok((named.unwrap_or_else(|| file_name.to_owned()), bytes))
+            Ok((named.unwrap_or_else(|| file_name.to_owned()), bytes, document))
         }
         (None, None) => Err(bad(cmd, "give `path` or `base64`")),
     }
@@ -228,12 +248,12 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Source::BuiltIn) => return Err(bad(CMD, "`into` is user or document")),
         Some(into) => into,
     };
-    let (file_name, bytes) = import_source(p, CMD)?;
+    let (file_name, bytes, document) = import_source(p, CMD)?;
     let given = match str_param(p, "kind") {
         Some(id) => Some(presets::kind(id).ok_or_else(|| bad(CMD, presets::unknown_kind(id)))?),
         None => None,
     };
-    if is_native(&bytes) {
+    if document {
         let k = given.ok_or_else(|| bad(CMD, "give `kind`: a document can keep presets of several kinds"))?;
         let doc = crate::cmd::from_bytes(&bytes).map_err(|e| bad(CMD, format!("`{file_name}`: {e}")))?;
         let entries = doc.presets.get(k.id());

@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, ok, str_param};
-use crate::presets::KindOps;
 use crate::{EngineError, Result, Session};
 
 const ID: &str = "file.exportBatch";
@@ -210,10 +209,10 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"presets": presets, "versions": version_templates()}))
         }),
         cmd!(noundo "file.saveExportPreset", "Save Export Preset", [], None,
-            "{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused (also `preset.*` with kind `exportJob`)", super::always, save_preset),
+            "{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go, and the old spelling still finds it (also `preset.*` with kind `exportJob`)", super::always, save_preset),
         cmd!(noundo "file.deleteExportPreset", "Delete Export Preset", [], None, "{name} — a saved export preset (also `preset.*` with kind `exportJob`)", super::always, |s, p| {
             let name = str_param(p, "name").unwrap_or_default().to_string();
-            crate::presets::Kind::<ExportJob>::NEW.delete(s, "file.deleteExportPreset", &[name], crate::presets::Source::User)?;
+            crate::presets::delete_legacy::<ExportJob>(s, "file.deleteExportPreset", &name)?;
             ok()
         }),
     ]
@@ -223,7 +222,7 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.saveExportPreset";
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing `name`"))?.to_string();
     let job = job_param(CMD, p.get("job").ok_or_else(|| bad(CMD, "missing `job`"))?)?;
-    let name = crate::presets::save(s, &name, job, true).map_err(|e| bad(CMD, e))?;
+    let name = crate::presets::save(s, &crate::presets::legacy_save_name(&name), job, true).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 
@@ -447,7 +446,7 @@ fn export_batch(s: &mut Session, p: &Value) -> Result<Value> {
     let job = match (p.get("job"), str_param(p, "preset")) {
         (Some(j), _) => job_param(ID, j)?,
         // The store checks a preset as `job_param` checks a job.
-        (None, Some(name)) => crate::presets::get::<ExportJob>(s, name).ok_or_else(|| bad(ID, format!("no export preset `{name}`")))?,
+        (None, Some(name)) => crate::presets::get_legacy::<ExportJob>(s, name).ok_or_else(|| bad(ID, format!("no export preset `{name}`")))?,
         (None, None) => return Err(bad(ID, "give a `job` or a `preset`")),
     };
     let date = match str_param(p, "date") {
