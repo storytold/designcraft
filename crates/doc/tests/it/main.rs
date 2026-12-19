@@ -1,2 +1,2 @@
-mod tables;
 mod style_groups;
+mod tables;

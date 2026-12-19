@@ -699,8 +699,7 @@ fn active_document(app: &DesignApp) -> Option<(u64, u64)> {
 /// sets).
 fn on_document(app: &DesignApp, d: &Dialog) -> bool {
     let active = active_document(app);
-    d.document.is_none_or(|doc| Some(doc) == active)
-        && d.fields.get("doc").is_none_or(|doc| *doc == crate::object_style_dialog::document_key(app))
+    d.document.is_none_or(|doc| Some(doc) == active) && d.fields.get("doc").is_none_or(|doc| *doc == crate::object_style_dialog::document_key(app))
 }
 
 /// A new dialog bound to the active document.
@@ -885,7 +884,8 @@ fn delete_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, (kind, names): (Sty
                 d.fields.insert("preserveFormatting".into(), json!(on));
             }
             if !plain {
-                let only = crate::i18n::tr(&lang, "Applies only when replacing with {plain}").replace("{plain}", crate::i18n::style_name(&lang, kind.plain()));
+                let only = crate::i18n::tr(&lang, "Applies only when replacing with {plain}")
+                    .replace("{plain}", crate::i18n::style_name(&lang, kind.plain()));
                 message(ui, &only, false);
             }
         }
@@ -1160,12 +1160,8 @@ fn confirm_delete_group(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Str
     let group = d.s("group");
     let replace = d.fields.get("replace").cloned().unwrap_or_else(|| json!({}));
     let mut params = json!({"kind": kind.id(), "group": group, "replace": replace});
-    // The command keeps the look of every style replaced by the kind's "no style", or of none: a page that unticked
-    // Preserve Formatting with that replacement turns it off for the group.
     if kind != StyleKind::Object {
-        let replaced_plain = |name: &str| d.fields.get("replace").and_then(|r| r.get(name)).and_then(Value::as_str) == Some(kind.plain());
-        let mut kept = d.fields.get("preserve").and_then(Value::as_object).into_iter().flatten().filter(|(name, _)| replaced_plain(name));
-        params["preserveFormatting"] = json!(kept.all(|(_, on)| on.as_bool() != Some(false)));
+        params["preserve"] = d.fields.get("preserve").cloned().unwrap_or_else(|| json!({}));
     }
     let r = app.run("style.group.delete", params);
     match &r {
@@ -1358,30 +1354,38 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                     let group = designcraft_doc::group_of(&row.name);
                     let depth = if group.is_empty() { 0 } else { group.matches('/').count() + 1 };
                     if group != last_group && !group.is_empty() {
-                        Stack::new().id_salt(("load_style_group", format!("{key}{at}"))).indent(u8::try_from(depth - 1).unwrap_or(u8::MAX)).show(ui, |ui, _| {
-                            message(ui, &shown_path(group), false);
-                        });
+                        Stack::new().id_salt(("load_style_group", format!("{key}{at}"))).indent(u8::try_from(depth - 1).unwrap_or(u8::MAX)).show(
+                            ui,
+                            |ui, _| {
+                                message(ui, &shown_path(group), false);
+                            },
+                        );
                     }
                     last_group = group;
-                    Stack::new().id_salt(("load_style_indent", format!("{key}{at}"))).indent(u8::try_from(depth).unwrap_or(u8::MAX)).show(ui, |ui, _| {
-                        Row::new().id_salt(("load_style_row", format!("{key}{at}"))).show(ui, |ui, _| {
-                            let shown = if group.is_empty() { crate::i18n::style_name(&lang, &row.name) } else { designcraft_doc::leaf_of(&row.name) };
-                            let out = Checkbox::new(Bind::given(row.on)).label(shown.to_owned()).id_salt(("load_style", format!("{key}{at}"))).show(ui);
-                            if out.response.has_focus() || out.response.clicked() {
-                                focused = Some(((*key).to_owned(), at));
-                            }
-                            if let Some(next) = out.events.committed().copied().filter(|next| *next != row.on) {
-                                toggled.push((*key, at, next));
-                            }
-                            if row.conflict {
-                                let current = row.choice.clone().unwrap_or_else(|| policy.clone());
-                                if let Some(next) = pick(ui, &format!("load_style_choice_{key}{at}"), shown, &current, &choices, row.on) {
-                                    chosen_rows.push((*key, at, next));
+                    Stack::new().id_salt(("load_style_indent", format!("{key}{at}"))).indent(u8::try_from(depth).unwrap_or(u8::MAX)).show(
+                        ui,
+                        |ui, _| {
+                            Row::new().id_salt(("load_style_row", format!("{key}{at}"))).show(ui, |ui, _| {
+                                let shown =
+                                    if group.is_empty() { crate::i18n::style_name(&lang, &row.name) } else { designcraft_doc::leaf_of(&row.name) };
+                                let out =
+                                    Checkbox::new(Bind::given(row.on)).label(shown.to_owned()).id_salt(("load_style", format!("{key}{at}"))).show(ui);
+                                if out.response.has_focus() || out.response.clicked() {
                                     focused = Some(((*key).to_owned(), at));
                                 }
-                            }
-                        });
-                    });
+                                if let Some(next) = out.events.committed().copied().filter(|next| *next != row.on) {
+                                    toggled.push((*key, at, next));
+                                }
+                                if row.conflict {
+                                    let current = row.choice.clone().unwrap_or_else(|| policy.clone());
+                                    if let Some(next) = pick(ui, &format!("load_style_choice_{key}{at}"), shown, &current, &choices, row.on) {
+                                        chosen_rows.push((*key, at, next));
+                                        focused = Some(((*key).to_owned(), at));
+                                    }
+                                }
+                            });
+                        },
+                    );
                 }
             }
         });

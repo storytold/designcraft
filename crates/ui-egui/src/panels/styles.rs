@@ -381,11 +381,7 @@ pub(crate) mod framework {
 
         /// The group row of a rows' tree: its folder, its disclosure and its name.
         pub(in crate::panels) fn group_row<'a>(line: &StyleLine, state: craft_ui_widgets::contract::RowState) -> ListRow<'a> {
-            ListRow::new(line.text.clone())
-                .depth(line.depth)
-                .state(state)
-                .group(line.open == Some(true))
-                .icon(IconSpec::svg(IconId::new("folder")))
+            ListRow::new(line.text.clone()).depth(line.depth).state(state).group(line.open == Some(true)).icon(IconSpec::svg(IconId::new("folder")))
         }
     }
 
@@ -495,7 +491,7 @@ pub(crate) mod framework {
             acts.push(Act::CopyToGroup(kind, copies, picked.groups.clone()));
         }
         if item(ui, "duplicate_style", tr("Duplicate Style"), !picked.copies.is_empty()) {
-            acts.extend(picked.copies.iter().map(|n| Act::Run("style.duplicate", json!({"kind": kind.id(), "name": n}))));
+            acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "names": picked.copies})));
         }
         if item(ui, "delete_group", tr("Delete Style Group…"), picked.lead_group.is_some())
             && let Some(g) = &picked.lead_group
@@ -556,7 +552,7 @@ pub(crate) mod framework {
     ) {
         let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
         if item(ui, "duplicate", tr("Duplicate Style"), !copies.is_empty()) {
-            acts.extend(copies.iter().map(|n| Act::Run("style.duplicate", json!({"kind": kind.id(), "name": n}))));
+            acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "names": copies})));
         }
         let copied: Vec<String> = copies.iter().filter(|n| !kind.is_builtin(n)).cloned().collect();
         if item(ui, "copy_to_group", tr("Copy To Group…"), !copied.is_empty()) {
@@ -686,7 +682,8 @@ pub(crate) mod framework {
                             StyleRow::Group(_) => Kit::group_row(line, icx.row.clone()),
                             StyleRow::Style(n) => {
                                 let plus = state.0 == Some(n.as_str()) && state.1;
-                                let row = ListRow::new(format!("{}{}", line.text, if plus { "+" } else { "" })).depth(line.depth).state(icx.row.clone());
+                                let row =
+                                    ListRow::new(format!("{}{}", line.text, if plus { "+" } else { "" })).depth(line.depth).state(icx.row.clone());
                                 match shortcuts.get(n) {
                                     Some((shown, spoken)) => row.trailing(shown.clone()).description(format!("{} {spoken}", tr("Shortcut"))),
                                     None => row,
@@ -882,7 +879,8 @@ pub(crate) mod framework {
         let selected = current.is_some();
         let over = selection_overrides_styles(app);
         let shown = |n: &str, over: bool| format!("{}{}", style_text(&lang, n), if over { "+" } else { "" });
-        let summary = current.as_ref().map_or_else(String::new, |(n, over)| format!("{}{}", crate::i18n::style_name(&lang, n), if *over { "+" } else { "" }));
+        let summary =
+            current.as_ref().map_or_else(String::new, |(n, over)| format!("{}{}", crate::i18n::style_name(&lang, n), if *over { "+" } else { "" }));
         let icon = t.icon;
         let mut acts: Vec<Act> = Vec::new();
         let (mut create, mut clear, mut trash) = (None, false, None::<String>);
@@ -916,15 +914,17 @@ pub(crate) mod framework {
                         let label = shown(n, is_current && current.as_ref().is_some_and(|c| c.1));
                         let (graphic, text) = (*n == default_graphic, *n == default_text);
                         // The default styles of new graphic and text frames, as InDesign marks them.
-                        ListRow::new(label).depth(line.depth).state(icx.row.clone()).lead_painter(move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
-                            if graphic || text {
-                                let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
-                                cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
-                                if text {
-                                    cx.painter.text(mark.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(8.5), icon);
+                        ListRow::new(label).depth(line.depth).state(icx.row.clone()).lead_painter(
+                            move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
+                                if graphic || text {
+                                    let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
+                                    cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
+                                    if text {
+                                        cx.painter.text(mark.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(8.5), icon);
+                                    }
                                 }
-                            }
-                        })
+                            },
+                        )
                     });
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);

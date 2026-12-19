@@ -61,10 +61,20 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{kind, path?} — write the kind's styles, with what they need, to a .designcraft file other documents load from (style.save); without a path, choose where in a dialog",
     ),
-    ("app.newStyleGroup", "New Style Group…", None, "{kind, group?} — name a new style group inside `group` (default: the panel's focused group, else the root)"),
+    (
+        "app.newStyleGroup",
+        "New Style Group…",
+        None,
+        "{kind, group?} — name a new style group inside `group` (default: the panel's focused group, else the root)",
+    ),
     ("app.newGroupFromStyles", "New Group From Styles…", None, "{kind} — name a new style group and move the panel's selected styles into it"),
     ("app.copyToGroup", "Copy To Group…", None, "{kind, group?} — choose a group to copy the panel's selected styles and groups (or `group`) into"),
-    ("app.deleteStyleGroup", "Delete Style Group…", None, "{kind, group?} — delete `group` (default: the panel's focused group), choosing a replacement for each style in it"),
+    (
+        "app.deleteStyleGroup",
+        "Delete Style Group…",
+        None,
+        "{kind, group?} — delete `group` (default: the panel's focused group), choosing a replacement for each style in it",
+    ),
     (
         "effects.dialog",
         "Effects…",

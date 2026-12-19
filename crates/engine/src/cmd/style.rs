@@ -8,6 +8,8 @@ use super::{CommandSpec, bad, cmd, has_doc, has_text_or_frames, has_text_or_sele
 use crate::{Result, Session};
 
 mod color;
+pub(crate) mod copies;
+pub(crate) mod delete;
 mod groups;
 pub(crate) mod kinds;
 mod object;
@@ -18,15 +20,13 @@ mod sort;
 mod swatches;
 
 use color::{apply_color, apply_gradient, sample_color};
-use object::{apply_object, clear_object_overrides, create_object, delete_object, duplicate_object, edit_object};
-use paragraph::{
-    apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, redefine,
-};
 pub(crate) use object::follow_style as follow_object_style;
+use object::{apply_object, clear_object_overrides, create_object, delete_object, duplicate_object, edit_object};
+use paragraph::{apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, redefine};
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
+use save::save_styles;
 pub(crate) use shortcut::drop_adopted_taken as drop_adopted_taken_shortcuts;
 pub(crate) use shortcut::drop_taken as drop_taken_shortcuts;
-use save::save_styles;
 pub use swatches::parse_color;
 use swatches::{add_to_swatches, create_swatch, load_swatches, new_swatch, save_swatches, swatch_options};
 
@@ -155,7 +155,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             edit_para
         ),
-        cmd!("style.paragraph.delete", "Delete Paragraph Style", [], None, "{name, replaceWith?}", has_doc, delete_para),
+        cmd!(
+            "style.paragraph.delete",
+            "Delete Paragraph Style",
+            [],
+            None,
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting)}",
+            has_doc,
+            delete_para
+        ),
         cmd!(
             "style.character.create",
             "New Character Style…",
@@ -174,7 +182,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             edit_char
         ),
-        cmd!("style.character.delete", "Delete Character Style", [], None, "{name, replaceWith?}", has_doc, delete_char),
+        cmd!(
+            "style.character.delete",
+            "Delete Character Style",
+            [],
+            None,
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None])}",
+            has_doc,
+            delete_char
+        ),
         cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character, cell, table: {style name: chord}}, defaultTable: the table style new tables take; groups: {paragraph, character, object, cell, table: [group paths in tree order]}; defaults: {paragraph, character}: the styles new text takes}", has_doc, groups::list),
         cmd!(
             "style.sort",
@@ -217,7 +233,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Object Style…",
             [],
             None,
-            "{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}",
+            "{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings), preserveFormatting?: true (false is not available yet)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}",
             has_doc,
             delete_object
         ),
@@ -301,6 +317,42 @@ pub fn specs() -> Vec<CommandSpec> {
             "{kind: paragraph|character, name} — the style new text takes; [No Paragraph Style] is refused → {name}",
             has_doc,
             groups::set_default
+        ),
+        cmd!(
+            "style.duplicate",
+            "Duplicate Style",
+            [],
+            None,
+            "{kind, name? | names?: [style] | group?, to?: the copy's name, or a group copy's path (default \"<leaf> copy\" beside the original, made unique; a missing group in it is created; not with names)} — [No Paragraph Style] and paragraph/character/object [None] can't be duplicated; a copy keeps the based-on, has no shortcut, takes the Export Tagging → {name} | {names: {old: new}} | {group, names: {old: new}}",
+            has_doc,
+            copies::duplicate
+        ),
+        cmd!(
+            "style.copyToGroup",
+            "Copy To Group",
+            [],
+            None,
+            "{kind, names?: [style], groups?: [group], group: path (\"\" the root)} — copies have no link to the originals; a copied group arrives as a subgroup keeping its name; based-on and next style between styles copied together point at the copies; taken names get \" 2\"; all or nothing → {copied: {old: new}, groups: {old: new}}",
+            has_doc,
+            copies::copy_to_group
+        ),
+        cmd!(
+            "style.delete",
+            "Delete Style",
+            [],
+            None,
+            "{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}}",
+            has_doc,
+            delete::delete
+        ),
+        cmd!(
+            "style.group.delete",
+            "Delete Style Group",
+            [],
+            None,
+            "{kind, group, replaceWith?, replace?: {style: replacement}, preserveFormatting?: bool, preserve?: {style: bool}} — deletes every style in the group and its subgroups, each as style.delete does (replace[name], else replaceWith, else the default; preserve[name], else preserveFormatting), and every stored group under it; a replacement inside the group is refused → {deleted, replacedWith}",
+            has_doc,
+            delete::delete_group
         ),
         cmd!(
             noundo "style.save",

@@ -5,7 +5,9 @@
 //! `+` when the target differs from it, with the differing attributes in its tooltip. Rows, menus and the footer are
 //! the `framework` helpers of the Paragraph and Object Styles panels.
 
-use craft_ui_widgets::contract::{ActivateOn, Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui_widgets::contract::{
+    ActivateOn, Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::list::{List, ListRow};
@@ -260,10 +262,9 @@ impl Step {
     /// Whether the step opens a dialog: the list takes the focus back when it closes.
     fn opens_dialog(&self) -> bool {
         match self {
-            Step::Framework(act) => matches!(
-                act,
-                Act::Delete(..) | Act::NewGroup(..) | Act::RenameGroup(..) | Act::CopyToGroup(..) | Act::DeleteGroup(..)
-            ),
+            Step::Framework(act) => {
+                matches!(act, Act::Delete(..) | Act::NewGroup(..) | Act::RenameGroup(..) | Act::CopyToGroup(..) | Act::DeleteGroup(..))
+            }
             Step::Options(_) | Step::New => true,
             Step::Redefine | Step::ClearOverrides | Step::ClearUndefined | Step::BreakLink(_) => false,
         }
@@ -744,7 +745,8 @@ mod tests {
         use egui::accesskit::Role;
         // A row's accessible name is its label, then any description after ", ".
         let names = |name: &str| name.strip_prefix(label).is_some_and(|rest| rest.is_empty() || rest.starts_with(", "));
-        let at = h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|name| names(&name))).rect().center();
+        let at =
+            h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|name| names(&name))).rect().center();
         event(h, Some(Event::PointerMoved(at)));
         // Each click's press and release share a frame, so the second press comes within the double-click time.
         for _ in 0..2 {

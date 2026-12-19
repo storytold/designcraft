@@ -256,7 +256,9 @@ pub fn styles_moved(app: &mut crate::DesignApp, kind: StyleKind, result: &Value,
             .keys()
             .iter()
             .filter_map(|k| match k {
-                StyleRow::Group(g) => g.strip_prefix(from.as_str()).filter(|rest| rest.starts_with('/')).map(|rest| (g.clone(), format!("{to}{rest}"))),
+                StyleRow::Group(g) => {
+                    g.strip_prefix(from.as_str()).filter(|rest| rest.starts_with('/')).map(|rest| (g.clone(), format!("{to}{rest}")))
+                }
                 StyleRow::Style(_) => None,
             })
             .collect();

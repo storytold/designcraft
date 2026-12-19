@@ -2017,7 +2017,8 @@ mod load_styles_tests {
         let d = app.ui.dialog.as_mut().expect("the Load Styles dialog");
         let row = |name: &str, conflict: bool| json!({"name": name, "conflict": conflict});
         // Each row's name and conflict; a conflicting row also carries both definitions for the comparison.
-        let rows = |v: &Value| -> Vec<Value> { v.as_array().unwrap().iter().map(|r| json!({"name": r["name"], "conflict": r["conflict"]})).collect() };
+        let rows =
+            |v: &Value| -> Vec<Value> { v.as_array().unwrap().iter().map(|r| json!({"name": r["name"], "conflict": r["conflict"]})).collect() };
         assert_eq!(d.id, "loadStyles");
         assert_eq!(rows(&d.fields["paragraph"]), [row("[Basic Paragraph]", false), row("Body", true), row("Head", false)]);
         assert_eq!(rows(&d.fields["character"]), [row("Lead", false)]);

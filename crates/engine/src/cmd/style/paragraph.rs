@@ -959,75 +959,65 @@ fn rename_char_refs(p: &mut ParaAttrs, from: &str, to: &str) {
 }
 
 pub(super) fn delete_para(s: &mut Session, p: &Value) -> Result<Value> {
-    delete_style(s, p, true)
+    super::delete::delete_as(s, p, designcraft_doc::StyleKind::Paragraph, "style.paragraph.delete").map(|_| Value::Null)
 }
 
 pub(super) fn delete_char(s: &mut Session, p: &Value) -> Result<Value> {
-    delete_style(s, p, false)
+    super::delete::delete_as(s, p, designcraft_doc::StyleKind::Character, "style.character.delete").map(|_| Value::Null)
 }
 
-/// Delete a paragraph (`para`) or character style; everything that used it uses `replaceWith`
-/// (default [Basic Paragraph] or [None]) instead, in one undo step.
-fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
-    let (id, default) =
-        if para { ("style.paragraph.delete", designcraft_doc::BASIC_PARAGRAPH) } else { ("style.character.delete", designcraft_doc::NO_CHAR_STYLE) };
-    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "missing name"))?.to_string();
-    let repl = str_param(p, "replaceWith").unwrap_or(default).to_string();
-    if name.starts_with('[') {
-        return Err(bad(id, "built-in styles can't be deleted"));
+/// Delete paragraph (`para`) or character style `name`: everything that used it uses `repl`
+/// instead. With `keep_look`, text using it first takes its formatting as local overrides (the
+/// caller passes it only for the plain replacement). The caret's pending character style is the
+/// session's; the caller follows it.
+pub(super) fn delete_text_style(
+    d: &mut designcraft_doc::Document,
+    para: bool,
+    name: &str,
+    repl: &str,
+    keep_look: bool,
+) -> std::result::Result<(), String> {
+    let st = &d.styles;
+    let exists = |n: &str| if para { st.para(n).is_some() } else { n == designcraft_doc::NO_CHAR_STYLE || st.char_style(n).is_some() };
+    if !exists(name) {
+        return Err(format!("no style `{name}`"));
     }
-    if repl == name {
-        return Err(bad(id, "`replaceWith` can't be the deleted style"));
+    if !exists(repl) {
+        return Err(format!("no style `{repl}` to replace it with"));
     }
-    let deleted = s.edit(|d, _| {
-        let st = &d.styles;
-        let exists = |n: &str| if para { st.para(n).is_some() } else { n == designcraft_doc::NO_CHAR_STYLE || st.char_style(n).is_some() };
-        if !exists(&name) {
-            return Err(bad(id, format!("no style `{name}`")));
-        }
-        if !exists(&repl) {
-            return Err(bad(id, format!("no style `{repl}` to replace it with")));
-        }
-        // The deleted style's children are based on the replacement, or on the deleted style's
-        // own parent when the replacement descends from it (so no based-on chain loops).
-        let (own_parent, descends) = if para {
-            (st.para(&name).and_then(|x| x.based_on.clone()), st.para_based_on_cycles(&name, &repl))
-        } else {
-            (st.char_style(&name).and_then(|x| x.based_on.clone()), st.char_based_on_cycles(&name, &repl))
-        };
-        let parent = if descends {
-            own_parent.filter(|b| *b != name)
-        } else if repl == designcraft_doc::NO_CHAR_STYLE || repl == designcraft_doc::NO_PARA_STYLE {
-            None
-        } else {
-            Some(repl.clone())
-        };
-        let st = d.styles_mut();
-        let based = if para {
-            st.paragraph.retain(|x| x.name != name);
-            st.paragraph.iter_mut().map(|x| &mut x.based_on).collect::<Vec<_>>()
-        } else {
-            st.character.retain(|x| x.name != name);
-            st.character.iter_mut().map(|x| &mut x.based_on).collect()
-        };
-        for b in based.into_iter().filter(|b| b.as_deref() == Some(name.as_str())) {
-            *b = parent.clone();
-        }
-        // The replacement keeps its own Export Tagging.
-        st.export_tags.remove(&export_tag_key(para, &name));
-        // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
-        redirect_style_refs(d, para, &name, &repl);
-        ok()
-    })?;
-    if !para {
-        // A style chosen at the caret moves to the replacement, as every stored use does; [None] leaves the caret without one.
-        if repl == designcraft_doc::NO_CHAR_STYLE {
-            crate::cmd::text::drop_typing_char_style(s, &name);
-        } else {
-            crate::cmd::text::rename_typing_char_style(s, &name, &repl);
-        }
+    // The deleted style's children are based on the replacement, or on the deleted style's
+    // own parent when the replacement descends from it (so no based-on chain loops).
+    let (own_parent, descends) = if para {
+        (st.para(name).and_then(|x| x.based_on.clone()), st.para_based_on_cycles(name, repl))
+    } else {
+        (st.char_style(name).and_then(|x| x.based_on.clone()), st.char_based_on_cycles(name, repl))
+    };
+    let parent = if descends {
+        own_parent.filter(|b| b != name)
+    } else if repl == designcraft_doc::NO_CHAR_STYLE || repl == designcraft_doc::NO_PARA_STYLE {
+        None
+    } else {
+        Some(repl.to_string())
+    };
+    if keep_look {
+        super::delete::unlink_text_uses(d, para, name);
     }
-    Ok(deleted)
+    let st = d.styles_mut();
+    let based = if para {
+        st.paragraph.retain(|x| x.name != name);
+        st.paragraph.iter_mut().map(|x| &mut x.based_on).collect::<Vec<_>>()
+    } else {
+        st.character.retain(|x| x.name != name);
+        st.character.iter_mut().map(|x| &mut x.based_on).collect()
+    };
+    for b in based.into_iter().filter(|b| b.as_deref() == Some(name)) {
+        *b = parent.clone();
+    }
+    // The replacement keeps its own Export Tagging.
+    st.export_tags.remove(&export_tag_key(para, name));
+    // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
+    redirect_style_refs(d, para, name, repl);
+    Ok(())
 }
 
 pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1412,8 +1402,8 @@ mod delete_tests {
         assert_eq!(s.doc().unwrap().doc.styles.para("Lead").unwrap().para.bullet_char_style.as_deref(), Some("Emphasis"));
     }
 
-    /// Deleting with no replacement points every use at `[None]`, a character Running Header too,
-    /// as InDesign does. Such a header then picks up text with no character style, as one defined
+    /// Deleting for `[None]` with Preserve Formatting off points every use at `[None]`, a
+    /// character Running Header too, as InDesign does. Such a header then picks up text with no character style, as one defined
     /// with `[None]` does in InDesign: a Last on Page header that showed the styled `Hi` now shows
     /// the unstyled `there` after it.
     #[test]
@@ -1422,7 +1412,7 @@ mod delete_tests {
         let last = json!({"name": "Last", "type": "runningHeader", "style": "Emphasis", "character": true, "use": "lastOnPage"});
         s.execute("variables.define", &last).unwrap();
         assert_eq!((header_text(&s, "Term"), header_text(&s, "Last")), ("Hi".into(), "Hi".into()));
-        s.execute("style.character.delete", &json!({"name": "Emphasis"})).unwrap();
+        s.execute("style.character.delete", &json!({"name": "Emphasis", "preserveFormatting": false})).unwrap();
         assert_eq!(header_text(&s, "Last"), "there", "the header shows the last unstyled text on the page");
         assert!(!named(&s, "Emphasis"), "no dangling reference");
         let d = s.doc().unwrap().doc.clone();
