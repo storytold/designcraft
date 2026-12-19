@@ -167,8 +167,13 @@ pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
     }
 }
 
-pub(super) fn count(p: &Value) -> usize {
-    p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000) as usize
+/// `count` (default 1): a whole number from 1 to 1000; anything else is refused, not clamped.
+pub(super) fn count(p: &Value, cmd: &str) -> Result<usize> {
+    let Some(v) = p.get("count") else { return Ok(1) };
+    match v.as_f64() {
+        Some(n) if n.fract() == 0.0 && (1.0..=1000.0).contains(&n) => Ok(n as usize),
+        _ => Err(bad(cmd, "count: a whole number from 1 to 1000")),
+    }
 }
 
 pub(super) fn color_param(p: &Value, key: &str) -> Option<String> {

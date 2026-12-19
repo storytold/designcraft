@@ -1106,6 +1106,41 @@ pub fn hit_border(cs: &ComposedStory, fi: usize, tables: &std::collections::BTre
     best.map(|(_, h)| h)
 }
 
+/// A table's lower-end corner under the pointer, found by [`hit_table_corner`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CornerHit {
+    pub table: u64,
+    /// The corner is the lower left (a right-to-left table), so dragging left widens the table.
+    pub mirrored: bool,
+}
+
+/// The lower-end corner (lower right, lower left in a right-to-left table) within `tol` of `p`
+/// (frame inner space) in frame `fi`, nearest first. Only a table laid out in one fragment has
+/// one; a table split across frames or columns keeps its bottom and end edges.
+pub fn hit_table_corner(
+    cs: &ComposedStory,
+    fi: usize,
+    tables: &std::collections::BTreeMap<u64, Arc<Table>>,
+    p: Point,
+    tol: f64,
+) -> Option<CornerHit> {
+    if !(tol.is_finite() && p.x.is_finite() && p.y.is_finite()) {
+        return None;
+    }
+    let ft = cs.frames.get(fi)?;
+    let mut best: Option<(f64, CornerHit)> = None;
+    for t in ft.tables.iter().filter(|t| t.first && t.last) {
+        let Some(table) = tables.get(&t.table) else { continue };
+        let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
+        let x = if rtl { t.rect.x0 } else { t.rect.x1 };
+        let d = (p.x - x).hypot(p.y - t.rect.y1);
+        if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, CornerHit { table: t.table, mirrored: rtl }));
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
 /// What a click on a table's outer edge selects, found by [`hit_table_edge`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableEdge {

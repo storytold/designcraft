@@ -2048,6 +2048,38 @@ fn type_tool_drags_a_table_column_border() {
     }
 }
 
+/// Alt pressed after the press turns a border drag's previews from resizing into adding or removing
+/// columns, and releasing it mid-drag turns them back, all in one gesture measured from the press.
+#[test]
+fn alt_mid_drag_switches_between_resize_and_add_remove() {
+    let (d, id) = table_frame(0.0);
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let cell = cs.frames[0].tables[0].cell(1, 0).unwrap();
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let at = |dx: f64| xf * Point::new(cell.rect.x1 + dx, (cell.rect.y0 + cell.rect.y1) / 2.0);
+    let alt = Mods { alt: true, ..Default::default() };
+    let mut t = create("type");
+    let press = at(1.0);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, press.x, press.y)).is_empty());
+    let mut actions = vec![];
+    for (dx, mods) in [(21.0, Mods::default()), (31.0, alt), (41.0, alt), (51.0, Mods::default())] {
+        let p = at(dx);
+        actions.extend(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p.x, p.y).with_mods(mods)));
+    }
+    assert_eq!(actions.iter().filter(|a| matches!(a, Action::Begin(_))).count(), 1, "{actions:?}");
+    let previews: Vec<_> = actions.iter().filter_map(|a| if let Action::Preview(cmd, p) = a { Some((cmd.as_str(), p)) } else { None }).collect();
+    let cmds: Vec<&str> = previews.iter().map(|(cmd, _)| *cmd).collect();
+    assert_eq!(cmds, ["table.resizeBorder", "table.dragTracks", "table.dragTracks", "table.resizeBorder"]);
+    assert!(previews.iter().all(|(_, p)| p["axis"] == "column" && p["index"] == 0 && p["frame"] == id.0), "{previews:?}");
+    let deltas: Vec<f64> = previews.iter().map(|(_, p)| p["delta"].as_f64().unwrap()).collect();
+    assert!(deltas.windows(2).all(|w| w[1] > w[0]), "each preview measures from the press: {deltas:?}");
+    let end = at(51.0);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, end.x, end.y)), vec![Action::Commit]);
+}
+
 #[test]
 fn type_tool_selects_table_columns_rows_and_table_from_edges() {
     for degrees in [0.0, 90.0] {
@@ -3702,6 +3734,28 @@ fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle()
     let cx2 = ctx(&d, &s2, &c, &l);
     let right_mid = at(108.0, 204.0);
     assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
+}
+
+/// A press on the lower-end corner of a table laid out in one fragment resizes the whole table,
+/// not the bottom or end edge that meet there.
+#[test]
+fn corner_drag_previews_resize_table() {
+    let (d, id) = table_frame(0.0);
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let r = cs.frames[0].tables[0].rect;
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let corner = xf * Point::new(r.x1 + 1.0, r.y1 + 1.0);
+    let dragged = xf * Point::new(r.x1 + 21.0, r.y1 + 11.0);
+    let mut t = create("type");
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, corner.x, corner.y)).is_empty());
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
+    let Some(Action::Preview(cmd, p)) = a.last() else { panic!("{a:?}") };
+    assert_eq!(cmd, "table.resizeTable");
+    assert!(p["dx"].as_f64().unwrap() > 0.0 && p["dy"].as_f64().unwrap() > 0.0, "{p}");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y)), vec![Action::Commit]);
 }
 
 /// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,

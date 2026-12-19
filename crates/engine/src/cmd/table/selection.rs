@@ -5,14 +5,21 @@ use super::{CellAddr, CellRange, Result, Selection, Session, StoryId, TableSel, 
 
 pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.select")?;
-    let (nr, nc) = {
+    let (nr, nc, h, f) = {
         let st = s.doc()?;
         let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad("table.select", "no table"))?;
-        (t.nrows(), t.ncols())
+        (t.nrows(), t.ncols(), t.header_rows(), t.footer_rows())
     };
     let mut r = g.range;
     match str_param(p, "what") {
         Some("table") => r = CellRange { r0: 0, c0: 0, r1: nr - 1, c1: nc - 1 },
+        Some(section @ ("header" | "body" | "footer")) => {
+            let (first, count) = section_rows(section, h, f, nr).unwrap_or((0, 0));
+            if count == 0 {
+                return Err(bad("table.select", format!("the table has no {section} rows")));
+            }
+            r = CellRange { r0: first, c0: 0, r1: first + count - 1, c1: nc - 1 };
+        }
         Some("row") => {
             r.c0 = 0;
             r.c1 = nc - 1;
@@ -54,6 +61,30 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"story": g.story.0, "table": g.table, "range": r}))
 }
 
+/// The first row and the row count of section `section` (header, body or footer) of a table with
+/// `h` header rows, `f` footer rows and `nr` rows in all; `None` for another name.
+fn section_rows(section: &str, h: usize, f: usize, nr: usize) -> Option<(usize, usize)> {
+    match section {
+        "header" => Some((0, h)),
+        "body" => Some((h, nr.saturating_sub(h + f))),
+        "footer" => Some((nr.saturating_sub(f), f)),
+        _ => None,
+    }
+}
+
+/// `enabled` of Table › Select › Header Rows, Body Rows and Footer Rows: a table is targeted and
+/// its `section` has rows.
+pub(super) fn has_section_rows(s: &Session, section: &str) -> std::result::Result<(), String> {
+    super::target::in_table(s)?;
+    let st = s.active().ok_or("no document open")?;
+    let g = target(s, &Value::Null, "table.select").map_err(|e| e.to_string())?;
+    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or("no table")?;
+    match section_rows(section, t.header_rows(), t.footer_rows(), t.nrows()) {
+        Some((_, n)) if n > 0 => Ok(()),
+        _ => Err(format!("the table has no {section} rows")),
+    }
+}
+
 /// Table › Go to Row…: select row `row` (from 1) of the header, body or footer rows.
 pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.goToRow";
@@ -69,13 +100,9 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     let (index, owners, nc) = {
         let st = s.doc()?;
         let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
-        let (h, f, nr) = (t.header_rows(), t.footer_rows(), t.nrows());
-        let (section, first, count) = match str_param(p, "section").unwrap_or("body") {
-            "header" => ("header", 0, h),
-            "body" => ("body", h, nr.saturating_sub(h + f)),
-            "footer" => ("footer", nr.saturating_sub(f), f),
-            other => return Err(bad(ID, format!("unknown section `{other}` (header, body or footer)"))),
-        };
+        let section = str_param(p, "section").unwrap_or("body");
+        let (first, count) = section_rows(section, t.header_rows(), t.footer_rows(), t.nrows())
+            .ok_or_else(|| bad(ID, format!("unknown section `{section}` (header, body or footer)")))?;
         if count == 0 {
             return Err(bad(ID, format!("the table has no {section} rows")));
         }

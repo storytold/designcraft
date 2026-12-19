@@ -22,12 +22,14 @@ mod clear;
 mod content;
 mod navigate;
 mod options;
+mod paste;
 mod registry;
 mod selection;
 mod sizing;
 mod structure;
 mod styles;
 mod target;
+mod tracks;
 
 pub(crate) use clear::clear_cells;
 pub(crate) use navigate::{Arrow, extend_cells, leave_cell};
@@ -36,3 +38,4 @@ pub(crate) use selection::{GRAPHIC_CELL_HOLDS_NO_TEXT, is_graphic_cell, one_sele
 pub(crate) use sizing::composed_row_heights;
 pub use sizing::{MAX_TRACK, MIN_TRACK};
 pub use structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_CONVERTED_CELLS, MAX_HEADER_FOOTER_ROWS};
+pub use tracks::{TableGesture, duplicated_tracks, selected_table_size, table_gesture_change};

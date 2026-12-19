@@ -1,7 +1,9 @@
 //! Type tool (T): click in a frame to place the caret, drag in a frame to select text, drag on
 //! empty canvas to draw a new text frame, click on empty canvas to deselect. Keys move the caret / delete; typing goes through
 //! `text.insert` (sent by the UI as text input). Dragging a table's row or column border resizes
-//! it (`table.resizeBorder`); clicking or dragging a table's top edge, start edge, or top-start
+//! it (`table.resizeBorder`); with Alt pressed during the drag it adds or removes rows or columns
+//! (`table.dragTracks`). Dragging the lower-end corner of a table laid out in one frame resizes the
+//! whole table (`table.resizeTable`). Clicking or dragging a table's top edge, start edge, or top-start
 //! corner selects columns, rows, or the whole table (`table.select`).
 //!
 //! IME: the marked text of a composition is a preview of `text.insert` at the caret (so it lays
@@ -40,7 +42,8 @@ pub struct TypeTool {
     /// text frame with the caret in it; a drag draws a new text frame over it, as in InDesign.
     convert: Option<(u64, Point)>,
     /// A press on a table whose whole rows or columns are selected: (frame, press point in
-    /// spread space) — a drag moves them, a click places the caret.
+    /// spread space) — a drag moves them (copies them with Alt held at the release), a click
+    /// places the caret.
     cell_drag: Option<(u64, Point)>,
     /// Snap guides while drawing a frame.
     guides: Vec<Overlay>,
@@ -50,6 +53,8 @@ pub struct TypeTool {
     preedit: Option<Preedit>,
     /// A press on a table row or column border: a drag resizes it.
     border: Option<BorderDrag>,
+    /// A press on a table's lower-end corner: a drag resizes the whole table.
+    corner: Option<CornerDrag>,
     /// A press on a table's top edge, start edge, or top-start corner: selects columns, rows, or
     /// the whole table, and extends across tracks while dragged.
     edge: Option<EdgeSelect>,
@@ -268,8 +273,10 @@ impl BorderDrag {
         if self.horizontal_drag { Cursor::ResizeH } else { Cursor::ResizeV }
     }
 
-    /// Begin (once) and preview the resize for the pointer at canvas `pos`.
-    fn drag(&mut self, pos: Point, keep: bool) -> Vec<Action> {
+    /// Begin (once) and preview the resize for the pointer at canvas `pos`; with `alt`, adding or
+    /// removing rows or columns instead. Each preview starts from the press snapshot, so Alt may go
+    /// down or up at any time during the drag.
+    fn drag(&mut self, pos: Point, keep: bool, alt: bool) -> Vec<Action> {
         let d = (self.inv * pos) - self.start;
         let mut delta = if self.hit.column { d.x } else { d.y };
         if self.hit.mirrored {
@@ -283,16 +290,91 @@ impl BorderDrag {
             self.begun = true;
             out.push(Action::Begin(if self.hit.column { "Resize Column" } else { "Resize Row" }.into()));
         }
+        let mut p = json!({
+            "frame": self.frame,
+            "story": self.story,
+            "table": self.hit.table,
+            "axis": if self.hit.column { "column" } else { "row" },
+            "index": self.hit.index,
+            "delta": delta,
+        });
+        let cmd = if alt {
+            "table.dragTracks"
+        } else {
+            p["keepTableSize"] = json!(keep);
+            "table.resizeBorder"
+        };
+        out.push(Action::Preview(cmd.into(), p));
+        out
+    }
+}
+
+/// A table's lower-end corner under the pointer, and the frame's canvas → inner-space mapping.
+#[derive(Clone, Copy)]
+struct CornerDrag {
+    frame: u64,
+    story: u64,
+    hit: compose::table::CornerHit,
+    /// Canvas → frame inner space.
+    inv: Affine,
+    /// Press point in frame inner space.
+    start: Point,
+    begun: bool,
+    cursor: Cursor,
+}
+
+/// The lower-end corner of a one-fragment table near canvas point `pos`, in an unlocked text
+/// frame. It wins over the bottom and end edges that meet there.
+fn corner_at(cx: &ToolContext, pos: Point) -> Option<CornerDrag> {
+    let (_, id) = cx.hit(pos)?;
+    let it = cx.doc.item(id)?;
+    if it.locked {
+        return None;
+    }
+    let sid = it.text_frame()?.story;
+    let story = cx.doc.story(sid)?;
+    if story.tables.is_empty() {
+        return None;
+    }
+    let xf = cx.item_canvas_xf(id)? * cx.doc.text_xf(it);
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return None;
+    }
+    let inv = xf.inverse();
+    let start = inv * pos;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    let fi = cs.frames.iter().position(|f| f.frame == id)?;
+    let hit = compose::table::hit_table_corner(&cs, fi, &story.tables, start, cx.tol(4.0) / det.sqrt())?;
+    // The diagonal the corner moves along (outwards: end and down), as the canvas shows it.
+    let out = Point::new(if hit.mirrored { -1.0 } else { 1.0 }, 1.0);
+    let v = (xf * out) - (xf * Point::ORIGIN);
+    let cursor = if v.x * v.y >= 0.0 { Cursor::ResizeNwSe } else { Cursor::ResizeNeSw };
+    Some(CornerDrag { frame: id.0, story: sid.0, hit, inv, start, begun: false, cursor })
+}
+
+impl CornerDrag {
+    /// Begin (once) and preview the table resize for the pointer at canvas `pos`.
+    fn drag(&mut self, pos: Point, proportional: bool) -> Vec<Action> {
+        let d = (self.inv * pos) - self.start;
+        let dx = if self.hit.mirrored { -d.x } else { d.x };
+        if !(dx.is_finite() && d.y.is_finite()) {
+            return vec![];
+        }
+        let mut out = vec![];
+        if !self.begun {
+            self.begun = true;
+            out.push(Action::Begin("Resize Table".into()));
+        }
         out.push(Action::Preview(
-            "table.resizeBorder".into(),
+            "table.resizeTable".into(),
             json!({
                 "frame": self.frame,
                 "story": self.story,
                 "table": self.hit.table,
-                "axis": if self.hit.column { "column" } else { "row" },
-                "index": self.hit.index,
-                "delta": delta,
-                "keepTableSize": keep,
+                "dx": dx,
+                "dy": d.y,
+                "proportional": proportional,
             }),
         ));
         out
@@ -305,6 +387,28 @@ fn whole_rows_or_cols(cx: &ToolContext) -> bool {
     let Some(t) = cx.doc.story(ts.story).and_then(|s| s.tables.get(&ts.table)) else { return false };
     let r = ts.range;
     (r.c0 == 0 && r.c1 + 1 == t.ncols()) || (r.r0 == 0 && r.r1 + 1 == t.nrows())
+}
+
+/// Is canvas point `pos` over a cell of the selected whole rows or columns (where a press starts
+/// dragging them)?
+fn over_selected_tracks(cx: &ToolContext, pos: Point) -> bool {
+    if !whole_rows_or_cols(cx) {
+        return false;
+    }
+    let Some(ts) = cx.selection.cells else { return false };
+    let Some((_, id)) = cx.hit(pos) else { return false };
+    let Some(it) = cx.doc.item(id) else { return false };
+    if it.text_frame().map(|t| t.story) != Some(ts.story) {
+        return false;
+    }
+    let Some(xf) = cx.item_canvas_xf(id).map(|x| x * cx.doc.text_xf(it)) else { return false };
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return false;
+    }
+    let cs = cx.cache.get(cx.doc, ts.story, None);
+    let Some(fi) = cs.frames.iter().position(|f| f.frame == id) else { return false };
+    compose::hit_cell(&cs, fi, xf.inverse() * pos).is_some_and(|(table, r, c, _)| table == ts.table && ts.range.contains(r, c))
 }
 
 impl TypeTool {
@@ -412,9 +516,16 @@ impl TypeTool {
         self.cell_drag = None;
         self.unit = None;
         self.border = None;
+        self.corner = None;
         self.edge = None;
         self.convert = None;
         self.deselect = false;
+        if ev.kind == PointerKind::Down
+            && let Some(c) = corner_at(cx, ev.pos)
+        {
+            self.corner = Some(c);
+            return vec![];
+        }
         let on_border = border_at(cx, ev.pos);
         if ev.kind == PointerKind::Down
             && let Some(b) = on_border
@@ -492,12 +603,19 @@ impl TypeTool {
 
     fn pointer_drag(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         let Some(a) = self.start else { return vec![] };
+        if let Some(c) = self.corner.as_mut() {
+            // A click with a little wobble must not resize.
+            if !c.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
+                return vec![];
+            }
+            return c.drag(ev.pos, ev.mods.shift);
+        }
         if let Some(b) = self.border.as_mut() {
             // A click with a little wobble must not resize.
             if !b.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
                 return vec![];
             }
-            return b.drag(ev.pos, ev.mods.shift);
+            return b.drag(ev.pos, ev.mods.shift, ev.mods.alt);
         }
         if let Some(e) = self.edge.as_mut() {
             let Some(table) = cx.doc.story(e.story).and_then(|s| s.tables.get(&e.table)) else {
@@ -614,6 +732,9 @@ impl TypeTool {
     fn pointer_up(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         self.guides.clear();
         let start = self.start.take();
+        if let Some(c) = self.corner.take() {
+            return if c.begun { vec![Action::Commit] } else { vec![] };
+        }
         if let Some(b) = self.border.take() {
             return if b.begun { vec![Action::Commit] } else { vec![] };
         }
@@ -624,7 +745,7 @@ impl TypeTool {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
             let moved = start.is_some_and(|a| (ev.pos - a).hypot() >= cx.tol(3.0));
             return if moved {
-                vec![Action::Exec("table.dropCells".into(), json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y]}))]
+                vec![Action::Exec("table.dropCells".into(), json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y], "copy": ev.mods.alt}))]
             } else {
                 vec![Action::Exec("text.placeCaret".into(), json!({"frame": fid, "point": [from.x, from.y]}))]
             };
@@ -672,6 +793,12 @@ impl Tool for TypeTool {
     }
 
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
+        if key == ToolKey::Escape
+            && let Some(c) = self.corner.take()
+        {
+            self.start = None;
+            return if c.begun { vec![Action::Cancel] } else { vec![] };
+        }
         if key == ToolKey::Escape
             && let Some(b) = self.border.take()
         {
@@ -763,18 +890,27 @@ impl Tool for TypeTool {
         o
     }
 
-    fn cursor(&self, cx: &ToolContext, p: Point, _m: Mods) -> Cursor {
+    fn cursor(&self, cx: &ToolContext, p: Point, m: Mods) -> Cursor {
+        if self.cell_drag.is_some() {
+            return if m.alt { Cursor::Copy } else { Cursor::Move };
+        }
+        if let Some(c) = self.corner.as_ref().copied().or_else(|| if self.start.is_none() { corner_at(cx, p) } else { None }) {
+            return c.cursor;
+        }
         if let Some(b) = self.border.as_ref().copied().or_else(|| if self.start.is_none() { border_at(cx, p) } else { None }) {
             return b.cursor();
         }
         if let Some(c) = self.edge.as_ref().map(|e| e.cursor).or_else(|| if self.start.is_none() { edge_at(cx, p).map(|e| e.cursor) } else { None }) {
             return c;
         }
+        if self.start.is_none() && over_selected_tracks(cx, p) {
+            return Cursor::Move;
+        }
         Cursor::Text
     }
 
     fn busy(&self) -> bool {
-        self.drawing || self.border.is_some() || self.edge.is_some()
+        self.drawing || self.border.is_some() || self.corner.is_some() || self.edge.is_some()
     }
 
     fn clear_document_gesture(&mut self) -> bool {
@@ -787,7 +923,10 @@ impl Tool for TypeTool {
         if self.border.as_ref().is_some_and(|b| !b.begun) {
             self.border = None;
         }
-        if !self.drawing && self.border.is_none() {
+        if self.corner.as_ref().is_some_and(|c| !c.begun) {
+            self.corner = None;
+        }
+        if !self.drawing && self.border.is_none() && self.corner.is_none() {
             self.start = None;
         }
         had_edge
