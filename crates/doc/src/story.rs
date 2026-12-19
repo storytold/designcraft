@@ -261,9 +261,10 @@ pub struct TextFileLink {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub story_hash: String,
     /// The Spreadsheet Import Options a spreadsheet was placed with (absent for other files and
-    /// for links made before they existed, which update with the defaults).
+    /// for links made before they existed, which update with the defaults). Boxed: stories sit
+    /// on the stack of recursive importers, and the options would make every one larger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sheet: Option<SheetImport>,
+    pub sheet: Option<Box<SheetImport>>,
 }
 
 /// Spreadsheet Import Options: which cells of a workbook File › Place brings in and how. The

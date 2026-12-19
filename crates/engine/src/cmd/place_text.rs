@@ -240,7 +240,7 @@ pub(crate) fn reimport(
     let link =
         d.story(sid).and_then(|s| s.file_link.clone()).ok_or_else(|| bad("links.update", format!("story {} isn't linked to a file", sid.0)))?;
     let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
-    let options = link.sheet.clone().unwrap_or_default();
+    let options = link.sheet.as_deref().cloned().unwrap_or_default();
     let mut imp = designcraft_textimport::import_with(&name, bytes, &options).map_err(|e| bad("links.update", format!("{name}: {e}")))?;
     let spreadsheet = designcraft_textimport::is_spreadsheet(&name, bytes);
     if link.remove_styles {
@@ -275,7 +275,7 @@ pub(crate) fn reimport(
         fill(story, &imp.story);
     }
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-    let sheet = spreadsheet.then_some(options);
+    let sheet = spreadsheet.then(|| Box::new(options));
     story.file_link = Some(TextFileLink { sheet, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
     Ok((imp.warnings, kept))
 }
@@ -721,7 +721,7 @@ pub(super) fn place_text(
             fill(story, &imp.story);
             story.file_link = link.as_deref().map(|path| TextFileLink {
                 // A linked spreadsheet keeps its import options for Update Link.
-                sheet: spreadsheet.then(|| options.clone()),
+                sheet: spreadsheet.then(|| Box::new(options.clone())),
                 ..text_link(path, bytes, before, map.clone(), conflict, remove, story)
             });
             *sel = designcraft_doc::Selection::items(vec![fid]);
