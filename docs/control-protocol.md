@@ -79,6 +79,14 @@ Data merge runs through `engine.execute` like any command: `data.source.select`,
 `.remove`, `data.options`, `data.preview` / `data.preview.stop`, `data.merge`. `data.merge` creates and activates a new
 merged document; the template stays as it was ([agents.md](agents.md#data-merge)).
 
+Story markers are read with `story.marks {story?, table?, row?, col?, from?, to?}`, which changes nothing and adds no
+undo step. It lists the point markers of a story, or of one of its table cells when `table`, `row` and `col` are all
+given: footnotes, endnotes, editorial notes, text anchors, cross-references, index markers and anchored objects, each
+as `{kind, pos, index, id?, target?}` (`pos` a byte offset in that text, `index` its place in that kind's list, `id`
+for kinds with ids, `target` the anchor a cross-reference points to). `spans: [{start, end, conditions, change}]` are
+the stretches of text with conditions or a tracked change. `from` and `to` limit both lists to the characters that
+start inside them; `story` defaults to the story of the text selection.
+
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 
 The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and other agents.
