@@ -29,13 +29,15 @@ pub struct PlacedCell {
     pub text: Arc<ComposedStory>,
     /// The cell's story text (exporters map glyphs back to text).
     pub source: Arc<str>,
-    /// Inset content box. Text baselines fit here; descenders may enter the bottom inset.
-    /// Graphic content is clipped to this box.
+    /// Inset content box: the cell's insets for text (baselines fit here; descenders may enter
+    /// the bottom inset), its graphic insets for a graphic.
     pub clip: Rect,
     pub overset: bool,
+    /// Clip Contents to Cell: the contents are clipped to `rect`; otherwise they may overhang it.
+    pub clip_contents: bool,
     /// A header/footer row repeated in a continuation fragment.
     pub repeated: bool,
-    /// Graphic cell content (drawn at `clip`'s top left, clipped to it).
+    /// Graphic cell content (drawn at `clip`'s top left).
     pub graphic: Option<designcraft_doc::Graphic>,
     /// The cell's diagonal lines (Cell Options › Diagonal Lines), corner to corner of `rect`.
     pub diagonals: Vec<StrokeSeg>,
@@ -405,7 +407,8 @@ pub(crate) fn place_table(
     let cell_w = |r: usize, c: usize| {
         let cell = &table.cells[r * nc + c];
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
-        colx[c + cs] - colx[c] - cell.insets[1] - cell.insets[3]
+        let insets = if cell.graphic.is_some() { cell.graphic_box_insets() } else { cell.insets };
+        colx[c + cs] - colx[c] - insets[1] - insets[3]
     };
     // Compose every owner cell, for the page side of the frame it is set in.
     let compose_all = |host: &FrameSpec| -> Vec<Option<CellLayout>> {
@@ -794,7 +797,8 @@ fn emit(
             };
             let fill = table.drawn_fill(r, c).map(|(s, t)| (s.to_string(), t));
             let Some(lay) = relaid.get(&(r * nc + c)).or_else(|| layouts.get(r * nc + c).and_then(Option::as_ref)) else { continue };
-            let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
+            let insets = if cell.graphic.is_some() { cell.graphic_box_insets() } else { cell.insets };
+            let clip = Rect::new(rect.x0 + insets[1], rect.y0 + insets[0], rect.x1 - insets[3], rect.y1 - insets[2]);
             let space = clip.height() - lay.content_h;
             // Justify by the font-based height, not the ink: cells of one font share a baseline.
             // The ink counts when it reaches deeper, so it never hangs out of the cell.
@@ -806,6 +810,8 @@ fn emit(
             };
             let overset = space < -0.01 || lay.text.is_overset();
             let text = if overset { clip_overset(lay, clip.height()) } else { lay.text.clone() };
+            // An overset graphic is clipped to the cell whatever its option says.
+            let clip_contents = if cell.graphic.is_some() { cell.clip_graphic || overset } else { cell.clip_text };
             cells.push(PlacedCell {
                 row: r,
                 col: c,
@@ -816,6 +822,7 @@ fn emit(
                 source: Arc::from(cell.text.text.as_str()),
                 clip,
                 overset,
+                clip_contents,
                 repeated,
                 graphic: cell.graphic.clone(),
                 diagonals: cell

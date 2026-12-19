@@ -533,14 +533,18 @@ impl Renderer {
                 if !c.diagonals_in_front {
                     draw_cell_diagonals(ctx, f, xf, c);
                 }
+                if c.clip_contents {
+                    ctx.set_transform(f.view * xf);
+                    ctx.push_clip_layer(&c.rect.to_path(0.1));
+                }
                 if let Some(g) = &c.graphic {
-                    ctx.set_transform(f.view * xf);
-                    ctx.push_clip_layer(&c.clip.to_path(0.1));
                     self.draw_graphic(ctx, f, g, xf * Affine::translate((c.clip.x0, c.clip.y0)));
-                    ctx.set_transform(f.view * xf);
-                    ctx.pop_layer();
                 } else if let Some(cft) = c.text.frames.first() {
                     self.draw_text(ctx, f, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()));
+                }
+                if c.clip_contents {
+                    ctx.set_transform(f.view * xf);
+                    ctx.pop_layer();
                 }
                 if c.diagonals_in_front {
                     draw_cell_diagonals(ctx, f, xf, c);
