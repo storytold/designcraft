@@ -271,11 +271,12 @@ impl DesignApp {
         (warnings, errors)
     }
 
-    /// Show the warnings of all the folders' Document Fonts loads together: one alert keeps every
-    /// warning, and the status line names each folder and its warnings. An alert from another
-    /// import stays up; the warnings still go to the status line.
-    fn show_folder_warnings(&mut self, warnings: &[FontWarnings]) {
-        let (mut all_warnings, mut all_items, mut status) = (Vec::new(), Vec::new(), Vec::new());
+    /// Show the warnings of all the folders' imports together and keep the folders' errors and the
+    /// status set by the files imported in the same drain: one alert keeps every warning, and the
+    /// status line names each folder and its warnings. An alert from another import stays up; the
+    /// warnings still go to the status line.
+    fn show_folder_reports(&mut self, warnings: &[FontWarnings], errors: &[String]) {
+        let (mut all_warnings, mut all_items, mut warning_status) = (Vec::new(), Vec::new(), Vec::new());
         for w in warnings {
             let items = w.result.get("warningItems").and_then(Value::as_array);
             let mut texts = Vec::new();
@@ -286,21 +287,31 @@ impl DesignApp {
                 all_items.push(items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null));
             }
             if !texts.is_empty() {
-                status.push(format!("{}: {}", w.label, texts.join("; ")));
+                warning_status.push(format!("{}: {}", w.label, texts.join("; ")));
             }
         }
-        if all_warnings.is_empty() {
-            return;
+        // Each folder error once: `run` already put a failed command's error in the status.
+        let mut parts: Vec<String> = Vec::new();
+        let current = std::mem::take(&mut self.ui.status);
+        if !current.is_empty() {
+            parts.push(current);
         }
-        let status = status.join("; ");
-        if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
-            let current = std::mem::take(&mut self.ui.status);
-            self.status(if current.is_empty() { status } else { format!("{current}; {status}") });
-            return;
+        for e in errors {
+            if !parts.iter().any(|p| p.contains(e.as_str())) {
+                parts.push(e.clone());
+            }
         }
-        let files: Vec<&str> = warnings.iter().map(|w| w.label.as_str()).collect();
-        self.show_warnings("Import Warnings", &files.join("; "), &json!({"warnings": all_warnings, "warningItems": all_items}));
-        self.status(status);
+        if !warning_status.is_empty() {
+            parts.push(warning_status.join("; "));
+        }
+        let status = parts.join("; ");
+        if !all_warnings.is_empty() && self.ui.dialog.as_ref().is_none_or(|d| d.id == "findFont") {
+            let files: Vec<&str> = warnings.iter().map(|w| w.label.as_str()).collect();
+            self.show_warnings("Import Warnings", &files.join("; "), &json!({"warnings": all_warnings, "warningItems": all_items}));
+        }
+        if !status.is_empty() {
+            self.status(status);
+        }
     }
 
     /// A folder handed over (picked or dropped), each file named by its path in it: `package`
@@ -313,7 +324,26 @@ impl DesignApp {
             files.iter().any(|f| opens_as_document(&f.name) && !f.name.rsplit(['/', '\\']).next().is_some_and(|n| n.starts_with("._")));
         let folder = files.first().and_then(|f| f.name.split(['/', '\\']).next()).unwrap_or_default().to_string();
         if request.purpose == "package" || (request.purpose == "drop" && has_document) {
-            return self.open_named_file("file.openPackage", json!({"files": list}), folder);
+            let r = self.run("file.openPackage", json!({"files": list}));
+            match &r {
+                Err(e) => {
+                    if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
+                        self.session.reset_find_scope();
+                    }
+                    self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Can't Open the File", "file": folder, "message": e})));
+                }
+                // The package's warnings join the folder reports, shown after the other deliveries.
+                Ok(result)
+                    if result
+                        .get("warnings")
+                        .and_then(Value::as_array)
+                        .is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|t| !t.is_empty()))) =>
+                {
+                    warnings.push(FontWarnings { label: folder, result: result.clone() });
+                }
+                Ok(_) => {}
+            }
+            return r;
         }
         // The document that asked, which needn't be the active one any more; a dropped folder of
         // fonts is for the active one.
@@ -429,13 +459,8 @@ impl DesignApp {
         let batch = files.iter().filter(|f| f.request.purpose == "place").count() > 1;
         self.import_delivered(files, batch);
         // The folders' warnings show after the other deliveries: their alert must not cancel an
-        // unrelated file that came in the same drain.
-        self.show_folder_warnings(&warnings);
-        if !errors.is_empty() {
-            let errors = errors.join("; ");
-            let current = std::mem::take(&mut self.ui.status);
-            self.status(if current.is_empty() { errors } else { format!("{errors}; {current}") });
-        }
+        // unrelated file that came in the same drain, and the status keeps that file's message.
+        self.show_folder_reports(&warnings, &errors);
     }
 
     /// Imports `files` in the order they came; placed ones are added to the place cursor when
@@ -2327,6 +2352,105 @@ mod folder_tests {
         assert!(app.session.documents().is_empty(), "the folder after the alert does not open");
         assert!(app.ui.status.contains("Folder cancelled while a dialog is open"), "{}", app.ui.status);
         assert!(app.ui.dialog.as_ref().is_some_and(|d| d.id == "alert"));
+    }
+
+    /// Warnings from a package folder and a font-only folder in the same hand-over stay together
+    /// in the final alert and status.
+    #[test]
+    fn a_package_folder_warning_stays_with_a_font_folder_warning() {
+        const FAMILY: &str = "UI Package Aggregate Family";
+        const PACKAGE: &str = "UI Package Inside Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let fonts = |batch: u64, target: Option<u64>| ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() };
+        inbox.lock().unwrap().extend([
+            ImportedFile { request: fonts(1, target), name: "Issue/Document Fonts/f.ttf".into(), bytes: font(FAMILY) },
+            ImportedFile { request: fonts(1, target), name: "Issue/Document Fonts/broken-a.ttf".into(), bytes: b"not a font".to_vec() },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Pack/Pack.designcraft".into(),
+                bytes: document_bytes(PACKAGE),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Pack/Document Fonts/p.ttf".into(),
+                bytes: font(PACKAGE),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Pack/Document Fonts/broken-b.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the folders' warning alert: status={}", app.ui.status));
+        assert_eq!(d.id, "alert");
+        for broken in ["broken-a.ttf", "broken-b.ttf"] {
+            assert!(d.s("message").contains(broken), "{broken}: {}", d.s("message"));
+            assert!(app.ui.status.contains(broken), "{broken}: {}", app.ui.status);
+        }
+    }
+
+    /// A folder with no font files reports its error once in the status line, not twice.
+    #[test]
+    fn a_font_folder_error_is_shown_once() {
+        const FAMILY: &str = "UI Package Empty Folder Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        inbox.lock().unwrap().push(ImportedFile {
+            request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+            name: "Issue/Document Fonts/notes.txt".into(),
+            bytes: b"not a font".to_vec(),
+        });
+        app.drain_inbox();
+        assert!(!app.ui.status.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        for part in app.ui.status.split("; ") {
+            assert!(seen.insert(part), "status part twice: {}", app.ui.status);
+        }
+        assert!(app.ui.dialog.is_none(), "no warning alert: {:?}", app.ui.dialog.as_ref().map(|d| &d.fields));
+    }
+
+    /// A folder's warnings keep the error of an ordinary file imported in the same drain.
+    #[test]
+    fn a_folder_warning_keeps_an_ordinary_file_error() {
+        const FAMILY: &str = "UI Package Ordinary Error Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/f.ttf".into(),
+                bytes: font(FAMILY),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/broken.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "styles".into(), target: Some(999), ..Default::default() },
+                name: "Styles.idml".into(),
+                bytes: b"not a style".to_vec(),
+            },
+        ]);
+        app.drain_inbox();
+        assert!(app.ui.status.contains("Import cancelled: the originating document has closed"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        assert!(app.ui.dialog.as_ref().is_some_and(|d| d.s("message").contains("broken.ttf")));
     }
 
     /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
