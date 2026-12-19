@@ -1,7 +1,6 @@
 //! Optimistic protection against overwriting a document changed by another local session.
-//! Verification runs after staging, before atomic persistence, under the per-file lock of
-//! [`crate::write_lock`], so another DesignCraft session of the same user cannot write between
-//! the check and the rename. Other programs are not held back by that lock.
+//! Verification runs after staging, before atomic persistence. It is not a cross-process lock:
+//! a writer racing verification or the final flush/rename can still win the remaining window.
 use crate::{DocState, EngineError, Result};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;

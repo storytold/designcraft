@@ -28,8 +28,6 @@ pub mod sample;
 pub mod script;
 pub mod separations;
 mod tooling;
-#[cfg(not(target_arch = "wasm32"))]
-mod write_lock;
 
 use std::sync::Arc;
 
