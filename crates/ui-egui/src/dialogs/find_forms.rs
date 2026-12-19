@@ -8,7 +8,6 @@ use super::text_forms::pick_list;
 use super::{CHANGE_FORMAT, CharFields, Dialog, FIND_FORMAT, FORMAT_EDIT, FORMAT_SECTIONS};
 use super::{char_sections, framework::Form};
 use crate::DesignApp;
-use crate::framework_transform::Artwork;
 use craft_ui_panels::dialog::Dialog as FrameworkDialog;
 use craft_ui_panels::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui_widgets::buttons::{Button, IconButton};
@@ -576,7 +575,7 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
             d.fields.insert(key.into(), json!(value));
         }
         let picker_label = tr(if find_field { "Insert Special Character for Find" } else { "Insert Special Character for Change" });
-        let opener = IconButton::new(IconSpec::glyph(&Artwork("chevron-right")))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id("chevron-right")))
             .id_salt(("find_special", key))
             .label(picker_label.clone())
             .tooltip(picker_label.clone())
@@ -615,7 +614,7 @@ fn format_box(ui: &mut Ui, d: &mut Dialog, lang: &str, find: bool) {
             });
             Stack::new().id_salt(("find_format_buttons", key)).show(ui, |ui, _| {
                 let specify = tr(specify);
-                if IconButton::new(IconSpec::glyph(&Artwork("find-format")))
+                if IconButton::new(IconSpec::svg(crate::icons::id("find-format")))
                     .id_salt(("find_format_specify", key))
                     .label(specify.clone())
                     .tooltip(specify)
@@ -637,7 +636,7 @@ fn format_box(ui: &mut Ui, d: &mut Dialog, lang: &str, find: bool) {
                     d.fields.insert(FORMAT_EDIT.into(), Value::Object(edit));
                 }
                 let clear = tr("Clear specified attributes");
-                if IconButton::new(IconSpec::glyph(&Artwork("trash")))
+                if IconButton::new(IconSpec::svg(crate::icons::id("trash")))
                     .id_salt(("find_format_clear", key))
                     .label(clear.clone())
                     .tooltip(clear)
@@ -670,7 +669,7 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let base = json!({});
     let cf = CharFields { base: &base, sparse: true };
     let mut opened = true;
-    let out = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
+    let dialog = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
         .id_salt("find_format_settings")
         .opened(Bind::bound(&mut opened))
         .enabled(ui.is_enabled())
@@ -678,7 +677,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         .closable(false)
         .outer_gesture(false)
         .close_on_enter(true)
-        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
+        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)]);
+    let out = super::framework::in_own_window(dialog, super::framework::own_windows(app), true)
         .show(ui, |ui, _| {
             let section = fd.s("section");
             Row::new().id_salt("find_format_layout").fill_width().gap(Gap::Section).show(ui, |ui, _| {

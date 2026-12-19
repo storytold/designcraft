@@ -478,9 +478,9 @@ fn preflight_dot(t: &Tokens, checking: bool, errors: usize) -> egui::Color32 {
     if checking {
         t.text_dim
     } else if errors == 0 {
-        egui::Color32::from_rgb(60, 200, 90)
+        t.good
     } else {
-        egui::Color32::from_rgb(235, 50, 50)
+        t.bad
     }
 }
 
@@ -953,7 +953,7 @@ mod ui223_links_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -1465,7 +1465,7 @@ mod ui_preflight_navigation_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

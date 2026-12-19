@@ -28,18 +28,18 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// Alert: one OK; import warnings list a Show button beside each line that names a frame.
-pub(crate) const ALERT: Form = Form::new(alert).width(440.0);
+pub(crate) const ALERT: Form = Form::new(alert).width(440.0).fixed_size();
 /// Unsaved Changes: Save, Cancel and Don't Save, which accepts with `discard` set.
-pub(crate) const CLOSE_DOCUMENT: Form = Form::new(close_document).width(380.0).extra(&[("Don't Save", "discard")]);
+pub(crate) const CLOSE_DOCUMENT: Form = Form::new(close_document).width(380.0).extra(&[("Don't Save", "discard")]).fixed_size();
 /// Delete Pages: the warning for pages that hold objects.
-pub(crate) const DELETE_PAGES: Form = Form::new(delete_pages).width(380.0);
+pub(crate) const DELETE_PAGES: Form = Form::new(delete_pages).width(380.0).fixed_size();
 /// Book chapter writes outside the book folder need explicit consent.
-pub(crate) const BOOK_OUTSIDE_FOLDER: Form = Form::new(book_outside_folder).width(480.0);
+pub(crate) const BOOK_OUTSIDE_FOLDER: Form = Form::new(book_outside_folder).width(480.0).fixed_size();
 /// Save as IDML: what IDML would lose, with Save Anyway (accepting), Save as DesignCraft (the extra
 /// button sets `asDesigncraft`) and Don't ask again for this document.
-pub(crate) const IDML_LOSS: Form = Form::new(idml_loss).width(380.0).extra(&[("Save as DesignCraft…", "asDesigncraft")]);
+pub(crate) const IDML_LOSS: Form = Form::new(idml_loss).width(380.0).extra(&[("Save as DesignCraft…", "asDesigncraft")]).fixed_size();
 /// Update Link: the warning for a link edited in the layout.
-pub(crate) const UPDATE_LINK: Form = Form::new(update_link).width(380.0);
+pub(crate) const UPDATE_LINK: Form = Form::new(update_link).width(380.0).fixed_size();
 /// New Workspace: a name and what the workspace captures.
 pub(crate) const NEW_WORKSPACE: Form = Form::new(new_workspace).width(380.0);
 /// Rectangle: the size of the frame a frame tool click makes.
@@ -588,7 +588,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

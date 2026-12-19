@@ -4,6 +4,8 @@ use designcraft_geom::Rect;
 
 use super::*;
 
+mod framegrid;
+
 #[test]
 fn long_wrapped_paragraph_rechecks_width_after_estimated_slots_end() {
     let text="Distinctive shapes and warm colours set the rhythm of the page. The story flows around the illustration while the frame keeps its original dimensions. ".repeat(14);
@@ -3188,6 +3190,95 @@ fn table_rows_fit_their_content() {
     assert!(after.baseline > tf.rect.y1);
     // Strokes: outer border + inner edges.
     assert!(tf.strokes.len() >= 4 * 3 + 4);
+}
+
+/// InDesign measures a table's space before from the last baseline above it, not from the bottom
+/// of that line's descent: the table starts the space before (and the paragraph's space after)
+/// below the baseline whatever the size of the text above.
+#[test]
+fn a_table_starts_its_space_before_below_the_baseline_above_it() {
+    let gap = |size: f64, space_after: f64| {
+        let mut t = filled(2, 1, 0, 100.0);
+        t.options.space_before = 4.0;
+        // No border: a border moves a table half its weight inside the frame (see
+        // `a_table_starts_half_its_outer_strokes_inside_the_frame`), which is not what this measures.
+        t.options.border.weight = 0.0;
+        let (mut d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), t);
+        d.story_mut(sid).unwrap().format_chars(0.."Intro".len(), |f| f.over.size = Some(size));
+        d.story_mut(sid).unwrap().format_paras(0.."Intro".len(), |p| p.para.space_after = Some(space_after));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        ft.tables[0].rect.y0 - ft.lines[0].baseline
+    };
+    for size in [8.0, 12.0, 24.0] {
+        assert!((gap(size, 0.0) - 4.0).abs() < 1e-6, "{size}: {}", gap(size, 0.0));
+    }
+    assert!((gap(12.0, 6.0) - 10.0).abs() < 1e-6, "the paragraph's space after adds");
+}
+
+/// A table's space after does not carry into a table directly below it: InDesign puts the next
+/// table its own space before under it (measured with space after of -4, 0 and 6 pt).
+#[test]
+fn a_table_directly_above_another_leaves_only_the_lower_ones_space_before() {
+    let gap = |after_first: f64, before_second: f64| {
+        let mut first = filled(2, 1, 0, 100.0);
+        first.options.space_before = 0.0;
+        first.options.space_after = after_first;
+        first.options.border.weight = 0.0;
+        let mut second = filled(2, 1, 0, 100.0);
+        second.id = 78;
+        second.options.space_before = before_second;
+        second.options.space_after = 0.0;
+        second.options.border.weight = 0.0;
+        let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 1000.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.insert_table(0, first);
+        let end = st.len();
+        st.insert_table(end, second);
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let tables = &cs.frames[0].tables;
+        assert_eq!(tables.len(), 2);
+        tables[1].rect.y0 - tables[0].rect.y1
+    };
+    for after in [-4.0, 0.0, 6.0] {
+        assert!((gap(after, 4.0) - 4.0).abs() < 1e-6, "{after}: {}", gap(after, 4.0));
+    }
+    assert!((gap(6.0, 0.0)).abs() < 1e-6);
+}
+
+/// A table that starts a new column (here by its start option) below a paragraph spanning the
+/// columns follows that paragraph's baseline, its space after and its own space before. A table
+/// that ended the column before does not take the space after away.
+#[test]
+fn a_table_in_the_next_column_keeps_the_space_after_of_the_paragraph_above() {
+    let mut first = filled(3, 1, 0, 100.0);
+    first.options.space_before = 0.0;
+    first.options.space_after = 0.0;
+    first.options.border.weight = 0.0;
+    let mut second = filled(3, 1, 0, 100.0);
+    second.id = 78;
+    second.options.space_before = 4.0;
+    second.options.border.weight = 0.0;
+    let (mut d, sid, fid) = doc_with("Heading", Rect::new(0.0, 0.0, 300.0, 1000.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.story_mut(sid).unwrap().paras[0].para.span_columns = Some(SpanColumns::Span(0));
+    d.story_mut(sid).unwrap().format_paras(0..1, |p| p.para.space_after = Some(6.0));
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, first);
+    let end = st.len();
+    st.insert_table(end, second);
+    // Paragraphs: the heading, the two tables, and the empty one after them.
+    st.paras[2].para.start_paragraph = Some(StartParagraph::NextColumn);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    assert_eq!(ft.tables.len(), 2, "overset at {:?}", cs.overset_at);
+    let (a, b) = (&ft.tables[0], &ft.tables[1]);
+    assert!(b.rect.x0 > a.rect.x1 - 1e-6, "the second table is in the next column: {:?} / {:?}", a.rect, b.rect);
+    let heading = ft.lines.iter().find(|l| l.para == 0).unwrap();
+    assert!((b.rect.y0 - (heading.baseline + 6.0 + 4.0)).abs() < 1e-6, "{} vs baseline {}", b.rect.y0, heading.baseline);
 }
 
 /// A table starts Space Before below the previous line's baseline, as in InDesign (not below its
@@ -12064,6 +12155,30 @@ fn gyoudori_two_lines_centres_a_heading_in_two_grid_lines() {
 }
 
 #[test]
+fn every_column_under_a_spanning_gyoudori_heading_starts_on_the_same_grid_line() {
+    // On the baseline grid too (InDesign, observed): a heading across both columns takes three
+    // grid lines, and the text under it starts on the grid line after them in the second column
+    // as in the first. The grid lines are farther apart than the leading, so the leading alone
+    // would put the second column's first line inside the heading's grid lines.
+    use designcraft_doc::cjk::CharacterAlignment as R;
+    let para = ParaAttrs { grid_align: Some(designcraft_doc::GridAlign::AllLines), grid_reference: Some(R::EmCenter), ..Default::default() };
+    let text = format!("HEAD\n{}", ["AB"; 30].join("\n"));
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 480.0), para);
+    d.story_mut(sid).unwrap().format_paras(0..4, |p| {
+        p.para.span_columns = Some(SpanColumns::Span(0));
+        p.para.grid_gyoudori = Some(3);
+    });
+    let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+    tf.options.baseline_grid = Some(designcraft_doc::FrameBaselineGrid::new(0.0, 24.0));
+    tf.options.columns = 2;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let second = lines.iter().position(|l| l.x0 > lines[1].x0 + 1.0).expect("the text reaches the second column");
+    assert!(lines[1].baseline > lines[0].baseline, "the first column starts under the heading");
+    assert!((lines[second].baseline - lines[1].baseline).abs() < 1e-6, "{} {}", lines[1].baseline, lines[second].baseline);
+}
+
+#[test]
 fn paragraph_gyoudori_centres_the_whole_paragraph() {
     use designcraft_doc::cjk::CharacterAlignment as R;
     let para = ParaAttrs {
@@ -12632,6 +12747,25 @@ fn same_para_style_spacing_replaces_space_between_same_style_paragraphs() {
     assert!((wide[2] - wide[1] - 14.4 - 20.0).abs() < 1e-6, "{wide:?}");
     // A different style keeps the ordinary spacing at its boundary.
     assert!((mixed[1] - mixed[0] - 14.4).abs() < 1e-6 && (mixed[2] - mixed[1] - 14.4 - 15.0).abs() < 1e-6, "{mixed:?}");
+}
+
+/// A file may carry a negative same-style spacing (InDesign 2026, observed in a document whose paragraphs hold
+/// -0.96 pt: the gaps between its paragraphs are their space after, as with no value; 0 is a real
+/// value and replaces the space after).
+#[test]
+fn a_negative_same_style_spacing_is_no_spacing() {
+    let rect = Rect::new(0.0, 0.0, 300.0, 700.0);
+    let base = ParaAttrs { space_after: Some(13.0), ..Default::default() };
+    let gap = |same: Option<Option<f64>>| {
+        let (d, sid, _) = doc_with("A\nB", rect, ParaAttrs { same_para_style_spacing: same, ..base.clone() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ls = all_lines(&cs);
+        ls[1].baseline - ls[0].baseline
+    };
+    let none = gap(None);
+    assert!((gap(Some(Some(-0.96))) - none).abs() < 1e-6, "negative = none: {} vs {none}", gap(Some(Some(-0.96))));
+    assert!((gap(Some(Some(-1.0))) - none).abs() < 1e-6);
+    assert!(gap(Some(Some(0.0))) < none - 12.0, "0 replaces the space after");
 }
 
 // ---------- balance columns ----------
@@ -15066,6 +15200,42 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+/// InDesign sets the first baseline of a frame (Ascent offset) from the font's ascender at the
+/// paragraph's size: a raised or lowered run does not move it, and neither does the lift of
+/// superscript or subscript, nor the smaller size of a whole subscript line (measured with 10 pt Arial
+/// in 12 pt leading and in auto leading, a word or the whole line raised 10 pt, lowered 5 pt,
+/// superscript and subscript).
+#[test]
+fn a_raised_or_lowered_run_does_not_move_the_first_baseline() {
+    let first_baseline = |auto: bool, tweak: &dyn Fn(&mut designcraft_doc::Story)| {
+        let (mut d, sid, _) = doc_with("Ca Cb Cc\nMARK", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..13, |f| {
+            f.over.size = Some(10.0);
+            f.over.leading = Some(if auto { designcraft_doc::Leading::Auto } else { designcraft_doc::Leading::Points(12.0) });
+        });
+        tweak(st);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = &cs.frames[0].lines;
+        (l[0].baseline, l[1].baseline)
+    };
+    for auto in [false, true] {
+        let plain = first_baseline(auto, &|_| {});
+        let cases: [(&str, Box<dyn Fn(&mut designcraft_doc::Story)>); 6] = [
+            ("a raised word", Box::new(|st| st.format_chars(6..8, |f| f.over.baseline_shift = Some(10.0)))),
+            ("a raised line", Box::new(|st| st.format_chars(0..8, |f| f.over.baseline_shift = Some(10.0)))),
+            ("a lowered word", Box::new(|st| st.format_chars(0..2, |f| f.over.baseline_shift = Some(-5.0)))),
+            ("a superscript word", Box::new(|st| st.format_chars(3..5, |f| f.over.position = Some(designcraft_doc::Position::Superscript)))),
+            ("a subscript word", Box::new(|st| st.format_chars(3..5, |f| f.over.position = Some(designcraft_doc::Position::Subscript)))),
+            ("a subscript line", Box::new(|st| st.format_chars(0..8, |f| f.over.position = Some(designcraft_doc::Position::Subscript)))),
+        ];
+        for (name, tweak) in &cases {
+            let got = first_baseline(auto, tweak.as_ref());
+            assert!((got.0 - plain.0).abs() < 1e-6 && (got.1 - plain.1).abs() < 1e-6, "auto={auto}, {name}: {got:?} vs {plain:?}");
+        }
+    }
+}
+
 #[test]
 fn justified_cjk_lines_with_nothing_to_stretch_are_balanced_not_left_hopeless() {
     // Justified Japanese with no letter spacing to stretch: the composer rated every such line as
@@ -15159,6 +15329,29 @@ fn trailing_tracking_does_not_move_aligned_lines_that_already_fit() {
                 _ => assert!(((start + end) / 2.0 - (line.x0 + line.x1) / 2.0).abs() < 0.02, "centre, tracking {tracking}"),
             }
         }
+    }
+}
+
+/// So a table row does not grow with a raised run either: the row is the same height as without it.
+#[test]
+fn a_raised_run_does_not_grow_a_table_row() {
+    let heights = |raise: Option<f64>| {
+        let mut t = filled(2, 1, 0, 100.0);
+        t.options.border.weight = 0.0;
+        let c = t.cell_mut(0, 0).unwrap();
+        c.insets = [0.0; 4];
+        if let Some(r) = raise {
+            c.text.format_chars(0..2, |f| f.over.baseline_shift = Some(r));
+        }
+        let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), t);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let tf = &cs.frames[0].tables[0];
+        (tf.cell(0, 0).unwrap().rect.height(), tf.rect.height())
+    };
+    let plain = heights(None);
+    for r in [10.0, 25.0] {
+        let got = heights(Some(r));
+        assert!((got.0 - plain.0).abs() < 1e-6 && (got.1 - plain.1).abs() < 1e-6, "{r}: {got:?} vs {plain:?}");
     }
 }
 

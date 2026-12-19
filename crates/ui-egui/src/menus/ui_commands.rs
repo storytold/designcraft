@@ -135,6 +135,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{layouts?: [names]} — the Export Layouts and Versions dialog (several formats and layouts at once, presets)",
     ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
+    (
+        "window.quickApplyTypes",
+        "Quick Apply Types",
+        None,
+        "{types?: [paragraphStyles|characterStyles|objectStyles|tableStyles|cellStyles|commands]} or {type, on?} — the kinds of item Quick Apply lists; {type} alone toggles one; at least one stays listed; answers {types}",
+    ),
     ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
     (
         "app.agentSettings",
@@ -458,7 +464,37 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("ui.dock.reset", "Reset Workspace", None, "{} — window.workspace.reset"),
     ("window.collapseToIcons", "Collapse to Icons", None, "{} — the panel dock shrinks to its column of icons"),
     ("window.dockPanel", "Dock Panel", None, "{panel} — back to its place in the dock (window.panel.dock)"),
+    (
+        "links.editOriginal",
+        "Edit Original",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the system's opener is asked to open the linked file in its default application and isn't waited for, so a file no application takes isn't reported; an error when it isn't an image or document file on this computer, or there is no system opener (the web)",
+    ),
+    (
+        "links.reveal",
+        "Reveal in File Manager",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the file manager is asked to show the linked file selected (on Linux, its folder opens when no file manager answers); that runs in the background and a failure shows on the status line; an error when it isn't a file on this computer, or there is no system opener (the web)",
+    ),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
+    (
+        "window.controlBarMode",
+        "Control: Switch Character/Paragraph Controls",
+        Some("Cmd+Alt+7"),
+        "{mode?: character|paragraph (default: toggle)} → the text Control panel's mode (\"character\" or \"paragraph\")",
+    ),
+    (
+        "window.controlBarFocus",
+        "Control: Focus Control Panel",
+        Some("Cmd+6"),
+        "{} — shows the Control panel if hidden, and any panels hidden with Hide Panels, and moves keyboard focus into it; an error with no document open or in Presentation mode",
+    ),
+    (
+        "window.controlBarDock",
+        "Control: Dock at Bottom",
+        None,
+        "{dock?: top|bottom (default: toggle)} → where the Control panel is docked (\"top\" or \"bottom\")",
+    ),
     // Object › Fitting with InDesign's shortcuts (one `object.fit` mode each).
     ("fit.fillFrameProportionally", "Fill Frame Proportionally", Some("Cmd+Alt+Shift+C"), "{} — object.fit {mode: fillProportionally}"),
     ("fit.contentProportionally", "Fit Content Proportionally", Some("Cmd+Alt+Shift+E"), "{} — object.fit {mode: fitProportionally}"),
@@ -508,7 +544,43 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("window.deleteWorkspace", "Delete Workspace…", None, "{name}"),
     ("window.resetWorkspace", "Reset Workspace", None, "{} — back to the current workspace as saved (or its defaults)"),
-    ("window.brightness", "Interface Color Theme", None, "{brightness: dark|mediumDark|mediumLight|light|highContrast}"),
+    (
+        "window.brightness",
+        "Interface Brightness Level",
+        None,
+        "{brightness: dark|mediumDark|mediumLight|light|highContrast, scope?: suite|app (default as window.theme)} — the earlier interface levels: each picks its theme, mode and contrast",
+    ),
+    (
+        "window.theme",
+        "Interface Color Theme",
+        None,
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), mode?: light|dark|system (set in the same pick, as an Appearance menu row does), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} clears DesignCraft's own choice",
+    ),
+    (
+        "window.appearanceMode",
+        "Interface Mode",
+        None,
+        "{mode: light|dark|system|next, scope?: suite|app (default as window.theme)} — next: the other of light and dark from the mode shown",
+    ),
+    (
+        "window.contrast",
+        "Interface Contrast",
+        None,
+        "{contrast: standard|high|system|toggle, scope?: suite|app (default: app while DesignCraft sets its own contrast, else suite)} — for every Craft app or DesignCraft alone; toggle: high, or standard while high is chosen",
+    ),
+    (
+        "window.motion",
+        "Interface Motion",
+        None,
+        "{motion: full|reduced|system, scope?: suite|app (default: app while DesignCraft sets its own motion, else suite)} — for every Craft app or DesignCraft alone",
+    ),
+    (
+        "window.appearance",
+        "Interface Appearance",
+        None,
+        "{} → {suite, app (null when DesignCraft follows the suite), applies: suite|app, shown: {theme, name, mode, contrast, motion}, notices, conflict, themes: [{id, name, variants, source: builtin|library}]}",
+    ),
+    ("window.appearanceApplyMine", "Apply My Interface Theme", None, "{} — sends the theme change another Craft app's choice blocked again"),
 ];
 
 pub fn ui_label(id: &str) -> Option<(&'static str, Option<&'static str>)> {

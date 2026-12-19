@@ -16,6 +16,7 @@ mod state;
 mod tables;
 mod tree;
 mod ui_commands;
+pub(crate) mod window_fields;
 
 /// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
 pub(crate) use bar::row_label;
@@ -30,9 +31,11 @@ pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
 pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
+#[cfg(test)]
+use quick_apply::palette_entries;
 #[cfg(not(target_arch = "wasm32"))]
 pub use quick_apply::quick_apply_catalog;
-pub use quick_apply::{QuickItem, command_search, palette, quick_apply_items};
+pub use quick_apply::{QuickItem, QuickType, command_search, palette, quick_apply_items, shown_types};
 #[cfg(test)]
 use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
@@ -43,10 +46,10 @@ pub use state::{
     checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
     tool_shortcut_label,
 };
-pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACE_OPEN_PANELS, WORKSPACES, workspace_open_panel};
+pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACES, workspace_groups};
 pub use tree::{
-    AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, has_shown_item, menu_key, menu_tree, native_label, native_menu_tree, recent_items,
-    recent_label,
+    APPEARANCE, AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, appearance_items, has_shown_item, menu_key, menu_tree, native_label,
+    native_menu_tree, recent_items, recent_label,
 };
 pub use ui_commands::{CJK_ONLY, UI_COMMANDS, shown, ui_label};
 
@@ -98,7 +101,8 @@ mod swedish_tests {
                         labels.push(label.clone());
                         stack.extend(children.iter());
                     }
-                    Item::Cmd { label, id, .. } if id != "app.language" => labels.push(label.clone()),
+                    // Language and theme names are proper names, not interface text.
+                    Item::Cmd { label, id, .. } if id != "app.language" && id != "window.theme" => labels.push(label.clone()),
                     _ => {}
                 }
             }

@@ -12,6 +12,7 @@ use egui_kittest::{
 
 use super::framework_test_kit as ln;
 use super::framework_test_kit::Window;
+use super::text::openable;
 use super::*;
 
 fn language(app: &mut DesignApp) -> Value {
@@ -69,7 +70,7 @@ fn links_harness(app: DesignApp, width: f32) -> Harness<'static, DesignApp> {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -108,7 +109,7 @@ fn stroke_panel_shows_the_text_stroke_options_while_text_is_selected() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -135,7 +136,7 @@ fn text_stroke_panel_keeps_the_weight_in_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -166,7 +167,7 @@ fn properties_text_stroke_weight_keeps_the_character_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -880,6 +881,18 @@ fn double_clicking_a_fill_chip_opens_the_color_picker() {
     assert_eq!((d.id.as_str(), d.s("target"), d.b("text")), ("colorPicker", "fill".into(), true));
 }
 
+/// Presses the `•••` that ends the section headed `heading`: the first More Options button below that heading.
+fn press_more_below(h: &mut Harness<'_, DesignApp>, heading: &str) {
+    let top = h.get_by_label(heading).rect().bottom();
+    let more = h
+        .get_all_by_label("More Options")
+        .filter(|n| n.rect().top() >= top)
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap_or_else(|| panic!("a More Options button below {heading}"));
+    more.click();
+    h.run_steps(3);
+}
+
 fn panel(app: DesignApp) -> Harness<'static, DesignApp> {
     let mut h = crate::test_window::builder::<DesignApp>().with_size(vec2(320.0, 1400.0)).build_ui_state(
         |ui, app: &mut DesignApp| {
@@ -1056,6 +1069,8 @@ fn properties_frame_fitting_sets_auto_fit_and_opens_its_options() {
     let graphic = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().clone();
     assert_eq!(graphic(&app).auto_fit, designcraft_doc::Fitting::None);
     let mut h = panel(app);
+    // Invert is behind Text Wrap's •••.
+    press_more_below(&mut h, "Text Wrap");
     // A checkbox its section disables says so: Invert, with no text wrap.
     use egui_kittest::kittest::NodeT;
     assert!(h.get_by_label("Invert").accesskit_node().is_disabled());
@@ -1068,6 +1083,9 @@ fn properties_frame_fitting_sets_auto_fit_and_opens_its_options() {
     let g = graphic(h.state());
     let r = g.xf.transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1));
     assert!(r.width() > 250.0, "refitted to the larger frame: {r:?}");
+    // Options is behind Frame Fitting's •••.
+    assert!(h.query_by_label("Options").is_none(), "Options hidden until •••");
+    press_more_below(&mut h, "Frame Fitting");
     h.get_by_label("Options").click();
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_some(), "Frame Fitting Options opens");
@@ -1085,6 +1103,8 @@ fn properties_text_wrap_shows_and_sets_the_offsets() {
     app.run("object.textWrap", json!({"mode": "boundingBox", "offset": 0})).unwrap();
     let offsets = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().wrap.offsets;
     let mut h = panel(app);
+    // The offsets are behind Text Wrap's •••.
+    press_more_below(&mut h, "Text Wrap");
     // The fields between the Text Wrap heading and Quick Actions: Top, Left, Bottom, Right.
     let fields = |h: &Harness<'_, DesignApp>| {
         let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
@@ -1337,6 +1357,8 @@ fn transform_flips_and_rotates_from_properties() {
     let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     let mut h = panel(app);
+    // The flips and quarter turns are behind Transform's •••.
+    press_more_below(&mut h, "Transform");
     let xf = |h: &Harness<'_, DesignApp>| h.state().session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().xf;
     // Flip Horizontal mirrors the frame (a negative determinant); Flip Vertical as well brings it
     // back to a half turn, as in the tutorial's petal.
@@ -1795,4 +1817,217 @@ fn properties_object_style_dropdown_applies_the_chosen_style() {
     ln::pick(&mut h, "Object Style", "Framed");
     ln::steps(&mut h, 3);
     assert_eq!(style_of(h.state()), "Framed");
+}
+
+/// The sections' `•••` state is part of the saved UI state: a panel reopened with it restored shows the extras
+/// without a click, and a state saved before the setting existed loads with every section folded.
+#[test]
+fn properties_more_state_survives_a_save_and_load_of_the_ui_state() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    assert!(h.query_by_label("Flip Horizontal").is_none(), "Transform's extras are folded at first");
+    press_more_below(&mut h, "Transform");
+    assert!(h.state().ui.properties_more.transform, "the press is kept in the UI state");
+    let saved = serde_json::to_vec(&h.state().ui).unwrap();
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let h = panel(app);
+    h.get_by_label("Flip Horizontal");
+
+    let old: crate::UiState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.properties_more, crate::PropertiesMore::default());
+}
+
+/// Flex Layout is in Properties only where it applies: nothing for one plain object, one Create Flex Layout button
+/// for several, the whole section for a Flex Layout container.
+#[test]
+fn properties_shows_flex_layout_only_where_it_applies() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ids: Vec<u64> =
+        [72, 172].into_iter().map(|x| app.run("frame.create", json!({"rect": [x, 72, x + 60, 132]})).unwrap()["id"].as_u64().unwrap()).collect();
+    app.run("selection.set", json!({"ids": [ids[0]]})).unwrap();
+    let mut h = panel(app);
+    assert!(h.query_by_label("Flex Layout").is_none() && h.query_by_label("Create Flex Layout").is_none(), "one plain object: nothing");
+
+    h.state_mut().run("selection.set", json!({"ids": ids})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Flex Layout").is_some(), "several objects: the section");
+    assert!(h.query_by_label("Direction").is_none() && h.query_by_label("Row").is_none(), "but only the create button");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Create Flex Layout").click();
+    h.run_steps(3);
+    assert!(
+        h.state().session.active().unwrap().selection.items.iter().any(|i| h
+            .state()
+            .session
+            .active()
+            .unwrap()
+            .doc
+            .item(*i)
+            .is_some_and(|it| it.flex.is_some()))
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Row").is_some(), "a container: the whole section");
+}
+
+/// A placed image's Quick Actions: Edit Original and Reveal open the linked file
+/// and its folder; Embed copies the file into the document and keeps the link for Unembed.
+#[test]
+fn image_quick_actions_open_the_link_and_embed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my photo.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    // The system opener, recording what it was asked to open.
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let services = crate::Services {
+        open_path: Some(Box::new(move |p: &std::path::Path, reveal: bool| {
+            log.borrow_mut().push((p.to_path_buf(), reveal));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    let _ = h.get_by_label("Import File");
+    h.get_by_label("Edit Original").click();
+    h.run_steps(2);
+    h.get_by_label("Reveal in File Manager").click();
+    h.run_steps(2);
+    // The file itself, opened, then revealed in the file manager; no browser URL.
+    assert_eq!(*opened.borrow(), [(path.clone(), false), (path.clone(), true)]);
+    // The commands the buttons run work without the panel, on the selected image.
+    h.state_mut().run("links.editOriginal", json!({})).unwrap();
+    assert_eq!(opened.borrow().last(), Some(&(path.clone(), false)));
+    h.state_mut().run("links.reveal", json!({})).unwrap();
+    assert_eq!(opened.borrow().last(), Some(&(path.clone(), true)));
+    assert!(h.state().ui.pending_urls.is_empty());
+    // Embedding keeps the link for Unembed, and a save writes the bytes into the document.
+    h.get_by_label("Embed").click();
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    let g = st.doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().clone();
+    let asset = &st.doc.assets[&g.asset];
+    assert_eq!(asset.link.as_deref(), path.to_str());
+    assert_eq!(asset.storage, designcraft_doc::Storage::Embedded, "embedded");
+}
+
+/// Edit Original hands the opener only an existing image or document: a program, a URL or a
+/// missing file is refused with a status message. Reveal takes any existing file.
+#[test]
+fn image_quick_actions_refuse_links_that_are_not_images_on_this_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("photo.png");
+    std::fs::write(&png, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    let exe = dir.path().join("setup.exe");
+    std::fs::write(&exe, b"MZ").unwrap();
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let services = crate::Services {
+        open_path: Some(Box::new(move |p: &std::path::Path, reveal: bool| {
+            log.borrow_mut().push((p.to_path_buf(), reveal));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": png.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let aid = app.session.doc().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().asset;
+    let missing = dir.path().join("gone.png");
+    let mut h = panel(app);
+    for link in [
+        exe.to_string_lossy().to_string(),
+        "https://example.com/photo.png".to_string(),
+        "ms-msdt:/id PCWDiagnostic".to_string(),
+        missing.to_string_lossy().to_string(),
+    ] {
+        {
+            let app = h.state_mut();
+            app.ui.status.clear();
+            let st = app.session.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            std::sync::Arc::make_mut(doc.assets.get_mut(&aid).unwrap()).link = Some(link.clone());
+        }
+        h.run_steps(2);
+        h.get_by_label("Edit Original").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.status.is_empty(), "{link}: a status message");
+        if link != exe.to_string_lossy() {
+            assert!(h.state_mut().run("links.reveal", json!({})).is_err(), "{link}: Reveal refuses it");
+        }
+    }
+    // The exe is refused for Edit Original; Reveal of a real file still works.
+    assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+    assert!(openable(&exe, true).is_ok() && openable(&png, false).is_ok());
+    assert!(openable(&exe, false).is_err() && openable(&missing, true).is_err());
+}
+
+/// A relative link opens the file beside the document, wherever the app was started from.
+#[test]
+fn image_quick_actions_resolve_a_relative_link_against_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("pics")).unwrap();
+    let path = dir.path().join("pics").join("photo.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let services = crate::Services {
+        open_path: Some(Box::new(move |p: &std::path::Path, reveal: bool| {
+            log.borrow_mut().push((p.to_path_buf(), reveal));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("doc.designcraft").to_string_lossy()})).unwrap();
+    // The link stored relative to the document, as a moved project keeps it.
+    let st = app.session.doc_mut().unwrap();
+    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let aid = doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(doc.assets.get_mut(&aid).unwrap()).link = Some("pics/photo.png".into());
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    h.get_by_label("Edit Original").click();
+    h.run_steps(2);
+    let got = opened.borrow().first().cloned().expect("the opener was asked");
+    assert_eq!(got.0, path, "the file beside the document: {:?}", got.0);
+}
+
+/// Without a system opener (the web build), Edit Original and Reveal grey out: a browser
+/// won't open a file:// URL. Embed still works.
+#[test]
+fn without_an_opener_the_linked_file_actions_grey_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    // The commands the buttons run say so too, for a script or an agent.
+    assert!(!crate::menus::enabled(&app, "links.editOriginal"));
+    assert!(app.run("links.editOriginal", json!({})).is_err() && app.run("links.reveal", json!({})).is_err());
+    let h = panel(app);
+    use egui_kittest::kittest::NodeT;
+    assert!(h.get_by_label("Edit Original").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Embed").accesskit_node().is_disabled());
+    assert!(h.state().ui.pending_urls.is_empty());
 }

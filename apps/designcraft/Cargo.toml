@@ -31,11 +31,12 @@ winresource = "0.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The launcher's switch and the stale connection file at start.
 craft-control = { workspace = true, features = ["agents"] }
+# Edit Original and Reveal in the file manager: the system's opener (`craft_platform::open`).
 # Not called here: craft-dialogs shows the dialogs. rfd's default features keep its Wayland
 # support on, so portal dialogs get the window as their parent.
 rfd = { workspace = true }
-# `image-data`: Edit › Paste reads bitmaps from the clipboard (src/clipboard_image.rs).
-arboard = { workspace = true, features = ["image-data"] }
+# Edit › Paste reads SVG, PDF, EPS, bitmaps and copied files from the clipboard (src/clipboard.rs).
+craft-platform = { workspace = true, features = ["clipboard-system"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The same winit eframe uses: to pick the X11 backend (file drag-and-drop) in main.rs, and the
@@ -60,7 +61,7 @@ muda = { version = "0.21", default-features = false }
 # versions muda uses, through safe methods. `NSPasteboard`: the pasteboard's change count, which
 # tells Paste whether anything was copied since an object Copy (src/clipboard_image.rs).
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSPasteboard", "NSResponder", "NSScreen", "NSTextInputContext"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSTextInputContext"] }
 # Files dragged in from the Finder: the pointer's place on the screen (src/pointer.rs).
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry"] }
 # The window's `movable` flag follows the application bar's controls.

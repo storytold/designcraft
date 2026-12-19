@@ -11,6 +11,7 @@ pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
 pub mod autosize;
+pub mod clipboard;
 pub mod cmd;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
@@ -78,6 +79,8 @@ pub struct History {
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
     pub limit: usize,
+    /// Name of the oldest row after the undo limit drops it, or after Clear History.
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -588,10 +591,8 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) staged_open: Option<cmd::ReadDocument>,
     pub(crate) find_context: Option<cmd::find::FindContext>,
-    pub clipboard: Option<Arc<Document>>,
-    /// The x the clipboard's objects are measured from on their spread: its spine, or the left edge of
-    /// single-sided pages. Paste keeps their distance from it.
-    pub clipboard_origin: f64,
+    /// The objects copied last, or pasted last from another process's copy.
+    pub clipboard: Option<clipboard::ClipSnapshot>,
     /// Crash-recovery folder (the app sets it; saving or closing a document removes its entry).
     pub recovery_dir: Option<std::path::PathBuf>,
     /// This session's number for the background recovery writer, which returns each result to
@@ -601,7 +602,9 @@ pub struct Session {
     /// Copied text with its formatting (a frameless story slice), its plain text, and what pasting
     /// it needs from its document: a copy holding only the stories its anchored text frames show
     /// (and theirs) and the graphics the text and those stories place.
-    pub text_clipboard: Option<(Arc<designcraft_doc::Story>, String, Arc<designcraft_doc::Document>)>,
+    pub text_clipboard: Option<clipboard::TextClip>,
+    /// The last text copy, when it was exactly one table: other apps get the table as objects.
+    pub(crate) copied_table: Option<clipboard::TableCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Graphic loaded in the place cursor.
@@ -681,10 +684,10 @@ impl Session {
             staged_open: None,
             find_context: None,
             clipboard: None,
-            clipboard_origin: 0.0,
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
+            copied_table: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
             outline_images: 0,
@@ -902,6 +905,8 @@ impl Session {
         #[cfg(test)]
         check_params(id, params)?;
         self.check_enabled(spec, id, params)?;
+        // A history state out of range is refused before the preview below ends, so the refusal leaves it showing.
+        cmd::history::requested_state(self, id, params)?;
         // Preview is temporary. Save, merge, and every other edit restore the template first.
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
         // itself is the one command that fills the live document.
@@ -998,6 +1003,10 @@ impl Session {
                 && self.active().is_some()
                 && ["story", "frame"].iter().any(|key| params.get(*key).is_some_and(|v| !v.is_null()))
             {
+                return Ok(());
+            }
+            // Paste Into's `id` names the frame, so the selection doesn't matter; the handler checks the frame.
+            if id == "edit.pasteInto" && self.active().is_some() && params.get("id").is_some_and(|v| !v.is_null()) {
                 return Ok(());
             }
             // A table command that takes `story` and `table` acts on the table the call names, so
@@ -1098,8 +1107,8 @@ impl Session {
     pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
         let Some(st) = self.active_mut() else { return };
         let uid = st.uid;
-        let (evicted, old_redo) = push_undo(st, entry);
-        self.guard_record_push(uid, evicted, old_redo);
+        let pushed = push_undo(st, entry);
+        self.guard_record_push(uid, pushed);
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
@@ -1328,11 +1337,25 @@ fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcr
     Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
-fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<HistoryEntry>) {
+/// Push `e`, returning what a rollback puts back: the entries the limit dropped (oldest first),
+/// the redo stack, and the history's origin from before.
+fn push_undo(st: &mut DocState, e: HistoryEntry) -> PushedUndo {
     st.history.undo.push(e);
     let old_redo = std::mem::take(&mut st.history.redo);
-    let evicted = (st.history.undo.len() > st.history.limit.max(1)).then(|| st.history.undo.remove(0));
-    (evicted, old_redo)
+    let origin = st.history.origin.clone();
+    // A lowered limit can drop several entries at once.
+    let drop_n = st.history.undo.len().saturating_sub(st.history.limit.max(1));
+    let evicted: Vec<HistoryEntry> = st.history.undo.drain(..drop_n).collect();
+    if let Some(last) = evicted.last() {
+        st.history.origin = Some(last.label.clone());
+    }
+    PushedUndo { evicted, old_redo, origin }
+}
+
+pub(crate) struct PushedUndo {
+    pub evicted: Vec<HistoryEntry>,
+    pub old_redo: Vec<HistoryEntry>,
+    pub origin: Option<String>,
 }
 
 #[cfg(test)]

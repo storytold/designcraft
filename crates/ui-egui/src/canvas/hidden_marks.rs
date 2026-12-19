@@ -71,7 +71,6 @@ fn glyph_for(kind: &MarkKind) -> Option<(char, f32)> {
         Destination => g(0xF11D, 0.0),
         Anchored => g(0xF11F, 0.0),
         Hidden => g(0xF120, 0.0),
-        Note => g(0xF121, 0.0),
         HyphenBar | Pilcrow | DottedLine | TableAnchor | LeftToRightMark | RightToLeftMark | Tint => None,
     }
 }

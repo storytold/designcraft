@@ -86,9 +86,9 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         for (it, c) in seen.iter().flat_map(|it| overset_marks(app, doc, layout, std::slice::from_ref(*it), xf.zoom, &ported)) {
             let c = xf.to_screen(c);
             let s = designcraft_tools::thread::PORT_SIZE_PX as f32;
-            painter.rect_filled(Rect::from_center_size(c, vec2(s, s)), 0.0, Color32::WHITE);
+            painter.rect_filled(Rect::from_center_size(c, vec2(s, s)), 0.0, super::marks::HANDLE_FILL);
             painter.rect_stroke(Rect::from_center_size(c, vec2(s, s)), 0.0, Stroke::new(hair(painter), layer_color(doc, it)), StrokeKind::Inside);
-            let red = Color32::from_rgb(230, 20, 20);
+            let red = super::marks::OVERSET;
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         }
@@ -384,7 +384,7 @@ pub(super) fn link_badges(
 pub(super) fn draw_link_badge(painter: &egui::Painter, c: Pos2, badge: LinkBadge, col: Color32) {
     match badge {
         LinkBadge::Linked => {
-            painter.rect_filled(Rect::from_center_size(c, vec2(24.0, 13.0)), 6.5, Color32::from_white_alpha(235));
+            painter.rect_filled(Rect::from_center_size(c, vec2(24.0, 13.0)), 6.5, super::marks::BADGE_PLATE);
             let dark = |v: u8| (f32::from(v) * 0.55) as u8;
             let ink = Color32::from_rgb(dark(col.r()), dark(col.g()), dark(col.b()));
             for dx in [-4.0, 4.0] {
@@ -392,15 +392,15 @@ pub(super) fn draw_link_badge(painter: &egui::Painter, c: Pos2, badge: LinkBadge
             }
         }
         LinkBadge::Missing => {
-            painter.circle_filled(c, 7.0, Color32::WHITE);
-            painter.circle_filled(c, 6.0, Color32::from_rgb(214, 38, 38));
-            painter.text(c, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(10.0), Color32::WHITE);
+            painter.circle_filled(c, 7.0, super::marks::BADGE_RIM);
+            painter.circle_filled(c, 6.0, super::marks::MISSING_LINK);
+            painter.text(c, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(10.0), super::marks::MISSING_LINK_INK);
         }
         LinkBadge::Modified => {
             let tri = |h: f32| vec![c + vec2(0.0, -h), c + vec2(h * 1.1, h * 0.8), c + vec2(-h * 1.1, h * 0.8)];
-            painter.add(egui::Shape::convex_polygon(tri(7.5), Color32::WHITE, Stroke::NONE));
-            painter.add(egui::Shape::convex_polygon(tri(6.0), Color32::from_rgb(250, 200, 30), Stroke::NONE));
-            painter.text(c + vec2(0.0, 1.0), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(9.0), Color32::BLACK);
+            painter.add(egui::Shape::convex_polygon(tri(7.5), super::marks::BADGE_RIM, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(tri(6.0), super::marks::MODIFIED_LINK, Stroke::NONE));
+            painter.text(c + vec2(0.0, 1.0), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(9.0), super::marks::MODIFIED_LINK_INK);
         }
     }
 }
@@ -440,7 +440,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
     }
     let mut union: Option<Rect> = None;
     let mut single_center: Option<Pos2> = None;
-    let mut color = Color32::from_rgb(79, 153, 255);
+    let mut color = super::marks::SELECTION;
     let direct = matches!(app.session.tool_id(), "directSelection" | "pen" | "addAnchor" | "deleteAnchor" | "convertDirection");
     // One turned object: its box and handles turn with it (screen corners of its own box).
     let mut turned: Option<[Pos2; 8]> = None;
@@ -482,7 +482,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             if sel.items.len() == 1 {
                 for h in designcraft_tools::select::handles(DRect::new(gb.min.x as f64, gb.min.y as f64, gb.max.x as f64, gb.max.y as f64)) {
                     let r = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(6.5, 6.5));
-                    painter.rect_filled(r, 0.0, Color32::WHITE);
+                    painter.rect_filled(r, 0.0, super::marks::HANDLE_FILL);
                     painter.rect_stroke(r, 0.0, Stroke::new(hair(painter), brown), StrokeKind::Inside);
                 }
             }
@@ -496,7 +496,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         if !pl.turned {
             for h in designcraft_tools::select::handles(DRect::new(r.min.x as f64, r.min.y as f64, r.max.x as f64, r.max.y as f64)) {
                 let hr = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(6.5, 6.5));
-                painter.rect_filled(hr, 0.0, Color32::WHITE);
+                painter.rect_filled(hr, 0.0, super::marks::HANDLE_FILL);
                 painter.rect_stroke(hr, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
             }
         }
@@ -544,7 +544,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         });
         for h in box_handles.into_iter().filter(|_| !graphic_selected) {
             let r = Rect::from_center_size(h, vec2(hs, hs));
-            painter.rect_filled(r, 0.0, Color32::WHITE);
+            painter.rect_filled(r, 0.0, super::marks::HANDLE_FILL);
             painter.rect_stroke(r, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
         }
     }
@@ -677,10 +677,10 @@ fn draw_ports(
     let (Some(inp), Some(outp)) = (port(false), port(true)) else { return };
     for (c, has_link, is_out) in [(inp, pos > 0, false), (outp, !is_last, true)] {
         let pr = Rect::from_center_size(c, vec2(s, s));
-        painter.rect_filled(pr, 0.0, Color32::WHITE);
+        painter.rect_filled(pr, 0.0, super::marks::HANDLE_FILL);
         painter.rect_stroke(pr, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
         if is_out && overset {
-            let red = Color32::from_rgb(230, 20, 20);
+            let red = super::marks::OVERSET;
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         } else if has_link {
@@ -743,7 +743,7 @@ fn draw_path_points(
                 }
             }
             let r = Rect::from_center_size(p, vec2(5.0, 5.0));
-            painter.rect_filled(r, 0.0, if chosen(si, ai) { col } else { Color32::WHITE });
+            painter.rect_filled(r, 0.0, if chosen(si, ai) { col } else { super::marks::HANDLE_FILL });
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
         }
     }

@@ -264,6 +264,7 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
         page: None,
         parent: host.parent,
         grid: None,
+        frame_grid: None,
         left_page: host.left_page,
         right_page: host.right_page,
         page_rect: None,
@@ -489,7 +490,9 @@ pub(crate) fn place_table(
     // InDesign measures Space Before from the previous line's baseline (the descenders may hang
     // into it), as it measures text after the table from the table's bottom.
     let mut y = match cur.last_baseline {
-        Some(b) => b + cur.pending + o.space_before,
+        // A table's space after does not carry into a table directly below it (only the next table's
+        // space before counts).
+        Some(b) => b + if cur.after_table { 0.0 } else { cur.pending } + o.space_before,
         None => col.y0,
     };
     // A keep-all anchor makes a table atomic: it moves to the first following column (in any
@@ -642,6 +645,7 @@ pub(crate) fn place_table(
     );
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
+    cur.after_table = true;
     cur.pending = o.space_after;
     true
 }
@@ -700,11 +704,7 @@ fn emit(
         row_top.entry(r).or_insert(y);
     }
     let ry = |r: usize| row_top.get(&r).copied();
-    let header = table.header_rows();
-    let body = table.body_rows();
-    let nbody = body.len();
     let mut cells = Vec::new();
-    let o = &table.options;
     let right = x0 + colx[nc];
     for &(r, y, repeated) in rows {
         for c in 0..nc {
@@ -721,18 +721,7 @@ fn emit(
             } else {
                 Rect::new(x0 + colx[c], y, x0 + colx[c + cs], y1)
             };
-            let fill = if cell.has_fill() {
-                Some((cell.fill.clone(), cell.fill_tint))
-            } else if body.contains(&r) {
-                let i = r - header;
-                o.alt_rows
-                    .as_ref()
-                    .and_then(|a| a.fill_for(i, nbody))
-                    .or_else(|| o.alt_cols.as_ref().and_then(|a| a.fill_for(c, nc)))
-                    .map(|(s, t)| (s.to_string(), t))
-            } else {
-                None
-            };
+            let fill = table.drawn_fill(r, c).map(|(s, t)| (s.to_string(), t));
             let Some(lay) = relaid.get(&(r * nc + c)).or_else(|| layouts.get(r * nc + c).and_then(Option::as_ref)) else { continue };
             let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
             let space = clip.height() - lay.content_h;
