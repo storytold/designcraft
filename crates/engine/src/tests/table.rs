@@ -2041,7 +2041,8 @@ fn tables_are_not_set_on_a_path() {
     let before = text(&s);
     assert!(s.execute("table.insert", &json!({"rows": 2, "cols": 2})).is_err());
     assert_eq!(text(&s), before);
-    s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = s.execute("edit.paste", &json!({})).unwrap();
+    assert!(pasted["warnings"].as_array().is_some_and(|w| !w.is_empty()), "the window is told: {pasted}");
     check(&s);
     let st = s.doc().unwrap().doc.story(path).unwrap();
     assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);

@@ -192,7 +192,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     if use_clip && let Some((slice, _, source)) = clip {
         let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
         // Type on a path can't hold a table: its tables come in as their text.
-        let tables_as_text = if story_on_path(&s.doc()?.doc, t.story) { slice.tables_to_text() } else { 0 };
+        let tables_as_text = if story_on_path(&s.doc()?.doc, t.story) { slice.tables_to_text().len() } else { 0 };
         return s.edit(|d, sel| {
             adopt_text(d, &mut slice, &source);
             let (end, r, slice_len) = {
@@ -212,6 +212,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
             let mut result = json!({"pos": end, "formatted": true});
             if tables_as_text > 0 {
                 result["tablesAsText"] = json!(tables_as_text);
+                result["warnings"] = json!([tables_as_text_warning(tables_as_text)]);
             }
             Ok(result)
         });
@@ -316,10 +317,18 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
     })
 }
 
+/// What paste and place say when type on a path takes `n` tables as their text.
+pub(crate) fn tables_as_text_warning(n: usize) -> String {
+    format!("text on a path can't hold a table; {n} table(s) converted to text")
+}
+
 /// Whether `story` runs through a frame of type on a path, which can't hold a table.
 pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_doc::StoryId) -> bool {
-    doc.story(story)
-        .is_some_and(|st| st.frames.iter().any(|&id| doc.item(id).and_then(|it| it.text_frame()).is_some_and(|tf| tf.options.path.is_some())))
+    doc.story(story).is_some_and(|st| {
+        st.frames
+            .iter()
+            .any(|&id| doc.item(id).or_else(|| doc.anchored_item(id)).and_then(|it| it.text_frame()).is_some_and(|tf| tf.options.path.is_some()))
+    })
 }
 
 fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {

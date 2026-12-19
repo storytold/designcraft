@@ -88,11 +88,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     if text == "\t" && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
         return crate::cmd::table::step_cell(s, true);
     }
-    // A lone column, frame or page break in a table cell sets the row's Start Row instead.
+    // A lone column, frame or page break in a table body cell sets the row's Start Row instead.
     if let Some(start) = row_start_of(&text)
-        && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()))
+        && let Some(r) = crate::cmd::table::start_caret_row(s, start)
     {
-        return crate::cmd::table::start_caret_row(s, start);
+        return r;
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;
