@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use designcraft_color::{Swatch, SwatchValue};
-use designcraft_doc::{CharAttrs, Document, NO_CHAR_STYLE, NO_PARA_STYLE, NumberedList, ParaAttrs, ParagraphStyle, Styles};
+use designcraft_doc::{CharAttrs, CharacterStyle, Document, NO_CHAR_STYLE, NO_PARA_STYLE, NumberedList, ParaAttrs, ParagraphStyle, Styles};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
@@ -19,12 +19,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Styles…",
             [],
             None,
-            "{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available]}",
+            "{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own",
             has_doc,
             load
         ),
         cmd!(query "style.load.list", "List Styles in File", [], None,
-            "{path | base64, name?} → {paragraph: [{name, conflict}], character: [{name, conflict}]} — the styles `style.load` would bring; `conflict`: this document defines a style of that name differently",
+            "{path | base64, name?} → {paragraph: [{name, conflict}], character: [{name, conflict}]} — the styles `style.load` would bring; `conflict`: this document defines a style of that name differently (shortcuts aside)",
             has_doc, list),
     ]
 }
@@ -133,6 +133,16 @@ fn para_swatches(p: &ParaAttrs) -> impl Iterator<Item = &String> {
     p.rule_above.iter().chain(&p.rule_below).map(|r| &r.color).chain(&p.shading_color).chain(&p.border_color)
 }
 
+/// Do the styles define the same thing? A shortcut isn't part of the definition: the file's copy often has none (IDML
+/// import never sets one), and the document's own would be lost to a replace for no other difference.
+fn same_para(mine: &ParagraphStyle, theirs: &ParagraphStyle) -> bool {
+    ParagraphStyle { shortcut: theirs.shortcut.clone(), ..mine.clone() } == *theirs
+}
+
+fn same_char(mine: &CharacterStyle, theirs: &CharacterStyle) -> bool {
+    CharacterStyle { shortcut: theirs.shortcut.clone(), ..mine.clone() } == *theirs
+}
+
 /// Decide what happens to every asked-for style and to the styles those name. A style the
 /// document defines the same way is left alone; one that is only named by another is added when
 /// the document has none, and never replaces one.
@@ -172,10 +182,10 @@ fn plan(doc: &Document, src: &Document, paragraph: Option<&[String]>, character:
         // Is the document's style of that name the same, and which styles does the file's name?
         let (same, refs) = if is_para {
             let Some(s) = theirs.para(name).filter(|s| s.name != NO_PARA_STYLE) else { continue };
-            (mine.para(name).map(|m| m == s), para_refs(s))
+            (mine.para(name).map(|m| same_para(m, s)), para_refs(s))
         } else {
             let Some(s) = theirs.char_style(name).filter(|s| s.name != NO_CHAR_STYLE) else { continue };
-            (mine.char_style(name).map(|m| m == s), s.based_on.iter().map(|b| (false, b.clone())).collect())
+            (mine.char_style(name).map(|m| same_char(m, s)), s.based_on.iter().map(|b| (false, b.clone())).collect())
         };
         let action = match same {
             None => Action::Add,
@@ -318,6 +328,8 @@ fn merge(
     let (mut swatches, mut lists): (HashSet<String>, HashSet<String>) = Default::default();
     // (kind, name here) of every style that came in, for the based-on check.
     let mut loaded: Vec<(bool, String)> = Vec::new();
+    // The loaded styles that bring a shortcut of their own, the ones that may take a chord from another.
+    let mut claiming: Vec<(bool, String)> = Vec::new();
     // What the import warned about the paragraph styles that come in, and not about the others.
     let mut warnings: Vec<String> = Vec::new();
     for theirs in &src.styles.paragraph {
@@ -341,6 +353,12 @@ fn merge(
         loaded.push((true, style.name.clone()));
         match styles.para_mut(&style.name) {
             Some(m) if action == Action::Replace => {
+                // A copy without a shortcut leaves the document's own.
+                if style.shortcut.is_empty() {
+                    style.shortcut = m.shortcut.clone();
+                } else {
+                    claiming.push((true, style.name.clone()));
+                }
                 *m = style;
                 para.replaced.push(theirs.name.clone());
             }
@@ -348,6 +366,7 @@ fn merge(
                 if action == Action::Add {
                     para.added.push(theirs.name.clone());
                 }
+                claiming.push((true, style.name.clone()));
                 styles.paragraph.push(style);
             }
         }
@@ -362,6 +381,11 @@ fn merge(
         loaded.push((false, style.name.clone()));
         match styles.char_style_mut(&style.name) {
             Some(m) if action == Action::Replace => {
+                if style.shortcut.is_empty() {
+                    style.shortcut = m.shortcut.clone();
+                } else {
+                    claiming.push((false, style.name.clone()));
+                }
                 *m = style;
                 chars.replaced.push(theirs.name.clone());
             }
@@ -369,11 +393,14 @@ fn merge(
                 if action == Action::Add {
                     chars.added.push(theirs.name.clone());
                 }
+                claiming.push((false, style.name.clone()));
                 styles.character.push(style);
             }
         }
     }
     let looped = based_on_loop(&styles, &loaded);
+    // A loaded style keeps its shortcut only while it is a chord a style may hold and no other style holds it.
+    let dropped = super::style::drop_taken_shortcuts(&mut styles, &claiming);
 
     let swatches = missing_swatches(doc, src, swatches);
     let lists: Vec<NumberedList> = {
@@ -386,6 +413,9 @@ fn merge(
     // Only when the import had something to say.
     if !warnings.is_empty() {
         report["warnings"] = json!(warnings);
+    }
+    if !dropped.is_empty() {
+        report["shortcutsDropped"] = json!(dropped);
     }
     let changed = para.changes() || chars.changes();
     Ok(Loaded { styles, swatches, lists, report, changed, looped })
@@ -415,14 +445,19 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let (src, _) = source(p, "style.load.list")?;
     let mine = &s.doc()?.doc.styles;
     let row = |name: &str, conflict: bool| json!({"name": name, "conflict": conflict});
-    let paragraph: Vec<Value> =
-        src.styles.paragraph.iter().filter(|x| x.name != NO_PARA_STYLE).map(|x| row(&x.name, mine.para(&x.name).is_some_and(|m| m != x))).collect();
+    let paragraph: Vec<Value> = src
+        .styles
+        .paragraph
+        .iter()
+        .filter(|x| x.name != NO_PARA_STYLE)
+        .map(|x| row(&x.name, mine.para(&x.name).is_some_and(|m| !same_para(m, x))))
+        .collect();
     let character: Vec<Value> = src
         .styles
         .character
         .iter()
         .filter(|x| x.name != NO_CHAR_STYLE)
-        .map(|x| row(&x.name, mine.char_style(&x.name).is_some_and(|m| m != x)))
+        .map(|x| row(&x.name, mine.char_style(&x.name).is_some_and(|m| !same_char(m, x))))
         .collect();
     Ok(json!({"paragraph": paragraph, "character": character}))
 }

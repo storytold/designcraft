@@ -2,11 +2,12 @@ use super::caret;
 use super::column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_drag};
 use super::guides::guide_drag;
 use super::ime::{finish_pending_ime_delete, ime_event, japanese_input_source, typed_text};
+use super::marks::{MEASURE_BG, MEASURE_TEXT};
 use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
 use super::{
-    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, Tokens,
+    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind,
     ToolKey, Xf, json, pos2, vec2,
 };
 
@@ -22,13 +23,13 @@ pub(super) fn pointer_elsewhere(app: &DesignApp, ctx: &egui::Context) -> bool {
 
 /// The loaded text cursor's badge beside the system cursor: lines of text, a closed chain
 /// (a click threads) or a broken one (a click unthreads). Drawn in code.
-pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor, t: &Tokens) {
+pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor) {
     if !matches!(c, Cursor::LoadedText | Cursor::ThreadLink | Cursor::Unthread) {
         return;
     }
     let r = Rect::from_min_size(p + vec2(12.0, 12.0), vec2(20.0, 16.0));
-    painter.rect_filled(r, 3.0, t.measure_bg);
-    let ink = Stroke::new(1.5, t.measure_text);
+    painter.rect_filled(r, 3.0, MEASURE_BG);
+    let ink = Stroke::new(1.5, MEASURE_TEXT);
     let c0 = r.center();
     match c {
         Cursor::LoadedText => {
@@ -536,7 +537,8 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Keyboard for the active tool. A field focused when the frame began keeps this frame's keys.
     let field_id = field_focused_id(ui.ctx());
     let field = ui.ctx().text_edit_focused() || ui.data(|d| d.get_temp::<bool>(field_id)).unwrap_or(false);
-    if menu_open || modal_open(app) || (field && !resp.has_focus()) || !keyboard_pane(app) {
+    let panel_cell = crate::panels::special_characters::cell_has_focus(ui.ctx());
+    if menu_open || modal_open(app) || (field && !resp.has_focus()) || panel_cell || !keyboard_pane(app) {
         return;
     }
     canvas_events(app, ui, wants_text, vi);

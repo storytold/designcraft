@@ -10,6 +10,11 @@ use egui::{Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::theme::Tokens;
 
+/// The numeric field being typed in is light with dark text in every theme, as in InDesign.
+const FOCUSED_FIELD_BG: Color32 = Color32::WHITE;
+const FOCUSED_FIELD_TEXT: Color32 = Color32::from_gray(20);
+const FOCUSED_FIELD_BORDER: Color32 = Color32::from_rgb(0x45, 0xa0, 0xf5);
+
 /// Field height including the 1 pt border.
 pub const FIELD_H: f32 = 21.0;
 /// Width of the spinner (⌃⌄) and preset (⌄) segments.
@@ -243,8 +248,7 @@ impl<'a> NumField<'a> {
         let mut text_rect = rect;
         let focused_id = key.with("te");
         let focused = ui.memory(|m| m.has_focus(focused_id));
-        let (bg, fg, border) =
-            if focused { (Color32::WHITE, Color32::from_gray(20), Color32::from_rgb(0x45, 0xa0, 0xf5)) } else { (t.input, t.text, t.field_border) };
+        let (bg, fg, border) = if focused { (FOCUSED_FIELD_BG, FOCUSED_FIELD_TEXT, FOCUSED_FIELD_BORDER) } else { (t.input, t.text, t.field_border) };
         let fg = if enabled { fg } else { t.text_disabled };
         // Spinner segment.
         if self.spinner {
@@ -528,6 +532,9 @@ pub fn paint_chip(p: &egui::Painter, r: egui::Rect, color: Option<Color32>, grad
     }
 }
 
+/// The centre of a stroke chip: one dark grey in every theme, so a white or light stroke ring still shows.
+pub const STROKE_CHIP_CENTRE: Color32 = Color32::from_gray(20);
+
 /// A stroke chip: a ring of the colour around a dark centre (None = white with a red slash).
 pub fn paint_stroke_chip(p: &egui::Painter, r: egui::Rect, color: Option<Color32>, inner: Color32) {
     match color {
@@ -566,7 +573,7 @@ pub fn icon_toggle_sized(ui: &mut Ui, icon: &str, on: bool, tip: &str, size: egu
         ui.painter().rect_filled(r, 2.0, t.hover);
     }
     let s = (size.y - 4.0).min(17.0);
-    crate::icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(s, s)), icon, if on { t.text_strong } else { t.icon });
+    crate::icons::paint_in(ui, ui.painter(), Rect::from_center_size(r.center(), vec2(s, s)), icon, if on { t.text_strong } else { t.icon });
     // Named by its tooltip, for screen readers.
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     if tip.is_empty() {

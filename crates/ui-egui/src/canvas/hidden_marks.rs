@@ -71,8 +71,7 @@ fn glyph_for(kind: &MarkKind) -> Option<(char, f32)> {
         Destination => g(0xF11D, 0.0),
         Anchored => g(0xF11F, 0.0),
         Hidden => g(0xF120, 0.0),
-        Note => g(0xF121, 0.0),
-        HyphenBar | Pilcrow | DottedLine | TableAnchor | Tint => None,
+        HyphenBar | Pilcrow | DottedLine | TableAnchor | LeftToRightMark | RightToLeftMark | Tint => None,
     }
 }
 
@@ -158,6 +157,21 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark) {
             let square = [(-0.11, 0.10), (0.11, 0.10), (0.11, 0.34), (-0.11, 0.34), (-0.11, 0.10)];
             painter.add(Shape::line(square.iter().map(|&(u, v)| pt(o, u, v)).collect(), Stroke::new(w, col)));
         }
+        kind @ (MarkKind::LeftToRightMark | MarkKind::RightToLeftMark) => {
+            // An arrow at the x-height, as long as the mark's ink is wide (0.3 em), pointing the way the text runs.
+            let w = (0.03 * s).max(1.1);
+            let (tail, tip) = if *kind == MarkKind::LeftToRightMark { (0.03, 0.30) } else { (0.30, 0.03) };
+            let head = if tip > tail { tip - 0.08 } else { tip + 0.08 };
+            let ends = [pt(o, tail, 0.26), pt(o, tip, 0.26)];
+            let wings = [pt(o, head, 0.26 + 0.07), pt(o, head, 0.26 - 0.07)];
+            painter.add(Shape::line_segment(ends, Stroke::new(w, col)));
+            for wing in wings {
+                painter.add(Shape::line_segment([ends[1], wing], Stroke::new(w, col)));
+            }
+            for p in [ends[0], ends[1], wings[0], wings[1]] {
+                painter.add(Shape::circle_filled(p, w / 2.0, col));
+            }
+        }
         MarkKind::Tint => {
             // The text's own size: the tint covers what was generated.
             let (below, above) = (-0.22 * m.em, 0.75 * m.em);
@@ -185,4 +199,20 @@ fn paint_glyph(painter: &egui::Painter, m: &ScreenMark, ch: char, design_adv: f3
     let top_left = origin + m.up * (ASCENT_EM * s);
     let angle = m.along.y.atan2(m.along.x);
     painter.add(egui::epaint::TextShape::new(top_left, galley, m.color).with_angle(angle));
+}
+
+/// Draw the mark `kind` centred in `cell`, upright, as the canvas draws it (the Special Characters panel).
+pub(crate) fn paint_sample(painter: &egui::Painter, cell: egui::Rect, kind: &MarkKind, color: Color32) {
+    let em = cell.height() * 0.62;
+    // Marks with an advance are centred on it; point marks start at the centre, a little left of it.
+    let adv = match kind {
+        MarkKind::HyphenBar => 0.5,
+        MarkKind::Pilcrow => 0.0,
+        k => glyph_for(k).map_or(0.0, |(_, a)| a),
+    };
+    let x = cell.center().x - if adv > 0.0 { adv * em / 2.0 } else { 0.15 * em };
+    let baseline = cell.center().y + 0.3 * em;
+    let mark = HiddenMark { kind: kind.clone(), x: 0.0, adv: f64::from(adv * em), baseline: 0.0, em: f64::from(em), byte: 0 };
+    let screen = ScreenMark::new(mark, color, |u, v| Pos2::new(x + u as f32, baseline + v as f32));
+    paint(painter, &screen);
 }

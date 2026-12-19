@@ -550,8 +550,8 @@ fn pencil_draws_a_smooth_path() {
     // While drawing, the stroke so far is shown, in the colour of the layer it goes on.
     let layer = d.layer(cx.layer).unwrap().color;
     match &t.overlays(&cx)[..] {
-        [crate::Overlay::Path { path, color, dashed: false }] => {
-            assert_eq!(*color, layer);
+        [crate::Overlay::Path { path, role, dashed: false }] => {
+            assert_eq!(*role, crate::OverlayRole::Layer(layer));
             assert!(path.elements().len() > 40, "the stroke so far: {} points", path.elements().len());
             assert_eq!(path.elements()[0], designcraft_geom::PathEl::MoveTo(designcraft_geom::Point::new(100.0 + off.x, 100.0 + off.y)));
         }
@@ -1572,6 +1572,55 @@ fn eyedropper_with_text_selected_picks_up_text_formatting() {
     let mut t = create("eyedropper");
     let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 150.0 + off.x, 120.0 + off.y));
     assert_eq!(a, vec![Action::Exec("type.pickUpFormat".into(), serde_json::json!({"frame": head.0, "point": [150.0, 120.0]}))]);
+}
+
+/// With text selected, clicking a filled shape inside a group takes the colour from that shape:
+/// the group itself has no fill, so naming it failed with "no fill colour".
+#[test]
+fn eyedropper_with_text_selected_reads_the_filled_shape_inside_a_group() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, body) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 300.0, 300.0), lid, "Body", ParaFormat::default()).unwrap();
+    let rect = Rect::new(400.0, 100.0, 500.0, 200.0);
+    let inner = ItemId(d.alloc());
+    let mut child = Item::new(inner, lid, Shape::Rectangle, shapes::rectangle(rect));
+    child.fill.swatch = "[Black]".into();
+    let gid = ItemId(d.alloc());
+    let mut group = Item::new(gid, lid, Shape::Group, shapes::rectangle(rect));
+    group.content = designcraft_doc::item::Content::Group { items: vec![Arc::new(child)] };
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let s = Selection::text(designcraft_doc::TextSel { story: body, anchor: 0, focus: 4, frame: None, cell: None });
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(cx.hit(Point::new(450.0 + off.x, 150.0 + off.y)).map(|(_, i)| i), Some(gid));
+    let a = create("eyedropper").pointer(&cx, &PointerEvent::new(PointerKind::Down, 450.0 + off.x, 150.0 + off.y));
+    assert_eq!(a, vec![Action::Exec("object.matchAttributes".into(), serde_json::json!({"from": inner.0}))]);
+}
+
+/// With text selected, clicking a text frame inside a group picks up its text formatting, not a
+/// colour from the frame or a shape behind it.
+#[test]
+fn eyedropper_with_text_selected_picks_up_formatting_of_a_text_frame_in_a_group() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, body) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 300.0, 300.0), lid, "Body", ParaFormat::default()).unwrap();
+    let (head, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 100.0, 500.0, 200.0), lid, "Header", ParaFormat::default()).unwrap();
+    let rect = Rect::new(400.0, 100.0, 500.0, 200.0);
+    let back = ItemId(d.alloc());
+    let mut shape = Item::new(back, lid, Shape::Rectangle, shapes::rectangle(rect));
+    shape.fill.swatch = "[Black]".into();
+    let frame = d.item(head).unwrap().clone();
+    let gid = ItemId(d.alloc());
+    let mut group = Item::new(gid, lid, Shape::Group, shapes::rectangle(rect));
+    group.content = designcraft_doc::item::Content::Group { items: vec![Arc::new(shape), Arc::new(frame)] };
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let s = Selection::text(designcraft_doc::TextSel { story: body, anchor: 0, focus: 4, frame: None, cell: None });
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let cx = ctx(&d, &s, &c, &l);
+    let a = create("eyedropper").pointer(&cx, &PointerEvent::new(PointerKind::Down, 450.0 + off.x, 150.0 + off.y));
+    assert_eq!(a, vec![Action::Exec("type.pickUpFormat".into(), serde_json::json!({"frame": head.0, "point": [450.0, 150.0]}))]);
 }
 
 #[test]

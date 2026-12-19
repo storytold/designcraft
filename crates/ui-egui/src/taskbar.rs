@@ -57,7 +57,7 @@ pub fn show(app: &mut DesignApp, ctx: &egui::Context, sel: Rect, canvas: Rect) {
             .fill(t.panel)
             .stroke(Stroke::new(1.0, t.border))
             .corner_radius(6)
-            .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) })
+            .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: t.shadow })
             .inner_margin(egui::Margin { left: 4, right: 8, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_height(HEIGHT);
@@ -89,19 +89,13 @@ mod framework {
     use craft_ui_widgets::style::Variant;
     use craft_ui_widgets::text::{NumberField, NumberPick};
 
-    /// The bar's artwork: the app's icons, and the three dots of the More menu.
+    /// The bar's artwork: the app's icons.
     #[derive(craft_ui::contract::MemoProps)]
     struct TabGlyph(&'static str);
 
     impl craft_ui_widgets::primitives::Glyph for TabGlyph {
-        fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
-            if self.0 == "task-more" {
-                for k in 0..3 {
-                    painter.circle_filled(egui::pos2(rect.min.x + 3.0 + k as f32 * 5.0, rect.center().y), 1.8, color);
-                }
-            } else {
-                crate::icons::paint(painter, rect, self.0, color);
-            }
+        fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
+            crate::icons::paint(painter, tokens, rect, self.0, color);
         }
     }
 
@@ -113,7 +107,7 @@ mod framework {
         Font(panels::FontPick),
     }
 
-    /// A button with the app's artwork on it; whether it was clicked.
+    /// A button with the app's artwork on it at the small icon side (`crate::icons::small_side`); whether it was clicked.
     fn icon(ui: &mut Ui, salt: &str, glyph: &'static str, label: &str) -> craft_ui_widgets::buttons::ButtonOutput {
         let face = TabGlyph(glyph);
         IconButton::new(IconSpec::glyph(&face))
@@ -121,13 +115,14 @@ mod framework {
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .size(craft_theme::ControlSize::Sm)
+            .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
             .show(ui)
     }
 
     /// A swatch button (its chip) and the menu of the document's swatches it opens: the swatch picked.
     fn swatch_menu(ui: &mut Ui, salt: &str, label: &str, tip: &str, doc: &designcraft_doc::Document, current: &str, stroke: bool) -> Option<String> {
         let (col, grad) = widgets::swatch_colors(doc, current, 1.0);
-        let inner = egui::Color32::from_gray(20);
+        let inner = widgets::STROKE_CHIP_CENTRE;
         let opener = Button::new(label.to_owned())
             .painted(" ".to_owned())
             .id_salt(format!("{salt}_button"))
@@ -186,7 +181,7 @@ mod framework {
             let (g, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
             let grip = ui.interact(g, grip_id, Sense::drag());
             let ink = if grip.hovered() || grip.dragged() { t.text_strong } else { t.icon };
-            Picture::painter(tr("Move"), ThumbAspect::SQUARE, move |cx, rect| crate::icons::paint(&cx.painter, rect, "grip", ink))
+            Picture::painter(tr("Move"), ThumbAspect::SQUARE, move |cx, rect| crate::icons::paint_with(cx, rect, "grip", ink))
                 .id_salt("task_bar_grip_art")
                 .show_at(ui, g);
             if grip.dragged() {
@@ -205,7 +200,7 @@ mod framework {
                     object_controls(app, ui, &tr, &mut asks);
                 }
                 // More Options.
-                let more = icon(ui, "task_bar_more", "task-more", &tr("More Options"));
+                let more = icon(ui, "task_bar_more", "more", &tr("More Options"));
                 let _ = Menu::new(tr("More Options")).id_salt("task_bar_more_menu").opened_by(&more.response, Trigger::Click).show(ui, |ui, _| {
                     if MenuItem::new(tr("Hide Bar")).id_salt("hide").show(ui).ran {
                         asks.push(Ask::Hide);
@@ -422,9 +417,11 @@ mod tests {
         assert_eq!(app.ui.task_bar_pin, Some([10.0, 20.0]), "pinned where it shows");
         run(&mut app, "window.taskBarReset", json!({})).unwrap();
         assert_eq!(app.ui.task_bar_pin, None);
-        // A workspace keeps the bar's place.
+        // A workspace keeps the bar's place. The bar moves in another workspace: changes made in "Mine" itself would
+        // stay with it.
         app.ui.task_bar_pin = Some([5.0, 6.0]);
         run(&mut app, "window.newWorkspace", json!({"name": "Mine"})).unwrap();
+        run(&mut app, "window.workspace", json!({"name": "Essentials"})).unwrap();
         app.ui.task_bar_pin = None;
         run(&mut app, "window.workspace", json!({"name": "Mine"})).unwrap();
         assert_eq!(app.ui.task_bar_pin, Some([5.0, 6.0]));

@@ -699,9 +699,9 @@ fn cell_diagonal_lines_draw_in_front_of_or_behind_the_cell_text() {
 fn degenerate_dash_patterns_draw_solid_and_fill_types_close_table_corners() {
     let fine = designcraft_doc::StrokeType::Dashed { pattern: vec![1e-6, 1e-6] };
     // Expanding these would take ~10^8 dashes per edge.
-    assert!(text::cell_stroke(&fine, 4.0, 200.0).dash_pattern.is_empty());
-    assert!(text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).dash_pattern.is_empty());
-    assert!(!text::cell_stroke(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&fine, 4.0, 200.0).stroke(4.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).stroke(1e-6).dash_pattern.is_empty());
+    assert!(!crate::EdgeLine::of(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).stroke(1.0).dash_pattern.is_empty());
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
@@ -945,7 +945,7 @@ fn dotted_strokes_draw_every_dot() {
         }
     }
     // Table and paragraph rules: one round dot per period.
-    let stroke = text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0);
+    let stroke = crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0).stroke(4.0);
     let edge = kurbo::Line::new((0.0, 0.0), (96.0, 0.0));
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
@@ -1222,4 +1222,51 @@ fn a_group_paints_a_member_whose_own_layer_is_hidden() {
     let i = (200 * img.width as usize + 200) * 4;
     let (r, g, b) = (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]);
     assert!(r > 230 && g > 230 && b > 230, "a top-level item on a hidden layer paints nothing, so the flag works: {r} {g} {b}");
+}
+
+/// A note anchor in type on a path gets the same orange mark as in a text frame: at its place
+/// along the path and turned with it.
+#[test]
+fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    // A path running straight down the page: the type is turned a quarter turn.
+    let (x, y0, y1) = (150.0, 100.0, 500.0);
+    let line = designcraft_geom::PathData::single(designcraft_geom::SubPath::new(
+        vec![
+            designcraft_geom::Anchor::corner(designcraft_geom::Point::new(x, y0)),
+            designcraft_geom::Anchor::corner(designcraft_geom::Point::new(x, y1)),
+        ],
+        false,
+    ));
+    let mut it = designcraft_doc::Item::new(id, lid, designcraft_doc::Shape::GraphicLine, line);
+    let sid = designcraft_doc::StoryId(d.alloc());
+    let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+    tf.options.path = Some(designcraft_doc::PathType::default());
+    it.content = designcraft_doc::Content::Text(tf);
+    let mut st = designcraft_doc::Story::with_text(sid, "Along the path", ParaFormat::default());
+    st.insert(5, &designcraft_doc::NOTE_MARK.to_string());
+    st.frames = vec![id];
+    assert_eq!(st.editorial.len(), 1, "the anchor has its note");
+    d.stories.insert(sid, Arc::new(st));
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { note_indicators: true, ..Default::default() };
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &opts).unwrap();
+    let orange = |p: [u8; 4]| p[0] > 220 && (110..180).contains(&p[1]) && p[2] < 90;
+    let pts: Vec<(u32, u32)> =
+        (0..img.height).flat_map(|py| (0..img.width).map(move |px| (px, py))).filter(|&(px, py)| orange(img.pixel(px, py))).collect();
+    assert!(!pts.is_empty(), "the note anchor shows its marker");
+    let (xs, ys) = (pts.iter().map(|p| p.0 as f64), pts.iter().map(|p| p.1 as f64));
+    let (x_lo, x_hi) = xs.clone().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    let (y_lo, y_hi) = ys.clone().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    assert!(x_lo < x + 1.0 && x_hi > x - 1.0, "the marker crosses the path: x {x_lo}..{x_hi}");
+    assert!(y_lo > y0 && y_hi < (y0 + y1) / 2.0, "near the anchor, early on the path: y {y_lo}..{y_hi}");
+    assert!(x_hi - x_lo > y_hi - y_lo, "turned with the path, across it: {}x{}", x_hi - x_lo, y_hi - y_lo);
+    let plain = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
