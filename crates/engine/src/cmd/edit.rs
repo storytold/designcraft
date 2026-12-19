@@ -153,6 +153,9 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
 /// pasted into a table cell paste as their stories' text.
 fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
+    if super::table::is_graphic_cell(&s.doc()?.doc, t.story, t.cell) {
+        return Err(super::bad("edit.paste", super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    }
     let clip = s.text_clipboard.clone();
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
     if own
@@ -451,9 +454,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear",
             ["Edit"],
             Some("Delete"),
-            "{ids?} — delete selected items (or the selected text, points or ruler guides)",
+            "{ids?} — delete selected items (or the selected text, points or ruler guides); selected table cells are emptied (table.clearCells)",
             has_doc,
             |s, p| {
+                // Selected table cells are emptied.
+                if s.doc()?.selection.cells.is_some() && p.get("ids").is_none() {
+                    return super::table::clear_cells(s, &json!({}));
+                }
                 if s.doc()?.selection.text.is_some() && p.get("ids").is_none() {
                     return super::text::delete_selection(s);
                 }

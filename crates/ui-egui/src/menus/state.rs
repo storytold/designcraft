@@ -244,8 +244,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "app.justificationDialog" | "app.hyphenationDialog") {
         return enabled(app, "type.para");
     }
+    // The dialogs edit the selected cells; `table.setCell` also takes a table by id, so it is
+    // enabled without one.
     if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
-        return enabled(app, "table.setCell");
+        return enabled(app, "table.options");
     }
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
