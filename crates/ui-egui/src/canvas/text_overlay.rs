@@ -38,12 +38,14 @@ pub(super) fn draw_text_selection(
                 }
             }
         }
+        forget_hidden_cell(painter.ctx());
         return;
     }
     if let Some(cell) = ts.cell {
         draw_cell_selection(app, painter, xf, doc, layout, &cs, ts, cell);
         return;
     }
+    forget_hidden_cell(painter.ctx());
     let mut runs: Vec<(Affine, Vec<[Point; 4]>)> = Vec::new();
     for ft in &cs.frames {
         let Some((a, _)) = item_canvas_xf(doc, layout, ft.frame) else { continue };
@@ -123,6 +125,11 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
 /// Says once, through the polite live region, that the caret is in a cell outside its container
 /// cell: it is the only signal, since the cell and its caret are clipped away. The cell last
 /// announced is kept, so each move into it announces again but a redraw does not.
+fn forget_hidden_cell(ctx: &egui::Context) {
+    let key = egui::Id::unique("hidden-cell-announced");
+    ctx.data_mut(|d| d.remove::<Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)>>(key));
+}
+
 fn announce_hidden_cell(app: &DesignApp, ctx: &egui::Context, story: designcraft_doc::StoryId, cell: designcraft_doc::CellAddr, hidden: bool) {
     let key = egui::Id::unique("hidden-cell-announced");
     let now = (story, cell);

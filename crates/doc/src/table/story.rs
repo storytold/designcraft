@@ -1,7 +1,8 @@
 use super::{Arc, Story, StoryId, TABLE_ANCHOR, Table};
 use crate::CellAddr;
 
-/// Append `other` to `s` as new paragraphs.
+/// Append `other` to `s` as new paragraphs. Tables anchored in `other` come along with their ids,
+/// which are unique in the tree both stories belong to.
 pub(super) fn append_story(s: &mut Story, other: &Story) {
     if s.is_empty() {
         *s = Story { id: s.id, ..other.clone() };
@@ -10,10 +11,15 @@ pub(super) fn append_story(s: &mut Story, other: &Story) {
     }
     let base = s.len();
     s.insert(base, "\n");
-    // Copy other's runs with their formats.
+    let start = s.len();
+    for (id, t) in &other.tables {
+        s.tables.insert(*id, Arc::clone(t));
+    }
+    // Copy other's runs with their formats, fixing tables up once their paragraphs point at them
+    // (an earlier fix-up would drop the tables nothing references yet).
     for (r, f) in other.runs() {
         let at = s.len();
-        s.insert_with(at, &other.text[r], f.clone());
+        s.insert_with_raw(at, &other.text[r], f.clone());
     }
     let first_new = s.paras.len() - other.paras.len();
     for (k, p) in other.paras.iter().enumerate() {
@@ -21,6 +27,17 @@ pub(super) fn append_story(s: &mut Story, other: &Story) {
             *dst = p.clone();
         }
     }
+    let claims: Vec<(usize, u64)> = other
+        .paras
+        .iter()
+        .zip(other.para_ranges())
+        .filter_map(|(p, r)| {
+            let id = p.table?;
+            Some((start + r.start + other.text[r.clone()].find(TABLE_ANCHOR)?, id))
+        })
+        .collect();
+    s.fix_tables_with(&claims);
+    s.rev = s.rev.wrapping_add(1);
 }
 
 // ---------- tables in stories ----------
@@ -55,31 +72,45 @@ impl crate::Document {
     pub fn repair_table_ids(&mut self) -> usize {
         let mut top = 0;
         for st in self.stories.values() {
-            walk_tables(st, 1, &mut |t| top = top.max(t.id));
+            // Ids past the allocator's range are left alone, as for items.
+            walk_tables(st, 1, &mut |t| {
+                if t.id <= crate::MAX_NEXT_ID {
+                    top = top.max(t.id);
+                }
+            });
         }
-        // Ids past the allocator's range are left alone, as for items.
-        if top <= crate::MAX_NEXT_ID {
-            self.next_id = self.next_id.max(top);
-        }
+        self.next_id = self.next_id.max(top);
         let mut next = self.next_id;
         let mut changed = 0;
         for st in self.stories.values_mut() {
             if duplicate_tables(st).is_empty() {
                 continue;
             }
+            let mut used = std::collections::HashSet::new();
+            walk_tables(st, 1, &mut |t| {
+                used.insert(t.id);
+            });
             changed += Arc::make_mut(st).repair_table_ids(&mut || {
-                next += 1;
-                next
+                // `used` is finite, so this finds a free id even after wrapping past u64::MAX.
+                loop {
+                    next = next.checked_add(1).unwrap_or(1);
+                    if used.insert(next) {
+                        return next;
+                    }
+                }
             });
         }
-        self.next_id = next;
+        self.next_id = self.next_id.max(next);
         changed
     }
 }
 
-/// Tables anchored in `st`'s text, in anchor order.
+/// Tables anchored in `st`'s text, in anchor order, each once (at its first anchoring paragraph):
+/// a damaged file can name one table in many paragraphs, and a walk must not descend into it
+/// again for each.
 fn anchored(st: &Story) -> impl Iterator<Item = (usize, u64)> + '_ {
-    st.paras.iter().enumerate().filter_map(|(pi, p)| p.table.filter(|id| st.tables.contains_key(id)).map(|id| (pi, id)))
+    let mut seen = std::collections::HashSet::new();
+    st.paras.iter().enumerate().filter_map(move |(pi, p)| p.table.filter(|id| st.tables.contains_key(id) && seen.insert(*id)).map(|id| (pi, id)))
 }
 
 /// Visit every table in `st`'s tree, depth first in anchor order; `depth` is the depth of the
@@ -96,16 +127,17 @@ fn walk_tables(st: &Story, depth: usize, f: &mut impl FnMut(&Table)) {
     }
 }
 
-/// `(table, cell index)` steps from `st` to the story anchoring table `id`, depth first in anchor
-/// order; `depth` is the depth of the tables anchored in `st`.
+/// `(table, cell index)` steps from `st` to the story anchoring table `id`: `st` itself when it
+/// anchors `id`, else depth first in anchor order; `depth` is the depth of the tables anchored in
+/// `st`.
 fn table_path(st: &Story, id: u64, depth: usize, path: &mut Vec<(u64, usize)>) -> bool {
+    if st.tables.contains_key(&id) && st.paras.iter().any(|p| p.table == Some(id)) {
+        return true;
+    }
+    if depth >= super::TABLE_LOOKUP_DEPTH {
+        return false;
+    }
     for (_, tid) in anchored(st) {
-        if tid == id {
-            return true;
-        }
-        if depth >= super::TABLE_LOOKUP_DEPTH {
-            continue;
-        }
         let Some(t) = st.tables.get(&tid) else { continue };
         for (ci, c) in t.cells.iter().enumerate() {
             path.push((tid, ci));

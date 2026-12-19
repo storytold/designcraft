@@ -353,6 +353,13 @@ fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<(Point, Point
     };
     let ft = cs.frames.get(fi)?;
     let m = text_canvas_xf(cx, ft.frame)?;
+    // A cell of a nested table shows only inside its container cells.
+    if let Some(c) = ts.cell.filter(|c| c.footnote_id().is_none())
+        && let Some(k) = compose::find_cell_placed(&cs, c.table, c.row, c.col).and_then(|f| f.clip)
+        && !(x >= k.x0 && x <= k.x1 && bl >= k.y0 && bl <= k.y1)
+    {
+        return None;
+    }
     // Type on a path: the caret stands across the path where it is along it.
     let map = cx.doc.item(ft.frame).filter(|_| ts.cell.is_none()).and_then(|it| compose::PathTextMap::new(it, ft));
     let on = |p: Point| map.as_ref().map_or(p, |map| map.to_path(p));
@@ -370,11 +377,25 @@ pub fn text_caret(cx: &ToolContext) -> Option<(Point, Point)> {
 /// Underlines (start, end in canvas space) under bytes `r` of the selection's text.
 fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Point)> {
     let mut out = Vec::new();
-    let mut add = |lines: &[compose::Line], m: Affine| {
+    // `clip`: the part of the text's own space where it shows (a nested table's cell).
+    let mut add = |lines: &[compose::Line], m: Affine, clip: Option<Rect>| {
         for l in lines {
             let (s, e) = (r.start.max(l.range.start), r.end.min(l.range.end));
             if s < e {
-                out.extend(compose::highlight_quads(l, s, e, false).into_iter().map(|q| (m * q[3], m * q[2])));
+                for q in compose::highlight_quads(l, s, e, false) {
+                    let (mut a, mut b) = (q[3], q[2]);
+                    if let Some(k) = clip {
+                        if a.y < k.y0 || a.y > k.y1 {
+                            continue;
+                        }
+                        a.x = a.x.max(k.x0);
+                        b.x = b.x.min(k.x1);
+                        if a.x >= b.x {
+                            continue;
+                        }
+                    }
+                    out.push((m * a, m * b));
+                }
             }
         }
     };
@@ -383,20 +404,25 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Poi
         // A cell's or footnote's text is composed on its own and placed in the frame.
         Some(c) => {
             let found = match c.footnote_id() {
-                Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone())),
-                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| (f.frame, f.origin(), f.cell.text.clone())),
+                Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone(), None)),
+                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| {
+                    let origin = f.origin();
+                    // The clip in the cell text's own space.
+                    let clip = f.clip.map(|k| Rect::new(k.x0 - origin.x, k.y0 - origin.y, k.x1 - origin.x, k.y1 - origin.y));
+                    (f.frame, origin, f.cell.text.clone(), clip)
+                }),
             };
-            if let Some((fi, origin, text)) = found
+            if let Some((fi, origin, text, clip)) = found
                 && let Some(m) = cs.frames.get(fi).and_then(|ft| text_canvas_xf(cx, ft.frame))
                 && let Some(ft) = text.frames.first()
             {
-                add(&ft.lines, m * Affine::translate(origin.to_vec2()));
+                add(&ft.lines, m * Affine::translate(origin.to_vec2()), clip);
             }
         }
         None => {
             for ft in &cs.frames {
                 if let Some(m) = text_canvas_xf(cx, ft.frame) {
-                    add(&ft.lines, m);
+                    add(&ft.lines, m, None);
                 }
             }
         }

@@ -32,13 +32,9 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
             if !in_story {
                 return Err(bad("table.select", format!("frame {} is not in story {}", fid.0, g.story.0)));
             }
-            // A frame shows a nested table where it shows the outermost table holding it.
-            let mut outer = g.table;
-            while let Some(Some(c)) = st.doc.story(g.story).and_then(|story| story.table_parent(outer)) {
-                outer = c.table;
-            }
+            // A nested table shows in a frame only where a container cell holding it does.
             let cs = s.cache.get(&st.doc, g.story, None);
-            let shows_table = cs.frame(fid).is_some_and(|ft| ft.tables.iter().any(|t| t.table == outer));
+            let shows_table = cs.frame(fid).is_some_and(|ft| !super::compose::table_frags(ft, g.table).is_empty());
             if !shows_table {
                 return Err(bad("table.select", format!("frame {} does not show table {}", fid.0, g.table)));
             }
@@ -97,27 +93,29 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let cs = s.cache.get(&st.doc, g.story, None);
     // The part of the table that shows the row, its frame, and the cells that cover the row there.
+    // A nested table's fragment and cells are placed in its container cell; `offset` moves them
+    // into the frame's inner space.
     let placed = cs.frames.iter().find_map(|ft| {
-        ft.tables.iter().filter(|t| t.table == g.table).find_map(|t| {
+        super::compose::table_frags(ft, g.table).into_iter().find_map(|(t, offset, _)| {
             let covering: Vec<designcraft_geom::Rect> =
-                t.cells.iter().filter(|c| !c.repeated && cells.contains(&(c.row, c.col))).map(|c| c.rect).collect();
-            (!covering.is_empty()).then_some((ft.frame, t, covering))
+                t.cells.iter().filter(|c| !c.repeated && cells.contains(&(c.row, c.col))).map(|c| c.rect + offset).collect();
+            (!covering.is_empty()).then_some((ft.frame, t, offset, covering))
         })
     });
-    let frame = placed.as_ref().map(|(f, _, _)| *f);
+    let frame = placed.as_ref().map(|(f, _, _, _)| *f);
     let on_spread = frame.and_then(|f| frame_on_spread(&st.doc, &s.cache, g.story, f));
     // The document page under the row's first cell: a frame can span two pages of a spread.
-    let page = placed.as_ref().zip(on_spread).and_then(|((_, _, covering), (spread, xf))| {
+    let page = placed.as_ref().zip(on_spread).and_then(|((_, _, _, covering), (spread, xf))| {
         let designcraft_doc::SpreadRef::Doc(si) = spread else { return None };
         let at = xf * covering.first()?.center();
         Some(st.doc.first_page_of_spread(si) + st.doc.spreads.get(si)?.page_at_x(at.x).unwrap_or(0) + 1)
     });
     // The row on its spread: across, the cells that cover it; from top to bottom, the row alone, also
     // inside cells merged across several rows.
-    let bounds = placed.as_ref().zip(on_spread).and_then(|((_, t, covering), (_, xf))| {
+    let bounds = placed.as_ref().zip(on_spread).and_then(|((_, t, offset, covering), (_, xf))| {
         let across = covering.iter().copied().reduce(|a, b| a.union(b))?;
         let &(_, top, bottom) = t.rows.iter().find(|r| r.0 == index)?;
-        Some(xf.transform_rect_bbox(designcraft_geom::Rect::new(across.x0, top, across.x1, bottom)))
+        Some(xf.transform_rect_bbox(designcraft_geom::Rect::new(across.x0, top + offset.y, across.x1, bottom + offset.y)))
     });
     let spread = on_spread.map(|(si, _)| si);
     // The caret is shown in the frame that shows the row, and in no frame when the row is overset.
