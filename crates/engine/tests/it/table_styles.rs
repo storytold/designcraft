@@ -296,6 +296,27 @@ fn delete_without_preserve_formatting_strips_region_formatting_from_cells_withou
 }
 
 #[test]
+fn delete_without_preserve_formatting_keeps_the_look_of_cells_whose_link_was_broken() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "tint": 0.25, "insets": 9})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data"})).unwrap();
+    s.execute("style.cell.breakLink", &json!({"table": table, "row": 1, "col": 0})).unwrap();
+    let cell = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(1, 0).unwrap().clone();
+    let before = cell(&s);
+    assert!(before.unlinked && before.style.is_empty());
+
+    s.execute("style.table.delete", &json!({"name": "Data", "preserveFormatting": false})).unwrap();
+    let after = cell(&s);
+    assert_eq!((after.fill, after.insets), (before.fill, before.insets), "a cell detached from its style keeps its look");
+}
+
+#[test]
 fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
