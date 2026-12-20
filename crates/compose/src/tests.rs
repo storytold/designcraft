@@ -17400,7 +17400,8 @@ fn headers_repeat_where_the_break_mode_and_skip_flags_say() {
 
 /// Footer rows go by where the table really continues: a Start Row option that moves the next
 /// row to another frame shows the footer at the end of the column it leaves, and a kept run that
-/// ends the body is measured with the last footer Skip Last leaves out.
+/// ends the body is measured with the last footer Skip Last leaves out, and without a header Skip
+/// First leaves out.
 #[test]
 fn footer_rows_follow_where_the_table_continues() {
     use designcraft_doc::{Break, RowHeightMode, StartParagraph};
@@ -17451,6 +17452,24 @@ fn footer_rows_follow_where_the_table_continues() {
     assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
     let frag = &cs.frames[0].tables[0];
     assert!(frag.cell(1, 0).is_some() && frag.cell(2, 0).is_none(), "both body rows and no footer");
+
+    // The same with a 40 pt header row Skip First leaves out: the run is judged without it and still fits.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 125.0), lid, "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([40.0, 50.0, 50.0, 80.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.rows[1].keep_with_next = true;
+    t.options.skip_first_header = true;
+    t.options.skip_last_footer = true;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frag = &cs.frames[0].tables[0];
+    assert!(frag.cell(0, 0).is_none() && frag.cell(2, 0).is_some(), "no header, both body rows");
 }
 
 #[test]

@@ -993,7 +993,7 @@ pub(crate) fn place_table(
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
             met_here = met;
-            let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
+            let room = bottom - (col.y0 + if header_here { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.
             let at_top = body_placed == 0 && at_col_top && forced.is_none();
