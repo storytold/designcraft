@@ -39,7 +39,10 @@ pub mod library;
 mod linked;
 mod links;
 pub mod native_links;
-pub use links::{LinkListChecks, MissingLink, MissingSearch, default_search_roots, list_document_links, preview_document_links, remember_link_files, search_missing};
+pub use links::{
+    LinkListChecks, MissingLink, MissingSearch, default_search_roots, list_document_links, preview_document_links, remember_link_files,
+    search_missing,
+};
 mod liquid;
 mod lists;
 mod load_styles;
