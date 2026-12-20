@@ -621,20 +621,57 @@ mod grid_tracking {
         assert_eq!(marked[0].iter().filter(|g| g.adv > 0.0).count(), 5);
     }
 
-    /// The room is the character's, so a mark on it stays where it is on its base (noted in
-    /// review).
+    /// The room is the character's, so a mark on it stays where it is on its base, with tracking
+    /// after the cluster (which the mark's advance carries) or without (noted in review).
     #[test]
     fn a_mark_keeps_its_place_on_a_tracked_character() {
-        for vertical in [false, true] {
+        let wide = Rect::new(0.0, 0.0, 300.0, 400.0);
+        for (vertical, tracking) in [(false, 0.0), (true, 0.0), (false, 100.0), (true, 100.0)] {
             let on_base = |on: bool| {
-                let l = line("漢字\u{301}漢", 300.0, true, on, "Nothing", vertical).remove(0);
-                // The mark is the glyph without an advance, in its base's cluster.
-                let mark = l.iter().find(|g| g.adv == 0.0).unwrap();
-                let base = l.iter().find(|g| g.byte == mark.byte && g.adv > 0.0).unwrap();
-                mark.x - base.x
+                let l = line_with("漢字\u{301}漢", wide, true, on, "Nothing", vertical, |st| {
+                    st.format_chars(0..11, |f| f.over.tracking = Some(tracking))
+                })
+                .remove(0);
+                // The base and its mark are the glyphs of the second character's cluster.
+                let cluster: Vec<&PlacedGlyph> = l.iter().filter(|g| g.byte == 3).collect();
+                assert_eq!(cluster.len(), 2);
+                cluster[1].x - cluster[0].x
             };
-            assert!(close(on_base(true), on_base(false)), "vertical {vertical}: {} {}", on_base(true), on_base(false));
+            assert!(close(on_base(true), on_base(false)), "vertical {vertical}, tracking {tracking}: {} {}", on_base(true), on_base(false));
         }
+    }
+
+    /// A mark has no width of its own, so it gives nothing back at a line's edges: a line starts
+    /// where it does without the mark, whatever spacing the paragraph has (noted in review).
+    #[test]
+    fn a_mark_gives_nothing_back_at_a_line_edge() {
+        let wide = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let first = |text: &str| {
+            let l = line_with(text, wide, true, true, "Nothing", true, |st| st.format_paras(0..3, |p| p.para.letter_space_desired = Some(-0.5)))
+                .remove(0);
+            l[0].x
+        };
+        assert!(close(first("漢\u{301}字漢"), first("漢字漢")), "{} {}", first("漢\u{301}字漢"), first("漢字漢"));
+    }
+
+    /// A mark that a line break parts from its base starts its line where it does without grid
+    /// tracking: it does not keep the half it moved back by on its base (noted in review).
+    #[test]
+    fn a_mark_parted_from_its_base_starts_its_line() {
+        let em = {
+            let off = line("漢字", 300.0, true, false, "Nothing", true);
+            xs(&off[0])[1] - xs(&off[0])[0]
+        };
+        let starts = |on: bool| {
+            // Five characters to a line, tracked or not.
+            let pitch = if on { em + 2.0 * em / 12.0 } else { em };
+            let lines = line_in("漢字漢字漢\u{301}字漢字漢字", Rect::new(0.0, 0.0, 400.0, 5.0 * pitch + 0.5), true, on, "Nothing", true);
+            let second = &lines[1];
+            (second[0].byte, second[0].x)
+        };
+        let (on, off) = (starts(true), starts(false));
+        assert_eq!((on.0, off.0), (12, 12), "the mark starts the second line");
+        assert!(close(on.1, off.1), "{} {}", on.1, off.1);
     }
 
     /// A negative aki closes the cells up and never turns a character backwards, however little

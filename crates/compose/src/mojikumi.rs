@@ -28,6 +28,9 @@ pub struct Metrics {
     pub explicit_after: bool,
     /// Grid tracking ([`grid_track`]): what the glyph's em grows by.
     pub grid_aki: f64,
+    /// Grid tracking: how far a mark moved back to stay on its base. Taken back when a line break
+    /// parts the two and the mark starts a line ([`edges`]).
+    pub to_base: f64,
 }
 
 fn eligible(g: &Glyph) -> bool {
@@ -65,10 +68,19 @@ fn clusters(glyphs: &[Glyph]) -> Vec<(usize, usize)> {
     clusters
 }
 
+/// A glyph shaped without a width: a mark on its base. Its advance says nothing of that, since it
+/// carries the tracking after its cluster and, with that, the letter spacing.
+fn is_mark(g: &Glyph) -> bool {
+    g.moji.body == 0.0
+}
+
 /// A glyph's own width in its advance: without the tracking after it and the paragraph's desired
 /// letter spacing `letter_space` (a share of the space width, as [`crate::apply_desired_spacing`]
 /// adds it), which are room between characters and no part of the one grid tracking grows.
 fn own_width(g: &Glyph, letter_space: f64) -> f64 {
+    if is_mark(g) {
+        return 0.0;
+    }
     let spacing = if g.is_space() { 0.0 } else { letter_space * g.space };
     (g.adv - g.track - spacing).max(0.0)
 }
@@ -106,7 +118,7 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
         for i in 0..cluster.len() {
             let g = &mut cluster[i];
             let unit = em(g);
-            if !(eligible(g) && crate::upright_in_vertical(g.ch) && unit > 0.0 && unit.is_finite()) {
+            if !(eligible(g) && !is_mark(g) && crate::upright_in_vertical(g.ch) && unit > 0.0 && unit.is_finite()) {
                 continue;
             }
             // A negative aki may close cells up, never turn an advance backwards: not the em's,
@@ -124,8 +136,9 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
             g.moji.body += extra;
             // The marks on it stay on it, and are measured in its em where they carry the
             // cluster's boundary ([`apply`] puts the trailing gap on the cluster's last glyph).
-            for mark in cluster[i + 1..].iter_mut().take_while(|m| m.adv == 0.0) {
+            for mark in cluster[i + 1..].iter_mut().take_while(|m| is_mark(m)) {
                 mark.dx -= extra / 2.0;
+                mark.moji.to_base = extra / 2.0;
                 mark.moji.grid_aki = aki;
             }
         }
@@ -151,7 +164,8 @@ pub fn grid_edges(glyphs: &mut [Glyph], letter_space: f64) {
         for i in start..end {
             let g = &glyphs[i];
             let unit = em(g);
-            if g.moji.grid_aki == 0.0 || unit <= 0.0 {
+            // A mark has its base's em and no width of its own to give back.
+            if g.moji.grid_aki == 0.0 || unit <= 0.0 || is_mark(g) {
                 continue;
             }
             let own = (own_width(g, letter_space) - g.moji.gap).max(0.0) * g.moji.grid_aki / unit;
@@ -237,7 +251,7 @@ pub fn edges(line: &mut [Glyph]) {
     if let Some(g) = line.first_mut() {
         g.moji.at_start = true;
         g.adv += g.moji.start;
-        g.dx += g.moji.start;
+        g.dx += g.moji.start + g.moji.to_base;
     }
     if let Some(g) = line.iter_mut().rev().find(|g| !crate::breaker::is_forced(g.ch)) {
         g.adv += g.moji.end;
