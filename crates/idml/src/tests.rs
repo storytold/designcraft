@@ -7495,6 +7495,8 @@ fn a_table_in_a_path_story_imports_as_text() {
         .text
         .insert_object(4, designcraft_doc::AnchoredObject::new(child, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
     t.cell_mut(0, 1).unwrap().text.insert(0, "Right");
+    // A footnote in a cell keeps its text.
+    t.cell_mut(0, 1).unwrap().text.insert_note(5, "Cell note", ParaFormat::default());
     d.story_mut(sid).unwrap().insert_table(5, t);
     d.check().unwrap();
     let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
@@ -7513,6 +7515,7 @@ fn a_table_in_a_path_story_imports_as_text() {
         o.item.text_frame().and_then(|tf| r.document.story(tf.story)).is_some_and(|s| s.text.contains("Inside"))
     };
     assert!(story.objects.iter().any(shows), "{:?}", story.objects);
+    assert!(story.notes.iter().any(|n| n.text.text.contains("Cell note")), "{:?}", story.notes);
     let name = r.story_ids.iter().find(|(_, v)| **v == path_story).map(|(k, _)| k.as_str()).unwrap();
     assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
 }

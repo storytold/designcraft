@@ -3431,6 +3431,35 @@ fn a_row_starting_in_the_next_frame_leaves_a_later_column() {
     assert_eq!(compose(designcraft_doc::StartParagraph::NextFrame), vec![vec![], vec![0]]);
 }
 
+/// A row that moves to the next even page but doesn't fit there goes on to the next even page,
+/// not to the odd page after it.
+#[test]
+fn a_row_too_tall_for_its_even_page_moves_on_to_the_next_even_page() {
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    // Page 2 is too short for the second row; pages 3 and 4 have room.
+    let frames: Vec<_> = [100.0, 40.0, 100.0, 100.0]
+        .iter()
+        .enumerate()
+        .map(|(page, h)| d.add_text_frame(SpreadRef::Doc(page), Rect::new(36.0, 36.0, 300.0, 36.0 + h), lid, "", ParaFormat::default()).unwrap())
+        .collect();
+    for w in frames.windows(2) {
+        d.thread(w[0].0, w[1].0).unwrap();
+    }
+    let mut t = filled(2, 1, 0, 100.0);
+    for (r, h) in [(0, 20.0), (1, 50.0)] {
+        t.rows[r].height = h;
+        t.rows[r].mode = designcraft_doc::RowHeightMode::Exactly;
+    }
+    t.rows[1].start = designcraft_doc::StartParagraph::NextEvenPage;
+    d.story_mut(frames[0].1).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, frames[0].1, &ComposeOptions::default());
+    // Frame i is on page i + 1.
+    let page_of = |row: usize| cs.frames.iter().position(|f| f.tables.iter().any(|t| t.rows.iter().any(|r| r.0 == row))).map(|fi| fi + 1);
+    assert_eq!(page_of(0), Some(1));
+    assert!(page_of(1).is_some_and(|p| p % 2 == 0 && p > 2), "row 1 on page {:?}", page_of(1));
+}
+
 #[test]
 fn table_cells_hit_test_and_place_carets() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), filled(2, 3, 0, 300.0));

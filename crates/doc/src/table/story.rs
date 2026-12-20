@@ -1,5 +1,7 @@
 use super::{Arc, Story, StoryId, TABLE_ANCHOR, Table};
 use crate::CellAddr;
+use crate::endnotes::{ENDNOTE_REF, EditorialNote, NOTE_MARK};
+use crate::notes::{FOOTNOTE_REF, Footnote};
 
 /// Append `other` to `s` as new paragraphs. Tables anchored in `other` come along with their ids,
 /// which are unique in the tree both stories belong to.
@@ -428,7 +430,7 @@ impl Story {
 
     /// Replaces each table with its text, cells separated by tabs and rows by returns, as Convert
     /// Table to Text does; the text takes the format at the table's anchor, and the objects
-    /// anchored in its cells stay anchored where their marks land. Returns each replacement in
+    /// and notes in its cells stay with their marks. Returns each replacement in
     /// order as (anchor byte, length of its text), in the text as it was right before that
     /// replacement, so byte ranges kept outside the story can follow. Tables nested in the cells
     /// become text first, so their text comes along.
@@ -452,15 +454,33 @@ impl Story {
                 }
             }
             let text = table.as_ref().map(|t| t.text_with("\t", "\n")).unwrap_or_default();
-            let k = self.text[..a].matches(crate::anchored::OBJECT_MARK).count();
+            let before = |mark: char| self.text[..a].matches(mark).count();
+            let k = before(crate::anchored::OBJECT_MARK);
+            let (kf, ke, kn) = (before(FOOTNOTE_REF), before(ENDNOTE_REF), before(NOTE_MARK));
             self.replace(a..a + TABLE_ANCHOR.len_utf8(), &text);
-            // The text brings the cells' object marks in row order, each with an empty object in
-            // its place: the cells' own objects take those places.
+            // The text brings the cells' object and note marks in row order, each with an empty
+            // object or note in its place: the cells' own objects and notes take those places.
+            // Notes keep the ids their places got, which are unique in this story.
             if let Some(t) = &table {
                 let objects = t.cells.iter().flat_map(|c| c.text.objects.iter());
                 let n = text.matches(crate::anchored::OBJECT_MARK).count();
                 for (slot, o) in self.objects.iter_mut().skip(k).take(n).zip(objects) {
                     *slot = Arc::clone(o);
+                }
+                let footnotes = t.cells.iter().flat_map(|c| c.text.notes.iter());
+                let n = text.matches(FOOTNOTE_REF).count();
+                for (slot, note) in self.notes.iter_mut().skip(kf).take(n).zip(footnotes) {
+                    *slot = Arc::new(Footnote { id: slot.id, text: note.text.clone() });
+                }
+                let endnotes = t.cells.iter().flat_map(|c| c.text.endnotes.iter());
+                let n = text.matches(ENDNOTE_REF).count();
+                for (slot, note) in self.endnotes.iter_mut().skip(ke).take(n).zip(endnotes) {
+                    *slot = Arc::new(Footnote { id: slot.id, text: note.text.clone() });
+                }
+                let editorial = t.cells.iter().flat_map(|c| c.text.editorial.iter());
+                let n = text.matches(NOTE_MARK).count();
+                for (slot, note) in self.editorial.iter_mut().skip(kn).take(n).zip(editorial) {
+                    *slot = Arc::new(EditorialNote { id: slot.id, ..EditorialNote::clone(note) });
                 }
             }
             from = a + text.len();

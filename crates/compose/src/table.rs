@@ -981,6 +981,7 @@ pub(crate) fn place_table(
     let mut started = None;
     loop {
         let bottom = col.y1 - reserve;
+        let mut met_here = false;
         if r >= body_end {
             // A table with no body rows still has to fit its header and footer rows inside the column.
             if y + last_footer_h <= bottom + 0.01 {
@@ -991,6 +992,7 @@ pub(crate) fn place_table(
             // A row its start option has just moved needs no further move.
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
+            met_here = met;
             let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.
@@ -1040,12 +1042,8 @@ pub(crate) fn place_table(
             prev_fi = Some(cur.fi);
             first_frag = false;
         }
-        match forced.take() {
-            Some(start) => {
-                cur.start(start, cols, frames, doc);
-                started = Some(r);
-            }
-            None => cur.next_column(cols),
+        if move_on(cur, forced.take(), met_here.then(|| table.rows[r].start), (cols, frames, doc)) {
+            started = Some(r);
         }
         if !skip_path_frames(cur, frames) {
             // Overset: the last footer rows shown are the ones to edit.
@@ -1105,6 +1103,26 @@ fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
         cur.next_frame();
     }
     cur.fi < frames.len()
+}
+
+/// Moves on from a column the next row didn't fit: as its start option asks (`forced`; returns
+/// true), else to the next column. A row its start option already moved (`met`, that option) still
+/// has to start on a page of the asked parity there, not on whatever frame comes next.
+fn move_on(
+    cur: &mut Cursor,
+    forced: Option<StartParagraph>,
+    met: Option<StartParagraph>,
+    (cols, frames, doc): (&[Vec<Rect>], &[FrameSpec], &Document),
+) -> bool {
+    if let Some(start) = forced {
+        cur.start(start, cols, frames, doc);
+        return true;
+    }
+    cur.next_column(cols);
+    if let Some(start) = met {
+        cur.start_at_top(start, frames, doc);
+    }
+    false
 }
 
 /// Start Row: where a row must begin, unless it already begins there: at the top of a column
