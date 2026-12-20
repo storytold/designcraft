@@ -1042,7 +1042,7 @@ mod native {
             let i = self.target(key, dictionary)?;
             let list = self.entries[i].list();
             if removed {
-                craft_proof::remove_word_in(&list, word);
+                craft_proof::mark_misspelled_in(&list, word);
             } else {
                 craft_proof::add_word_in(&list, word);
             }
