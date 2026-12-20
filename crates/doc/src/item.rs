@@ -69,9 +69,10 @@ pub struct Item {
     pub blend: BlendMode,
     #[serde(default)]
     pub effects: Effects,
-    /// The fill, stroke and text levels' own transparency, inside the object level above.
-    #[serde(default, skip_serializing_if = "Levels::is_default")]
-    pub levels: Levels,
+    /// The fill, stroke and text levels' own transparency, inside the object level above. Boxed
+    /// to keep `Item` small: code that recurses through nested items holds one per level.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub levels: Box<Levels>,
     #[serde(default)]
     pub wrap: TextWrap,
     #[serde(default)]
@@ -173,7 +174,7 @@ impl Item {
             opacity: 1.0,
             blend: BlendMode::default(),
             effects: Effects::default(),
-            levels: Levels::default(),
+            levels: Box::default(),
             wrap: TextWrap::default(),
             locked: false,
             hidden: false,

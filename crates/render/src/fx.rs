@@ -106,7 +106,7 @@ pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
     p.opacity = t.opacity;
     p.blend = t.blend;
     p.effects = t.effects;
-    p.levels = Levels::default();
+    *p.levels = Levels::default();
     p.form_field = None;
     match level {
         Level::Fill => {

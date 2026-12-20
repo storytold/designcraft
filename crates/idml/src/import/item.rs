@@ -147,13 +147,7 @@ impl<'r> Importer<'r> {
         }
         // Transparency: the object level, and a group's Isolate Blending and Knockout Group.
         if let Some(t) = self.with_style(e, "TransparencySetting") {
-            let object = self.transparency_in(&t, it.transparency(Level::Object).unwrap_or_default());
-            it.set_transparency(Level::Object, object);
-            if tag == "Group" {
-                let (isolate, knockout) = crate::xml::blending_group(&t);
-                it.isolate = isolate.unwrap_or(false);
-                it.knockout = knockout.unwrap_or(false);
-            }
+            self.read_object_transparency(&t, tag == "Group", &mut it);
         }
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {
@@ -247,6 +241,19 @@ impl<'r> Importer<'r> {
     /// `FillTransparencySetting` and `ContentTransparencySetting`, each over the item's object style
     /// chain. A graphic frame's `ContentTransparencySetting` is its graphic's level when the
     /// graphic element has no `TransparencySetting` of its own.
+    // Kept out of the item reader: its settings are large, and nested items recurse through it.
+    #[inline(never)]
+    fn read_object_transparency(&mut self, t: &El, group: bool, it: &mut Item) {
+        let object = self.transparency_in(t, it.transparency(Level::Object).unwrap_or_default());
+        it.set_transparency(Level::Object, object);
+        if group {
+            let (isolate, knockout) = crate::xml::blending_group(t);
+            it.isolate = isolate.unwrap_or(false);
+            it.knockout = knockout.unwrap_or(false);
+        }
+    }
+
+    #[inline(never)]
     fn read_levels(&mut self, e: &El, model_item: &craft_idml::model::PageItem, it: &mut Item) {
         let levels =
             [("StrokeTransparencySetting", Level::Stroke), ("FillTransparencySetting", Level::Fill), ("ContentTransparencySetting", Level::Text)];
