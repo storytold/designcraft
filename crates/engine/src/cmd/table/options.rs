@@ -146,6 +146,32 @@ struct Release {
     border: bool,
 }
 
+/// The patterns `preserveLocal` names, in the order [`preserve_local`] returns them.
+const PRESERVE_KEYS: [&str; 5] = ["altRows", "altCols", "rowStrokes", "columnStrokes", "border"];
+
+/// `preserveLocal`, per pattern of [`PRESERVE_KEYS`]: a bool for every pattern, or an object with a bool per pattern, a
+/// missing key keeping that pattern's local formatting.
+fn preserve_local(p: &Value) -> Result<[bool; 5]> {
+    const MSG: &str = "preserveLocal must be true, false or {altRows?, altCols?, rowStrokes?, columnStrokes?, border?: bool}";
+    match p.get("preserveLocal") {
+        None | Some(Value::Null) => Ok([true; 5]),
+        Some(Value::Bool(b)) => Ok([*b; 5]),
+        Some(Value::Object(o)) => {
+            if o.keys().any(|k| !PRESERVE_KEYS.contains(&k.as_str())) {
+                return Err(bad(CMD, MSG));
+            }
+            let mut out = [true; 5];
+            for (keep, key) in out.iter_mut().zip(PRESERVE_KEYS) {
+                if let Some(v) = o.get(key) {
+                    *keep = v.as_bool().ok_or_else(|| bad(CMD, MSG))?;
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad(CMD, MSG)),
+    }
+}
+
 /// Preserve Local Formatting off: the cells' own fills and edges give way where the table's new
 /// patterns and border (already in `t.options`) govern.
 fn release_local(t: &mut Table, what: &Release) {
@@ -253,19 +279,16 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let row_strokes = StrokesEdit::parse(doc, p, "rowStrokes")?;
     let column_strokes = StrokesEdit::parse(doc, p, "columnStrokes")?;
-    let preserve_local = match p.get("preserveLocal") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(bad(CMD, "preserveLocal must be true or false")),
-    };
+    let [keep_rows, keep_cols, keep_row_strokes, keep_column_strokes, keep_border] = preserve_local(p)?;
     let set = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
-    let release = (!preserve_local).then(|| Release {
-        row_fills: set("altRows"),
-        column_fills: set("altCols"),
-        row_strokes: set("rowStrokes"),
-        column_strokes: set("columnStrokes"),
-        border: border.is_some(),
-    });
+    let what = Release {
+        row_fills: set("altRows") && !keep_rows,
+        column_fills: set("altCols") && !keep_cols,
+        row_strokes: set("rowStrokes") && !keep_row_strokes,
+        column_strokes: set("columnStrokes") && !keep_column_strokes,
+        border: border.is_some() && !keep_border,
+    };
+    let release = (what.row_fills || what.column_fills || what.row_strokes || what.column_strokes || what.border).then_some(what);
     let current = doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;

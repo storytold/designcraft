@@ -2034,6 +2034,10 @@ fn turning_off_preserve_local_clears_only_governed_cells() {
     };
     s.execute("table.options", &patterns).unwrap();
     assert_eq!(state(&s), ((true, true), (true, true, true)), "preserveLocal omitted keeps every cell's own formatting");
+    let mut strokes_only = patterns.clone();
+    strokes_only["preserveLocal"] = json!({"rowStrokes": false});
+    s.execute("table.options", &strokes_only).unwrap();
+    assert_eq!(state(&s), ((true, true), (true, false, false)), "the object form clears only the pattern it names");
     let mut off = patterns.clone();
     off["preserveLocal"] = json!(false);
     s.execute("table.options", &off).unwrap();

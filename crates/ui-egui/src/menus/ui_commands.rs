@@ -211,7 +211,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "app.tableOptionsDialog",
         "Table Options…",
         Some("Cmd+Alt+Shift+B"),
-        "{section?: setup|rowStrokes|columnStrokes|fills|headers|caption (default setup)} — Table Options of the table at the selection: Table Setup (body, header and footer rows, columns, border, spacing, stroke drawing order), Row Strokes and Column Strokes (alternating stroke patterns), Fills (alternating fills), each pattern page with Preserve Local Formatting, Headers and Footers (repeat, skip first/last, header columns), Caption (paragraphs, position, style); OK runs one table.options with the changed values (a second one, with preserveLocal false, when patterns replacing local formatting go with a border edit or a pattern that keeps it)",
+        "{section?: setup|rowStrokes|columnStrokes|fills|headers|caption (default setup)} — Table Options of the table at the selection: Table Setup (body, header and footer rows, columns, border, spacing, stroke drawing order), Row Strokes and Column Strokes (alternating stroke patterns), Fills (alternating fills), each pattern page with Preserve Local Formatting, Headers and Footers (repeat, skip first/last, header columns), Caption (paragraphs, position, style); OK runs one table.options with the changed values, its preserveLocal false for the patterns of each shown page with Preserve Local Formatting unchecked",
     ),
     (
         "app.alternatingFillsDialog",

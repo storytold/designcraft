@@ -4166,3 +4166,40 @@ fn table_options_ok_sends_one_call_with_only_the_changed_keys() {
     keys.sort_unstable();
     assert_eq!(keys, ["headerBreak", "strokeOrder"], "{params}");
 }
+
+/// Guards Table Options' OK with a page that replaces local formatting beside one that keeps it: a border edit and a
+/// row stroke pattern over a cell's own bottom edge make one `table.options`, and one undo gives the table back as it
+/// was.
+#[test]
+fn table_options_ok_replacing_local_strokes_beside_a_border_edit_is_one_undo_step() {
+    use super::table_layout_kit as kit;
+    let mut app = kit::app(1, false);
+    app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+    app.run("table.insert", json!({"rows": 4, "cols": 2})).unwrap();
+    app.run("table.setCell", json!({"row": 1, "col": 0, "stroke": {"weight": 2, "edges": "bottom"}})).unwrap();
+    let table = |app: &DesignApp| {
+        let st = app.session.active().unwrap();
+        (**st.doc.stories.values().flat_map(|story| story.tables.values()).next().unwrap()).clone()
+    };
+    let before = table(&app);
+    open_table_options(&mut app, &json!({"section": "setup"})).unwrap();
+    let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+    kit::steps(&mut h, 3);
+    let calls = kit::journal(&h, "table.options").len();
+    kit::type_and_commit(&mut h, "Weight", 0, "3");
+    kit::steps(&mut h, 2);
+    kit::click_first(&mut h, "Row Strokes");
+    kit::steps(&mut h, 3);
+    kit::pick(&mut h, "Alternating Pattern", "Every Other Row");
+    kit::steps(&mut h, 2);
+    let undo = kit::undo_steps(&h);
+    kit::click(&mut h, &[egui::accesskit::Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(kit::journal(&h, "table.options").len(), calls + 1, "one OK is one table.options");
+    let after = table(h.state());
+    assert_ne!(after.options, before.options, "OK applied the border and the pattern");
+    assert_ne!(after.cell(1, 0).unwrap().strokes, before.cell(1, 0).unwrap().strokes, "the pattern replaced the cell's own edge");
+    assert_eq!(kit::undo_steps(&h), undo + 1, "one OK is one undo step");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(table(h.state()) == before, "one undo gives back the options and the cell's own edge");
+}

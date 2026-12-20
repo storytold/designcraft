@@ -540,21 +540,22 @@ fn pattern_value(d: &Dialog, on: &str, key: &str) -> Value {
 }
 
 /// A pattern page's axes, each `(table.options key, draft value)`. With `replace` (the page was shown and its Preserve
-/// Local Formatting is unchecked) every axis that is on goes into `release`, changed or not, so OK clears the cells
-/// formatted since. Otherwise, and for an axis turned off, only a change goes into `keep`.
-fn pattern_params(seed: &Value, axes: &[(&str, Value)], replace: bool, keep: &mut Map<String, Value>, release: &mut Map<String, Value>) {
+/// Local Formatting is unchecked) every axis that is on is sent, changed or not, and marked false in `preserve`, so OK
+/// clears the cells formatted since. Otherwise, and for an axis turned off, only a change is sent.
+fn pattern_params(seed: &Value, axes: &[(&str, Value)], replace: bool, out: &mut Map<String, Value>, preserve: &mut Map<String, Value>) {
     for (key, value) in axes {
         if replace && !value.is_null() {
-            release.insert((*key).into(), value.clone());
+            out.insert((*key).into(), value.clone());
+            preserve.insert((*key).into(), json!(false));
         } else {
-            changed(keep, seed, key, value.clone());
+            changed(out, seed, key, value.clone());
         }
     }
 }
 
 /// The `table.options` parameters of OK, without `story` and `table`: the draft values that differ from the table's,
-/// and apart from them the patterns to apply with `preserveLocal: false`.
-fn table_options_params(d: &Dialog) -> (Map<String, Value>, Map<String, Value>) {
+/// and the patterns that replace the cells' own formatting as a per-pattern `preserveLocal`.
+fn table_options_params(d: &Dialog) -> Map<String, Value> {
     let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
     let mut out = Map::new();
     let mut release = Map::new();
@@ -618,15 +619,15 @@ fn table_options_params(d: &Dialog) -> (Map<String, Value>, Map<String, Value>) 
     if !caption.is_empty() {
         out.insert("caption".into(), Value::Object(caption));
     }
-    (out, release)
+    if !release.is_empty() {
+        out.insert("preserveLocal".into(), Value::Object(release));
+    }
+    out
 }
 
-/// The `table.options` keys under which `preserveLocal: false` clears the cells' own formatting.
-const RELEASING_KEYS: [&str; 5] = ["border", "altRows", "altCols", "rowStrokes", "columnStrokes"];
-
-/// Apply the Table Options that differ from the table's, as one `table.options` (one undo step). The patterns of a page
-/// whose Preserve Local Formatting is unchecked go with `preserveLocal: false`; when the same OK also edits the border
-/// or a pattern whose page keeps local formatting, which that flag would clear too, they follow as a second call.
+/// Apply the Table Options that differ from the table's, as one `table.options` (one undo step). The patterns of a
+/// shown page whose Preserve Local Formatting is unchecked replace the cells' own formatting; every other pattern and
+/// the border keep it.
 pub(crate) fn confirm_table_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     // The saved table id may name another table once the document has changed (undo restores the id counter).
     match super::dialog_document(app, d) {
@@ -635,22 +636,14 @@ pub(crate) fn confirm_table_options(app: &mut DesignApp, d: &Dialog) -> Result<V
         super::DialogDocument::Changed => return Err("Table Options: the document changed while the dialog was open".into()),
         super::DialogDocument::Gone => return Err("Table Options: the document the dialog opened in was closed or reverted".into()),
     }
-    let (mut keep, mut release) = table_options_params(d);
-    if !release.is_empty() {
-        release.insert("preserveLocal".into(), json!(false));
-        let shares = !keep.iter().any(|(key, value)| !value.is_null() && RELEASING_KEYS.contains(&key.as_str()));
-        if shares {
-            keep.append(&mut release);
-        }
+    let mut params = table_options_params(d);
+    if params.is_empty() {
+        return Ok(Value::Null);
     }
-    let mut out = Value::Null;
-    for mut params in [keep, release].into_iter().filter(|params| !params.is_empty()) {
-        for key in ["story", "table"] {
-            params.insert(key.into(), d.fields.get(key).cloned().unwrap_or(Value::Null));
-        }
-        out = app.run("table.options", Value::Object(params))?;
+    for key in ["story", "table"] {
+        params.insert(key.into(), d.fields.get(key).cloned().unwrap_or(Value::Null));
     }
-    Ok(out)
+    app.run("table.options", Value::Object(params))
 }
 
 /// The least height of the Table Options pages; they keep the tallest page's height on top of it.
