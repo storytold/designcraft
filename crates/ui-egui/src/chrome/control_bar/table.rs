@@ -211,8 +211,7 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
             let on = turned.is_some_and(|turned| (turned - deg).abs() < 0.5);
             let label = tr(tip);
             let x = k as f32 * TOGGLE_STEP;
-            let clicked =
-                cell(ui, rect, x, 1, TOGGLE_W, rotatable, |ui, at| kit::icon_toggle(ui, at, id(("table", ranged, icon)), icon, &label, on));
+            let clicked = cell(ui, rect, x, 1, TOGGLE_W, rotatable, |ui, at| kit::icon_toggle(ui, at, id(("table", ranged, icon)), icon, &label, on));
             if clicked && !on && rotatable {
                 commands.push(("table.setCell", targeted(&target, &cell_keys, json!({"rotation": deg}))));
             }

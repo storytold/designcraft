@@ -273,12 +273,10 @@ mod framework {
             let b = block(ui, FIELD_H);
             let rows_label = tr("Rows");
             let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
-            for (k, (label, icon, n, key, axis)) in [
-                (&rows_label, "table-rows", rows.len(), "rows", Axis::Rows),
-                (&columns, "table-columns", cols.len(), "columns", Axis::Columns),
-            ]
-            .into_iter()
-            .enumerate()
+            for (k, (label, icon, n, key, axis)) in
+                [(&rows_label, "table-rows", rows.len(), "rows", Axis::Rows), (&columns, "table-columns", cols.len(), "columns", Axis::Columns)]
+                    .into_iter()
+                    .enumerate()
             {
                 let x = k as f32 * COUNT_STEP;
                 let field = Number::new(label, Some(n as f64), Quantity::Plain { decimals: 0 });
