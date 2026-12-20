@@ -106,11 +106,15 @@ fn graphic_clipped(c: &PlacedCell) -> bool {
     })
 }
 
-/// The segments on one grid line (its coordinate across), sorted along it.
-type GridLine<'a> = (f64, Vec<(f64, f64, &'a CellStroke)>);
+type Seg<'a> = (f64, f64, &'a CellStroke);
 
-/// A fragment's stroke segments by the grid line they lie on, each line's segments sorted along it
-/// (segments on one line don't overlap), so each cell side looks up only its own stretch. Lines
+/// The segments on one grid line: its coordinate across, the segments sorted by start, and the
+/// furthest end reached up to each of them. Segments can overlap where a zero-height row puts two
+/// boundaries on one line, so ends alone are not sorted.
+type GridLine<'a> = (f64, Vec<Seg<'a>>, Vec<f64>);
+
+/// A fragment's stroke segments by the grid line they lie on, so each cell side looks up only its
+/// own stretch. Lines
 /// are bucketed by [`line_key`]; lines closer than a bucket stay apart inside it.
 #[derive(Default)]
 struct StrokeIndex<'a> {
@@ -124,9 +128,9 @@ fn line_key(v: f64) -> i64 {
 
 /// The grid line at `at`, looked up in its bucket and the buckets on either side, which a line
 /// within `EPS` of a bucket edge may have been rounded into.
-fn find_line<'m, 'a>(map: &'m HashMap<i64, Vec<GridLine<'a>>>, at: f64) -> Option<&'m [(f64, f64, &'a CellStroke)]> {
+fn find_line<'m, 'a>(map: &'m HashMap<i64, Vec<GridLine<'a>>>, at: f64) -> Option<&'m GridLine<'a>> {
     let k = line_key(at);
-    [k, k - 1, k + 1].iter().filter_map(|k| map.get(k)).flatten().find(|(c, _)| (c - at).abs() <= EPS).map(|(_, v)| v.as_slice())
+    [k, k - 1, k + 1].iter().filter_map(|k| map.get(k)).flatten().find(|(c, ..)| (c - at).abs() <= EPS)
 }
 
 impl<'a> StrokeIndex<'a> {
@@ -142,13 +146,20 @@ impl<'a> StrokeIndex<'a> {
             };
             let bucket = map.entry(line_key(at)).or_default();
             let seg = (a.min(b), a.max(b), &s.stroke);
-            match bucket.iter_mut().find(|(c, _)| (c - at).abs() <= EPS) {
-                Some((_, line)) => line.push(seg),
-                None => bucket.push((at, vec![seg])),
+            match bucket.iter_mut().find(|(c, ..)| (c - at).abs() <= EPS) {
+                Some((_, line, _)) => line.push(seg),
+                None => bucket.push((at, vec![seg], Vec::new())),
             }
         }
-        for (_, line) in ix.horizontal.values_mut().chain(ix.vertical.values_mut()).flatten() {
+        for (_, line, reach) in ix.horizontal.values_mut().chain(ix.vertical.values_mut()).flatten() {
             line.sort_by(|a, b| a.0.total_cmp(&b.0));
+            *reach = line
+                .iter()
+                .scan(f64::NEG_INFINITY, |m, s| {
+                    *m = m.max(s.1);
+                    Some(*m)
+                })
+                .collect();
         }
         ix
     }
@@ -159,17 +170,22 @@ impl<'a> StrokeIndex<'a> {
     /// `rect` (placed by `place`).
     fn side(&self, at: f64, span: (f64, f64), horizontal: bool, place: &dyn Fn(Rect) -> (Option<usize>, Value)) -> Value {
         let map = if horizontal { &self.horizontal } else { &self.vertical };
-        let Some(line) = find_line(map, at) else { return Value::Null };
-        let start = line.partition_point(|s| s.1 <= span.0 + EPS);
-        let hits: Vec<(f64, f64, &CellStroke)> = line[start..]
+        let Some((_, line, reach)) = find_line(map, at) else { return Value::Null };
+        // Segments before `start` all end before the span; from there on they are sorted by start.
+        let start = reach.partition_point(|&m| m <= span.0 + EPS);
+        let hits: Vec<Seg> = line[start..]
             .iter()
             .take_while(|s| s.0 < span.1 - EPS)
             .map(|&(a, b, st)| (a.max(span.0), b.min(span.1), st))
             .filter(|(a, b, _)| b - a > EPS)
             .collect();
-        let covers = hits.first().is_some_and(|h| h.0 <= span.0 + EPS)
-            && hits.last().is_some_and(|h| h.1 >= span.1 - EPS)
-            && hits.windows(2).all(|w| w[1].0 <= w[0].1 + EPS);
+        let mut reached = span.0;
+        let mut gap = false;
+        for h in &hits {
+            gap |= h.0 > reached + EPS;
+            reached = reached.max(h.1);
+        }
+        let covers = !hits.is_empty() && !gap && reached >= span.1 - EPS;
         match hits.as_slice() {
             [] => Value::Null,
             [(.., first), rest @ ..] if covers && rest.iter().all(|(.., s)| s == first) => stroke_json(first),
