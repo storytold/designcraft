@@ -172,6 +172,7 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
     });
     if let Some(status) = status {
         d.fields.insert("status".into(), json!(status));
+        d.announce_status = true;
     }
     let status = d.s("status");
     if !status.is_empty() {
@@ -185,6 +186,7 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let family = get(d, key, "family");
     let style = get(d, key, "style");
+    let shown_face = (family.clone(), style.clone());
     field(ui, &tr("Font Family:"), &format!("{key}.family"), |ui| {
         if let Some(next) = picker(ui, &format!("{key}.family"), &tr("Font Family:"), &family, &choices.families, true) {
             // The style stays when the new family has it, else becomes the family's first.
@@ -205,6 +207,14 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
     });
     let style = get(d, key, "style");
     let face = db.exact_face(&family, &style);
+    // A new family or style draws the character with another glyph, or with none when no face resolves.
+    if shown_face != (family.clone(), style.clone()) {
+        match (typed_glyph(&get(d, key, "char")), face.as_ref()) {
+            (Some(c), Some(face)) => set(d, key, "gid", json!(face.glyph_for(c))),
+            (_, None) => set(d, key, "gid", Value::Null),
+            (None, Some(_)) => {}
+        }
+    }
     let glyph = get(d, key, "char");
     let shown = glyph.chars().next().filter(|_| glyph.chars().count() == 1);
     let code = shown.map(|c| format!("U+{:04X}", u32::from(c))).unwrap_or_default();
@@ -221,12 +231,11 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
                     .id_salt(("find_glyph_char", key.to_owned()))
                     .limit(None::<usize>)
                     .show(ui);
-                if let Some(next) = out.events.landed().filter(|next| **next != glyph).cloned() {
+                if let Some(next) = out.events.committed().filter(|next| **next != glyph).cloned() {
                     let typed = typed_glyph(&next);
                     set(d, key, "char", json!(typed.map_or(next, String::from)));
-                    if let (Some(c), Some(face)) = (typed, face.as_ref()) {
-                        set(d, key, "gid", json!(face.glyph_for(c)));
-                    }
+                    let gid = typed.zip(face.as_ref()).map(|(c, face)| face.glyph_for(c));
+                    set(d, key, "gid", json!(gid));
                 }
                 if !code.is_empty() {
                     Text::new(code.clone()).show(ui);
@@ -257,9 +266,7 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
         });
     if let Some(c) = picked {
         set(d, key, "char", json!(c.to_string()));
-        if let Some(face) = face.as_ref() {
-            set(d, key, "gid", json!(face.glyph_for(c)));
-        }
+        set(d, key, "gid", json!(face.as_ref().map(|face| face.glyph_for(c))));
     }
     let by = if by_gid(d.fields.get(key)) { "gid" } else { "unicode" };
     let ids = [("unicode".to_owned(), tr("Unicode")), ("gid".to_owned(), tr("Glyph ID"))];
@@ -277,10 +284,9 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
                 match next.trim().parse::<u32>() {
                     Ok(n) => {
                         set(d, key, "gid", json!(n));
-                        // The Glyph field shows the character the ID draws, when it has one.
-                        if let Some(c) = face.as_ref().and_then(|f| f.char_for_glyph(n)) {
-                            set(d, key, "char", json!(c.to_string()));
-                        }
+                        // The Glyph field shows the character the ID draws, and is empty when it draws none.
+                        let c = face.as_ref().and_then(|f| f.char_for_glyph(n));
+                        set(d, key, "char", json!(c.map(String::from).unwrap_or_default()));
                     }
                     Err(_) => set(d, key, "gid", Value::Null),
                 }

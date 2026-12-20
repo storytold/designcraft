@@ -163,6 +163,7 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
     if let Some(status) = status {
         d.fields.insert("status".into(), json!(status));
+        d.announce_status = true;
     }
     let status = d.s("status");
     if !status.is_empty() {
@@ -288,6 +289,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
     if let Some(status) = status {
         d.fields.insert("status".into(), json!(status));
+        d.announce_status = true;
     }
     let status = d.s("status");
     if !status.is_empty() {

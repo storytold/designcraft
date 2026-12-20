@@ -123,6 +123,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
     let id = egui::Id::unique("glyphs_panel");
     let mut st: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     default_font(app, &mut st);
+    let face_before = (st.family.clone(), st.style.clone(), st.query.clone());
     let lang = app.ui.language.clone();
     let (db, scope) = (super::fonts(app), super::font_scope(app));
     let mut insert: Option<char> = None;
@@ -137,6 +138,10 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
             panel_style(ui, &lang, &st.family, &mut st.style, db.styles(&st.family));
         });
         panel_query(ui, &lang, &mut st.query);
+        // A menu asked for in another face or search names a cell this grid no longer shows.
+        if face_before != (st.family.clone(), st.style.clone(), st.query.clone()) {
+            st.context = None;
+        }
         let q = st.query.trim().to_string();
         if !st.recent.is_empty() {
             Row::new().id_salt("glyph_recent").wrap(true).show(ui, |ui, _| {
@@ -157,7 +162,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
         if picked.is_some() {
             st.selected = picked;
         }
-        if grid.context.is_some() {
+        if grid.context_requested {
             st.context = grid.context;
         }
         if let Some(response) = &grid.response {
@@ -166,7 +171,12 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
             let _ = Menu::new(crate::i18n::tr(&lang, "Glyph").to_owned()).id_salt("glyph_cell_menu").opened_by(response, Trigger::Context).show(
                 ui,
                 |ui, _| {
-                    if MenuItem::new(crate::i18n::tr(&lang, "Load Glyph In Find").to_owned()).id_salt("load_glyph_in_find").show(ui).ran {
+                    if MenuItem::new(crate::i18n::tr(&lang, "Load Glyph In Find").to_owned())
+                        .id_salt("load_glyph_in_find")
+                        .enabled(st.context.is_some())
+                        .show(ui)
+                        .ran
+                    {
                         load = st.context;
                     }
                 },
@@ -333,6 +343,8 @@ pub(crate) struct GridPass {
     /// The character whose context menu was asked for: a secondary click on its cell, or Shift+F10 or the Menu key
     /// while its cell has the focus.
     pub(crate) context: Option<char>,
+    /// Whether a context menu was asked for in this pass, over a cell or not.
+    pub(crate) context_requested: bool,
     /// How many characters the grid shows.
     pub(crate) count: usize,
     /// The grid's response, which a context menu opens from.
@@ -357,7 +369,7 @@ pub(crate) fn framework_grid(
     let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
     let count = chars.len();
     let height = ((count as u32).div_ceil(cols) as f32 * CELL).min(max_height);
-    let mut pass = GridPass { picked: None, context: None, count, response: None };
+    let mut pass = GridPass { picked: None, context: None, context_requested: false, count, response: None };
     Stack::new().id_salt(("glyph_scroll", family, style)).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
         let mut grid = glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), language, chars.clone(), cols, tex.clone());
         if context_menu {
@@ -369,6 +381,7 @@ pub(crate) fn framework_grid(
         }
         pass.picked = pass.picked.or(out.picked);
         pass.context = pass.context.or(out.context);
+        pass.context_requested |= out.context_requested;
         pass.response = Some(out.response);
     });
     pass
@@ -417,6 +430,8 @@ pub(crate) mod glyph_grid {
         pub(crate) response: egui::Response,
         pub(crate) picked: Option<char>,
         pub(crate) context: Option<char>,
+        /// Whether a context menu was asked for in this pass, over a cell or not.
+        pub(crate) context_requested: bool,
         /// The character under the pointer.
         pub(crate) hovered: Option<char>,
     }
@@ -565,10 +580,11 @@ pub(crate) mod glyph_grid {
         fn finish(mut self, cx: Cx<'_, Self>) -> GlyphGridOutput {
             let hovered = cx.ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.cell_at(cx.rect, p));
             // A secondary click that reaches the grid rather than a cell asks for the hovered cell's menu.
-            if self.context_menu && self.context.is_none() && cx.context_requested() {
+            let context_requested = self.context_menu && (self.context.is_some() || cx.context_requested());
+            if context_requested && self.context.is_none() {
                 self.context = hovered;
             }
-            GlyphGridOutput { response: cx.response.clone(), picked: self.picked, context: self.context, hovered }
+            GlyphGridOutput { response: cx.response.clone(), picked: self.picked, context: self.context, context_requested, hovered }
         }
     }
 }

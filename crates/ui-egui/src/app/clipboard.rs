@@ -63,6 +63,19 @@ impl DesignApp {
     /// objects copied here as anchored objects, the text copied here while the clipboard still
     /// holds it, and formatted text from another Craft app.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
+        // Change to's clipboard codes (^c ^C ~c ~C) insert the system clipboard's text.
+        if id == "find.change" {
+            let uses_clipboard =
+                params.get("change").and_then(Value::as_str).is_some_and(|c| ["^c", "^C", "~c", "~C"].iter().any(|code| c.contains(code)));
+            if uses_clipboard
+                && params.get("clipboard").is_none()
+                && let Some(text) = self.services.clipboard_text.as_mut().and_then(|f| f())
+                && let Some(o) = params.as_object_mut()
+            {
+                o.insert("clipboard".into(), Value::String(text));
+            }
+            return Pasted::Params { params, dropped: Vec::new() };
+        }
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         // Whether copies made elsewhere (another DesignCraft, another Craft app) are read too.
