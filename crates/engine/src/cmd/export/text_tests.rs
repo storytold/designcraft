@@ -460,6 +460,50 @@ fn a_long_shadowed_strip_is_an_image_the_renderer_draws_whole() {
     assert_eq!(Some((img.width(), img.height())), asset.pixels, "the image is the size its frame says");
 }
 
+/// The PDF writer draws a group's items with their level opacity and blend but not their soft
+/// effects, so a group whose only effect is a child's Fill-level shadow is an effects image, and
+/// the image takes in the shadow.
+#[test]
+fn a_group_whose_child_has_a_fill_shadow_is_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.effects", &json!({"ids": [a], "level": "fill", "effects": {"dropShadow": {"on": true, "distance": 30, "size": 10}}})).unwrap();
+    let g = designcraft_doc::ItemId(s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap());
+
+    let d = &s.doc().unwrap().doc;
+    let group = d.item(g).unwrap();
+    assert!(!group.effects.any() && group.levels.is_default(), "only the child has an effect");
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the group is one effects image");
+    let fx = fx.unwrap();
+    assert!(fx.item(g).is_none(), "the image replaces the group");
+    let image = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
+    let margin = designcraft_render::effect_outset(group) + group.stroke.extent() + 2.0;
+    let alone = group.bounds().inflate(margin, margin);
+    assert!(image.union(alone) == image && image.area() > alone.area(), "the image reaches past the group by the child's shadow");
+}
+
+/// Replacing a group that holds a frame of a threaded story would take the frame out of the
+/// thread, so the group stays as it is, as such a frame on its own does.
+#[test]
+fn a_group_holding_a_threaded_frame_is_not_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 272, 130], "content": "text", "text": "Words"})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 200, 272, 320], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [300, 72, 400, 130]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [r]})).unwrap();
+    s.execute("object.effects", &json!({"ids": [r], "level": "fill", "effects": {"dropShadow": {"on": true}}})).unwrap();
+    s.execute("object.group", &json!({"ids": [f1, r]})).unwrap();
+
+    let (_, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    assert_eq!(n, 0);
+}
+
 /// A picture too large to decode, in an object drawn as an effects image, is reported as the PDF
 /// reports it elsewhere, not dropped in silence.
 #[test]
