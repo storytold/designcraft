@@ -3107,6 +3107,29 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
     check(&s);
 }
 
+#[test]
+fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Held"})).unwrap();
+    // A later footnote outside the caption, so a new id differs from the moved one.
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Other"})).unwrap();
+    let held = |s: &Session| story(s).notes.iter().find(|n| n.text.text.contains("Held")).map(|n| n.id);
+    let before = held(&s);
+    assert!(before.is_some());
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    assert_eq!(story(&s).caption_paras(tid).len(), 1, "the caption moved");
+    assert_eq!(held(&s), before, "a selection on the footnote still finds it");
+    check(&s);
+}
+
 /// A frame whose story holds an `outer` table with an `inner` table nested in its first cell.
 fn nested_tables(outer: (usize, usize), inner: (usize, usize)) -> (Session, u64, u64, u64) {
     let (mut s, sid, _) = session_with_frame();
