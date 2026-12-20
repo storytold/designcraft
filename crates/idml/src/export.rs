@@ -44,11 +44,14 @@ pub struct ExportOptions {
     /// Embed image data in the package (`<Contents>`). When false, images with a known link path
     /// are written as links only.
     pub embed_images: bool,
+    /// Resolved neutral densities by ink name (`Cyan`, a spot swatch's name). An ink without an
+    /// entry gets its typed density, else its default.
+    pub ink_densities: BTreeMap<String, f32>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { embed_images: true }
+        ExportOptions { embed_images: true, ink_densities: BTreeMap::new() }
     }
 }
 
