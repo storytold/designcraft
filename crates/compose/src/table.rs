@@ -976,7 +976,7 @@ pub(crate) fn place_table(
             let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
             // A row its start option has just moved needs no further move.
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
-            let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
+            let room = bottom - (col.y0 + if header_here { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.
             let at_top = body_placed == 0 && at_col_top && forced.is_none();
