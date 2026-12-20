@@ -658,11 +658,14 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     let st = s.doc()?;
     let mut d = (*st.doc).clone();
-    let keep: Vec<ItemId> = st.selection.items.clone();
-    // Gather the selected items (in their spread coordinates, nested ones too) into spread 0.
+    // Spread 0 takes the pages of the spread the selection is on, so the items' spread
+    // coordinates are measured against the pages they sat on (Paste in Place, the craft-objects page).
+    let source = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread)).map(|sp| sp.pages.clone());
+    // Gather the selected items (in their spread coordinates, nested ones too) in stacking order
+    // into spread 0, so paste keeps their front/back arrangement independent of selection order.
     let mut items = Vec::new();
-    for id in &keep {
-        let (Some(it), Some(loc)) = (st.doc.item(*id), st.doc.find(*id)) else { continue };
+    for (_, loc) in super::object::stacking_order(&st.doc, &st.selection.items) {
+        let Some(it) = st.doc.item_at(&loc) else { continue };
         let parent = st.doc.parent_xf(&loc);
         items.push(Arc::new(match &it.content {
             designcraft_doc::Content::Graphic(g) if st.selection.content => graphic_alone(it, g, parent),
@@ -681,9 +684,6 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
             }
         });
     }
-    // Spread 0 takes the pages of the spread the selection is on, so the items' spread
-    // coordinates are measured against the pages they sat on (Paste in Place, the craft-objects page).
-    let source = keep.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread)).map(|sp| sp.pages.clone());
     if let Some(sp) = d.spreads.first_mut() {
         let sp = Arc::make_mut(sp);
         sp.items = items.into();
@@ -1508,5 +1508,118 @@ mod paste_swatch_tests {
         let mut added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
         added.sort();
         assert_eq!(added, ["Cell Fill", "Cell Text", "Inner Text", "Note Text"]);
+    }
+
+    /// A visible swatch pasted into a document that only has a hidden (unnamed) swatch of the same
+    /// name unhides a matching definition and brings a different definition in under a free visible
+    /// name, so pasted objects keep their colour and appear in the Swatches panel without altering
+    /// existing items in the destination document.
+    #[test]
+    fn visible_pasted_swatches_are_not_hidden_or_overwritten_by_hidden_destination_swatches() {
+        use designcraft_color::{Gradient, GradientKind, GradientStop};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let orange = s.execute("swatch.create", &json!({"color": "#e05010"})).unwrap()["name"].as_str().unwrap().to_string();
+        let red_blue = Gradient {
+            kind: GradientKind::Linear,
+            stops: vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))],
+        };
+        let green_yellow = Gradient {
+            kind: GradientKind::Linear,
+            stops: vec![GradientStop::new(0.0, Color::rgb(0.0, 1.0, 0.0)), GradientStop::new(1.0, Color::rgb(1.0, 1.0, 0.0))],
+        };
+        s.edit(|d, _| {
+            d.swatches.push(Swatch {
+                name: "Gradient".into(),
+                value: SwatchValue::Gradient { gradient: red_blue.clone() },
+                locked: false,
+                named: true,
+                hidden: false,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let box_id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 180]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [box_id], "swatch": orange})).unwrap();
+        s.execute("object.stroke", &json!({"ids": [box_id], "swatch": "[Black]", "weight": 3})).unwrap();
+        s.execute("object.cornerOptions", &json!({"ids": [box_id], "shape": "rounded", "size": 12.0})).unwrap();
+        let grad_id = s.execute("frame.create", &json!({"rect": [220, 72, 340, 180]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [grad_id], "swatch": "Gradient"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [box_id, grad_id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        // Destination document has hidden unnamed swatches of the same names.
+        s.execute("file.new", &json!({})).unwrap();
+        let existing_color = s.execute("frame.create", &json!({"rect": [72, 240, 160, 320]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.color", &json!({"ids": [existing_color], "color": "#e05010"})).unwrap();
+        let existing_grad = s.execute("frame.create", &json!({"rect": [220, 240, 340, 320]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            d.swatches.push(Swatch {
+                name: "Gradient".into(),
+                value: SwatchValue::Gradient { gradient: green_yellow.clone() },
+                locked: false,
+                named: false,
+                hidden: true,
+            });
+            d.item_mut(ItemId(existing_grad)).unwrap().fill.swatch = "Gradient".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.doc().unwrap().doc.swatch(&orange).unwrap().hidden, "starts hidden in destination");
+        assert!(s.doc().unwrap().doc.swatch("Gradient").unwrap().hidden, "starts hidden in destination");
+
+        let pasted: Vec<u64> = s.execute("edit.paste", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        let d = &s.doc().unwrap().doc;
+        let pasted_box = d.item(ItemId(pasted[0])).unwrap();
+        assert_eq!(pasted_box.fill.swatch, orange);
+        assert_eq!(pasted_box.stroke.weight, 3.0);
+        assert_eq!(pasted_box.corners.corners[0].size, 12.0);
+        assert!(!d.swatch(&orange).unwrap().hidden, "matching hidden swatch becomes visible in Swatches");
+        let pasted_grad = d.item(ItemId(pasted[1])).unwrap();
+        assert_ne!(pasted_grad.fill.swatch, "Gradient", "colliding hidden gradient is kept separate");
+        let adopted_grad = d.swatch(&pasted_grad.fill.swatch).expect("adopted gradient swatch");
+        assert!(!adopted_grad.hidden, "adopted visible gradient stays visible in Swatches");
+        assert_eq!(adopted_grad.value, SwatchValue::Gradient { gradient: red_blue });
+        assert_eq!(
+            d.swatch("Gradient").unwrap().value,
+            SwatchValue::Gradient { gradient: green_yellow },
+            "destination's existing gradient is untouched"
+        );
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.swatch(&orange).unwrap().hidden, "undo restores hidden state");
+    }
+
+    /// Copying and pasting multiple items keeps their back-to-front stacking order regardless of
+    /// the order they were selected in, and leaves the original items' arrangement untouched.
+    #[test]
+    fn copy_and_paste_preserves_stacking_order_independent_of_selection_order() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let back = s.execute("frame.create", &json!({"rect": [50, 50, 150, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [back], "swatch": "[Paper]"})).unwrap();
+        let mid = s.execute("frame.create", &json!({"rect": [50, 50, 150, 150]})).unwrap()["id"].as_u64().unwrap();
+        let front = s.execute("frame.create", &json!({"rect": [50, 50, 150, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [front], "swatch": "[Black]"})).unwrap();
+
+        // Select front before back (opposite of stacking order).
+        s.execute("selection.set", &json!({"ids": [front, back]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let pasted: Vec<ItemId> =
+            s.execute("edit.paste", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| ItemId(v.as_u64().unwrap())).collect();
+        let d = &s.doc().unwrap().doc;
+        let ids: Vec<ItemId> = d.spreads[0].items.iter().map(|i| i.id).collect();
+        assert_eq!(&ids[..3], &[ItemId(back), ItemId(mid), ItemId(front)], "originals keep their stacking order");
+        assert_eq!(d.item(pasted[0]).unwrap().fill.swatch, "[Paper]", "back copy comes first");
+        assert_eq!(d.item(pasted[1]).unwrap().fill.swatch, "[Black]", "front copy stays on top");
+        assert_eq!(d.hit_item(0, designcraft_geom::Point::new(100.0, 100.0), 0.0), Some(pasted[1]), "front copy is topmost");
+
+        // Cross-layer selection in reverse layer order also stays back-to-front in the clip.
+        let top_layer = s.execute("layer.new", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"ids": [front], "layer": top_layer})).unwrap();
+        s.execute("selection.set", &json!({"ids": [front, back]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let clip_fills: Vec<&str> = s.clipboard.as_ref().unwrap().doc.spreads[0].items.iter().map(|i| i.fill.swatch.as_str()).collect();
+        assert_eq!(clip_fills, ["[Paper]", "[Black]"], "lower layer precedes higher layer in the clipboard");
     }
 }

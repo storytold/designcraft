@@ -1285,6 +1285,28 @@ pub(super) fn duplicate_from_sharing_names(
     duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
 }
 
+/// `ids` that exist in `d`, each once, in back-to-front drawing order (layer rank, spread, then
+/// tree path), so copy/paste and duplication preserve front/back arrangement regardless of
+/// selection order.
+pub(super) fn stacking_order(d: &Document, ids: &[ItemId]) -> Vec<(ItemId, ItemLoc)> {
+    let mut seen = HashSet::new();
+    let mut out: Vec<(ItemId, ItemLoc, usize)> = Vec::new();
+    for &id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(loc) = d.find(id) else { continue };
+        let Some(it) = d.item_at(&loc) else { continue };
+        out.push((id, loc, d.layer_rank(it.layer)));
+    }
+    let spread_key = |r: SpreadRef| match r {
+        SpreadRef::Doc(i) => (0u8, i),
+        SpreadRef::Parent(i) => (1u8, i),
+    };
+    out.sort_by(|a, b| (a.2, spread_key(a.1.spread), &a.1.path).cmp(&(b.2, spread_key(b.1.spread), &b.1.path)));
+    out.into_iter().map(|(id, loc, _)| (id, loc)).collect()
+}
+
 fn duplicate_placed_with_story_map(
     dst: &mut Document,
     src: &Document,
@@ -1693,12 +1715,9 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let ids = if copy {
             let src = d.clone();
-            let mut new = Vec::new();
-            let mut names = CopiedFieldNames::default();
-            for id in &ids {
-                let sr = d.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                new.extend(duplicate_from_sharing_names(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO, &mut names)?);
-            }
+            let entries: Vec<(ItemId, SpreadRef, Vec2)> =
+                stacking_order(&src, &ids).into_iter().map(|(id, loc)| (id, to.unwrap_or(loc.spread), Vec2::ZERO)).collect();
+            let new = duplicate_from_placed(d, &src, &entries)?;
             *sel = Selection::items(new.clone());
             new
         } else {
@@ -2428,6 +2447,28 @@ fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
             }
             return ok();
         }
+        if matches!(to.as_str(), "front" | "back") {
+            let selected: HashSet<ItemId> = ids.iter().copied().collect();
+            let mut spreads = Vec::new();
+            for &id in &ids {
+                if let Some(loc) = d.find(id)
+                    && loc.path.len() == 1
+                    && !spreads.contains(&loc.spread)
+                {
+                    spreads.push(loc.spread);
+                }
+            }
+            for spread in spreads {
+                let Some(sp) = d.spread_mut(spread) else { continue };
+                let (moving, staying): (Vec<_>, Vec<_>) = sp.items.iter().cloned().partition(|it| selected.contains(&it.id));
+                sp.items = if to == "front" {
+                    staying.into_iter().chain(moving).collect::<Vec<_>>().into()
+                } else {
+                    moving.into_iter().chain(staying).collect::<Vec<_>>().into()
+                };
+            }
+            return ok();
+        }
         for id in &ids {
             let Some(loc) = d.find(*id) else { continue };
             if loc.path.len() != 1 {
@@ -2435,13 +2476,8 @@ fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let Some(sp) = d.spread_mut(loc.spread) else { continue };
             let i = loc.path[0];
-            let n = sp.items.len();
             let it = sp.items.remove(i);
-            let j = match to.as_str() {
-                "front" => n - 1,
-                "back" => 0,
-                _ => i.saturating_sub(1),
-            };
+            let j = i.saturating_sub(1);
             sp.items.insert(j, it);
         }
         ok()
@@ -5152,13 +5188,11 @@ fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = checked_step_repeat_targets(&s.doc()?.doc, &ids, offsets.len(), MAX_STEP_REPEAT_WORK)?;
     s.edit(|d, sel| {
         let src = d.clone();
+        let ordered = stacking_order(&src, &ids);
         let mut all = ids.clone();
         for off in offsets {
-            let mut names = CopiedFieldNames::default();
-            for id in &ids {
-                let sr = src.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                all.extend(duplicate_from_sharing_names(d, &src, &[*id], sr, off, &mut names)?);
-            }
+            let entries: Vec<(ItemId, SpreadRef, Vec2)> = ordered.iter().map(|(id, loc)| (*id, loc.spread, off)).collect();
+            all.extend(duplicate_from_placed(d, &src, &entries)?);
         }
         *sel = Selection::items(all.clone());
         let copies: Vec<u64> = all.iter().skip(ids.len()).map(|i| i.0).collect();
@@ -5305,6 +5339,63 @@ mod arrange_tests {
             assert_eq!(stack(&s), [b, x, a]);
             assert_eq!(s.doc().unwrap().doc.hit_item(0, Point::new(50.0, 50.0), 0.0), Some(a));
         }
+    }
+
+    #[test]
+    fn arrange_front_and_back_preserve_relative_order_independent_of_selection_order() {
+        let cases = [
+            ("front", [0, 2], [1, 3, 4, 0, 2]),
+            ("back", [2, 4], [2, 4, 0, 1, 3]),
+            ("front", [1, 3], [0, 2, 4, 1, 3]),
+            ("back", [1, 3], [1, 3, 0, 2, 4]),
+        ];
+        for (direction, selected, expected) in cases {
+            for reverse in [false, true] {
+                let (mut s, ids) = fixture([0, 1, 0, 1, 0]);
+                let before = snapshot(&s);
+                let mut picked = selected.map(|i| ids[i].0).to_vec();
+                if reverse {
+                    picked.reverse();
+                }
+                picked.push(picked[0]);
+                s.execute("object.arrange", &json!({"to": direction, "ids": picked})).unwrap();
+                assert_eq!(stack(&s), expected.map(|i| ids[i]), "{direction}, reverse={reverse}");
+                s.execute("edit.undo", &json!({})).unwrap();
+                assert_eq!(snapshot(&s), before, "undo restores {direction}");
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_and_step_repeat_preserve_stacking_order_independent_of_selection_order() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let back = s.execute("frame.create", &json!({"rect": [50, 50, 150, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [back], "swatch": "[Paper]"})).unwrap();
+        let front = s.execute("frame.create", &json!({"rect": [50, 50, 150, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [front], "swatch": "[Black]"})).unwrap();
+
+        // Select front before back and duplicate: the copy of front must stay on top.
+        s.execute("selection.set", &json!({"ids": [front, back]})).unwrap();
+        let dup: Vec<ItemId> =
+            s.execute("edit.duplicate", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| ItemId(v.as_u64().unwrap())).collect();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(dup[0]).unwrap().fill.swatch, "[Paper]");
+        assert_eq!(d.item(dup[1]).unwrap().fill.swatch, "[Black]");
+        assert_eq!(d.hit_item(0, Point::new(100.0, 100.0), 0.0), Some(dup[1]));
+
+        // Step and repeat with reversed selection keeps stacking order in each copy too.
+        s.execute("selection.set", &json!({"ids": [front, back]})).unwrap();
+        let rep: Vec<ItemId> = s.execute("edit.stepAndRepeat", &json!({"count": 1, "dx": 40, "dy": 0})).unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| ItemId(v.as_u64().unwrap()))
+            .collect();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(rep[0]).unwrap().fill.swatch, "[Paper]");
+        assert_eq!(d.item(rep[1]).unwrap().fill.swatch, "[Black]");
+        assert_eq!(d.hit_item(0, Point::new(170.0, 100.0), 0.0), Some(rep[1]));
     }
 }
 
@@ -9657,8 +9748,9 @@ mod anchored_copy_tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let host = s.execute("frame.create", &json!({"rect": [72, 72, 400, 400], "content": "text", "text": "Host"})).unwrap();
-        let first = s.execute("frame.create", &json!({"rect": [0, 0, 60, 40], "content": "text", "text": "One"})).unwrap();
+        // Stack `second` behind `first` so copy's stacking order is opposite to the thread order.
         let second = s.execute("frame.create", &json!({"rect": [120, 0, 220, 100], "content": "unassigned"})).unwrap();
+        let first = s.execute("frame.create", &json!({"rect": [0, 0, 60, 40], "content": "text", "text": "One"})).unwrap();
         s.execute("text.thread", &json!({"from": first["id"], "to": second["id"]})).unwrap();
         s.execute("selection.set", &json!({"ids": [second["id"], first["id"]]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
