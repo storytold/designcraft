@@ -1,0 +1,53 @@
+//! Compose Using picks the hyphenation exceptions that compose a document: under `both` and
+//! `document` the document's entry for a word breaks it, under `userDictionary` the user
+//! dictionary's. Opening a file whose exceptions disagree with the user dictionary counts the
+//! words for the window's word-list question.
+use designcraft_doc::{DictionaryWords, UserDictionaries};
+use designcraft_engine::Session;
+use serde_json::json;
+
+/// 30 letters: too long for the frame, while either part fits a line after either break.
+const WORD: &str = "quillfeatherbrookmeadowlarkfen";
+
+fn user_dictionary() -> UserDictionaries {
+    let words = DictionaryWords { language: "*".into(), exceptions: vec!["quillfeatherbrook~meadowlarkfen".into()], ..Default::default() };
+    UserDictionaries { dictionaries: vec![words], ..Default::default() }
+}
+
+/// Where the story's first line ends, as a byte offset.
+fn first_line_end(s: &mut Session, story: u64) -> u64 {
+    s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.move", &json!({"dir": "lineEnd"})).unwrap()["pos"].as_u64().unwrap()
+}
+
+fn compose_using(s: &mut Session, story: u64, using: &str) -> u64 {
+    s.execute("document.preferences", &json!({"composeUsing": using})).unwrap();
+    first_line_end(s, story)
+}
+
+#[test]
+fn compose_using_picks_the_exceptions_that_break_a_word() {
+    let mut s = Session::new();
+    s.set_user_dictionaries(user_dictionary());
+    s.execute("file.new", &json!({})).unwrap();
+    let text = format!("{WORD} and more");
+    let story = s.execute("frame.create", &json!({"rect": [72, 72, 202, 400], "content": "text", "text": text})).unwrap()["story"].as_u64().unwrap();
+    s.execute("hyphenation.addException", &json!({"word": "quillfeather~brookmeadowlarkfen"})).unwrap();
+
+    let both = first_line_end(&mut s, story);
+    let document = compose_using(&mut s, story, "document");
+    let user = compose_using(&mut s, story, "userDictionary");
+    assert!(both < WORD.len() as u64, "the word breaks inside: {both}");
+    assert_eq!(both, document, "under both, the document's entry wins");
+    assert_ne!(user, document, "the user dictionary's entry breaks the word at a different place");
+
+    compose_using(&mut s, story, "both");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Exceptions.designcraft");
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+
+    let mut reader = Session::new();
+    reader.set_user_dictionaries(user_dictionary());
+    let opened = reader.execute("file.open", &json!({"path": path})).unwrap();
+    assert!(opened["wordListConflicts"].as_u64().is_some_and(|n| n > 0), "{opened}");
+}

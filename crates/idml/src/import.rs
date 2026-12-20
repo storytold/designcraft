@@ -935,6 +935,7 @@ impl<'r> Importer<'r> {
             user_words: vec![],
             removed_words: vec![],
             hyphenation_exceptions: vec![],
+            dictionaries: Default::default(),
             tocs: std::mem::take(&mut self.tocs),
             toc_styles: std::mem::take(&mut self.toc_styles),
             text_variables: self.text_vars.take().unwrap_or_else(designcraft_doc::vars::defaults),

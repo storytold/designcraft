@@ -211,6 +211,9 @@ impl Drop for FontScope {
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// The next [`designcraft_doc::UserDictionaries::generation`]: unique across sessions, so a
+/// composition cached for one set of user dictionaries is never taken for another.
+static NEXT_DICTIONARY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -795,6 +798,9 @@ pub struct Session {
     outline_images: u64,
     /// A refresh skipped a document with an open interaction; the next call retries.
     outlines_deferred: bool,
+    /// The user dictionaries and ignored words every open document uses
+    /// ([`Document::dictionaries`]); see [`Session::set_user_dictionaries`].
+    user_dictionaries: Arc<designcraft_doc::UserDictionaries>,
 }
 
 impl Default for Session {
@@ -854,6 +860,36 @@ impl Session {
             pending_book_toc: None,
             untitled: 0,
             new_document_preview: None,
+            user_dictionaries: Arc::default(),
+        }
+    }
+
+    /// The user dictionaries and ignored words every open document uses.
+    pub fn user_dictionaries(&self) -> &Arc<designcraft_doc::UserDictionaries> {
+        &self.user_dictionaries
+    }
+
+    /// Replace the user dictionaries and ignored words (the settings folder's store reads them).
+    /// Every open document gets them at once, outside its undo history, and so does every
+    /// document opened or created later; text they hyphenate recomposes.
+    pub fn set_user_dictionaries(&mut self, mut dictionaries: designcraft_doc::UserDictionaries) {
+        dictionaries.generation = NEXT_DICTIONARY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.user_dictionaries = Arc::new(dictionaries);
+        self.sync_user_dictionaries();
+    }
+
+    /// Give every open document that lacks them the session's user dictionaries. Not an edit: a
+    /// document that was saved stays saved.
+    pub(crate) fn sync_user_dictionaries(&mut self) {
+        let user = &self.user_dictionaries;
+        for st in self.docs.iter_mut().filter(|st| st.doc.dictionaries.generation != user.generation) {
+            let saved = !st.is_dirty();
+            Arc::make_mut(&mut st.doc).dictionaries = user.clone();
+            st.bump_revision();
+            if saved {
+                st.saved_doc = st.doc.clone();
+                st.saved_revision = st.revision;
+            }
         }
     }
 
@@ -969,6 +1005,7 @@ impl Session {
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();
+        self.sync_user_dictionaries();
         self.docs.len() - 1
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
@@ -1018,6 +1055,14 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let r = self.execute_command(id, params);
+        // A document the command opened, built or brought back (Revert, Undo) uses the session's
+        // user dictionaries too.
+        self.sync_user_dictionaries();
+        r
+    }
+
+    fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id);
         if let Some(spec) = spec
             && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes

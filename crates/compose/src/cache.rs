@@ -226,6 +226,20 @@ struct StartsEntry {
     starts: Arc<NumberStarts>,
 }
 
+/// The compose-signature input for the word lists hyphenation reads besides the document's own
+/// exceptions: which lists compose (Compose Using) and, when the user dictionaries take part,
+/// their generation. Changing either recomposes the story.
+fn hyphenation_word_lists(doc: &Document) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let using = doc.settings.compose_using;
+    using.hash(&mut h);
+    if using != designcraft_doc::ComposeUsing::Document {
+        doc.dictionaries.generation.hash(&mut h);
+    }
+    h.finish() as usize
+}
+
 /// Where each list that continues across stories and that `sid` numbers starts in it, hashed.
 fn list_signature(starts: &NumberStarts, sid: StoryId) -> impl Iterator<Item = usize> + '_ {
     starts.lists_in(sid).map(|l| {
@@ -794,6 +808,7 @@ fn composition_signature(
         doc.hyphenation_exceptions.hash(&mut h);
         sig.push(h.finish() as usize);
     }
+    sig.push(hyphenation_word_lists(doc));
     // Hidden conditions take their text out of the layout.
     for (i, c) in doc.conditions.iter().enumerate() {
         if !c.visible {

@@ -9,7 +9,8 @@ use std::ops::Range;
 /// marks can be dropped.
 pub use craft_proof::dictionary_generation;
 use craft_proof::{IssueKind, ProofLang};
-use designcraft_doc::StoryId;
+pub use designcraft_doc::{key_chain, language_key};
+use designcraft_doc::{Document, StoryId, UserDictionaries};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
@@ -117,6 +118,21 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(Value::Null)
             })
         }),
+        cmd!(
+            "dictionary.mergeIntoDocument",
+            "Merge User Dictionary",
+            [],
+            None,
+            "{} → {added, removed, exceptions}: copy every user dictionary's added words, removed words and hyphenation exceptions into the document's lists; the document's own entry for a word wins",
+            has_doc,
+            |s, _| {
+                s.edit(|d, _| {
+                    let user = d.dictionaries.clone();
+                    let counts = merge_user_dictionaries(d, &user);
+                    Ok(json!({"added": counts.added, "removed": counts.removed, "exceptions": counts.exceptions}))
+                })
+            }
+        ),
         cmd!(query "dictionary.hyphenate", "Hyphenate", [], None,
             "{word, language?} → {word, source: \"patterns\"|\"dictionary\"|\"heuristic\"|\"none\"}: `word` with ~ at each break composition would use without hyphenation exceptions or paragraph limits (a literal ~ as \\~), and where the breaks came from; `none` and no ~ for a word that isn't hyphenated. `language`: a language name or key (`fr-ca`); default the document's default language, else English",
             always, hyphenate),
@@ -292,34 +308,6 @@ pub fn exception_word(entry: &str) -> String {
     word
 }
 
-/// The key of a per-language word list for a run's language (a document language name, a BCP-47
-/// tag, or `*`): the lower-case tag that `spelling.status` reports, `en-us` for English with no
-/// tag, `*` for All Languages. None for No Language and languages without a tag.
-pub fn language_key(language: &str) -> Option<String> {
-    let name = language.trim();
-    if name == "*" {
-        return Some("*".to_owned());
-    }
-    match designcraft_doc::language_tag(name) {
-        Some(tag) => Some(tag.to_lowercase()),
-        None if designcraft_compose::is_english(name) => Some("en-us".to_owned()),
-        None => None,
-    }
-}
-
-/// The keys whose lists apply to a run with language key `key`, most specific first: `fr-ca`,
-/// then its primary subtag `fr`, then `*`.
-pub fn key_chain(key: &str) -> Vec<String> {
-    let mut chain = vec![key.to_owned()];
-    if let Some((primary, _)) = key.split_once('-') {
-        chain.push(primary.to_owned());
-    }
-    if key != "*" {
-        chain.push("*".to_owned());
-    }
-    chain
-}
-
 /// The key chain ([`key_chain`]) of a run in `language` (a document language name); only `*` for
 /// a language without a key.
 fn language_chain(language: &str) -> Vec<String> {
@@ -377,12 +365,28 @@ pub struct WordLists {
 }
 
 impl WordLists {
-    /// The document's own lists: its added words and the words of its hyphenation exceptions,
-    /// and its removed words, for every language.
-    pub fn for_document(doc: &designcraft_doc::Document) -> Self {
+    /// The lists that decide spelling in `doc`, in order: the document's own (its added words and the words of its
+    /// hyphenation exceptions, and its removed words, for every language), then its user
+    /// dictionaries ([`Document::dictionaries`]: added words, exception words and removed words,
+    /// more specific keys first, list order within a key), then the ignored words per key.
+    pub fn for_document(doc: &Document) -> Self {
         let exceptions: Vec<String> = doc.hyphenation_exceptions.iter().map(|e| exception_word(e)).collect();
         let added = doc.user_words.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
-        WordLists { sources: vec![WordSource::new("*", added, doc.removed_words.iter().map(String::as_str))] }
+        let mut sources = vec![WordSource::new("*", added, doc.removed_words.iter().map(String::as_str))];
+        let user = &doc.dictionaries;
+        let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
+        dictionaries.sort_by_key(|d| key_rank(&d.language));
+        for d in dictionaries {
+            let exceptions: Vec<String> = d.exceptions.iter().map(|e| exception_word(e)).collect();
+            let added = d.added.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
+            sources.push(WordSource::new(&d.language, added, d.removed.iter().map(String::as_str)));
+        }
+        let mut ignored: Vec<_> = user.ignored.iter().collect();
+        ignored.sort_by_key(|(key, _)| key_rank(key));
+        for (key, words) in ignored {
+            sources.push(WordSource::new(key, words.iter().map(String::as_str), []));
+        }
+        WordLists { sources }
     }
 
     /// What the lists decide for `word` in a run whose key chain is `chain`; None leaves it to
@@ -401,6 +405,81 @@ impl WordLists {
         suggestions.retain(|word| self.decide(word, chain) != Some(Listed::Removed));
         suggestions
     }
+}
+
+/// Sorts language keys most specific first (`zh-hant-tw`, `fr-ca`, `fr`, then `*`), so every
+/// run meets the lists in its [`key_chain`] order.
+fn key_rank(key: &str) -> std::cmp::Reverse<usize> {
+    std::cmp::Reverse(if key == "*" { 0 } else { 1 + key.matches('-').count() })
+}
+
+/// What [`merge_user_dictionaries`] copied into the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeCounts {
+    pub added: usize,
+    pub removed: usize,
+    pub exceptions: usize,
+}
+
+/// Merge User Dictionary into Document: every user dictionary's added words, removed words and
+/// exceptions, for all keys, are copied into the document's lists. A word the document already
+/// lists keeps its entry (the document wins), and so does a word an earlier dictionary brought:
+/// `*` goes first, then the keys in alphabetical order, each key's in list order. Adds no undo
+/// step: `dictionary.mergeIntoDocument` wraps it in one, and a save runs it inside its own.
+pub fn merge_user_dictionaries(doc: &mut Document, user: &UserDictionaries) -> MergeCounts {
+    let mut counts = MergeCounts::default();
+    let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
+    dictionaries.sort_by(|a, b| (a.language != "*", &a.language).cmp(&(b.language != "*", &b.language)));
+    // The words of the document's exceptions, and the words its lists already decide (an
+    // exception's word counts as added), folded.
+    let mut excepted: HashSet<String> = doc.hyphenation_exceptions.iter().map(|e| fold(&exception_word(e))).collect();
+    let mut listed: HashSet<String> = doc.user_words.iter().chain(&doc.removed_words).map(|w| fold(w)).chain(excepted.iter().cloned()).collect();
+    for d in dictionaries {
+        for entry in &d.exceptions {
+            let word = fold(&exception_word(entry));
+            if !word.is_empty() && excepted.insert(word.clone()) {
+                listed.insert(word);
+                doc.hyphenation_exceptions.push(entry.trim().to_owned());
+                counts.exceptions += 1;
+            }
+        }
+        for (words, list, count) in [(&d.added, Listed::Added, &mut counts.added), (&d.removed, Listed::Removed, &mut counts.removed)] {
+            for w in words {
+                let word = fold(w.trim());
+                if word.is_empty() || !listed.insert(word.clone()) {
+                    continue;
+                }
+                match list {
+                    Listed::Added => doc.user_words.push(word),
+                    Listed::Removed => doc.removed_words.push(word),
+                }
+                *count += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// The words whose document exception and user-dictionary exception break differently, for a
+/// language the document's text uses or for All Languages: what the word-list choice on open
+/// asks about. 0 unless Compose Using is `both` (under the others only one list composes).
+pub fn word_list_conflicts(doc: &Document) -> usize {
+    if !doc.settings.compose_using.is_both() || doc.hyphenation_exceptions.is_empty() || !doc.dictionaries.has_exceptions() {
+        return 0;
+    }
+    let mut keys = vec!["*".to_owned()];
+    for (sid, story) in &doc.stories {
+        if generated(doc, *sid) {
+            continue;
+        }
+        for (_, key) in language_spans_with(doc, story, story.para_ranges().into_iter().enumerate(), language_key) {
+            if let Some(key) = key.filter(|k| !keys.contains(k)) {
+                keys.push(key);
+            }
+        }
+    }
+    let user: Vec<_> = keys.iter().map(|key| doc.dictionaries.exceptions_for(key)).collect();
+    doc.hyphenation_exception_map().iter().filter(|(word, breaks)| user.iter().any(|map| map.get(*word).is_some_and(|b| b != *breaks))).count()
 }
 
 /// Each run's key chain ([`language_chain`]), at story offsets, in story order.

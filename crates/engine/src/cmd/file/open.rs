@@ -161,7 +161,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
 #[cfg(not(target_arch = "wasm32"))]
 fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     let ReadDocument { path, disk_version, content } = read;
-    let r = match content {
+    let mut r = match content {
         ReadContent::Interchange(bytes) => crate::cmd::interchange::open_idml_file(s, bytes, &path)?,
         ReadContent::Native { doc, mut warnings, links } => {
             let mut d = *doc;
@@ -179,6 +179,11 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     // source still needs the version read before import (including a staged worker result).
     s.doc_mut()?.disk_version = Some(disk_version);
     s.prefs.note_recent_file(&path);
+    // Words the document and the user dictionaries hyphenate differently: a window asks which
+    // list should compose the document.
+    if let Some(o) = r.as_object_mut() {
+        o.insert("wordListConflicts".into(), json!(crate::cmd::spelling::word_list_conflicts(&s.doc()?.doc)));
+    }
     Ok(r)
 }
 

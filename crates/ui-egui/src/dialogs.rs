@@ -5035,6 +5035,9 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             doc["advancedType"] = adv;
             doc["overprintBlack"] = json!(d.b("overprintBlack"));
             doc["glyphFallback"] = json!(d.b("glyphFallback"));
+            if let Some(using) = d.fields.get("composeUsing").filter(|v| v.is_string()) {
+                doc["composeUsing"] = using.clone();
+            }
             app.run("document.preferences", doc)
         }
         _ => confirm_part5(app, d),

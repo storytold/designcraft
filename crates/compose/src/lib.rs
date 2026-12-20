@@ -2347,7 +2347,7 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     cursor: &'a Cursor,
     frames: &'a [FrameSpec],
     columns: &'a [Vec<Rect>],
-    exceptions: &'a HashMap<String, Vec<(usize, u8)>>,
+    exceptions: &'a HyphenExceptions<'a>,
     suppressed_hyphens: &'a [usize],
     subst: &'a SubstCtx,
     style_table: &'a mut StyleTable<'b>,
@@ -2418,7 +2418,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
                 &gl,
                 pp,
                 hyph_exceptions,
-                &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english),
+                &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english, hyph_exceptions.per_language()),
                 korean,
             );
             suppress_hyphens(&mut hy, &gl, suppressed_hyphens);
@@ -3726,7 +3726,7 @@ struct ParagraphShapeInput<'a, 'font> {
     frame: Option<&'a FrameSpec>,
     paragraph: usize,
     subst: &'a SubstCtx,
-    exceptions: &'a HashMap<String, Vec<(usize, u8)>>,
+    exceptions: &'a HyphenExceptions<'a>,
     suppressed_hyphens: &'a [usize],
     named_labels: &'a [Option<String>],
     list_counter: &'a mut ListCounter,
@@ -3984,7 +3984,14 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     apply_desired_spacing(&mut glyphs, pp);
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
     let mut hyph_after =
-        hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english), korean);
+        hyphenation_points(
+            &story.text,
+            &glyphs,
+            pp,
+            hyph_exceptions,
+            &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english, hyph_exceptions.per_language()),
+            korean,
+        );
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
     let base_size = base_chars.size;
     let spacing = spacing_for(pp, base_size, story, cjk);
@@ -4279,7 +4286,7 @@ fn compose_run(
     let para_ranges = story.para_ranges();
     let np = para_ranges.len();
     let deleted = deleted_paras(story, &para_ranges);
-    let hyph_exceptions = doc.hyphenation_exception_map();
+    let hyph_exceptions = HyphenExceptions::new(doc);
     let mut list_counter = ListCounter::default();
     // Document-wide numbering starts: from the options, or built once when this story needs them.
     let targets = designcraft_doc::generated::XrefTargets::new(doc);
@@ -7666,26 +7673,78 @@ fn runs_plain_english(story: &designcraft_doc::Story) -> bool {
     story.runs().all(|(_, f)| f.over.language.as_deref().is_none_or(is_english) && f.style == designcraft_doc::story::NO_CHAR_STYLE)
 }
 
-/// Byte ranges of paragraph `prange` set in a language other than English, with the hyphenator
-/// for that language (None: not hyphenated). `plain_english` holds [`runs_plain_english`] for the
-/// story once a paragraph has asked.
+/// The runs of a paragraph that hyphenate other than its default: each byte range with its
+/// hyphenator (None: not hyphenated) and its word-list key ([`designcraft_doc::language_key`],
+/// `*` for a language without one). The last entry covers everything (English, with the
+/// paragraph's key), so text in no run before it hyphenates as English.
+type RunLanguages = Vec<(Range<usize>, Option<hyphen::Lang>, String)>;
+
+/// The [`RunLanguages`] of paragraph `prange`. English runs are listed only when `per_language`
+/// asks for each run's key (the user dictionaries' exceptions differ by language); otherwise the
+/// keys are all `*`. `plain_english` holds [`runs_plain_english`] for the story once a paragraph
+/// has asked.
 fn foreign_ranges(
     doc: &Document,
     story: &designcraft_doc::Story,
     prange: Range<usize>,
     base: &designcraft_doc::CharProps,
     plain_english: &OnceCell<bool>,
-) -> Vec<(Range<usize>, Option<hyphen::Lang>)> {
-    if is_english(&base.language) && *plain_english.get_or_init(|| runs_plain_english(story)) {
-        return vec![];
+    per_language: bool,
+) -> RunLanguages {
+    let key = |language: &str| {
+        if per_language { designcraft_doc::language_key(language).unwrap_or_else(|| "*".to_owned()) } else { "*".to_owned() }
+    };
+    let rest = (0..usize::MAX, Some(hyphen::Lang::English), key(&base.language));
+    if !per_language && is_english(&base.language) && *plain_english.get_or_init(|| runs_plain_english(story)) {
+        return vec![rest];
     }
-    story
+    let mut runs: RunLanguages = story
         .runs()
         .filter(|(r, _)| r.start < prange.end && r.end > prange.start)
         .map(|(r, f)| (r, doc.styles.resolve_char(base, f).language.clone()))
-        .filter(|(_, l)| !is_english(l))
-        .map(|(r, l)| (r, hyphen::Lang::for_language(&l)))
-        .collect()
+        .filter(|(_, l)| per_language || !is_english(l))
+        .map(|(r, l)| {
+            let lang = if is_english(&l) { Some(hyphen::Lang::English) } else { hyphen::Lang::for_language(&l) };
+            (r, lang, key(&l))
+        })
+        .collect();
+    runs.push(rest);
+    runs
+}
+
+/// The hyphenation exceptions a story composes with, per run language key
+/// ([`Document::hyphenation_exceptions_for`]), each key's map built once per composition.
+struct HyphenExceptions<'d> {
+    doc: &'d Document,
+    /// The one map every language uses, when no user dictionary exception is in play.
+    uniform: Option<Arc<designcraft_doc::ExceptionMap>>,
+    by_key: Mutex<HashMap<String, Arc<designcraft_doc::ExceptionMap>>>,
+}
+
+impl<'d> HyphenExceptions<'d> {
+    fn new(doc: &'d Document) -> Self {
+        let uniform = (doc.settings.compose_using == designcraft_doc::ComposeUsing::Document || !doc.dictionaries.has_exceptions())
+            .then(|| Arc::new(doc.hyphenation_exceptions_for("*")));
+        HyphenExceptions { doc, uniform, by_key: Mutex::new(HashMap::new()) }
+    }
+
+    /// Whether the exceptions differ by language, so each run's key matters.
+    fn per_language(&self) -> bool {
+        self.uniform.is_none()
+    }
+
+    fn for_key(&self, key: &str) -> Arc<designcraft_doc::ExceptionMap> {
+        if let Some(map) = &self.uniform {
+            return map.clone();
+        }
+        let mut by_key = self.by_key.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(map) = by_key.get(key) {
+            return map.clone();
+        }
+        let map = Arc::new(self.doc.hyphenation_exceptions_for(key));
+        by_key.insert(key.to_owned(), map.clone());
+        map
+    }
 }
 
 /// Leave out the hyphenation points after the glyphs that end at story bytes `at`. A glyph
@@ -7743,8 +7802,8 @@ fn hyphenation_points(
     text: &str,
     glyphs: &[Glyph],
     pp: &ParaProps,
-    exceptions: &HashMap<String, Vec<(usize, u8)>>,
-    foreign: &[(Range<usize>, Option<hyphen::Lang>)],
+    exceptions: &HyphenExceptions<'_>,
+    foreign: &[(Range<usize>, Option<hyphen::Lang>, String)],
     korean: bool,
 ) -> Vec<u8> {
     let mut out = vec![0; glyphs.len()];
@@ -7800,8 +7859,10 @@ fn hyphenation_points(
             }
             // Do not hyphenate the paragraph's last word unless allowed.
             let is_last_word = !pp.hyph_last_word && glyphs[j..].iter().all(|g| !g.is_letter());
-            let lang = foreign.iter().find(|(r, _)| r.contains(&a)).map_or(Some(hyphen::Lang::English), |(_, l)| *l);
+            let (lang, key) = foreign.iter().find(|(r, _, _)| r.contains(&a)).map_or((Some(hyphen::Lang::English), "*"), |(_, l, k)| (*l, k.as_str()));
             if !is_last_word && let Some(lang) = lang {
+                // The exceptions for the run's language (Compose Using decides which lists).
+                let exceptions = exceptions.for_key(key);
                 let user = (!exceptions.is_empty()).then(|| exceptions.get(&word.to_lowercase())).flatten();
                 // Pattern points all rank 1; exception points carry their own ranks.
                 let (cached, ranked): (Arc<[usize]>, Vec<(usize, u8)>) = match user {

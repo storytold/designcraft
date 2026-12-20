@@ -210,6 +210,7 @@ impl Document {
             user_words: vec![],
             removed_words: vec![],
             hyphenation_exceptions: vec![],
+            dictionaries: Default::default(),
             tocs: vec![],
             toc_styles: vec![],
             text_variables: crate::vars::defaults(),
