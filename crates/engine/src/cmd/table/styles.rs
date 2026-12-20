@@ -383,6 +383,15 @@ impl Follow<'_> {
         matches!(self.cell, Some((gone, None)) if gone == style)
     }
 
+    /// Whether a cell with the chain `old` loses the deleted style's formatting but keeps its
+    /// paragraph styles: a delete that strips formatting, as [`strip_cell_styles`] does.
+    fn keeps_paragraphs(&self, old: &designcraft_doc::CellChain) -> bool {
+        match self.cell {
+            Some((gone, None)) if !self.keep_cell_look => old.styles.iter().any(|s| s.name == gone),
+            _ => false,
+        }
+    }
+
     /// Whether a cell with the chain `old` keeps its values ([`Self::keep_cell_look`]).
     fn keeps_look(&self, old: &designcraft_doc::CellChain) -> bool {
         match self.cell {
@@ -417,6 +426,8 @@ struct CellMove {
     new: designcraft_doc::CellChain,
     style: String,
     restyle: bool,
+    /// Whether its paragraphs keep their paragraph styles through the move ([`Follow::keeps_paragraphs`]).
+    keep_paragraphs: bool,
 }
 
 /// The move of `t` from the catalogs `before` to `after`, or `None` when nothing of it resolves
@@ -436,8 +447,8 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
             let new = CellChain::build(&after.cell, &new_ts, t, r, c, &direct, false);
             if old != new {
                 let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
-                let restyle = !f.keeps_look(&old);
-                cells.push(CellMove { at: (r, c), old, new, style, restyle });
+                let (restyle, keep_paragraphs) = (!f.keeps_look(&old), f.keeps_paragraphs(&old));
+                cells.push(CellMove { at: (r, c), old, new, style, restyle, keep_paragraphs });
             }
         }
     }
@@ -462,7 +473,13 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
             for cm in m.cells {
                 if let Some(cell) = t.cell_mut(cm.at.0, cm.at.1) {
                     if cm.restyle {
+                        let paragraphs: Vec<String> = cell.text.paras.iter().map(|p| p.style.clone()).collect();
                         designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                        if cm.keep_paragraphs {
+                            for (p, style) in cell.text.paras.iter_mut().zip(paragraphs) {
+                                p.style = style;
+                            }
+                        }
                     }
                     cell.style = cm.style;
                 }
