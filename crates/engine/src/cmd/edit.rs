@@ -254,14 +254,14 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
     let adopted = d.adopt_text_styles_and_swatches(src, slice);
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     // Those styles come with what they name, and name the copied hidden swatches under the
-    // names those took here.
+    // names those took here, those the cells override included.
     if !names.cell.is_empty() || !names.table.is_empty() {
         let (cell, table): (Vec<String>, Vec<String>) = (names.cell.into_iter().collect(), names.table.into_iter().collect());
         let before = d.styles.clone();
         // The one refusal is a style based on itself in `src`: the tables and cells then keep
         // their style names and attributes, without the definitions.
         let _ = super::load_styles::adopt_used(d, src, &[], &[], &cell, &table, "edit.paste");
-        d.rename_swatches_in_styles_since(&before, &adopted.swatches);
+        d.adopt_swatches_of_styles_since(src, &before, &adopted.swatches);
     }
 }
 
