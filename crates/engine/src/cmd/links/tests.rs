@@ -1602,6 +1602,42 @@ fn relink_sizes_the_new_file_by_the_preference_or_the_frame_fitting() {
     assert!(fits(bbox(&graphic(&s, fit.0)), frame), "an auto-fit frame fits the new file whatever the preference");
 }
 
+/// A relinked cell picture is sized as Table › Place Graphic sizes one: in a row that grows (At
+/// Least) it spans the graphic content box, which the graphic insets set, and the row takes its
+/// depth, however short the row's minimum.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_relinked_cell_picture_spans_the_graphic_box_of_a_row_that_grows() {
+    use designcraft_geom::Rect;
+    let dir = TempDir::new("cell-relink");
+    let (square, tall) = (dir.0.join("square.png"), dir.0.join("tall.png"));
+    std::fs::write(&square, png(10, 10)).unwrap();
+    std::fs::write(&tall, png(10, 20)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let cell = json!({"row": 0, "col": 0, "insets": 0, "graphicInsets": 20, "rowOptions": {"mode": "atLeast", "height": 3}});
+    s.execute("table.setCell", &cell).unwrap();
+    let place = json!({"row": 0, "col": 0, "path": square.to_string_lossy()});
+    let asset = s.execute("table.placeGraphic", &place).unwrap()["asset"].as_u64().unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    let table = |s: &Session| s.doc().unwrap().doc.story(sid).and_then(|st| st.find_table(tid)).unwrap().clone();
+    let shown = |s: &Session| {
+        let g = table(s).cell(0, 0).and_then(|c| c.graphic.clone()).unwrap();
+        g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1))
+    };
+    let content = table(&s).columns[0].width - 40.0;
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    assert!(close(shown(&s).width(), content), "placed: the picture spans the graphic content box");
+
+    s.execute("links.relink", &json!({"asset": asset, "path": tall.to_string_lossy(), "preserveDimensions": false})).unwrap();
+    let after = shown(&s);
+    assert!(close(after.width(), content), "relinked: the picture spans the graphic content box, {after:?} in {content}");
+    assert!(after.height() > after.width(), "relinked: the picture keeps the new file's shape, the row growing to it");
+}
+
 /// A 2×2 uncompressed RGB TIFF.
 #[cfg(not(target_arch = "wasm32"))]
 fn rgb_tiff() -> Vec<u8> {

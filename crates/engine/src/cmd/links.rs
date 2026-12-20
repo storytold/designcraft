@@ -1565,7 +1565,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             if flat {
                 g.layer_options = None;
             }
-            size::resize(g, frame, natural, preserve);
+            size::resize(g, designcraft_doc::assets::GraphicBox::Fixed(frame), natural, preserve);
 
             // Repeated placement-only relinks must not accumulate unused intermediate assets.
             if replacement_id != aid && !d.used_assets().contains(&aid) {

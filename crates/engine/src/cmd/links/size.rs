@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use designcraft_doc::assets::GraphicBox;
 use designcraft_doc::{AssetId, Document, Fitting, Graphic};
 use designcraft_geom::{Affine, Rect};
 use serde_json::Value;
@@ -40,7 +41,7 @@ pub(crate) fn apply_size_rule(d: &mut Document, natural: &BTreeMap<AssetId, (f64
 /// A size that isn't finite and positive (video and sound have none) leaves the placement as it
 /// is, as does a result outside finite geometry. The frame, the crop amounts and the reference
 /// point never change.
-pub(crate) fn resize(g: &mut Graphic, frame: Rect, natural: (f64, f64), preserve: bool) {
+pub(crate) fn resize(g: &mut Graphic, frame: GraphicBox, natural: (f64, f64), preserve: bool) {
     let positive = |(w, h): (f64, f64)| w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0;
     let (old, (nw, nh)) = (g.size, natural);
     if !positive(old) || !positive(natural) {
@@ -48,7 +49,7 @@ pub(crate) fn resize(g: &mut Graphic, frame: Rect, natural: (f64, f64), preserve
     }
     let fitted = match g.auto_fit {
         Fitting::None => None,
-        mode => Graphic { size: natural, ..g.clone() }.fitted(frame, mode),
+        mode => Graphic { size: natural, ..g.clone() }.fitted(frame.for_natural(natural), mode),
     };
     let xf = fitted.unwrap_or_else(|| {
         if !preserve {

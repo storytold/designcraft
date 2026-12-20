@@ -11,7 +11,7 @@ use std::sync::Arc;
 use designcraft_geom::Rect;
 
 use crate::story::Story;
-use crate::{Asset, AssetId, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row};
+use crate::{Asset, AssetId, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode};
 
 /// Nesting limit for groups, anchored objects, table cells and notes. A document nested deeper
 /// is treated as using every asset, so nothing it references is merged away or pruned.
@@ -329,19 +329,19 @@ fn remap_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
 
 /// Calls `f` with each graphic of `map`'s keys in `it` and its children, copying only the shared
 /// items that change.
-fn graphics_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, Rect), depth: usize) {
+fn graphics_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
     if depth > MAX_DEPTH || !item_uses(it, map) {
         return;
     }
     graphics_in(Arc::make_mut(it), map, f, depth);
 }
 
-fn graphics_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, Rect), depth: usize) {
+fn graphics_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
     let frame = it.inner_bounds();
     if let Content::Graphic(g) = &mut it.content
         && map.contains_key(&g.asset)
     {
-        f(g, frame);
+        f(g, GraphicBox::Fixed(frame));
     }
     if let Some(kids) = it.children_mut() {
         for k in kids {
@@ -350,7 +350,7 @@ fn graphics_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut
     }
 }
 
-fn graphics_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, Rect), depth: usize) {
+fn graphics_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -383,13 +383,40 @@ fn graphics_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, f: &mut dyn F
     }
 }
 
-/// The content box of the cell at row `r`, column `c`, in its graphic's space: the rows and
-/// columns it spans less its insets, from the origin (as Table › Place Graphic fits it).
-fn cell_box(rows: &[Row], columns: &[Column], r: usize, c: usize, cell: &Cell) -> Rect {
+/// The content box of the cell at row `r`, column `c`, in its graphic's space: the columns it
+/// spans less its graphic insets, from the origin, as Table › Place Graphic fits it. Rows that all
+/// grow (At Least) take the picture's depth; otherwise the box is as deep as the rows it spans.
+fn cell_box(rows: &[Row], columns: &[Column], r: usize, c: usize, cell: &Cell) -> GraphicBox {
     let w: f64 = columns.iter().skip(c).take(cell.col_span.max(1) as usize).map(|x| x.width).sum();
-    let h: f64 = rows.iter().skip(r).take(cell.row_span.max(1) as usize).map(|x| x.height).sum();
-    let [top, left, bottom, right] = cell.insets;
-    Rect::new(0.0, 0.0, (w - left - right).max(1.0), (h - top - bottom).max(1.0))
+    let spanned = || rows.iter().skip(r).take(cell.row_span.max(1) as usize);
+    let [top, left, bottom, right] = cell.graphic_box_insets();
+    let width = (w - left - right).max(1.0);
+    if spanned().all(|x| x.mode == RowHeightMode::AtLeast) {
+        return GraphicBox::Grows { width };
+    }
+    let h: f64 = spanned().map(|x| x.height).sum();
+    GraphicBox::Fixed(Rect::new(0.0, 0.0, width, (h - top - bottom).max(1.0)))
+}
+
+/// The box a placement's transform maps into, as [`Document::graphics_of_mut`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GraphicBox {
+    /// A frame's inner bounds, or a graphic cell's content box in rows of set height.
+    Fixed(Rect),
+    /// A graphic cell's content box in rows that all grow (At Least): `width` wide, and as deep
+    /// as the picture scaled to that width, since the rows grow to it.
+    Grows { width: f64 },
+}
+
+impl GraphicBox {
+    /// The box a picture of natural size `natural` fits: for rows that grow, the content width by
+    /// the depth the picture takes at that width, so every fit scales it to the width.
+    pub fn for_natural(self, (nw, nh): (f64, f64)) -> Rect {
+        match self {
+            Self::Fixed(r) => r,
+            Self::Grows { width } => Rect::new(0.0, 0.0, width, if nw > 0.0 { nh * width / nw } else { 0.0 }),
+        }
+    }
 }
 
 impl Document {
@@ -486,7 +513,7 @@ impl Document {
     /// notes, and the box its transform maps into: its frame's inner bounds, or a graphic cell's
     /// content box. False, changing nothing, when a graphic of `aids` nests deeper than the
     /// traversal limit and couldn't be reached. Nesting that holds none of them doesn't matter.
-    pub fn graphics_of_mut(&mut self, aids: &BTreeSet<AssetId>, f: &mut dyn FnMut(&mut Graphic, Rect)) -> bool {
+    pub fn graphics_of_mut(&mut self, aids: &BTreeSet<AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox)) -> bool {
         if aids.is_empty() {
             return true;
         }
