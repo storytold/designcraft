@@ -1,12 +1,14 @@
 //! Output settings in stored form ([`OutputParams`]): the keys of `file.exportPdf`'s and
 //! `file.print`'s parameters that a document or preset keeps, and [`effective_params`], the one
-//! step that turns `preset` and `useDocumentSettings` into the parameters a command runs with.
+//! step that turns `pageNumbering`, `preset` and `useDocumentSettings` into the parameters a
+//! command runs with.
 //!
 //! The stored form is the parameter model itself: what [`options_for`](super::pdf::options_for)
 //! accepts for a stored key is valid here. An option added to the model adds its key to the list
 //! of each kind that keeps it.
 
-use designcraft_doc::{DocOutput, OutputKind, OutputParams};
+use designcraft_doc::page_range::{PageNumbering, resolve_page_range};
+use designcraft_doc::{Document, OutputKind, OutputParams};
 use serde_json::{Map, Value};
 
 use super::pdf::{check_pdf_options, without_nulls};
@@ -56,6 +58,10 @@ pub const PRINT_KEYS: &[&str] = &[
 /// `file.exportPdf`'s interactive-media flag of the same name is in [`PDF_KEYS`].
 const PER_JOB_KEYS: &[&str] = &[
     "path",
+    "parentPages",
+    "separateSizes",
+    "passThrough",
+    "tileZeroPoint",
     "pages",
     "pageNumbering",
     "layouts",
@@ -80,12 +86,23 @@ pub fn keys(kind: OutputKind) -> &'static [&'static str] {
     }
 }
 
+/// What [`from_params`] does with a key that is neither stored nor chosen per job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unknown {
+    /// Drop it: a preset written by a later version keeps the settings this one knows.
+    Keep,
+    /// Refuse the settings.
+    Refuse,
+}
+
 /// `v` as the stored settings of `kind`, refused as command `id`: an object of `kind`'s keys
 /// (null members dropped at any depth), each value one the command accepts. Values are kept as
-/// given, so the stored form runs exactly as the parameters did.
-pub fn from_params(kind: OutputKind, id: &str, v: &Value) -> Result<OutputParams> {
-    let Value::Object(m) = without_nulls(v) else { return Err(bad(id, "settings must be an object")) };
+/// given, so the stored form runs exactly as the parameters did. A per-job key is refused; any
+/// other key `kind` doesn't keep is refused or left out, as `unknown` says.
+pub fn from_params(kind: OutputKind, id: &str, v: &Value, unknown: Unknown) -> Result<OutputParams> {
+    let Value::Object(mut m) = without_nulls(v) else { return Err(bad(id, "settings must be an object")) };
     let allowed = keys(kind);
+    let mut dropped = Vec::new();
     for k in m.keys() {
         if allowed.contains(&k.as_str()) {
             continue;
@@ -93,45 +110,108 @@ pub fn from_params(kind: OutputKind, id: &str, v: &Value) -> Result<OutputParams
         if PER_JOB_KEYS.contains(&k.as_str()) {
             return Err(bad(id, format!("`{k}` is chosen per job and isn't stored")));
         }
+        if unknown == Unknown::Keep {
+            dropped.push(k.clone());
+            continue;
+        }
         return Err(bad(id, format!("unknown setting `{k}` for {} (one of {})", kind.id(), allowed.join(", "))));
+    }
+    for k in dropped {
+        m.remove(&k);
     }
     let obj = Value::Object(m.clone());
     check_pdf_options(id, &obj, 1)?;
     if kind == OutputKind::Print {
         let spreads = obj.get("spreads").and_then(Value::as_bool).unwrap_or(false);
-        crate::cmd::print::PageOrder::parse(&obj, spreads)?;
+        crate::cmd::print::PageOrder::parse(id, &obj, spreads)?;
         crate::cmd::print::build_job(id, &obj, String::new(), None)?;
     }
     Ok(OutputParams(m))
 }
 
-/// Where `useDocumentSettings` takes its settings from.
+/// Where `useDocumentSettings` takes its settings from, and section page names from.
 #[derive(Clone, Copy)]
 pub(crate) enum Stored<'a> {
-    /// The settings stored with the document being output.
-    Document(&'a DocOutput),
+    /// The document being output, with its stored settings and sections.
+    Document(&'a Document),
     /// A book, which has no single document's settings.
     Book,
 }
 
-/// The parameters command `id` runs with for `p`: the active document's stored settings with
-/// `useDocumentSettings`, see [`effective_params_with`].
+/// The parameters command `id` runs with for `p`: the active document's sections with
+/// `pageNumbering` and its stored settings with `useDocumentSettings`, see
+/// [`effective_params_with`].
 pub(crate) fn effective_params(s: &Session, id: &str, kind: OutputKind, p: &Value) -> Result<Value> {
-    effective_params_with(Stored::Document(&s.doc()?.doc.settings.output), id, kind, p)
+    effective_params_with(Stored::Document(&s.doc()?.doc), id, kind, p)
 }
 
 /// The parameters command `id` runs with for `p`, in order:
-/// 1. `preset`: the built-in PDF preset of that name, matched without case;
-/// 2. `useDocumentSettings: true`: the settings of `kind` in `stored` (none stored: nothing);
-/// 3. the explicit keys of `p` over that base: an object merges into the base's object of the
+/// 1. `pageNumbering`, see [`page_numbering`];
+/// 2. `preset`: the built-in PDF preset of that name, matched without case;
+/// 3. `useDocumentSettings: true`: the settings of `kind` in `stored` (none stored: nothing);
+/// 4. the explicit keys of `p` over that base: an object merges into the base's object of the
 ///    same key member by member, at any depth; another value replaces; `null` removes the key,
 ///    which then takes the command's default;
-/// 4. `preset` and `useDocumentSettings` removed.
+/// 5. `preset` and `useDocumentSettings` removed.
 ///
-/// Without `preset` and `useDocumentSettings` the result is `p`, so every command behaves as it
-/// did before the stored form existed.
+/// Without `pageNumbering`, `preset` and `useDocumentSettings` the result is `p`, so every command
+/// behaves as it did before the stored form existed.
 pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKind, p: &Value) -> Result<Value> {
-    resolve(stored, id, kind, p, |_, _| Ok(()))
+    let numbered = match stored {
+        Stored::Document(doc) => page_numbering_in(doc, id, p)?,
+        Stored::Book => {
+            book_page_numbering(id, p)?;
+            p.clone()
+        }
+    };
+    resolve(stored, id, kind, &numbered, |_, _| Ok(()))
+}
+
+/// The page numbering `p` asks for: `pageNumbering`, absolute when left out.
+fn numbering(id: &str, p: &Value) -> Result<PageNumbering> {
+    match p.get("pageNumbering") {
+        None | Some(Value::Null) => Ok(PageNumbering::Absolute),
+        Some(Value::String(v)) if v == "absolute" => Ok(PageNumbering::Absolute),
+        Some(Value::String(v)) if v == "section" => Ok(PageNumbering::Section),
+        Some(_) => Err(bad(id, "`pageNumbering`: absolute or section")),
+    }
+}
+
+/// A book's `pageNumbering`: positions only, as a book has no single set of sections.
+pub(crate) fn book_page_numbering(id: &str, p: &Value) -> Result<()> {
+    match numbering(id, p)? {
+        PageNumbering::Absolute => Ok(()),
+        PageNumbering::Section => Err(bad(id, "book page ranges are positions; `pageNumbering` section isn't available")),
+    }
+}
+
+/// `p` with `pageNumbering` applied against the active document, for a command without stored
+/// settings (`file.exportPng`, `file.exportJpeg`, `file.exportPptx`): see [`page_numbering_in`].
+pub(crate) fn page_numbering(s: &Session, id: &str, p: &Value) -> Result<Value> {
+    if p.get("pageNumbering").is_none() {
+        return Ok(p.clone());
+    }
+    page_numbering_in(&s.doc()?.doc, id, p)
+}
+
+/// `p` with `pageNumbering` applied: with `section`, a string `pages` is read as the page box names
+/// `doc`'s pages and replaced by the 1-based positions it names, so the command reads positions as
+/// before; `pageNumbering` itself is removed. With `absolute` the command reads `pages` itself.
+fn page_numbering_in(doc: &Document, id: &str, p: &Value) -> Result<Value> {
+    let numbering = numbering(id, p)?;
+    let Value::Object(given) = p else { return Ok(p.clone()) };
+    if !given.contains_key("pageNumbering") {
+        return Ok(p.clone());
+    }
+    let mut out = given.clone();
+    out.remove("pageNumbering");
+    if numbering == PageNumbering::Section
+        && let Some(Value::String(text)) = out.get("pages")
+    {
+        let pages = resolve_page_range(Some(doc), text, doc.page_count(), PageNumbering::Section).map_err(|e| bad(id, e.to_string()))?;
+        out.insert("pages".into(), Value::Array(pages.into_iter().map(|p| Value::from(p + 1)).collect()));
+    }
+    Ok(Value::Object(out))
 }
 
 /// `book.exportPdf`'s parameters for `p`, see [`effective_params_with`]. When its pages merge several chapters
@@ -168,7 +248,6 @@ fn resolve(
 ) -> Result<Value> {
     let Value::Object(given) = p else { return Ok(p.clone()) };
     if !given.contains_key("preset") && !given.contains_key("useDocumentSettings") {
-        // `pageNumbering` (section-aware page ranges) resolves a string `pages` here too, once it lands.
         return Ok(p.clone());
     }
     let preset = match given.get("preset") {
@@ -193,8 +272,8 @@ fn resolve(
         }
         (None, true) => match stored {
             Stored::Book => return Err(bad(id, "useDocumentSettings needs one document; a book has several")),
-            Stored::Document(output) => match output.get(kind) {
-                Some(settings) => from_params(kind, id, &Value::Object(settings.0.clone())).map_err(|e| from_document(e, kind))?.0,
+            Stored::Document(doc) => match doc.settings.output.get(kind) {
+                Some(settings) => stored_base(kind, id, &settings.0, given)?,
                 None => Map::new(),
             },
         },
@@ -205,8 +284,30 @@ fn resolve(
             merge_setting(&mut merged, k, v);
         }
     }
-    // `pageNumbering` (section-aware page ranges) resolves a string `pages` here, then is removed.
     Ok(Value::Object(merged))
+}
+
+/// The document's stored settings of `kind`, as the base `given`'s keys merge over. A stored value
+/// this build refuses (a profile that isn't installed, say) is refused only while it stays in
+/// effect: when `given`'s keys of `kind` replace or remove it, the stored settings are the base as
+/// they are, and the later merge of `given` leaves the result valid.
+fn stored_base(kind: OutputKind, id: &str, stored: &Map<String, Value>, given: &Map<String, Value>) -> Result<Map<String, Value>> {
+    let err = match from_params(kind, id, &Value::Object(stored.clone()), Unknown::Refuse) {
+        Ok(settings) => return Ok(settings.0),
+        Err(e) => e,
+    };
+    // Only `given`'s keys of `kind` merge here: its per-job keys aren't settings, and a stored key
+    // this build doesn't know stays in the trial so it is still refused.
+    let mut trial = stored.clone();
+    for (k, v) in given {
+        if k != "preset" && k != "useDocumentSettings" && keys(kind).contains(&k.as_str()) {
+            merge_setting(&mut trial, k, v);
+        }
+    }
+    match from_params(kind, id, &Value::Object(trial), Unknown::Refuse) {
+        Ok(_) => Ok(stored.clone()),
+        Err(_) => Err(from_document(err, kind)),
+    }
 }
 
 /// The explicit setting `v` at `key` over `base`, as [`merge`] does, with two forms the command reads alike made one

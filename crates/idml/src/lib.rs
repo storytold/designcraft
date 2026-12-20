@@ -85,6 +85,8 @@ pub struct Unwritten {
     /// Image Color Settings use the document default profile: not written, so the package opens
     /// untagged and those images read their embedded profiles.
     pub color_profiles: bool,
+    /// Output settings kinds stored with the document (`pdfExport`, `print`): not written at all.
+    pub output_settings: usize,
 }
 
 impl Unwritten {
@@ -96,7 +98,7 @@ impl Unwritten {
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
-/// hyphenation exceptions and colour profiles belong to the document.
+/// hyphenation exceptions, colour profiles and stored output settings belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let document_default = || {
         d.placed_items()
@@ -105,7 +107,13 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
             .any(|g| g.color.as_ref().is_some_and(|c| c.profile == designcraft_doc::ImageProfile::DocumentDefault))
     };
     let color_profiles = !d.color_profiles.is_empty() || document_default();
-    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), color_profiles, ..Unwritten::default() };
+    let output = &d.settings.output;
+    let all = Unwritten {
+        hyphenation_exceptions: d.hyphenation_exceptions.len(),
+        color_profiles,
+        output_settings: usize::from(output.pdf_export.is_some()) + usize::from(output.print.is_some()),
+        ..Unwritten::default()
+    };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),

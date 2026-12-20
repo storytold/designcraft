@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), preset?: name (a built-in PDF preset, as file.exportPdf), useDocumentSettings?: bool (the print settings stored with the document, see document.outputSettings, under the keys given here; not with preset), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", pageNumbering?: absolute|section (as file.exportPdf; the Print dialog sends section unless absolute page numbers are on), layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), preset?: name (a built-in PDF preset, as file.exportPdf), useDocumentSettings?: bool (the print settings stored with the document, see document.outputSettings, under the keys given here; not with preset), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
             has_doc,
             print
         ),
@@ -118,21 +118,21 @@ fn craft_print_accepts_driver_option(base_args: &[String], key: &str, value: &st
 }
 
 impl PageOrder {
-    pub(crate) fn parse(p: &Value, spreads: bool) -> Result<Self> {
+    pub(crate) fn parse(id: &str, p: &Value, spreads: bool) -> Result<Self> {
         let sequence = match p.get("sequence") {
             None | Some(Value::Null) => PageSequence::All,
             Some(Value::String(s)) => match s.as_str() {
                 "all" => PageSequence::All,
                 "odd" => PageSequence::Odd,
                 "even" => PageSequence::Even,
-                _ => return Err(bad("file.print", format!("unknown `sequence` `{s}` (all, odd, even)"))),
+                _ => return Err(bad(id, format!("unknown `sequence` `{s}` (all, odd, even)"))),
             },
-            Some(_) => return Err(bad("file.print", "`sequence` must be a string (all, odd, even)")),
+            Some(_) => return Err(bad(id, "`sequence` must be a string (all, odd, even)")),
         };
         if spreads && sequence != PageSequence::All {
-            return Err(bad("file.print", format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
+            return Err(bad(id, format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
         }
-        let reverse_order = bool_opt("file.print", p, "reverseOrder", false)?;
+        let reverse_order = bool_opt(id, p, "reverseOrder", false)?;
         Ok(Self { sequence, reverse_order })
     }
 
@@ -240,7 +240,7 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
         let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
         let page_count = s.doc()?.doc.page_count();
         let opts = super::export::options(p, page_count)?;
-        let order = PageOrder::parse(p, opts.spreads)?;
+        let order = PageOrder::parse("file.print", p, opts.spreads)?;
         order.apply(opts.pages.as_deref(), page_count)?;
         let _ = build_job("file.print", p, String::new(), craft_print::backend())?;
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
@@ -284,7 +284,7 @@ fn print_with_backend(
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;
-    let order = PageOrder::parse(p, opts.spreads)?;
+    let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let base_job = build_job("file.print", p, d.title.clone(), backend)?;
     #[cfg(unix)]
     if let Some((_, requested)) = base_job.options.iter().find(|(key, _)| key == "media")

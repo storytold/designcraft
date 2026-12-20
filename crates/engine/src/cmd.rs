@@ -20,7 +20,9 @@ mod endnotes;
 mod export;
 pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
-pub use export::{image_file_name, image_labels, pdf_preset, pdf_presets};
+pub use export::{
+    Unknown as UnknownOutputSetting, from_params as output_settings_from_params, image_file_name, image_labels, pdf_preset, pdf_presets,
+};
 pub mod export_batch;
 mod file;
 mod file_info;

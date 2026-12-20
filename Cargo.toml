@@ -18,6 +18,8 @@ craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "48083
 craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc" }
 # Shared JSON-RPC 2.0 / MCP server framing and lifecycle.
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }
+# Page ranges with sections, `+n` and names (crates/doc page_range); without `ui`, no egui.
+craft-pages = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }
 # Shared reader and writer; publish the immutable revision before this consumer.
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0", default-features = false }
 # The suite's font folders and font store (crates/fonts system_font_dirs); without its `system`

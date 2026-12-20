@@ -2,6 +2,7 @@
 //! (`ui.dialog.set {field, value}`) and confirm them (`ui.dialog.confirm`) like a user would.
 
 use designcraft_doc::SpreadRef;
+use designcraft_doc::page_range::{PageNumbering, format_page_range};
 use designcraft_geom::{Unit, format_measure, units::parse_measure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -544,19 +545,18 @@ fn confirm_parent_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, Stri
     app.run("layout.parents.options", p)
 }
 
-/// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
-fn page_range_text(pages: &[usize]) -> String {
-    let mut sorted = pages.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let runs = sorted.chunk_by(|a, b| a.checked_add(1) == Some(*b));
-    let texts: Vec<String> = runs
-        .filter_map(|run| {
-            let (first, last) = (run.first()?.saturating_add(1), run.last()?.saturating_add(1));
-            Some(if first == last { first.to_string() } else { format!("{first}-{last}") })
-        })
-        .collect();
-    texts.join(", ")
+/// How Print, Export PDF and Export Images read a typed page range: as the page box names pages,
+/// unless the preference shows absolute page numbers.
+fn typed_page_numbering(app: &DesignApp) -> PageNumbering {
+    if app.session.prefs.absolute_page_numbers { PageNumbering::Absolute } else { PageNumbering::Section }
+}
+
+/// [`typed_page_numbering`] as the `pageNumbering` parameter.
+fn page_numbering_param(app: &DesignApp) -> Value {
+    json!(match typed_page_numbering(app) {
+        PageNumbering::Absolute => "absolute",
+        PageNumbering::Section => "section",
+    })
 }
 
 /// Apply Parent to Pages…, prefilled with the 0-based page indices `pages` (shown 1-based in To Pages) and the selected
@@ -573,7 +573,7 @@ pub(crate) fn open_apply_parent(app: &mut DesignApp, pages: &[usize]) {
             None => st.doc.parents.first().map(|p| p.id),
         })
         .map_or_else(String::new, |id| id.0.to_string());
-    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": page_range_text(&pages)}));
+    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": format_page_range(&st.doc, &pages, PageNumbering::Absolute)}));
     d.document = Some((st.uid, st.identity_epoch));
     app.ui.dialog = Some(d);
 }
@@ -595,13 +595,14 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
 /// document and its page order as Move Pages… is.
 pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
     let active = app.session.active_index();
+    let pages_text = app.session.active().map(|st| format_page_range(&st.doc, &pages, PageNumbering::Absolute)).unwrap_or_default();
     let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else {
         // Quick Apply and the shortcut list offer the command with one document open.
         let message = crate::i18n::tr(&app.ui.language, "Open another document to move pages to it.").to_string();
         app.status(message);
         return;
     };
-    let params = json!({"pages": page_range_text(&pages), DOCUMENT_UID: uid, "deleteAfterMoving": true});
+    let params = json!({"pages": pages_text, DOCUMENT_UID: uid, "deleteAfterMoving": true});
     let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
     dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
     app.ui.dialog = Some(dialog);
@@ -2085,13 +2086,13 @@ pub fn open_epub_export(app: &mut DesignApp) {
 }
 
 /// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
-/// (all pages when none is selected).
+/// (all pages when none is selected), written as the page box names pages.
 pub fn open_image_export(app: &mut DesignApp) {
     let mut d = Dialog::new("exportImages", json!({}));
     if let Some(st) = app.session.active() {
         let selected = crate::panels::pages::explicit_selection(app, &st.doc).unwrap_or_default();
         if !selected.is_empty() {
-            d.fields.insert("pages".into(), json!(page_range_text(&selected)));
+            d.fields.insert("pages".into(), json!(format_page_range(&st.doc, &selected, typed_page_numbering(app))));
         }
     }
     app.ui.dialog = Some(d);
@@ -2118,7 +2119,8 @@ fn image_export_params(d: &Dialog) -> Result<Value, String> {
 /// The options of an Export Images dialog as parameters, once the export would take them: the
 /// resolution, quality and pages are in their ranges for this document. The message says what to fix.
 fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
-    let params = image_export_params(d)?;
+    let mut params = image_export_params(d)?;
+    params["pageNumbering"] = page_numbering_param(app);
     crate::menus::image_labels(app, &params)?;
     Ok(params)
 }
@@ -4861,6 +4863,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 return Err(e);
             }
             let mut params = print_params(&d);
+            params["pageNumbering"] = page_numbering_param(app);
             if d.s("range") == "layouts" {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
                 if chosen.as_array().is_some_and(Vec::is_empty) {
@@ -5011,6 +5014,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let mut params = pdf_export_params(&d);
             if let Some(pages) = pdf_export_pages(&d) {
                 params["pages"] = json!(pages);
+            }
+            // A book's pages are positions through the book; a document's are typed as the page box names them.
+            if !book {
+                params["pageNumbering"] = page_numbering_param(app);
             }
             let title = d.s("title");
             // Without a title the file is named after the document — or, when the document has

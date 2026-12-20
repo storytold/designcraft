@@ -114,6 +114,7 @@ struct Plan {
 }
 
 fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
+    let p = &super::settings::page_numbering(s, id, p)?;
     let st = s.doc()?;
     let count = st.doc.page_count();
     let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());

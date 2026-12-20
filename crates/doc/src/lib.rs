@@ -37,6 +37,7 @@ pub mod otf;
 pub mod output;
 pub mod page;
 pub mod presets;
+pub mod page_range;
 pub mod ruby;
 pub mod selection;
 mod slice;
