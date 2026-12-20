@@ -763,9 +763,15 @@ pub(super) fn place_text(
             sid
         };
         let pages = if autoflow_on { autoflow(d, sid, 2000, "file.place", false)? } else { 0 };
-        let overset = fit(d, sid).0.is_some();
+        // Text placed into a cell oversets the cell, not the story around its table.
+        let cell = caret.and_then(|t| t.cell);
+        let cell_overset = cell.is_some_and(|c| {
+            let cs = designcraft_compose::compose_story(d, sid, &Default::default());
+            d.story(sid).and_then(|st| st.find_table(c.table)).is_some_and(|t| crate::cmd::table::overset_owners(&cs, t).contains(&(c.row, c.col)))
+        });
+        let overset = cell_overset || fit(d, sid).0.is_some();
         let mut out = json!({"story": sid.0, "pagesAdded": pages, "overset": overset, "warnings": warnings});
-        if let Some(c) = caret.and_then(|t| t.cell).filter(|c| c.footnote_id().is_none()) {
+        if let Some(c) = cell.filter(|c| c.footnote_id().is_none()) {
             out["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
         }
         Ok(out)

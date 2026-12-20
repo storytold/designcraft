@@ -898,6 +898,24 @@ fn typing_after_placing_into_a_selected_cell_keeps_the_placed_text() {
     assert!(text.contains("Placed") && text.contains('!'), "the placed text stays and the typed one joins it: {text:?}");
 }
 
+/// Text placed into a cell of an Exactly-height row that it doesn't fit reports overset, as a
+/// frame's would: the cell's text is what overflows, not the story around the table.
+#[test]
+fn placing_more_text_than_an_exact_height_cell_holds_reports_overset() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid.0, "table": table, "row": 0, "height": 60, "mode": "exactly"})).unwrap();
+    let place = |s: &mut Session, text: &str| {
+        s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+        let b64 = super::super::file::base64_encode(text.as_bytes());
+        s.execute("file.place", &json!({"base64": b64, "name": "a.txt"})).unwrap()["overset"].as_bool()
+    };
+    assert_eq!(place(&mut s, "Fits"), Some(false), "a short text fits the cell");
+    assert_eq!(place(&mut s, &"A line of placed text.\n".repeat(40)), Some(true), "forty lines don't fit 60 pt");
+}
+
 /// Update Link of a Formatted on First Import table turned from tall and narrow to short and
 /// wide takes the file's shape and texts.
 #[test]

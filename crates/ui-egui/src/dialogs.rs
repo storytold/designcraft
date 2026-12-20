@@ -5392,6 +5392,12 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
                 Err(e)
             };
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            if d.document.is_some_and(|doc| active != Some(doc)) {
+                // Switching back to the dialog's document lets OK place there.
+                let e = crate::i18n::tr(&app.ui.language, "Spreadsheet Import Options: the document the dialog opened on is no longer active").to_string();
+                return refuse(app, d, e);
+            }
             let range = d.fields.get("range").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
             if !range.is_empty() && !import_forms::is_cell_range(&range) && !import_forms::is_range_name(&d, &range) {
                 return refuse(app, d, "Cell Range must be like A1:G15 or a range name".into());
