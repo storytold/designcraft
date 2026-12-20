@@ -604,9 +604,10 @@ mod framework {
             small(ui, None, &tr("Link status is unavailable."), Shade::Muted, None);
         }
         // The chosen row belongs to the document it was chosen in, and holds only while that document still lists it: a
-        // row of another document, or one gone from this list, is no choice.
+        // row of another document, or one gone from this list, is no choice. A reverted document keeps its uid but not
+        // its identity epoch, and its ids may name other links.
         let row_id = |r: &Value| r["asset"].as_u64().or_else(|| r["story"].as_u64());
-        let sel_key = egui::Id::unique("links_panel_sel").with(app.session.active().map(|st| st.uid));
+        let sel_key = egui::Id::unique("links_panel_sel").with(app.session.active().map(|st| (st.uid, st.identity_epoch)));
         let mut chosen: Option<u64> = ui.data(|d| d.get_temp(sel_key)).filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
         if chosen.is_none() {
             ui.data_mut(|d| d.remove::<u64>(sel_key));
