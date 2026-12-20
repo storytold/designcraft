@@ -40,6 +40,17 @@ pub(crate) fn names_param(cmd: &str, p: &Value, key: &str) -> Result<Vec<String>
     }
 }
 
+/// Refuses a `style.*.edit` whose `rename` would rename built-in style `name`, with the one
+/// message every kind gives. Runs before a kind's other refusals of its built-ins, so a rename of
+/// [None] says why the name stays.
+pub(crate) fn refuse_builtin_rename(cmd: &str, p: &Value, kind: StyleKind, name: &str) -> Result<()> {
+    let renames = p.get("rename").and_then(Value::as_str).map(str::trim).is_some_and(|r| r != name);
+    if renames && kind.is_builtin(name) {
+        return Err(bad(cmd, format!("`{name}` is built in and can't be renamed")));
+    }
+    Ok(())
+}
+
 /// Rename style `from` of `kind` to `to` everywhere it's used: other styles, text, cells, tables,
 /// items, defaults and Export Tagging. Built-in styles keep their names, and no style takes a
 /// built-in name, a bracketed one (except object styles) or one already taken. The caret's pending character style is the session's; callers

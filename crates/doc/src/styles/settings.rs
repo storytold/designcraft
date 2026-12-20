@@ -5,22 +5,29 @@ use serde_json::Value;
 
 use super::{StyleKind, Styles};
 
-/// Every attribute style `name` of `kind` sets, as `(key, value)`: the style serialised with
-/// serde, nested objects flattened to dotted camelCase keys (`para.spaceBefore`), in
-/// serialisation order. `name`, `shortcut` and empty values (null, "", {}) are left out; an empty
-/// list is kept, as a set attribute serialises one only when the style clears the list it would
-/// inherit (`tabs: []`); `basedOn` is kept. Empty when there is no such style.
+/// Every attribute style `name` of `kind` sets, as [`style_settings_of`] lists them. Empty when
+/// there is no such style.
 pub fn style_settings(kind: StyleKind, styles: &Styles, name: &str) -> Vec<(String, Value)> {
-    let text = match kind {
-        StyleKind::Paragraph => styles.paragraph.iter().find(|s| s.name == name).map(serde_json::to_string),
-        StyleKind::Character => styles.character.iter().find(|s| s.name == name).map(serde_json::to_string),
-        StyleKind::Object => styles.object.iter().find(|s| s.name == name).map(serde_json::to_string),
-        StyleKind::Cell => styles.cell.iter().find(|s| s.name == name).map(serde_json::to_string),
-        StyleKind::Table => styles.table.iter().find(|s| s.name == name).map(serde_json::to_string),
-    };
+    match kind {
+        StyleKind::Paragraph => styles.paragraph.iter().find(|s| s.name == name).map(style_settings_of),
+        StyleKind::Character => styles.character.iter().find(|s| s.name == name).map(style_settings_of),
+        StyleKind::Object => styles.object.iter().find(|s| s.name == name).map(style_settings_of),
+        StyleKind::Cell => styles.cell.iter().find(|s| s.name == name).map(style_settings_of),
+        StyleKind::Table => styles.table.iter().find(|s| s.name == name).map(style_settings_of),
+    }
+    .unwrap_or_default()
+}
+
+/// Every attribute a style value sets, as `(key, value)`, for a style that need not be in any
+/// document (an importer's style): the style serialised with serde, nested objects flattened to
+/// dotted camelCase keys (`para.spaceBefore`), in serialisation order. `name`, `shortcut` and
+/// empty values (null, "", {}) are left out; an empty list is kept, as a set attribute
+/// serialises one only when the style clears the list it would inherit (`tabs: []`); `basedOn`
+/// is kept.
+pub fn style_settings_of<S: serde::Serialize>(style: &S) -> Vec<(String, Value)> {
     // `serde_json::Value` keeps object keys sorted; reading the text back as `Node` keeps them in
     // the order the struct writes its fields.
-    let Some(Ok(Node::Map(fields))) = text.and_then(Result::ok).map(|t| serde_json::from_str::<Node>(&t)) else { return Vec::new() };
+    let Ok(Node::Map(fields)) = serde_json::to_string(style).and_then(|t| serde_json::from_str::<Node>(&t)) else { return Vec::new() };
     let mut out = Vec::new();
     for (key, node) in fields {
         if key != "name" && key != "shortcut" {

@@ -505,9 +505,32 @@ fn push_style_groups(root: &mut El, writer: craft_idml::model::StyleGroupWriter,
             }
         }
     }
+    /// Gives each group element under `el` whose `Self` an earlier one took the first free suffixed id. Styles don't
+    /// name their group's `Self`, so renaming it changes no reference.
+    fn unique_group_ids(el: &mut El, group: &str, seen: &mut std::collections::HashSet<String>) {
+        for c in &mut el.children {
+            let Node::El(e) = c else { continue };
+            if e.local() == group
+                && let Some(base) = e.get("Self").map(str::to_string)
+            {
+                let (mut id, mut n) = (base.clone(), 1);
+                while seen.contains(&id) {
+                    n += 1;
+                    id = format!("{base}_{n}");
+                }
+                if id != base {
+                    e.set("Self", &id);
+                }
+                seen.insert(id);
+            }
+            unique_group_ids(e, group, seen);
+        }
+    }
     let group = idml_kind(kind).group();
     let mut out = crate::xml::from_craft(writer.to_el());
-    // `:` joins the segments, so `A:B` and `A/B` would share an id: a taken one gets a suffix.
+    // `:` joins the segments, so `A:B` and `A/B` would share an id: a taken one gets a suffix, for the groups the
+    // writer made from style names and for the empty ones added below.
+    unique_group_ids(&mut out, group, &mut std::collections::HashSet::new());
     let mut taken = std::collections::HashSet::new();
     self_ids(&out, &mut taken);
     for path in styles.groups.of(kind) {

@@ -14,7 +14,7 @@ mod settings;
 mod table_attrs;
 mod table_levels;
 pub use groups::{MAX_GROUP_DEPTH, StyleGroupNode, StyleGroups, StyleKind, check_group_path, group_of, leaf_of, path_under};
-pub use settings::style_settings;
+pub use settings::{style_settings, style_settings_of};
 pub use table_attrs::{CellAttr, TableAttr};
 pub use table_levels::{CellChain, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
 

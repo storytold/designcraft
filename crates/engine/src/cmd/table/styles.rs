@@ -603,6 +603,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
     // [None] stands for "no cell style": it has no settings to edit, only to duplicate.
+    crate::cmd::style::kinds::refuse_builtin_rename(ID, p, designcraft_doc::StyleKind::Cell, &name)?;
     if name == designcraft_doc::NO_CELL_STYLE {
         return Err(bad(ID, "[None] can't be edited; duplicate it to make a style of your own"));
     }

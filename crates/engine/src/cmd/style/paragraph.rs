@@ -901,7 +901,7 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
     }
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
         let Some(story) = d.story_mut(sid) else { continue };
-        story.for_each_text_mut(&mut |st| {
+        let mut visit = |st: &mut designcraft_doc::Story| {
             if para {
                 for f in st.paras.iter_mut().filter(|f| f.style == from) {
                     f.style = to.to_string();
@@ -915,7 +915,11 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
                 }
             }
             st.rev = st.rev.wrapping_add(1);
-        });
+        };
+        story.for_each_text_mut(&mut visit);
+        for e in &mut story.endnotes {
+            std::sync::Arc::make_mut(e).text.for_each_text_mut(&mut visit);
+        }
     }
     rename_running_headers(d, para, from, to);
 }
@@ -1066,6 +1070,7 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
 /// follows the style into every use.
 pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.character.edit", "missing name"))?.to_string();
+    crate::cmd::style::kinds::refuse_builtin_rename("style.character.edit", p, designcraft_doc::StyleKind::Character, &name)?;
     if name == designcraft_doc::NO_CHAR_STYLE {
         return Err(bad("style.character.edit", "[None] can't be edited"));
     }

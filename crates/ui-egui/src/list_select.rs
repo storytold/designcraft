@@ -223,13 +223,11 @@ impl ListSelections {
     /// document still has, also while their panel is hidden.
     pub fn report(&self, doc: Option<(DocKey, &designcraft_doc::Document)>) -> Value {
         let Some((key, d)) = doc else {
-            return json!({
-                "paragraphStyles": [], "characterStyles": [], "objectStyles": [], "cellStyles": [], "tableStyles": [], "swatches": [], "layers": []
-            });
+            return json!({"paragraphStyles": [], "characterStyles": [], "objectStyles": [], "cellStyles": [], "tableStyles": [], "swatches": [], "layers": []});
         };
         let styles = |list: &ListSelection<StyleRow>, kind: StyleKind| -> Vec<String> {
-            let names = d.styles.names(kind);
-            list.keys_of(Some(key)).iter().filter_map(StyleRow::style).filter(|name| names.contains(name)).map(str::to_owned).collect()
+            let has = |name: &str| kind.is_builtin(name) || d.styles.has(kind, name);
+            list.keys_of(Some(key)).iter().filter_map(StyleRow::style).filter(|name| has(name)).map(str::to_owned).collect()
         };
         json!({
             "paragraphStyles": styles(&self.paragraph_styles, StyleKind::Paragraph),

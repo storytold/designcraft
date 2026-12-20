@@ -259,16 +259,13 @@ pub(crate) mod framework {
         }
     }
 
-    /// Whether a style can be duplicated or copied: every kind's "no style" ([No Paragraph Style], [None]) can't.
-    pub(crate) fn duplicable(name: &str) -> bool {
-        ![
-            designcraft_doc::NO_PARA_STYLE,
-            designcraft_doc::NO_CHAR_STYLE,
-            designcraft_doc::NO_OBJECT_STYLE,
-            designcraft_doc::NO_CELL_STYLE,
-            designcraft_doc::NO_TABLE_STYLE,
-        ]
-        .contains(&name)
+    /// Whether a style of `kind` can be duplicated or copied: not the kind's "no style" ([No Paragraph Style], [None])
+    /// nor [No table style]. A table style that a loaded document names [None] is an ordinary style.
+    pub(crate) fn duplicable(kind: StyleKind, name: &str) -> bool {
+        match kind {
+            StyleKind::Table => name != designcraft_doc::NO_TABLE_STYLE,
+            _ => name != kind.plain(),
+        }
     }
 
     /// Whether the group `path` shows its contents: open unless closed.
@@ -454,10 +451,10 @@ pub(crate) mod framework {
     impl Picked {
         pub(in crate::panels) fn of(store: &ListSelection<StyleRow>, kind: StyleKind, current: Option<&str>) -> Self {
             let styles = || store.keys().iter().filter_map(StyleRow::style);
-            let mut copies: Vec<String> = styles().filter(|n| duplicable(n)).map(str::to_owned).collect();
-            // The current style stands in only when no style row is picked: a picked [None] copies nothing.
-            if styles().next().is_none() {
-                copies.extend(current.filter(|n| duplicable(n)).map(str::to_owned));
+            let mut copies: Vec<String> = styles().filter(|n| duplicable(kind, n)).map(str::to_owned).collect();
+            // The current style stands in only when no row is picked: a picked [None] or group copies no other style.
+            if store.keys().is_empty() {
+                copies.extend(current.filter(|n| duplicable(kind, n)).map(str::to_owned));
             }
             Picked {
                 names: styles().filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect(),
@@ -581,23 +578,35 @@ pub(crate) mod framework {
         egui::Id::unique(("style-list", kind.id(), identity))
     }
 
-    /// The temp-data key of the list a dialog was opened from.
+    /// The temp-data key of the list a dialog was opened from, and how many more passes it asks for the focus.
     fn opener_id() -> egui::Id {
         egui::Id::unique("style_panel_dialog_opener")
     }
 
+    /// How many passes the list asks for the focus once the dialog it opened has closed. The dialog host hands the focus
+    /// back to the menu item the dialog opened from in a later pass; that item is gone, so the list asks again until it
+    /// keeps the focus.
+    const FOCUS_RETURN_PASSES: u8 = 3;
+
     /// Before a panel draws its list: gives the list the focus back once the dialog it opened has closed.
     pub(in crate::panels) fn before_list(app: &mut DesignApp, ctx: &egui::Context, list: egui::Id) {
-        if app.ui.dialog.is_none() && ctx.data(|d| d.get_temp::<egui::Id>(opener_id())) == Some(list) {
-            ctx.data_mut(|d| d.remove::<egui::Id>(opener_id()));
-            focus::request(ctx, FocusTarget::Id(list));
+        let Some((opener, left)) = ctx.data(|d| d.get_temp::<(egui::Id, u8)>(opener_id())) else { return };
+        if app.ui.dialog.is_some() || opener != list {
+            return;
+        }
+        focus::request(ctx, FocusTarget::Id(list));
+        if left > 1 {
+            ctx.data_mut(|d| d.insert_temp(opener_id(), (list, left - 1)));
+            ctx.request_repaint();
+        } else {
+            ctx.data_mut(|d| d.remove::<(egui::Id, u8)>(opener_id()));
         }
     }
 
     /// After a panel's pass: when it opens a dialog (`opens`), the list is where the focus returns.
     pub(in crate::panels) fn remember_opener(ctx: &egui::Context, list: egui::Id, opens: bool) {
         if opens {
-            ctx.data_mut(|d| d.insert_temp(opener_id(), list));
+            ctx.data_mut(|d| d.insert_temp(opener_id(), (list, FOCUS_RETURN_PASSES)));
         }
     }
 
@@ -730,7 +739,7 @@ pub(crate) mod framework {
                                 para,
                                 current: state,
                                 groups: &kit.groups,
-                                copies: store.targets(&row, |k| k.style().filter(|n| duplicable(n)).map(str::to_owned)),
+                                copies: store.targets(&row, |k| k.style().filter(|n| duplicable(kind, n)).map(str::to_owned)),
                                 targets: names,
                             };
                             arm |= style_menu(ui, (&out.response, menu_id), n, &menu, &mut acts);
@@ -967,7 +976,7 @@ pub(crate) mod framework {
                             arm |= group_menu(ui, (&out.response, menu_id), &lang, (kind, g), (names, groups), &mut acts);
                         }
                         StyleRow::Style(n) => {
-                            let copies = store.targets(&row, |k| k.style().filter(|n| duplicable(n)).map(str::to_owned));
+                            let copies = store.targets(&row, |k| k.style().filter(|n| duplicable(kind, n)).map(str::to_owned));
                             let editable = n != designcraft_doc::NO_OBJECT_STYLE;
                             let name = style_text(&lang, n);
                             let label = shown(n, current.as_ref().is_some_and(|(c, over)| c == n && *over));

@@ -717,7 +717,8 @@ pub(crate) fn open_delete(app: &mut DesignApp, kind: StyleKind, names: &[String]
     if names.len() > 1 {
         fields["names"] = json!(names);
     }
-    app.ui.dialog = Some(bound_dialog(app, delete_id(kind), fields));
+    let dialog = bound_dialog(app, delete_id(kind), fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// New Style Group: a group inside `parent` (`""`: the root), named with the first free "Style Group N", that takes
@@ -731,13 +732,15 @@ pub(crate) fn open_new_group(app: &mut DesignApp, kind: StyleKind, parent: &str,
         .find(|n| !groups.contains(&join(parent, n)))
         .unwrap_or_default();
     let fields = json!({"kind": kind.id(), "parent": parent, "names": names, "name": name});
-    app.ui.dialog = Some(bound_dialog(app, GROUP_NAME_ID, fields));
+    let dialog = bound_dialog(app, GROUP_NAME_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// Rename Style Group: the last segment of `group`'s path.
 pub(crate) fn open_rename_group(app: &mut DesignApp, kind: StyleKind, group: &str) {
     let fields = json!({"kind": kind.id(), "group": group, "parent": designcraft_doc::group_of(group), "name": designcraft_doc::leaf_of(group)});
-    app.ui.dialog = Some(bound_dialog(app, GROUP_NAME_ID, fields));
+    let dialog = bound_dialog(app, GROUP_NAME_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// Copy To Group for `names` and `groups` of `kind`.
@@ -746,7 +749,8 @@ pub(crate) fn open_copy_to_group(app: &mut DesignApp, kind: StyleKind, names: Ve
         return;
     }
     let fields = json!({"kind": kind.id(), "names": names, "groups": groups, "group": ""});
-    app.ui.dialog = Some(bound_dialog(app, COPY_TO_GROUP_ID, fields));
+    let dialog = bound_dialog(app, COPY_TO_GROUP_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// The styles in `group` and its subgroups, in the order the panel lists them.
@@ -775,7 +779,8 @@ pub(crate) fn open_delete_group(app: &mut DesignApp, kind: StyleKind, group: &st
     let Some(st) = app.session.active() else { return };
     let names = styles_in_group(&st.doc.styles, kind, group);
     let fields = json!({"kind": kind.id(), "group": group, "names": names, "page": 0, "replace": {}, "preserve": {}});
-    app.ui.dialog = Some(bound_dialog(app, DELETE_GROUP_ID, fields));
+    let dialog = bound_dialog(app, DELETE_GROUP_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// A dialog's title.
@@ -858,10 +863,10 @@ fn replacements(lang: &str, styles: &designcraft_doc::Styles, kind: StyleKind, e
     names.into_iter().map(|n| (n.clone(), crate::i18n::style_name(lang, &n).to_owned())).collect()
 }
 
-/// The draft's replacement, or the kind's default one.
+/// The draft's replacement, or the kind's "no style", so a delete keeps the text's look unless the user picks another.
 fn replacement(d: &Dialog, kind: StyleKind) -> String {
     let replace = d.s("replaceWith");
-    if replace.is_empty() { kind.default_replacement().to_owned() } else { replace }
+    if replace.is_empty() { kind.plain().to_owned() } else { replace }
 }
 
 /// Whether the page keeps the text's look: on unless unticked, and only when the replacement is the kind's "no style".
@@ -878,7 +883,7 @@ fn delete_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, (kind, names): (Sty
     let prompt = crate::i18n::tr(&lang, replace_prompt(kind, in_use(&st.doc, kind, names))).to_owned();
     let entries = replacements(&lang, &st.doc.styles, kind, excluded);
     if !d.fields.contains_key("replaceWith") {
-        d.fields.insert("replaceWith".into(), json!(kind.default_replacement()));
+        d.fields.insert("replaceWith".into(), json!(kind.plain()));
     }
     let replace = d.s("replaceWith");
     Stack::new().id_salt(("delete_style", salt.to_owned())).fill_width().show(ui, |ui, _| {
@@ -1169,6 +1174,14 @@ fn confirm_delete_group(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Str
         return Ok(Value::Null);
     }
     let group = d.s("group");
+    // A style that joined or left the group while the dialog was open got no page of its own: ask again.
+    let now = app.session.active().map(|st| styles_in_group(&st.doc.styles, kind, &group)).unwrap_or_default();
+    if now != names {
+        let reason = tr(app, "The group's styles changed while this dialog was open. Choose their replacements again.");
+        open_delete_group(app, kind, &group);
+        app.status(reason.clone());
+        return Err(reason);
+    }
     let replace = d.fields.get("replace").cloned().unwrap_or_else(|| json!({}));
     let mut params = json!({"kind": kind.id(), "group": group, "replace": replace});
     if kind != StyleKind::Object {

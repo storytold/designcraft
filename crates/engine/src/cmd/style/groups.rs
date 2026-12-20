@@ -10,7 +10,6 @@ use std::collections::HashSet;
 
 use designcraft_doc::{Document, MAX_GROUP_DEPTH, NO_PARA_STYLE, StyleKind, Styles, check_group_path, group_of, leaf_of, path_under};
 
-use super::copies::chain_of;
 use super::kinds::{follow_at_caret, group_path_param, kind_param, names_param, rename_style_of};
 use super::sort::reorder_kind;
 use super::{Result, Session, Value, bad, json, str_param};
@@ -201,14 +200,26 @@ fn commit(
         if let Some(f) = also {
             f(d);
         }
-        let before = chain_of(&d.styles, kind);
+        let before = based_on_catalog(d, kind);
         moves.apply(d, kind).map_err(|e| bad(cmd, e))?;
-        // A style renamed after another style's missing base would close a based-on loop.
-        crate::cmd::table::check_renames_no_loop(cmd, &moves.renames, &before, &chain_of(&d.styles, kind))
+        // A rename to the name a style's missing base has would base it on itself.
+        if let (Some(before), Some(after)) = (before, based_on_catalog(d, kind)) {
+            crate::cmd::table::check_renames_no_loop(cmd, &moves.renames, &before, &after)?;
+        }
+        Ok(())
     })?;
     let renamed = moves.renamed();
     follow_at_caret(s, kind, &renamed);
     Ok(renamed)
+}
+
+/// Each cell or table style's name and base, for the loop check of a move; `None` for the other kinds.
+fn based_on_catalog(d: &Document, kind: StyleKind) -> Option<Vec<(String, Option<String>)>> {
+    match kind {
+        StyleKind::Cell => Some(d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect()),
+        StyleKind::Table => Some(d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect()),
+        _ => None,
+    }
 }
 
 /// `style.group {kind, names?, groups?, group, before?}` → `{renamed}`.
