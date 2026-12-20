@@ -19,6 +19,18 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// A cell's diagonal lines, Diagonal In Front and their stroke, when they are not the defaults.
+    fn cell_diagonal_attrs(&self, el: &mut El, d: &designcraft_doc::CellDiagonal) {
+        use designcraft_doc::DiagonalLines::{Crossed, TopLeft, TopRight};
+        if d.is_default() {
+            return;
+        }
+        el.set("TopLeftDiagonalLine", bool_s(matches!(d.lines, TopLeft | Crossed)));
+        el.set("TopRightDiagonalLine", bool_s(matches!(d.lines, TopRight | Crossed)));
+        el.set("DiagonalLineInFront", bool_s(d.in_front));
+        self.cell_stroke_attrs(el, "DiagonalLine", &d.stroke);
+    }
+
     /// `<Table>` with rows, columns and cells (cell names are `column:row`).
     pub(super) fn table_el(&mut self, t: &designcraft_doc::Table) -> El {
         let id = uid(t.id);
@@ -148,6 +160,7 @@ impl<'a> Ex<'a> {
                     ce.set("GradientFillAngle", num(a));
                 }
                 cell_option_attrs(&mut ce, cell);
+                self.cell_diagonal_attrs(&mut ce, &cell.diagonal);
                 for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
                     // Do not turn absent native defaults into explicit shared-edge candidates.
                     if cell.stroke_defined[i]

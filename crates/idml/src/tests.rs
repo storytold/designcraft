@@ -1527,7 +1527,7 @@ fn round_trips_tables() {
     assert_eq!(bt.options.alt_rows.as_ref().map(|a| a.first_color.as_str()), Some("Brand"));
 }
 
-/// Cell Options: overprints, clipping, graphic insets and a row's maximum
+/// Cell Options: overprints, clipping, graphic insets, diagonal lines and a row's maximum
 /// survive export and import, and cells and rows that set none come back with the defaults.
 #[test]
 fn cell_options_round_trip() {
@@ -1552,7 +1552,20 @@ fn cell_options_round_trip() {
             ..Default::default()
         };
         c.strokes[2].overprint = true;
+        c.diagonal = designcraft_doc::CellDiagonal {
+            lines: designcraft_doc::DiagonalLines::Crossed,
+            stroke: designcraft_doc::CellStroke {
+                weight: 1.5,
+                color: "Brand".into(),
+                tint: 0.5,
+                kind: designcraft_doc::StrokeType::Dotted,
+                overprint: true,
+                ..Default::default()
+            },
+            in_front: false,
+        };
     }
+    t.cell_mut(1, 0).unwrap().diagonal.lines = designcraft_doc::DiagonalLines::TopRight;
     t.rows[0].max_height = 120.0;
     d.story_mut(sid).unwrap().insert_table(0, t);
     let back = import_idml(&export_idml(&d)).unwrap();
@@ -1560,9 +1573,9 @@ fn cell_options_round_trip() {
     let (sent, got) = (get(&d), get(&back));
     let options = |c: &designcraft_doc::Cell| {
         let overprints = c.strokes.clone().map(|s| (s.overprint, s.gap_overprint));
-        (c.fill_overprint, c.clip_text, c.clip_graphic, c.graphic_insets, overprints)
+        (c.fill_overprint, c.clip_text, c.clip_graphic, c.graphic_insets, overprints, c.diagonal.clone())
     };
-    for (r, c) in [(0, 0), (0, 1), (1, 1)] {
+    for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
         assert_eq!(options(got.cell(r, c).unwrap()), options(sent.cell(r, c).unwrap()), "cell {r},{c}");
     }
     assert_eq!(got.rows.iter().map(|r| r.max_height).collect::<Vec<_>>(), sent.rows.iter().map(|r| r.max_height).collect::<Vec<_>>());
