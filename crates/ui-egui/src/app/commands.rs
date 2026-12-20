@@ -75,6 +75,7 @@ impl DesignApp {
             }
             self.ui.status.clear();
         }
+        let status_before = self.ui.status.clone();
         match &r {
             Err(e) => self.status(e.clone()),
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
@@ -83,6 +84,15 @@ impl DesignApp {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
             Ok(_) => {}
+        }
+        // Button actions a copy, duplicate or paste left out, because their targets did not come along.
+        if let Ok(v) = &r
+            && let Some(n) = v.get("droppedActions").and_then(Value::as_u64).filter(|n| *n > 0)
+        {
+            let note = crate::i18n::tr(&self.ui.language, "{n} button actions left out: their targets are not in this document")
+                .replace("{n}", &n.to_string());
+            let status = if self.ui.status != status_before && !self.ui.status.is_empty() { format!("{}; {note}", self.ui.status) } else { note };
+            self.status(status);
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
