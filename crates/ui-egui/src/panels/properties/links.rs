@@ -158,11 +158,13 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
         // The folder holding the moved graphics: missing links are looked up there by name. In a browser, which hands
         // over files rather than paths, the folder's files are chosen instead.
         let browser = app.services.open_async.is_some();
+        // A linked story's id is not an asset id: only a graphic row picks the starting folder.
+        let chosen_graphic = chosen.filter(|aid| rows.iter().any(|r| r["asset"].as_u64() == Some(*aid)));
         let tip = crate::i18n::tr(&app.ui.language, "Choose the folder holding the moved graphics");
         if link_button(app, ui, ("document", 0, "relink_folder"), "Relink to Folder…", Some(tip), true).clicked {
             if browser {
                 app.request_files("relinkFiles");
-            } else if let Err(e) = relink_to_folder(app, chosen) {
+            } else if let Err(e) = relink_to_folder(app, chosen_graphic) {
                 app.status_error("Relink", e);
             }
         }
@@ -182,7 +184,7 @@ enum LinkOption {
     /// Relink File Extension… for the graphic.
     Extension(u64),
     FindMissing,
-    /// Unlink the graphic: its id, whether its file is missing (asked first) and its name.
+    /// Unlink the graphic: its id, whether to ask first (its file is missing and it is not auto-embedded) and its name.
     Unlink(u64, bool, String),
     /// Search for Missing Links in the Chosen Folder, turned on or off.
     SearchFolder(bool),
@@ -194,7 +196,7 @@ enum LinkOption {
 /// button when it closes.
 fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: Option<u64>) {
     use craft_ui_widgets::buttons::IconButton;
-    use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, Trigger};
+    use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
     use craft_ui_widgets::display::Divider;
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::IconSpec;
@@ -202,8 +204,11 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     // A graphic's row; a linked text file's row has a story instead.
     let graphic = chosen.and_then(|aid| rows.iter().find(|r| r["asset"].as_u64() == Some(aid)));
-    let graphic =
-        graphic.map(|r| (r["asset"].as_u64().unwrap_or_default(), r["status"].as_str().unwrap_or_default(), r["name"].as_str().unwrap_or_default()));
+    // An auto-embedded graphic keeps its full bytes even when its file is missing, so it unlinks without asking.
+    let graphic = graphic.map(|r| {
+        let ask = r["status"] == "missing" && r["autoEmbedded"] != true;
+        (r["asset"].as_u64().unwrap_or_default(), r["status"].as_str().unwrap_or_default(), r["name"].as_str().unwrap_or_default(), ask)
+    });
     // A browser hands over files, not paths: nothing can be looked up by name there.
     let browser = app.services.open_async.is_some() || cfg!(target_arch = "wasm32");
     let any_missing = rows.iter().any(|r| r["asset"].is_u64() && r["status"] == "missing" && r["autoEmbedded"] != true);
@@ -227,7 +232,7 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             find = find.disabled_reason(desktop_only);
         }
         if extension.show(ui).ran
-            && let Some((aid, _, _)) = graphic
+            && let Some((aid, _, _, _)) = graphic
         {
             picked = Some(LinkOption::Extension(aid));
         }
@@ -235,11 +240,11 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             picked = Some(LinkOption::FindMissing);
         }
         // An embedded graphic has no link to drop, and a status still being checked can't yet tell whether to ask.
-        let unlinkable = graphic.filter(|(_, status, _)| !matches!(*status, "embedded" | "checking"));
+        let unlinkable = graphic.filter(|(_, status, _, _)| !matches!(*status, "embedded" | "checking"));
         if MenuItem::new(tr("Unlink")).id_salt("unlink").enabled(unlinkable.is_some()).show(ui).ran
-            && let Some((aid, status, name)) = unlinkable
+            && let Some((aid, _, name, ask)) = unlinkable
         {
-            picked = Some(LinkOption::Unlink(aid, status == "missing", name.to_owned()));
+            picked = Some(LinkOption::Unlink(aid, ask, name.to_owned()));
         }
         Divider::horizontal().show(ui);
         if MenuItem::new(tr("Search for Missing Links in the Chosen Folder")).id_salt("search_folder").check(search_folder).show(ui).ran {

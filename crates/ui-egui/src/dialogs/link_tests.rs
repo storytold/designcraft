@@ -5,10 +5,11 @@ use crate::DesignApp;
 use crate::app::link_open::LinkProblems;
 use designcraft_engine::FindMissingLinks;
 
-/// A saved document in `dir` that links `art.png` beside it.
+/// A saved document in `dir` that links `art.png` beside it (too large to be embedded on placing).
 fn linked_document(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let image = dir.join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let png = designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png();
+    std::fs::write(&image, crate::tests::past_auto_embed(&png)).unwrap();
     let doc = dir.join("doc.designcraft");
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
@@ -47,7 +48,7 @@ fn a_missing_link_is_warned_about_once_when_its_document_opens() {
     let ctx = crate::test_window::context();
 
     let mut app = opened(&doc, true);
-    settle(&mut app, &ctx, DesignApp::poll_link_open, |_| true);
+    settle(&mut app, &ctx, DesignApp::poll_link_open, |problems| !problems.missing.is_empty());
     let d = app.ui.dialog.as_ref().expect("the warning opens once the statuses are known");
     assert_eq!(d.id, link_forms::WARNING);
     assert!(d.fields["missing"].as_array().unwrap().iter().any(|name| name == "art.png"), "{:?}", d.fields);
@@ -57,8 +58,11 @@ fn a_missing_link_is_warned_about_once_when_its_document_opens() {
     }
     assert!(app.ui.dialog.is_none(), "the warning shows once per opened document");
 
+    // The same missing link, known as missing, with the preference off.
     let mut app = opened(&doc, false);
-    settle(&mut app, &ctx, DesignApp::poll_link_open, |_| true);
+    settle(&mut app, &ctx, DesignApp::poll_link_open, |problems| !problems.missing.is_empty());
+    let uid = app.session.active().unwrap().uid;
+    assert!(app.link_problems(uid).is_some_and(|problems| !problems.missing.is_empty()), "the link is known to be missing");
     app.poll_link_open(&ctx);
     assert!(app.ui.dialog.is_none(), "Check Links When Opening Documents off: no warning");
 }

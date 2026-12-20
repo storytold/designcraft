@@ -11,16 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use designcraft_engine::FindMissingLinks;
 #[cfg(not(target_arch = "wasm32"))]
-use designcraft_engine::cmd::{MissingLink, MissingSearch, default_search_roots, search_missing};
+use designcraft_engine::cmd::{FILES_PER_ROOT, MissingLink, MissingSearch, default_search_roots, search_missing};
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
 
 use super::DesignApp;
-
-/// Files indexed per search root (FND-LINK E17).
-#[cfg(not(target_arch = "wasm32"))]
-const SEARCH_LIMIT: usize = 20_000;
 
 /// A document's missing and modified links, as the links worker last found them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -279,7 +275,7 @@ impl DesignApp {
         std::thread::Builder::new()
             .name("designcraft-find-links".into())
             .spawn(move || {
-                let search = search_missing(&links, &roots, SEARCH_LIMIT, &|| stopped.load(Ordering::Relaxed));
+                let search = search_missing(&links, &roots, FILES_PER_ROOT, &|| stopped.load(Ordering::Relaxed));
                 if tx.send(search).is_ok() {
                     ctx.request_repaint();
                 }

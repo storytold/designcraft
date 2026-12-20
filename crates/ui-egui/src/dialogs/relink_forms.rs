@@ -23,8 +23,6 @@ use serde_json::{Value, json};
 pub(crate) const EXTENSION: &str = "relinkExtension";
 /// The dialog id of the question before a missing graphic is unlinked.
 pub(crate) const UNLINK_MISSING: &str = "unlinkMissing";
-/// The longest extension the dialog takes, in characters.
-const MAX_EXTENSION: usize = 16;
 
 pub(crate) const RELINK_EXTENSION: Form = Form::new(relink_extension).width(380.0);
 pub(crate) const UNLINK_MISSING_FORM: Form = Form::new(unlink_missing).width(380.0).fixed_size();
@@ -88,7 +86,7 @@ fn relink_extension(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
     Stack::new().id_salt("relink_extension").fill_width().show(ui, |ui, _| {
         Field::new(label.clone()).id_salt("relink_extension_field").show(ui, |ui, _| {
             let mut text = d.s("extension");
-            let out = TextField::new(label.clone(), Bind::given(text.clone())).id_salt("relink_extension_text").limit(MAX_EXTENSION).show(ui);
+            let out = TextField::new(label.clone(), Bind::given(text.clone())).id_salt("relink_extension_text").show(ui);
             for event in out.events {
                 event.apply(&mut text);
             }
@@ -152,11 +150,8 @@ fn keep_open(app: &mut DesignApp, mut d: Dialog, message: String) -> Result<Valu
 
 /// Relink File Extension's OK. A refused extension keeps the dialog open with the engine's reason.
 pub(crate) fn confirm_extension(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    let extension = d.s("extension").trim().trim_start_matches('.').to_owned();
-    if extension.is_empty() {
-        let message = tr(app, "Type the new extension");
-        return keep_open(app, d, message);
-    }
+    // The engine strips one leading `.` and refuses an empty or overlong extension.
+    let extension = d.s("extension").trim().to_owned();
     let Some(asset) = d.fields.get("asset").and_then(Value::as_u64) else { return Ok(Value::Null) };
     let assets = if d.b("all") { same_extension(app, asset) } else { vec![asset] };
     match app.run("links.relinkFolder", json!({"extension": extension, "assets": assets, "missingOnly": false})) {
@@ -185,15 +180,20 @@ pub(crate) fn run_unlink(app: &mut DesignApp, asset: u64) -> Result<Value, Strin
 }
 
 /// The status line after a `links.relinkFolder` (Relink to Folder…, Relink File Extension…): how
-/// many graphics were relinked, and the found files that couldn't be read.
+/// many graphics were relinked, the found files that couldn't be read, and the files not found
+/// (those graphics stay as they were).
 pub(crate) fn relink_folder_status(app: &mut DesignApp, v: &Value) {
     let count = v["relinked"].to_string();
     let unread: Vec<&str> = v["failed"].as_array().map(|f| f.iter().filter_map(|f| f["name"].as_str()).collect()).unwrap_or_default();
-    let msg = if unread.is_empty() {
+    let not_found: Vec<&str> = v["notFound"].as_array().map(|n| n.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let mut msg = if unread.is_empty() {
         tr(app, "Relinked {count}").replace("{count}", &count)
     } else {
         tr(app, "Relinked {count}; couldn't read {files}").replace("{count}", &count).replace("{files}", &unread.join(", "))
     };
+    if !not_found.is_empty() {
+        msg.push_str(&tr(app, "; not found: {files}").replace("{files}", &not_found.join(", ")));
+    }
     app.status(msg);
 }
 

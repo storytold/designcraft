@@ -25,7 +25,7 @@ use std::sync::mpsc;
 
 use craft_browse::ui::relink::{Candidate, Link, RelinkDialog, RelinkFlow, RelinkOptions, RelinkRequest, RelinkRow, RelinkWords};
 use craft_theme::variant::Tone;
-use designcraft_engine::cmd::{MissingLink, MissingSearch};
+use designcraft_engine::cmd::{FILES_PER_ROOT, MissingLink, MissingSearch};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
@@ -34,9 +34,6 @@ use crate::i18n::tr;
 
 /// The `app.ui.dialog` id while the dialog is open, and the automation key of its controls.
 pub(crate) const DIALOG_ID: &str = "findMissingLinks";
-
-/// The most files one Search indexes in its folder tree (as `links.findMissing` per folder).
-const FILES_PER_SEARCH: usize = 20_000;
 
 /// The open dialog.
 pub(crate) struct FindMissing {
@@ -57,6 +54,8 @@ struct Search {
     asset: u64,
     /// The graphic recorded a size or a hash, so a file found holds its bytes.
     verified: bool,
+    /// Exact name matches only was off: the search matches exact names all the same, and says so.
+    exact_names: bool,
     cancel: Arc<AtomicBool>,
     result: mpsc::Receiver<MissingSearch>,
 }
@@ -70,7 +69,7 @@ impl Drop for Search {
 /// What the user asked for, from the dialog's request.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
-    Search { asset: u64, folder: String },
+    Search { asset: u64, folder: String, exact_names: bool },
     Locate { asset: u64 },
     Link { asset: u64, path: PathBuf },
     Offline { asset: u64 },
@@ -80,7 +79,7 @@ pub(crate) enum Action {
 impl Action {
     fn from_request(request: RelinkRequest<u64>) -> Option<Self> {
         Some(match request {
-            RelinkRequest::Search { key, folder, .. } => Action::Search { asset: key, folder },
+            RelinkRequest::Search { key, folder, exact_names, .. } => Action::Search { asset: key, folder, exact_names },
             RelinkRequest::Locate { key, .. } => Action::Locate { asset: key },
             RelinkRequest::Link { key, path, .. } => Action::Link { asset: key, path },
             RelinkRequest::Offline { key, .. } => Action::Offline { asset: key },
@@ -199,7 +198,7 @@ pub(crate) fn close(app: &mut DesignApp) {
 /// Runs what the user asked for. `ctx` repaints when a search's thread ends.
 pub(crate) fn act(app: &mut DesignApp, action: Action, ctx: Option<&egui::Context>) {
     match action {
-        Action::Search { asset, folder } => search(app, asset, folder.trim(), ctx),
+        Action::Search { asset, folder, exact_names } => search(app, asset, folder.trim(), exact_names, ctx),
         Action::Locate { asset } => {
             let start = app.relink_start_folder(Some(asset));
             let asked = app.ask_open_at("relink", Bound::Document, start, move |app, path| {
@@ -255,7 +254,7 @@ pub(crate) fn relinked_status(lang: &str, result: &Value) -> String {
 }
 
 /// Search: looks for `asset`'s file in the folder tree `folder` on a thread; the file found becomes the candidate.
-fn search(app: &mut DesignApp, asset: u64, folder: &str, ctx: Option<&egui::Context>) {
+fn search(app: &mut DesignApp, asset: u64, folder: &str, exact_names: bool, ctx: Option<&egui::Context>) {
     let lang = app.ui.language.clone();
     let root = PathBuf::from(folder);
     if folder.is_empty() || !root.is_dir() {
@@ -271,7 +270,7 @@ fn search(app: &mut DesignApp, asset: u64, folder: &str, ctx: Option<&egui::Cont
     let (send, result) = mpsc::channel();
     let (stop, ctx) = (cancel.clone(), ctx.cloned());
     let spawned = std::thread::Builder::new().name("find-missing-link".into()).spawn(move || {
-        let found = designcraft_engine::cmd::search_missing(&[wanted], &[root], FILES_PER_SEARCH, &|| stop.load(Ordering::Relaxed));
+        let found = designcraft_engine::cmd::search_missing(&[wanted], &[root], FILES_PER_ROOT, &|| stop.load(Ordering::Relaxed));
         // The dialog closed or searched again: nobody waits for this answer.
         let _ = send.send(found);
         if let Some(ctx) = ctx {
@@ -280,7 +279,7 @@ fn search(app: &mut DesignApp, asset: u64, folder: &str, ctx: Option<&egui::Cont
     });
     match spawned {
         // A search started earlier is dropped, which stops it.
-        Ok(_) => host.search = Some(Search { asset, verified, cancel, result }),
+        Ok(_) => host.search = Some(Search { asset, verified, exact_names, cancel, result }),
         Err(e) => host.dialog.set_message(e.to_string()),
     }
 }
@@ -293,7 +292,7 @@ fn poll_search(host: &mut FindMissing) {
         Err(mpsc::TryRecvError::Empty) => return,
         Err(mpsc::TryRecvError::Disconnected) => MissingSearch::default(),
     };
-    let (asset, verified) = (search.asset, search.verified);
+    let (asset, verified, exact_names) = (search.asset, search.verified, search.exact_names);
     host.search = None;
     let candidates: Vec<Candidate> = found
         .found
@@ -303,8 +302,16 @@ fn poll_search(host: &mut FindMissing) {
         .collect();
     let selected = (!candidates.is_empty()).then_some(0);
     host.dialog.set_candidates(candidates, selected);
+    // `search_missing` only matches exact names, so Exact name matches only turned off changes nothing.
+    let mut notes = Vec::new();
+    if !exact_names {
+        notes.push(tr(&host.lang, "Only exact file names are searched."));
+    }
     if found.truncated {
-        host.dialog.set_message(tr(&host.lang, "Only part of the folder was searched: it holds more files than one search reads."));
+        notes.push(tr(&host.lang, "Only part of the folder was searched: it holds more files than one search reads."));
+    }
+    if !notes.is_empty() {
+        host.dialog.set_message(notes.join(" "));
     }
 }
 

@@ -106,7 +106,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find Missing Links",
             ["Window", "Links"],
             None,
-            "{dirs?: [folder] (default: the document's folder, then the folders of its OK links, at most 8; none for an unsaved document), found?: [{asset, path}] (a background search's hits: skips the search; each graphic must still be missing and each file readable), preserveDimensions?: bool (as in links.relink)} → {relinked: [{asset, name, path}], notFound: [names], failed: [{name, error}], truncated} — looks for each missing graphic by its file name in the folder trees (20 000 files each); a file counts when it is a regular file this session may read with the recorded size and bytes (a link that recorded neither is found by name); every hit is relinked in one undo step with the size and layer-options rules of links.relink; nothing found leaves the document untouched. A folder outside the automation read roots is refused. Not on the web",
+            "{dirs?: [folder] (default: the document's folder, then the folders of its OK links, at most 8; none for an unsaved document), found?: [{asset, path}] (a background search's hits: skips the search; each graphic must still be missing and each file readable), preserveDimensions?: bool (as in links.relink)} → {relinked: [{asset, name, path}], notFound: [names], failed: [{name, error}], truncated} — looks for each missing graphic (auto-embedded ones excluded, as in links.summary) by its file name in the folder trees (20 000 files each); a file counts when it is a regular file this session may read with the recorded size and bytes (a link that recorded neither is found by name); every hit is relinked in one undo step with the size and layer-options rules of links.relink; nothing found leaves the document untouched. A folder outside the automation read roots is refused. Not on the web",
             has_doc,
             search::find_missing
         ),
@@ -1616,9 +1616,17 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         // Refused outright: candidates outside the automation read root would only look missing.
         crate::file_access::check_read(dir).map_err(EngineError::Other)?;
     }
-    let ext = str_param(p, "extension").map(|e| e.trim_start_matches('.').to_string());
-    if ext.as_ref().is_some_and(|e| e.contains(['/', '\\', '\0'])) {
-        return Err(bad("links.relinkFolder", "extension must not contain path separators or NUL"));
+    let ext = str_param(p, "extension").map(|e| e.strip_prefix('.').unwrap_or(e).to_string());
+    if let Some(e) = &ext {
+        if e.contains(['/', '\\', '\0']) {
+            return Err(bad("links.relinkFolder", "extension must not contain path separators or NUL"));
+        }
+        if e.is_empty() {
+            return Err(bad("links.relinkFolder", "extension must not be empty"));
+        }
+        if e.chars().count() > 16 {
+            return Err(bad("links.relinkFolder", "extension must be at most 16 characters"));
+        }
     }
     if dir.is_none() && ext.is_none() {
         return Err(bad("links.relinkFolder", "give `dir` and/or `extension`"));
@@ -1805,22 +1813,7 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
     let unused: Vec<String> = files.iter().zip(&used).filter(|(_, u)| !**u).map(|((n, _), _)| n.clone()).collect();
     let n = fresh.len();
     if n > 0 {
-        s.edit(|d, _| {
-            let (mut flat, mut natural) = (BTreeSet::new(), BTreeMap::new());
-            for (aid, a, n) in fresh {
-                if flat_raster(&a.mime) {
-                    flat.insert(aid);
-                }
-                natural.insert(aid, n);
-                d.assets.insert(aid, a);
-            }
-            // One reachability check and one walk for the whole batch.
-            size::apply_size_rule(d, &natural, preserve, ID)?;
-            if !d.drop_layer_options(&flat) {
-                return Err(too_deep(ID));
-            }
-            Ok(())
-        })?;
+        s.edit(|d, _| put_relinked(d, fresh, preserve, ID))?;
         s.link_checks.images.clear();
         designcraft_doc::asset_data::links_changed();
     }
@@ -2049,7 +2042,7 @@ mod search;
 mod size;
 mod unlink;
 
-pub use search::{MissingLink, MissingSearch, default_search_roots, search_missing};
+pub use search::{FILES_PER_ROOT, MissingLink, MissingSearch, default_search_roots, search_missing};
 #[cfg(test)]
 mod tests;
 

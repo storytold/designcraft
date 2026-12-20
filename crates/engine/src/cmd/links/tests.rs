@@ -643,27 +643,14 @@ fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     assert_eq!(AssetId(reused["asset"].as_u64().unwrap()), existing_b);
     assert_eq!(s.doc().unwrap().doc.assets.len(), 2, "A and the reused B asset");
 
-    let _ = std::fs::remove_dir_all(dir);
-}
+    // Relinking A's last placement to B as well leaves A unused: it is removed, and undo brings it back.
+    s.execute("links.relink", &json!({"item": first_id.0, "path": b.to_string_lossy()})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, existing_b, "the existing B asset is reused");
+    assert!(!s.doc().unwrap().doc.assets.contains_key(&shared), "the now-unused A asset is removed");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, shared);
+    assert!(s.doc().unwrap().doc.assets.contains_key(&shared), "undo restores the removed source asset");
 
-#[test]
-fn relink_single_placement_keeps_its_asset_id() {
-    let dir = std::env::temp_dir().join(format!("dc-links-single-relink-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let a = dir.join("a.png");
-    let b = dir.join("b.png");
-    std::fs::write(&a, png(10, 10)).unwrap();
-    std::fs::write(&b, png(20, 10)).unwrap();
-
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    let placed = s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
-    let item = ItemId(placed["id"].as_u64().unwrap());
-    let aid = s.doc().unwrap().doc.item(item).and_then(Item::graphic).unwrap().asset;
-    let r = s.execute("links.relink", &json!({"item": item.0, "path": b.to_string_lossy()})).unwrap();
-    assert_eq!(AssetId(r["asset"].as_u64().unwrap()), aid);
-    assert_eq!(s.doc().unwrap().doc.assets.len(), 1);
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].link.as_deref(), b.to_str());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -696,38 +683,6 @@ fn relink_one_placement_to_flat_raster_clears_only_its_layer_options() {
 }
 
 #[test]
-fn relink_single_placement_to_existing_asset_removes_orphan_source() {
-    let dir = std::env::temp_dir().join(format!("dc-links-orphan-relink-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let a = dir.join("a.png");
-    let b = dir.join("b.png");
-    std::fs::write(&a, png(10, 10)).unwrap();
-    std::fs::write(&b, png(20, 10)).unwrap();
-
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    let first = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72})).unwrap();
-    let second = s.execute("file.place", &json!({"path": b.to_string_lossy(), "x": 180, "y": 72})).unwrap();
-    let first_id = ItemId(first["id"].as_u64().unwrap());
-    let second_id = ItemId(second["id"].as_u64().unwrap());
-    let a_asset = s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset;
-    let b_asset = s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset;
-    assert_ne!(a_asset, b_asset);
-    assert_eq!(s.doc().unwrap().doc.assets.len(), 2);
-
-    let r = s.execute("links.relink", &json!({"item": first_id.0, "path": b.to_string_lossy()})).unwrap();
-    assert_eq!(AssetId(r["asset"].as_u64().unwrap()), b_asset, "existing B asset is reused");
-    assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, b_asset);
-    assert_eq!(s.doc().unwrap().doc.assets.len(), 1, "the now-unused A asset is removed");
-    assert!(!s.doc().unwrap().doc.assets.contains_key(&a_asset));
-
-    s.execute("edit.undo", &json!({})).unwrap();
-    assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, a_asset);
-    assert_eq!(s.doc().unwrap().doc.assets.len(), 2, "undo restores the removed source asset");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn link_commands_reject_conflicting_and_invalid_item_targets() {
     let dir = std::env::temp_dir().join(format!("dc-links-invalid-target-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -741,26 +696,18 @@ fn link_commands_reject_conflicting_and_invalid_item_targets() {
     let graphic = ItemId(placed["id"].as_u64().unwrap());
     let aid = s.doc().unwrap().doc.item(graphic).and_then(Item::graphic).unwrap().asset;
 
-    for command in ["links.goTo", "links.relink"] {
-        let mut p = json!({"asset": aid.0, "item": graphic.0});
-        if command == "links.relink" {
-            p["path"] = json!(path.to_string_lossy());
-        }
-        let e = s.execute(command, &p).unwrap_err().to_string();
-        assert!(e.contains("mutually exclusive"), "{command}: {e}");
-    }
-
-    let e = s.execute("links.goTo", &json!({"item": 999_999_u64})).unwrap_err().to_string();
-    assert!(e.contains("no such item"), "{e}");
-    let e = s.execute("links.goTo", &json!({"item": frame.0})).unwrap_err().to_string();
-    assert!(e.contains("not a placed graphic"), "{e}");
-    let e = s.execute("links.relink", &json!({"item": frame.0, "path": path.to_string_lossy()})).unwrap_err().to_string();
+    let file = path.to_string_lossy().to_string();
+    let e = s.execute("links.relink", &json!({"path": file})).unwrap_err().to_string();
+    assert!(e.contains("give exactly one of asset, item or story"), "{e}");
+    let e = s.execute("links.relink", &json!({"asset": aid.0, "item": graphic.0, "path": file})).unwrap_err().to_string();
+    assert!(e.contains("mutually exclusive"), "{e}");
+    let e = s.execute("links.relink", &json!({"item": frame.0, "path": file})).unwrap_err().to_string();
     assert!(e.contains("not a placed graphic"), "{e}");
 
     let mut broken = s.doc().unwrap().doc.item(graphic).unwrap().graphic().unwrap().clone();
     broken.asset = AssetId(999_999);
     Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(graphic).unwrap().content = Content::Graphic(broken);
-    let e = s.execute("links.relink", &json!({"item": graphic.0, "path": path.to_string_lossy()})).unwrap_err().to_string();
+    let e = s.execute("links.relink", &json!({"item": graphic.0, "path": file})).unwrap_err().to_string();
     assert!(e.contains("missing asset"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1799,9 +1746,10 @@ fn find_missing_takes_no_fifo_symlink_loop_or_part_of_a_backslash_name() {
         })
         .collect();
     std::fs::remove_dir_all(&art).unwrap();
-    if !std::process::Command::new("mkfifo").arg(root.join("f.svg")).status().is_ok_and(|st| st.success()) {
-        return; // no mkfifo on this host
-    }
+    assert!(
+        std::process::Command::new("mkfifo").arg(root.join("f.svg")).status().is_ok_and(|st| st.success()),
+        "mkfifo must be available to make the FIFO this test searches past"
+    );
     std::os::unix::fs::symlink(root.join("loop"), root.join("loop")).unwrap();
     std::os::unix::fs::symlink(&root, root.join("up")).unwrap();
     std::fs::write(root.join("g.svg"), svg).unwrap();

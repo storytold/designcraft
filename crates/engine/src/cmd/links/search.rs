@@ -19,8 +19,7 @@ use crate::{Result, Session};
 const MAX_DEFAULT_ROOTS: usize = 8;
 
 /// The most files indexed in each folder tree `links.findMissing` searches.
-#[cfg(not(target_arch = "wasm32"))]
-const FILES_PER_ROOT: usize = 20_000;
+pub const FILES_PER_ROOT: usize = 20_000;
 
 /// A missing graphic to look for, copied out of the document so a thread can search for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,13 +221,21 @@ fn find_missing_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Re
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
 
-    // The missing graphics, and the folders of the OK ones (default search roots).
+    // The UI searches once its own worker has settled, while the open check may still say `checking`:
+    // then a graphic counts as missing when no file is at its stored path or its relative fallback.
+    let no_file = |a: &designcraft_doc::Asset| {
+        designcraft_doc::LinkedSource::of(a, document).is_none_or(|src| crate::asset_io::candidates(&src).iter().all(|p| !crate::io::is_file(p)))
+    };
+    // The missing graphics, and the folders of the OK ones (default search roots). An auto-embedded
+    // graphic keeps its bytes in the document and isn't missing (as in `links.summary`).
     let mut missing = Vec::new();
     let mut ok_dirs = Vec::new();
     for a in d.assets.values() {
         let Some(link) = a.link.as_deref() else { continue };
         match image_status(a, document, images, Some(&st.links)).0 {
-            "missing" => missing.push(MissingLink {
+            "missing" | "checking" if a.auto_embedded => {}
+            "checking" if found.is_none() || !no_file(a) => {}
+            "missing" | "checking" => missing.push(MissingLink {
                 asset: a.id,
                 stored: link.to_string(),
                 size: a.link_fingerprint.as_ref().map(|f| f.size),
