@@ -273,8 +273,10 @@ fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority
     s.execute("style.cell.create", &json!({"name": "Head", "stroke": {"weight": 2, "color": "[Black]"}})).unwrap();
     s.execute("style.table.create", &json!({"name": "Grid", "header": "Head"})).unwrap();
     s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
-    // A hand edit that repeats the style's stroke gives the edges a drawing priority.
-    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 2, "color": "[Black]", "edges": ["all"]}})).unwrap();
+    // Hand edits that change the edges and set them back to the style's stroke leave them a drawing priority.
+    for color in ["[Paper]", "[Black]"] {
+        s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 2, "color": color, "edges": ["all"]}})).unwrap();
+    }
     let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
     let blank = Cell::default();
     assert_ne!(header(&s).stroke_priorities, blank.stroke_priorities);
