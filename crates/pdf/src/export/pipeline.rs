@@ -155,9 +155,11 @@ pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
             || opts.output.conversion != crate::ColorConversion::None)
 }
 
-/// Like [`export_pdf`], also returning warnings about approximated or dropped features.
+/// Like [`export_pdf`], also returning warnings about approximated or dropped features. Colours
+/// are written in `doc`'s own colour context (its profiles and intents over the working settings),
+/// whichever document is shown.
 pub fn export_pdf_with_report(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<ExportReport> {
-    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, &designcraft_color::cms::active()))
+    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, &designcraft_color::cms::for_document(&doc.color_profiles)))
 }
 
 /// [`export_pdf_with_report`] with the colour settings of `cms` for the print output, rather than
@@ -401,7 +403,7 @@ fn export_with_form_fields(
             None => warnings.push("PDF/X-4: the XMP metadata date couldn't be added".into()),
         }
     }
-    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), opts.standard, &mut warnings)?;
+    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), cms, opts.standard, &mut warnings)?;
     if opts.standard == Standard::PdfX4 {
         for issue in crate::pdfx::check_pdfx4(&bytes) {
             warnings.push(format!("PDF/X-4: {issue}"));
