@@ -300,7 +300,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         border: border.is_some() && !keep_border,
     };
     let release = (what.row_fills || what.column_fills || what.row_strokes || what.column_strokes || what.border).then_some(what);
-    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
+    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?;
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let stroke_order: Option<StrokeOrder> = enum_param(p, "strokeOrder", "bestJoins, rowsInFront, columnsInFront or legacy")?;
@@ -402,11 +402,13 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"options": t.options}))
     };
+    // The edit runs once, on a copy, which then replaces the table: a large table is copied once.
     // A call that changes nothing (a repeat) leaves the table, and the undo history, alone.
-    let mut trial = current.clone();
-    let mut out = apply(&mut trial, &mut Moves::default())?;
-    if trial != current {
-        out = edit_table_following(s, &g, apply)?;
+    let mut table = current.clone();
+    let mut moves = Moves::default();
+    let mut out = apply(&mut table, &mut moves)?;
+    if table != *current {
+        replace_table_following(s, &g, table, &moves)?;
     }
     if let Some(c) = &caption {
         super::caption::apply(s, &g, c)?;
@@ -483,17 +485,18 @@ impl Moves {
     }
 }
 
-/// `edit_table` for an edit that may insert or delete rows and columns: the selection follows
-/// the cells it was in, and only a selection in removed cells moves to a neighbour.
-fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, &mut Moves) -> Result<T>) -> Result<T> {
+/// Replace the target table with `table`, an edited copy, in one edit that may have inserted or
+/// deleted rows and columns (`moves`): the selection follows the cells it was in, and only a
+/// selection in removed cells moves to a neighbour.
+fn replace_table_following(s: &mut Session, g: &Tgt, table: Table, moves: &Moves) -> Result<()> {
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
-        let t = st.find_table_mut(g.table).ok_or_else(|| bad(CMD, "no table"))?;
-        let mut moves = Moves::default();
-        let r = f(t, &mut moves)?;
+        // The slot itself, not `find_table_mut`, which would copy the table only to overwrite it.
+        let slot = st.table_host_mut(g.table).and_then(|host| host.tables.get_mut(&g.table)).ok_or_else(|| bad(CMD, "no table"))?;
+        *slot = std::sync::Arc::new(table);
         moves.follow(sel, g.story, g.table);
         clamp_selection(d, sel);
-        Ok(r)
+        Ok(())
     })
 }
 
