@@ -451,12 +451,42 @@ pub(crate) mod framework {
         pub(in crate::panels) copies: Vec<String>,
         /// The selected groups.
         pub(in crate::panels) groups: Vec<String>,
-        /// The group whose row has the focus (the selection's lead).
+        /// The group whose row has the focus: the focused row, else the selection's lead.
         pub(in crate::panels) lead_group: Option<String>,
     }
 
+    /// The row that last had the key focus inside the list `list` (`shown`: the rows it drew, `list_focus`: its own
+    /// node, focused with no row). A screen reader's Focus and the focus coming back from a dialog land on a row
+    /// without moving the selection's lead, so the panel menu's group items follow this row. It lapses when the list
+    /// itself takes the focus, when the lead moves or when the row is no longer shown (`shows`).
+    pub(in crate::panels) fn focused_row(
+        ctx: &egui::Context,
+        (list, list_focus): (egui::Id, egui::Id),
+        shown: &[craft_ui_widgets::contract::ShownRow<StyleRow>],
+        lead: Option<&StyleRow>,
+        shows: impl Fn(&StyleRow) -> bool,
+    ) -> Option<StyleRow> {
+        let id = list.with("focused-row");
+        // The node assistive technology was told has the focus: the list's focused row, not the list's own id.
+        let focus = craft_ui_widgets::runtime::access::focused_node(ctx);
+        if let Some(row) = focus.and_then(|f| shown.iter().find(|row| row.id == f)) {
+            ctx.data_mut(|d| d.insert_temp(id, (row.key.clone(), lead.cloned())));
+        } else if focus == Some(list_focus) {
+            ctx.data_mut(|d| d.remove::<(StyleRow, Option<StyleRow>)>(id));
+        }
+        match ctx.data(|d| d.get_temp::<(StyleRow, Option<StyleRow>)>(id)) {
+            Some((row, at)) if at.as_ref() == lead && shows(&row) => Some(row),
+            Some(_) => {
+                ctx.data_mut(|d| d.remove::<(StyleRow, Option<StyleRow>)>(id));
+                None
+            }
+            None => None,
+        }
+    }
+
     impl Picked {
-        pub(in crate::panels) fn of(store: &ListSelection<StyleRow>, kind: StyleKind, current: Option<&str>) -> Self {
+        /// `focused`: the row [`focused_row`] gives.
+        pub(in crate::panels) fn of(store: &ListSelection<StyleRow>, kind: StyleKind, current: Option<&str>, focused: Option<&StyleRow>) -> Self {
             let styles = || store.keys().iter().filter_map(StyleRow::style);
             let mut copies: Vec<String> = styles().filter(|n| duplicable(kind, n)).map(str::to_owned).collect();
             // The current style stands in only when no row is picked: a picked [None] or group copies no other style.
@@ -467,7 +497,7 @@ pub(crate) mod framework {
                 names: styles().filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect(),
                 copies,
                 groups: store.keys().iter().filter_map(StyleRow::group).map(str::to_owned).collect(),
-                lead_group: store.lead().and_then(StyleRow::group).map(str::to_owned),
+                lead_group: focused.or(store.lead()).and_then(StyleRow::group).map(str::to_owned),
             }
         }
 
@@ -710,7 +740,6 @@ pub(crate) mod framework {
                 }
                 let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
                 let mods = craft_ui_widgets::runtime::pointer::mods(&ctx);
-                let several = store.keys().iter().filter(|k| k.style().is_some()).count() > 1;
                 let gesture = style_gesture(&ctx);
                 let mut empty_asked = false;
                 for event in &events {
@@ -725,7 +754,7 @@ pub(crate) mod framework {
                                 if editable {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
-                            } else if out.activation_clicks == 0 && several {
+                            } else if out.activation_clicks == 0 && store.keys().iter().filter(|k| k.style().is_some()).count() > 1 {
                                 acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else if gesture != Some(StyleGesture::OptionsOnly) {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
@@ -763,7 +792,8 @@ pub(crate) mod framework {
                     names_sel.arm(&ctx, list_id);
                 }
                 names_sel.keep(&ctx);
-                let picked = Picked::of(store, kind, current.as_deref());
+                let focused = focused_row(&ctx, (list_id, out.response.id), &out.shown, store.lead(), |key| kit.shows(key));
+                let picked = Picked::of(store, kind, current.as_deref(), focused.as_ref());
                 Row::new().id_salt("styles_footer").fill_width().show(ui, |ui, _| {
                     let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
                     Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
@@ -1013,7 +1043,8 @@ pub(crate) mod framework {
                     names_sel.arm(&ctx, list_id);
                 }
                 names_sel.keep(&ctx);
-                let picked = Picked::of(store, kind, current.as_ref().map(|(n, _)| n.as_str()));
+                let focused = focused_row(&ctx, (list_id, out.response.id), &out.shown, store.lead(), |key| kit.shows(key));
+                let picked = Picked::of(store, kind, current.as_ref().map(|(n, _)| n.as_str()), focused.as_ref());
                 Row::new().id_salt("object_styles_footer").fill_width().show(ui, |ui, _| {
                     let label = menu_label(&lang, "Object Styles");
                     let opener = glyph_button(ui, "object_styles_menu_opener", "menu", &label, true, true);
@@ -1897,47 +1928,6 @@ mod tests {
         assert_eq!(text_style_undo_len(&h), undo + 1);
     }
 
-    /// A double click on a paragraph style row opens its options (its first click applies). Cmd+Shift+Alt opens them
-    /// and applies nothing; an Alt+Shift click applies and clears overrides. Both make the row the selection alone.
-    #[test]
-    fn paragraph_style_double_click_opens_options_and_shift_gestures_select_one_row() {
-        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({})).unwrap();
-        for name in ["Body", "Heading", "Cedar"] {
-            app.run("style.paragraph.create", json!({"name": name})).unwrap();
-        }
-        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Words"})).unwrap();
-        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
-        let mut h = panel_harness_stepped(app, vec2(380.0, 520.0), true, paragraph, 0.05);
-        let applied =
-            |h: &Harness<'_, DesignApp>| text_style_commands(h).into_iter().filter(|(id, _)| id == "style.paragraph.apply").collect::<Vec<_>>();
-        let options = |h: &Harness<'_, DesignApp>| {
-            h.state().ui.dialog.as_ref().filter(|d| d.id == "paragraphStyleOptions").and_then(|d| d.fields.get("name").cloned())
-        };
-
-        text_style_row_double(&mut h, "Cedar", egui::Modifiers::NONE);
-        assert_eq!(options(&h), Some(json!("Cedar")), "a double click opens the options");
-        assert_eq!(applied(&h).len(), 1, "its first click applied");
-        h.state_mut().ui.dialog = None;
-        text_style_steps(&mut h, 10);
-
-        text_style_row_press(&mut h, "Heading", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
-        text_style_steps(&mut h, 10);
-        let gesture = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT | egui::Modifiers::ALT;
-        text_style_row_double(&mut h, "Body", gesture);
-        assert_eq!(options(&h), Some(json!("Body")), "a Cmd+Shift+Alt double click opens the options");
-        assert_eq!(applied(&h).len(), 1, "and applies nothing");
-        assert_eq!(picked_paragraph_styles(&h), vec!["Body".to_owned()], "the row alone is selected");
-        h.state_mut().ui.dialog = None;
-        text_style_steps(&mut h, 10);
-
-        text_style_row_press(&mut h, "Heading", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
-        text_style_steps(&mut h, 10);
-        text_style_row_press(&mut h, "Cedar", egui::PointerButton::Primary, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
-        assert_eq!(applied(&h).last().map(|(_, p)| p.clone()), Some(json!({"name": "Cedar", "clearOverrides": true})), "Alt+Shift applies, clearing");
-        assert_eq!(picked_paragraph_styles(&h), vec!["Cedar".to_owned()], "and selects the row alone");
-    }
-
     /// The Paragraph Styles panel, then the window's dialogs, in the order the app draws them.
     fn paragraph_and_dialogs(app: &mut DesignApp, ui: &mut egui::Ui) {
         paragraph(app, ui);
@@ -2010,6 +2000,27 @@ mod tests {
         assert!(h.state().session.active().unwrap().doc.styles.para("Alpha").is_some(), "the dialog only asks");
     }
 
+    /// A group row focused without the arrow keys (a screen reader's Focus) is the group the panel menu's Delete Style
+    /// Group… deletes, though the selection's lead is another row.
+    #[test]
+    fn the_panel_menu_deletes_the_focused_group_row() {
+        use egui::accesskit::Role;
+        let app = grouped_styles_app(&["Body", "G/A"], "Body");
+        let mut h = panel_harness(app, vec2(1000.0, 800.0), true, paragraph_and_dialogs);
+        text_style_row_click(&mut h, "Body");
+        h.get_by(|node| node.role() == Role::TreeItem && node.label().is_some_and(|label| names_row(&label, "G"))).focus();
+        text_style_steps(&mut h, 3);
+        let menu = h.query_all_by_label("Paragraph Styles Menu").next().expect("the footer's menu button").rect().center();
+        text_style_event(&mut h, egui::Event::PointerMoved(menu));
+        text_style_pointer(&mut h, menu, true);
+        text_style_pointer(&mut h, menu, false);
+        text_style_steps(&mut h, 3);
+        assert!(!h.get_by_label("Delete Style Group…").accesskit_node().is_disabled(), "the focused group can be deleted");
+        text_style_click_item(&mut h, "Delete Style Group…");
+        let dialog = h.state().ui.dialog.as_ref().filter(|d| d.id == crate::dialogs::framework::style_forms::DELETE_GROUP_ID);
+        assert_eq!(dialog.and_then(|d| d.fields.get("group").cloned()), Some(json!("G")), "its dialog opens for the focused group");
+    }
+
     /// With more styles than the panel has room for, the list scrolls and the footer keeps its place inside the panel.
     #[test]
     fn a_long_style_list_leaves_the_footer_inside_the_panel() {
@@ -2040,5 +2051,46 @@ mod tests {
         assert!(current("Body").is_some_and(|state| state != AriaCurrent::False), "the current style's row is current");
         assert!(current("Other").is_none_or(|state| state == AriaCurrent::False), "another row is not");
         assert!(picked_paragraph_styles(&h).is_empty(), "though no row is selected");
+    }
+
+    /// A double click on a paragraph style row opens its options (its first click applies). Cmd+Shift+Alt opens them
+    /// and applies nothing; an Alt+Shift click applies and clears overrides. Both make the row the selection alone.
+    #[test]
+    fn paragraph_style_double_click_opens_options_and_shift_gestures_select_one_row() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["Body", "Heading", "Cedar"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Words"})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let mut h = panel_harness_stepped(app, vec2(380.0, 520.0), true, paragraph, 0.05);
+        let applied =
+            |h: &Harness<'_, DesignApp>| text_style_commands(h).into_iter().filter(|(id, _)| id == "style.paragraph.apply").collect::<Vec<_>>();
+        let options = |h: &Harness<'_, DesignApp>| {
+            h.state().ui.dialog.as_ref().filter(|d| d.id == "paragraphStyleOptions").and_then(|d| d.fields.get("name").cloned())
+        };
+
+        text_style_row_double(&mut h, "Cedar", egui::Modifiers::NONE);
+        assert_eq!(options(&h), Some(json!("Cedar")), "a double click opens the options");
+        assert_eq!(applied(&h).len(), 1, "its first click applied");
+        h.state_mut().ui.dialog = None;
+        text_style_steps(&mut h, 10);
+
+        text_style_row_press(&mut h, "Heading", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_steps(&mut h, 10);
+        let gesture = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT | egui::Modifiers::ALT;
+        text_style_row_double(&mut h, "Body", gesture);
+        assert_eq!(options(&h), Some(json!("Body")), "a Cmd+Shift+Alt double click opens the options");
+        assert_eq!(applied(&h).len(), 1, "and applies nothing");
+        assert_eq!(picked_paragraph_styles(&h), vec!["Body".to_owned()], "the row alone is selected");
+        h.state_mut().ui.dialog = None;
+        text_style_steps(&mut h, 10);
+
+        text_style_row_press(&mut h, "Heading", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_steps(&mut h, 10);
+        text_style_row_press(&mut h, "Cedar", egui::PointerButton::Primary, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
+        assert_eq!(applied(&h).last().map(|(_, p)| p.clone()), Some(json!({"name": "Cedar", "clearOverrides": true})), "Alt+Shift applies, clearing");
+        assert_eq!(picked_paragraph_styles(&h), vec!["Cedar".to_owned()], "and selects the row alone");
     }
 }

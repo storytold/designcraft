@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 
 use super::styles::StyleRow;
 use super::styles::framework::{
-    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect,
-    last_rect, list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items, style_text,
+    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, focused_row, glyph_button, group_events, group_menu, item,
+    keep_rect, last_rect, list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items,
+    style_text,
 };
 use crate::DesignApp;
 use crate::dialogs::table_style_forms;
@@ -497,7 +498,8 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                 names_sel.arm(&ctx, list_id);
             }
             names_sel.keep(&ctx);
-            let picked = Picked::of(store, style_kind, editable_current.as_deref());
+            let focused = focused_row(&ctx, (list_id, out.response.id), &out.shown, store.lead(), |key| kit.shows(key));
+            let picked = Picked::of(store, style_kind, editable_current.as_deref(), focused.as_ref());
             Row::new().id_salt("table_styles_footer").fill_width().show(ui, |ui, _| {
                 let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
                 Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
