@@ -222,7 +222,7 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
 /// styles and swatches it names that `d` lacks.
-fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) {
+pub(crate) fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
     for a in refs {
@@ -570,7 +570,7 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
 /// Text from the system clipboard as story text: Unix line ends, and none of the private-use
 /// characters (U+E000–U+E1FF) that stories use as markers for breaks, footnotes, tables and
 /// variables, since a stray one would be read as a marker without its payload.
-fn outside_text(text: &str) -> Result<String> {
+pub(crate) fn outside_text(text: &str) -> Result<String> {
     let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !designcraft_doc::is_story_marker(*c)).collect();
     if text.is_empty() { Err(super::bad("edit.paste", "the clipboard holds no text")) } else { Ok(text) }
 }
@@ -651,7 +651,7 @@ pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_
 
 /// `st` without the markers a cell or footnote can't hold: footnotes, endnotes, editorial notes
 /// and cross-references, and with `tables` (footnote text) tables too.
-pub(super) fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> designcraft_doc::Story {
+pub(crate) fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> designcraft_doc::Story {
     let mut out = st.clone();
     let marks: &[char] = &[
         designcraft_doc::FOOTNOTE_REF,

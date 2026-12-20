@@ -170,8 +170,8 @@ fn grep_in_the_documents_dialect() {
     let m = s.execute("find.find", &json!({"find": r"\u\l+", "grep": true, "caseSensitive": true})).unwrap();
     let words: Vec<&str> = m.as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
     assert_eq!(words, ["Москва", "Paris"]);
-    // `~=` en dash, `\h` space, `\r` paragraph end; the change uses groups, `~S` and `\r`.
-    let r = s.execute("find.change", &json!({"find": r"(\d)~=(\d)\h(\l+)\.\r", "change": r"$1~=$2~S$3!\r", "grep": true})).unwrap();
+    // `~=` en dash, `\h` space, `\r` paragraph end; the change uses groups, `~s` and `\r`.
+    let r = s.execute("find.change", &json!({"find": r"(\d)~=(\d)\h(\l+)\.\r", "change": r"$1~=$2~s$3!\r", "grep": true})).unwrap();
     assert_eq!(r["count"], 1);
     let sid = s.execute("document.inspect", &json!({})).unwrap()["stories"][0]["id"].as_u64().unwrap();
     let text = s.execute("story.get", &json!({"story": sid})).unwrap()["text"].as_str().unwrap().to_string();
@@ -1051,10 +1051,11 @@ fn text_and_grep_target_forced_line_breaks_and_paragraph_returns_independently()
 #[test]
 fn text_metachars_parse_single_pass_and_extended_codes() {
     use designcraft_doc::story;
-    assert_eq!(super::metachars("^^p"), "^p");
-    assert_eq!(super::metachars("^^^p"), "^\n");
-    assert_eq!(super::metachars("a^"), "a^");
-    assert_eq!(super::metachars("^q"), "^q");
+    let metachars = |t: &str| designcraft_compose::grep::Replacement::text(t).unwrap().expand(None, Default::default(), usize::MAX).unwrap().text;
+    assert_eq!(metachars("^^p"), "^p");
+    assert_eq!(metachars("^^^p"), "^\n");
+    assert_eq!(metachars("a^"), "a^");
+    assert_eq!(metachars("^q"), "^q");
 
     let cases = [
         ("^p", '\n'),
@@ -1078,7 +1079,7 @@ fn text_metachars_parse_single_pass_and_extended_codes() {
         ("^=", '\u{2013}'),
         ("^-", '\u{AD}'),
         ("^~", '\u{2011}'),
-        ("^S", '\u{A0}'),
+        ("^S", '\u{202F}'),
         ("^s", '\u{A0}'),
         ("^m", '\u{2003}'),
         ("^>", '\u{2002}'),
@@ -1104,7 +1105,7 @@ fn text_metachars_parse_single_pass_and_extended_codes() {
         ("^^", '^'),
     ];
     for (token, ch) in cases {
-        assert_eq!(super::metachars(token), ch.to_string(), "token {token}");
+        assert_eq!(metachars(token), ch.to_string(), "token {token}");
     }
 
     let (mut s, sid) = scope_session("a\u{2003}b\u{E006}c\u{2014}d");

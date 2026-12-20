@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use designcraft_compose::grep::{Grep, GrepError, GrepOptions, translate_literal_replacement, translate_replacement};
+use designcraft_compose::grep::{ClipText, Expanded, Grep, GrepError, GrepOptions, Replacement};
 use designcraft_doc::story::floor_char_boundary;
 use designcraft_doc::{CellAddr, Document, Selection, Story, StoryId, Styles, TextSel};
 use serde_json::{Value, json};
@@ -15,10 +15,10 @@ use crate::{DocState, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "find.objects", "Find Object", [], None,
-        "{fill?, stroke?: swatch, strokeWeight?, opacity? (0–1), kind?: text|graphic|shape|line|group, layer?, label?, select?: bool (default true)} → {ids} — Find/Change › Object, through the document",
+        "{fill?, stroke?: swatch, strokeWeight?, opacity? (0–1), kind?: text|graphic|shape|line|group, layer?, label?, objectStyle?: object style name, attrs?: {path: value} (dotted paths into the object's saved fields under fill, stroke, corners, opacity, blend, effects, wrap or nonprinting, such as stroke.type.kind, stroke.tint, corners.corners.0.shape, wrap.mode, effects.dropShadow.distance; short forms stroke.kind, corners.shape and corners.size; a path holds when the object already has that value; an unknown root or path, or a value its field can't take, is an error), effectsOn?: {dropShadow|innerShadow|outerGlow|innerGlow|bevel|satin|basicFeather|directionalFeather|gradientFeather: bool} (on or off; an absent or null effect is ignored; basicFeather is on while effects.feather is above 0), select?: bool (default true)} → {ids} — Find/Change › Object, through the document (spreads, then parent spreads, nested objects included)",
         has_doc, |s, p| {
             s.reset_find_scope();
-            let ids = find_objects(&s.doc()?.doc, p);
+            let ids = objects::Criteria::parse(&s.doc()?.doc, p, "find.objects")?.find(&s.doc()?.doc);
             if p.get("select").and_then(Value::as_bool).unwrap_or(true) && !ids.is_empty() {
                 let st = s.doc_mut()?;
                 st.selection = designcraft_doc::Selection::items(ids.clone());
@@ -31,117 +31,79 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All (Object)",
             [],
             None,
-            "{…the criteria of find.objects, change: {fill?, stroke?, strokeWeight?, opacity?}} → {changed}",
+            "{…the criteria of find.objects, selected?: bool (Change: only the selected objects that meet the criteria), change: {fill?, stroke?, strokeWeight?, opacity?, attrs?: {path: value} (the paths of find.objects' attrs, set in key order and clamped as the field's own commands clamp them: opacities and tints 0–1, weights, sizes and distances 0 or more; a swatch path must name a swatch of the document), effectsOn?: {effect: bool} (the effects of find.objects' effectsOn, switched after attrs; basicFeather false sets effects.feather to 0, basicFeather true needs effects.feather above 0 in the same attrs)}} → {changed} — all changes are one undo step; an error changes nothing",
             has_doc,
             |s, p| {
+                const ID: &str = "find.changeObjects";
                 s.reset_find_scope();
-                let ids = find_objects(&s.doc()?.doc, p);
-                let ch = p.get("change").cloned().unwrap_or(Value::Null);
-                if !ch.is_object() {
-                    return Err(bad("find.changeObjects", "`change` required"));
-                }
-                s.edit(|d, _| {
-                    for id in &ids {
-                        let Some(it) = d.item_mut(*id) else { continue };
-                        if let Some(f) = ch.get("fill").and_then(Value::as_str) {
-                            it.fill = designcraft_doc::Fill::swatch(f);
-                        }
-                        if let Some(c) = ch.get("stroke").and_then(Value::as_str) {
-                            it.stroke.swatch = c.to_string();
-                        }
-                        if let Some(w) = ch.get("strokeWeight").and_then(Value::as_f64) {
-                            it.stroke.weight = w.max(0.0);
-                        }
-                        if let Some(o) = ch.get("opacity").and_then(Value::as_f64) {
-                            it.opacity = o.clamp(0.0, 1.0) as f32;
+                let st = s.doc()?;
+                let d = &st.doc;
+                let crit = objects::Criteria::parse(d, p, ID)?;
+                let change = objects::Change::parse(d, p.get("change").unwrap_or(&Value::Null), ID)?;
+                let selected = bool_or(p, "selected", false);
+                let mut changed = Vec::new();
+                for sp in d.spreads.iter().chain(d.parents.iter()) {
+                    for top in &sp.items {
+                        let mut err = None;
+                        top.walk(&mut |it| {
+                            if err.is_none() && crit.matches(it) && (!selected || st.selection.items.contains(&it.id)) {
+                                match change.apply(d, it, ID) {
+                                    Ok(new) => changed.push(new),
+                                    Err(e) => err = Some(e),
+                                }
+                            }
+                        });
+                        if let Some(e) = err {
+                            return Err(e);
                         }
                     }
-                    Ok(json!({"changed": ids.len()}))
+                }
+                if changed.is_empty() {
+                    return Ok(json!({"changed": 0}));
+                }
+                let n = changed.len();
+                s.edit(move |d, _| {
+                    for new in &changed {
+                        if let Some(it) = d.item_mut(new.id) {
+                            objects::copy_changed(new, it);
+                        }
+                    }
+                    Ok(json!({"changed": n}))
                 })
             }
         ),
+        cmd!(noundo "find.nextObject", "Find Next (Object)", [], None,
+        "{…the criteria of find.objects} → {id} or null — selects the first object that meets the criteria after the selected object, in find.objects' order; with no selection, or one that isn't a single object of that order, from the beginning; null after the last (no wrap)",
+        has_doc, |s, p| {
+            s.reset_find_scope();
+            let st = s.doc()?;
+            let order = objects::Criteria::parse(&st.doc, p, "find.nextObject")?.walk(&st.doc);
+            let start = match st.selection.items.as_slice() {
+                [one] => order.iter().position(|(id, _)| id == one).map_or(0, |k| k + 1),
+                _ => 0,
+            };
+            let Some(id) = order.get(start..).unwrap_or_default().iter().find_map(|(id, ok)| ok.then_some(*id)) else {
+                return Ok(Value::Null);
+            };
+            let st = s.doc_mut()?;
+            st.selection = designcraft_doc::Selection::items(vec![id]);
+            st.bump_revision();
+            Ok(json!({"id": id.0}))
+        }),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
-            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?: bool, caseSensitive?: bool (default: true with grep, else false), wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), grep?: bool, caseSensitive?: bool (default: true with grep, else false), wholeWord?: bool, scope?: document|story|selection|allDocuments (every open document), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), change?|first?|found?|attrs?|charStyle?|paraStyle?|changeGlyph?|clipboard?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}, document?: index of the open document (allDocuments)}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
             has_doc, find),
         cmd!(
             "find.change",
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), change (text metacharacters or GREP \\r, \\n, \\t, ~ codes, $0–$9), grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored), clipboard?: string (the system clipboard's text, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
-        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
+        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (every open document), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), change?|first?|found?|attrs?|charStyle?|paraStyle?|changeGlyph?|clipboard?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope; with allDocuments, when the active document is searched through, the next open document with a match becomes active and is searched from its start, and the result gains document; null after the last", has_doc, find_next),
     ]
-}
-
-/// Translate text-search metacharacters (`^p`, `^n`, `^t`, `^^`…) to our story encoding in one pass.
-fn metachars(s: &str) -> String {
-    use designcraft_doc::story;
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '^' {
-            out.push(ch);
-            continue;
-        }
-        let Some(code) = chars.next() else {
-            out.push('^');
-            break;
-        };
-        let mapped = match code {
-            '^' => '^',
-            'p' => '\n',
-            'n' => story::FORCED_LINE_BREAK,
-            't' => '\t',
-            'y' => story::RIGHT_INDENT_TAB,
-            'i' => story::INDENT_HERE,
-            '#' | 'N' => story::PAGE_NUMBER,
-            'X' => story::NEXT_PAGE_NUMBER,
-            'V' => story::PREV_PAGE_NUMBER,
-            'x' => story::SECTION_MARKER,
-            'M' => story::COLUMN_BREAK,
-            'R' => story::FRAME_BREAK,
-            'P' => story::PAGE_BREAK,
-            'L' => story::ODD_PAGE_BREAK,
-            'E' => story::EVEN_PAGE_BREAK,
-            'k' => '\u{200B}',
-            'j' => '\u{200C}',
-            '_' => '\u{2014}',
-            '=' => '\u{2013}',
-            '-' => '\u{AD}',
-            '~' => '\u{2011}',
-            'S' | 's' => '\u{A0}',
-            'm' => '\u{2003}',
-            '>' => '\u{2002}',
-            'f' => '\u{2001}',
-            '|' => '\u{200A}',
-            '%' => '\u{2006}',
-            '<' => '\u{2009}',
-            '4' => '\u{2005}',
-            '3' => '\u{2004}',
-            '.' => '\u{2008}',
-            '/' => '\u{2007}',
-            '8' => '\u{2022}',
-            '2' => '\u{A9}',
-            'e' => '\u{2026}',
-            '7' => '\u{B6}',
-            'r' => '\u{AE}',
-            '6' => '\u{A7}',
-            'd' => '\u{2122}',
-            '{' => '\u{201C}',
-            '}' => '\u{201D}',
-            '[' => '\u{2018}',
-            ']' => '\u{2019}',
-            other => {
-                out.push('^');
-                other
-            }
-        };
-        out.push(mapped);
-    }
-    out
 }
 
 /// `caseSensitive` as asked; unsaid, a GREP search minds case and a text search does not.
@@ -149,15 +111,16 @@ fn case_sensitive(p: &Value) -> bool {
     bool_or(p, "caseSensitive", bool_or(p, "grep", false))
 }
 
-/// The search pattern: GREP (in the documents' dialect, see `designcraft_compose::grep`) or
-/// literal text with metacharacters.
-fn build(p: &Value) -> Result<Grep> {
+/// The search pattern in `doc`: GREP (in the documents' dialect, see `designcraft_compose::grep`)
+/// or Text-tab text with `^` codes. Variable codes find `doc`'s variables.
+fn build(p: &Value, doc: &Document) -> Result<Grep> {
     let f = str_param(p, "find").ok_or_else(|| bad("find", "missing `find`"))?;
     if f.is_empty() {
         return Err(bad("find", "empty search"));
     }
     let opts = GrepOptions { case_insensitive: !case_sensitive(p), multi_line: true, whole_word: bool_or(p, "wholeWord", false) };
-    let re = if bool_or(p, "grep", false) { Grep::new(f, opts) } else { Grep::literal(&metachars(f), opts) };
+    let env = designcraft_compose::grep::GrepEnv::for_document(doc);
+    let re = if bool_or(p, "grep", false) { Grep::with_env(f, opts, &env) } else { Grep::text(f, opts, &env) };
     re.map_err(|e| bad("find", e))
 }
 
@@ -275,13 +238,19 @@ struct Search {
     format: Option<FindFormat>,
 }
 
-/// The search of a Find/Change request: an empty `find` needs a Find Format.
-fn search(p: &Value) -> Result<Search> {
+/// The search of a Find/Change request in `doc`: an empty `find` needs a Find Format.
+fn search(p: &Value, doc: &Document) -> Result<Search> {
     let format = FindFormat::from_params(p)?;
+    // A glyph search (params from `glyph::params`) finds its one character as it is.
+    if glyph::requested(p) {
+        let opts = GrepOptions { multi_line: true, ..GrepOptions::default() };
+        let re = Grep::literal(str_param(p, "find").unwrap_or(""), opts).map_err(|e| bad("find", e))?;
+        return Ok(Search { re: Some(re), format });
+    }
     if format.is_some() && str_param(p, "find") == Some("") {
         return Ok(Search { re: None, format });
     }
-    Ok(Search { re: Some(build(p)?), format })
+    Ok(Search { re: Some(build(p, doc)?), format })
 }
 
 impl Search {
@@ -339,25 +308,27 @@ impl Search {
         r: &Range<usize>,
         text: &str,
         range: &Range<usize>,
-        rep: &str,
+        rep: &Replacement,
+        clip: ClipText<'_>,
         grep: bool,
-    ) -> Result<Option<(Range<usize>, String)>> {
+    ) -> Result<Option<(Range<usize>, Expanded)>> {
         let spans = self.spans(d, sid, cell, r);
+        let fixed = || rep.expand(None, clip, MAX_CHANGE_BYTES);
         let Some(re) = &self.re else {
             let inside = !range.is_empty() && spans.unwrap_or_default().iter().any(|s| s.start <= range.start && range.end <= s.end);
-            return Ok(inside.then(|| (range.clone(), rep.to_string())));
+            return if inside { fixed().map(|e| Some((range.clone(), e))).map_err(|e| grep_change_err(e, MAX_CHANGE_BYTES)) } else { Ok(None) };
         };
         let found = if grep {
-            re.replacement_at(text, range.start, rep, MAX_CHANGE_BYTES)
+            re.replacement_at(text, range.start, rep, clip, MAX_CHANGE_BYTES)
         } else {
-            re.find_at(text, range.start).map(|m| m.map(|m| (m, rep.to_string())))
+            re.find_at(text, range.start).and_then(|m| m.map(|m| fixed().map(|e| (m, e))).transpose())
         };
         let found = found.map_err(|e| grep_change_err(e, MAX_CHANGE_BYTES))?;
         Ok(found.filter(|(m, _)| m == range && spans.as_ref().is_none_or(|s| within(s, m))))
     }
 
     /// The edits Change All makes in `text` (target `r` of story `sid`): `rep` expanded for each
-    /// GREP match, else `rep` itself.
+    /// GREP match, else the one expansion of `rep` for every match.
     #[allow(clippy::too_many_arguments)]
     fn replacements(
         &self,
@@ -366,24 +337,31 @@ impl Search {
         cell: Option<CellAddr>,
         r: &Range<usize>,
         text: &str,
-        rep: &str,
+        rep: &Replacement,
+        clip: ClipText<'_>,
         grep: bool,
         first_only: bool,
         max_bytes: usize,
-    ) -> Result<Vec<(Range<usize>, String)>> {
+    ) -> Result<Vec<(Range<usize>, Expanded)>> {
         let limit = if first_only { 1 } else { usize::MAX };
         match (&self.re, self.spans(d, sid, cell, r)) {
             (Some(re), spans) if grep => re
-                .replacements(text, rep, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)))
+                .replacements(text, rep, clip, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)))
                 .map_err(|e| grep_change_err(e, max_bytes)),
             _ => {
                 let found = self.find_all(d, sid, cell, r, text, limit)?;
+                if found.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let one = rep.expand(None, clip, max_bytes).map_err(|e| grep_change_err(e, max_bytes))?;
                 // Every match gets its own copy of the change: bounded before any is made.
-                let per_match = if rep.contains(designcraft_doc::is_break_char) { normalized_break_len(rep, Some('\n')) } else { rep.len() };
+                let text_len =
+                    if one.text.contains(designcraft_doc::is_break_char) { normalized_break_len(&one.text, Some('\n')) } else { one.text.len() };
+                let per_match = text_len.saturating_add(one.clip_at.len().saturating_mul(clip.formatted_len.unwrap_or(0)));
                 if found.len().saturating_mul(per_match) > max_bytes {
                     return Err(over_budget(&format!("changing {} matches to {} bytes each", found.len(), per_match), max_bytes));
                 }
-                Ok(found.into_iter().map(|m| (m, rep.to_string())).collect())
+                Ok(found.into_iter().map(|m| (m, one.clone())).collect())
             }
         }
     }
@@ -447,6 +425,8 @@ enum Domain {
     Story,
     Selection,
     Explicit(StoryId),
+    /// Every open document, each searched as `Document` searches one.
+    AllDocuments,
 }
 
 impl Domain {
@@ -457,6 +437,7 @@ impl Domain {
         match str_param(p, "scope").unwrap_or("document") {
             "story" => Self::Story,
             "selection" => Self::Selection,
+            "allDocuments" => Self::AllDocuments,
             _ => Self::Document,
         }
     }
@@ -474,6 +455,7 @@ struct Matcher {
     case_sensitive: bool,
     whole_word: bool,
     format: Option<FindFormat>,
+    glyph: bool,
 }
 
 impl Matcher {
@@ -484,6 +466,7 @@ impl Matcher {
             case_sensitive: case_sensitive(p),
             whole_word: bool_or(p, "wholeWord", false),
             format: FindFormat::from_params(p).ok().flatten(),
+            glyph: glyph::requested(p),
         }
     }
 }
@@ -506,6 +489,8 @@ pub(crate) struct FindContext {
     target: usize,
     offset: usize,
     last_match_end: Option<usize>,
+    /// All Documents: the uids of the documents Find Next has still to search after this one.
+    docs_left: Vec<u64>,
 }
 
 impl FindContext {
@@ -551,7 +536,7 @@ impl FindContext {
             let at = |want: Option<CellAddr>| self.targets.iter().position(|(sid, cell, _)| *sid == t.story && *cell == want);
             at(t.cell).or_else(|| at(None))
         });
-        if let Some(i) = start.filter(|_| self.domain == Domain::Document) {
+        if let Some(i) = start.filter(|_| matches!(self.domain, Domain::Document | Domain::AllDocuments)) {
             self.order.rotate_left(i);
         }
         let first = self.order.first().and_then(|i| self.targets.get(*i));
@@ -577,6 +562,15 @@ impl FindContext {
         self.offset = self.order.get(self.target).and_then(|i| self.targets.get(*i)).map_or(0, |(_, _, r)| r.start);
     }
 
+    /// Search the domain from its start, not from the caret (All Documents, in a document Find
+    /// Next has moved to).
+    fn rewind(&mut self) {
+        self.order = (0..self.targets.len()).collect();
+        self.target = 0;
+        self.last_match_end = None;
+        self.offset = self.targets.first().map_or(0, |(_, _, r)| r.start);
+    }
+
     fn advance_empty(&mut self, text: &str, relative_end: usize, end: usize) {
         // Move one Unicode scalar, not one byte; an endpoint is returned at most once.
         if let Some(ch) = text.get(relative_end..).and_then(|rest| rest.chars().next()) {
@@ -599,10 +593,12 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
     let st = s.doc()?;
     let domain = Domain::from_params(p);
     let matcher = Matcher::from_params(p);
+    let docs_left = if domain == Domain::AllDocuments { all_documents::others(s) } else { Vec::new() };
     if let Some(previous) = s.find_context.as_ref().filter(|c| c.is_current(st) && c.domain == domain) {
         let mut context = previous.clone();
         if context.matcher != matcher {
             context.matcher = matcher;
+            context.docs_left = docs_left;
             context.restart(st)?;
         }
         return Ok(context);
@@ -623,16 +619,7 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
             target_text(d, t.story, None, &r)?;
             vec![(t.story, None, r)]
         }
-        // Table cells and footnotes hold their own text outside `stories`; search them right after the story that anchors them.
-        Domain::Document => {
-            let mut targets = Vec::new();
-            for x in d.stories.values() {
-                targets.push((x.id, None, 0..x.len()));
-                cell_targets(x.id, x, 1, &mut targets);
-                targets.extend(x.notes.iter().map(|n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len())));
-            }
-            targets
-        }
+        Domain::Document | Domain::AllDocuments => document_targets(d),
     };
     let mut context = FindContext {
         document: Arc::downgrade(d),
@@ -646,9 +633,23 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
         target: 0,
         offset: 0,
         last_match_end: None,
+        docs_left,
     };
     context.restart(st)?;
     Ok(context)
+}
+
+/// What Document scope searches in `d`: each story, then its table cells (the cells of a table
+/// nested in a cell right after that cell) and footnotes, which hold their own text outside
+/// `stories`.
+fn document_targets(d: &Document) -> Vec<Target> {
+    let mut targets = Vec::new();
+    for x in d.stories.values() {
+        targets.push((x.id, None, 0..x.len()));
+        cell_targets(x.id, x, 1, &mut targets);
+        targets.extend(x.notes.iter().map(|n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len())));
+    }
+    targets
 }
 
 /// A target per cell of the tables in `st` (a story of `sid`'s tree whose tables are `depth`
@@ -674,34 +675,129 @@ fn cell_targets(sid: StoryId, st: &Story, depth: usize, out: &mut Vec<Target>) {
 const MAX_MATCHES: usize = 10_000;
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
-    let re = search(p)?;
-    re.check(&s.doc()?.doc.styles)?;
+    let rewritten = glyph::params(&s.doc()?.doc, p, false)?;
+    let p = rewritten.as_ref().unwrap_or(p);
+    let re = search(p, &s.doc()?.doc)?;
+    let all = all_documents::requested(p);
+    if all {
+        all_documents::check(s, &re)?;
+    } else {
+        re.check(&s.doc()?.doc.styles)?;
+    }
     let context = scope(s, p)?;
-    let st = s.doc()?;
     let mut out = Vec::new();
-    for (sid, cell, r) in &context.targets {
-        let text = target_text(&st.doc, *sid, *cell, r)?;
-        for m in re.find_all(&st.doc, *sid, *cell, r, text, MAX_MATCHES.saturating_sub(out.len()))? {
-            let mut hit = json!({"story": sid.0, "start": r.start + m.start, "end": r.start + m.end, "text": text.get(m)});
-            if let Some(c) = cell {
-                hit["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
+    if all {
+        // Each document's matches carry its index; the match limit is shared. The search is
+        // built for each document (its fonts, and what its patterns refer to).
+        for (i, st) in s.documents().iter().enumerate() {
+            let re = search(p, &st.doc)?;
+            if re.check(&st.doc.styles).is_ok() {
+                find_in(&re, &st.doc, &document_targets(&st.doc), Some(i), &mut out)?;
             }
-            out.push(hit);
         }
+    } else {
+        find_in(&re, &s.doc()?.doc, &context.targets, None, &mut out)?;
     }
     s.find_context = Some(context);
     Ok(Value::Array(out))
 }
 
-/// The change string: an expansion template (`$1`…) for GREP with a pattern, literal GREP escapes
-/// (`\r`, `\n`, `\t`, `~`…) for GREP with a Find Format alone, else Text metacharacters (`^p`…).
-fn replacement(p: &Value, has_pattern: bool) -> String {
-    let c = str_param(p, "change").unwrap_or("");
-    match (bool_or(p, "grep", false), has_pattern) {
-        (true, true) => translate_replacement(c),
-        (true, false) => translate_literal_replacement(c),
-        (false, _) => metachars(c),
+/// Add the matches of `re` in `targets` of `d` to `out`, up to [`MAX_MATCHES`] in all; with
+/// `document`, each names that document index.
+fn find_in(re: &Search, d: &Document, targets: &[Target], document: Option<usize>, out: &mut Vec<Value>) -> Result<()> {
+    for (sid, cell, r) in targets {
+        let text = target_text(d, *sid, *cell, r)?;
+        for m in re.find_all(d, *sid, *cell, r, text, MAX_MATCHES.saturating_sub(out.len()))? {
+            let mut hit = json!({"story": sid.0, "start": r.start + m.start, "end": r.start + m.end, "text": text.get(m)});
+            if let Some(c) = cell {
+                hit["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
+            }
+            if let Some(i) = document {
+                hit["document"] = json!(i);
+            }
+            out.push(hit);
+        }
     }
+    Ok(())
+}
+
+/// The change string: a GREP template (`$1`, case modifiers…) for GREP with a pattern, the
+/// GREP form without found text for GREP with a Find Format alone, else Text-tab `^` codes.
+fn replacement(p: &Value, has_pattern: bool) -> Result<Replacement> {
+    let c = str_param(p, "change").unwrap_or("");
+    let r = match (bool_or(p, "grep", false), has_pattern) {
+        (true, true) => Replacement::grep(c),
+        (true, false) => Replacement::grep_literal(c),
+        (false, _) => Replacement::text(c),
+    };
+    r.map_err(|e| bad("find.change", e))
+}
+
+/// The clipboard a Change inserts for `^c`/`^C` (`~c`/`~C`).
+#[derive(Default)]
+struct ChangeClip {
+    /// The unformatted text, when the replacement needs it.
+    plain: String,
+    /// The formatted copy for `^c` (objects left out) and the document it was copied from.
+    slice: Option<(Story, Arc<Document>)>,
+    /// Anchored objects, notes, tables or text anchors were left out of `slice`.
+    left_out: bool,
+}
+
+impl ChangeClip {
+    fn text(&self) -> ClipText<'_> {
+        ClipText { plain: &self.plain, formatted_len: self.slice.as_ref().map(|(sl, _)| sl.text.len()) }
+    }
+}
+
+/// The clipboard `rep` inserts: the copy made here (`Session::text_clipboard`) while the system
+/// clipboard text the UI passes as `clipboard` is still that copy's text (the rule of
+/// `edit.paste`), else that text. A formatted copy leaves out the objects that can't be
+/// inserted more than once.
+fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeClip> {
+    let (formatted, unformatted) = (rep.uses_clipboard(true), rep.uses_clipboard(false));
+    if !formatted && !unformatted {
+        return Ok(ChangeClip::default());
+    }
+    let given = str_param(p, "clipboard");
+    let copy = s.text_clipboard.as_ref();
+    let mut out = ChangeClip::default();
+    if formatted && let Some((slice, _, source)) = copy.filter(|(_, plain, _)| given.is_none_or(|g| g.replace("\r\n", "\n") == *plain)) {
+        let mut sl = super::edit::strip_objects(slice);
+        while let Some(i) = sl.text.find([designcraft_doc::OBJECT_MARK, designcraft_doc::ANCHOR_MARK]) {
+            let n = sl.text[i..].chars().next().map_or(1, char::len_utf8);
+            sl.delete(i..i + n);
+        }
+        out.left_out = sl.text.len() < slice.text.len();
+        out.slice = Some((sl, source.clone()));
+    }
+    if unformatted || out.slice.is_none() {
+        let text = given.map(str::to_string).or_else(|| copy.map(|(_, plain, _)| plain.clone()));
+        let no_text = || bad("find.change", "the clipboard holds no text");
+        out.plain = super::edit::outside_text(&text.ok_or_else(no_text)?).map_err(|_| no_text())?;
+    }
+    Ok(out)
+}
+
+/// `new` with each column, frame or page break ending its paragraph (story.rs contract), and the
+/// clipboard offsets `clip_at` moved with the text after them. A formatted clipboard copy goes in
+/// at each offset, so a break just before one is not directly before the `\n` after it.
+fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize]) -> String {
+    let mut out = String::with_capacity(new.len() + 1);
+    let mut added = Vec::new();
+    let mut chars = new.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        out.push(c);
+        let after = i + c.len_utf8();
+        if designcraft_doc::is_break_char(c) && (clip_at.contains(&after) || chars.peek().map(|&(_, n)| n).or(next) != Some('\n')) {
+            out.push('\n');
+            added.push(after);
+        }
+    }
+    for o in clip_at.iter_mut() {
+        *o += added.iter().filter(|&&a| a <= *o).count();
+    }
+    out
 }
 
 /// Repair byte validity of a text selection once against the final story, without remapping valid offsets.
@@ -729,12 +825,35 @@ fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
     Ok(over)
 }
 
+/// What a Change refuses in document `d` before it edits anything: a glyph Change whose
+/// `changeGlyph` doesn't resolve in `d`'s fonts, and a Change Format naming a style or fill `d`
+/// lacks. Returns the params with the glyph search rewritten (see [`glyph::params`]).
+fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
+    let rewritten = glyph::params(d, p, true)?;
+    let p = rewritten.as_ref().unwrap_or(p);
+    super::text::validate_char_fill(d, &char_overrides(p.get("attrs"))?, "find.change")?;
+    if let Some(n) = str_param(p, "charStyle").filter(|n| d.styles.char_style(n).is_none()) {
+        return Err(bad("find.change", format!("no character style `{n}`")));
+    }
+    if let Some(n) = str_param(p, "paraStyle").filter(|n| d.styles.para(n).is_none()) {
+        return Err(bad("find.change", format!("no paragraph style `{n}`")));
+    }
+    Ok(rewritten)
+}
+
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
-    let re = search(p)?;
+    // Change All in every document; Change (`found`) acts on the active one's selection.
+    if all_documents::requested(p) && !bool_or(p, "found", false) {
+        return all_documents::change(s, p);
+    }
+    let rewritten = change_request(&s.doc()?.doc, p)?;
+    let p = rewritten.as_ref().unwrap_or(p);
+    let re = search(p, &s.doc()?.doc)?;
     re.check(&s.doc()?.doc.styles)?;
     // With no pattern (a Find Format alone), there are no regex captures, so Change stays literal.
     let grep = bool_or(p, "grep", false) && re.re.is_some();
-    let rep = replacement(p, re.re.is_some());
+    let rep = replacement(p, re.re.is_some())?;
+    let clip = change_clipboard(s, p, &rep)?;
     let first_only = bool_or(p, "first", false);
     let attrs = p.get("attrs").cloned();
     let over = char_overrides(attrs.as_ref())?;
@@ -744,16 +863,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_object)
         .map(|o| o.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect())
         .unwrap_or_default();
-    super::text::validate_char_fill(&s.doc()?.doc, &over, "find.change")?;
     let char_style = str_param(p, "charStyle").map(str::to_string);
     let para_style = str_param(p, "paraStyle").map(str::to_string);
-    let styles = &s.doc()?.doc.styles;
-    if let Some(n) = char_style.as_ref().filter(|n| styles.char_style(n).is_none()) {
-        return Err(bad("find.change", format!("no character style `{n}`")));
-    }
-    if let Some(n) = para_style.as_ref().filter(|n| styles.para(n).is_none()) {
-        return Err(bad("find.change", format!("no paragraph style `{n}`")));
-    }
     // InDesign: with a Change Format and nothing in Change to, the found text is only formatted.
     let format_only =
         str_param(p, "change").unwrap_or("").is_empty() && (char_style.is_some() || para_style.is_some() || !over.is_empty() || !cleared.is_empty());
@@ -774,7 +885,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let Ok(text) = target_text(&st.doc, *tid, cell, r) else { continue };
                 let local = range.start - r.start..range.end - r.start;
-                if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, grep)? {
+                if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, clip.text(), grep)? {
                     hit = Some(((sid, cell, r.start + m.start..r.start + m.end), out));
                     break;
                 }
@@ -787,11 +898,17 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
-    let (count, changed) = s.edit(|d, sel| {
+    let clip_len = clip.text().formatted_len.unwrap_or(0);
+    let ChangeClip { plain, slice, left_out } = clip;
+    let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
+    let (count, changed, clipped) = s.edit(|d, sel| {
         let styles = d.styles.clone();
         let mut count = 0usize;
         let mut built = 0usize;
         let mut changed = None;
+        // The formatted clipboard copy, adopted into this document before its first insert.
+        let mut slice = slice.map(|(sl, source)| (sl, Some(source)));
+        let mut clipped = false;
         for (sid, cell, r) in targets {
             if found.as_ref().is_some_and(|(at, in_cell, _)| *at != sid || *in_cell != cell) {
                 continue;
@@ -800,7 +917,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             // Collect matches first (positions refer to the original text), apply back to front.
             let text = story.text.get(r.clone()).ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))?;
             let budget = MAX_CHANGE_BYTES.saturating_sub(built);
-            let mut edits: Vec<(std::ops::Range<usize>, String)> = match (&found, &found_out) {
+            let mut found_edits: Vec<(std::ops::Range<usize>, Expanded)> = match (&found, &found_out) {
                 // Change: the found text alone, in the target it lies in.
                 (Some((_, _, range)), Some(out)) => {
                     if r.start <= range.start && range.end <= r.end {
@@ -810,27 +927,48 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 _ => re
-                    .replacements(d, sid, cell, &r, text, &rep, grep, first_only, budget)?
+                    .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget)?
                     .into_iter()
                     .map(|(m, out)| (r.start + m.start..r.start + m.end, out))
                     .collect(),
             };
-            edits.sort_by_key(|(range, _)| range.start);
+            found_edits.sort_by_key(|(range, _)| range.start);
+            let (mut edits, mut clips): (Vec<(std::ops::Range<usize>, String)>, Vec<Vec<usize>>) =
+                found_edits.into_iter().map(|(range, e)| ((range, e.text), e.clip_at)).unzip();
+            if let Some((sl, source)) = slice.as_mut()
+                && clips.iter().any(|c| !c.is_empty())
+                && let Some(source) = source.take()
+            {
+                super::edit::adopt_text(d, sl, &source);
+            }
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             if !format_only {
-                built = built.saturating_add(check_normalized_budget(&st.text, &edits, budget)?);
+                let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_len);
+                let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
+                built = built.saturating_add(check_normalized_budget(&st.text, &edits, room)?).saturating_add(clip_bytes);
             }
-            for (range, new) in edits.iter_mut().rev() {
+            // The length each edit's new text ends up with, clipboard copies included.
+            let mut new_lens = vec![0usize; edits.len()];
+            for (k, ((range, new), clip_at)) in edits.iter_mut().zip(clips.iter_mut()).enumerate().rev() {
                 let changed = if format_only {
                     range.clone()
                 } else {
-                    // A column, frame or page break ends its paragraph (story.rs contract).
                     if new.contains(designcraft_doc::is_break_char) {
-                        *new = designcraft_doc::end_paragraphs_at_breaks(new, st.text.get(range.end..).and_then(|t| t.chars().next()));
+                        *new = end_paragraphs(new, st.text.get(range.end..).and_then(|t| t.chars().next()), clip_at);
                     }
+                    // Over a footnote reference or an anchored object, the note or object goes too.
                     st.replace(range.clone(), new);
-                    range.start..range.start + new.len()
+                    let mut len = new.len();
+                    if let Some((sl, _)) = &slice {
+                        for &off in clip_at.iter().rev() {
+                            let at = range.start + off;
+                            len += st.insert_story(at, sl).saturating_sub(at);
+                            clipped = true;
+                        }
+                    }
+                    range.start..range.start + len
                 };
+                new_lens[k] = changed.len();
                 // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
                 // character formatting needs characters.
                 if let Some(n) = &para_style {
@@ -855,16 +993,15 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 repair_selection(t, st);
             }
             if cell.is_none() && !format_only {
-                for (range, new) in edits.iter().rev() {
-                    d.adjust_text_ranges(sid, range.clone(), new.len());
+                for ((range, _), len) in edits.iter().zip(&new_lens).rev() {
+                    d.adjust_text_ranges(sid, range.clone(), *len);
                 }
             }
             // Change leaves the changed text selected.
             if let Some((_, _, range)) = &found
-                && let Some((_, new)) = edits.first()
+                && let Some(&len) = new_lens.first()
                 && let Some(t) = sel.text.as_mut()
             {
-                let len = if format_only { range.len() } else { new.len() };
                 (t.anchor, t.focus) = (range.start, range.start + len);
                 changed = Some(len);
             }
@@ -873,7 +1010,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 break;
             }
         }
-        Ok((count, changed))
+        Ok((count, changed, clipped))
     })?;
     // Change: Find Next goes on after the changed text, in the search's domain.
     if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {
@@ -881,12 +1018,22 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         context.after_change(s.doc()?, *sid, *cell, old, len);
         s.find_context = Some(context);
     }
-    Ok(json!({"count": count}))
+    let mut out = json!({"count": count});
+    if clipped && left_out {
+        out["clipboardObjectsLeftOut"] = json!(true);
+    }
+    Ok(out)
 }
 
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
-    let re = search(p)?;
-    re.check(&s.doc()?.doc.styles)?;
+    let rewritten = glyph::params(&s.doc()?.doc, p, false)?;
+    let p = rewritten.as_ref().unwrap_or(p);
+    let re = search(p, &s.doc()?.doc)?;
+    if all_documents::requested(p) {
+        all_documents::check(s, &re)?;
+    } else {
+        re.check(&s.doc()?.doc.styles)?;
+    }
     let mut context = scope(s, p)?;
     let st = s.doc()?;
     let mut hit = None;
@@ -916,6 +1063,11 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
         context.advance_target();
     }
     let Some((sid, cell, a, b)) = hit else {
+        // All Documents: on in the next document with a match, from its start.
+        let mut docs_left = std::mem::take(&mut context.docs_left);
+        if all_documents::next_document(s, p, &mut docs_left)? {
+            return find_next(s, p);
+        }
         s.find_context = Some(context);
         return Ok(Value::Null);
     };
@@ -930,51 +1082,18 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(c) = cell_json {
         out["cell"] = c;
     }
+    if all_documents::requested(p) {
+        out["document"] = json!(s.active_index().unwrap_or(0));
+    }
     Ok(out)
 }
 
+mod all_documents;
+mod glyph;
 #[cfg(test)]
 mod tests;
 
-/// Objects matching Find/Change › Object criteria, in document order (nested ones included).
-fn find_objects(d: &designcraft_doc::Document, p: &Value) -> Vec<designcraft_doc::ItemId> {
-    use designcraft_doc::{Content, Shape};
-    let fill = str_param(p, "fill");
-    let stroke = str_param(p, "stroke");
-    let weight = p.get("strokeWeight").and_then(Value::as_f64);
-    let opacity = p.get("opacity").and_then(Value::as_f64);
-    let kind = str_param(p, "kind");
-    let layer = str_param(p, "layer").and_then(|n| d.layers.iter().find(|l| l.name == n).map(|l| l.id));
-    if str_param(p, "layer").is_some() && layer.is_none() {
-        return vec![];
-    }
-    let label = str_param(p, "label");
-    let mut out = Vec::new();
-    for sp in d.spreads.iter().chain(d.parents.iter()) {
-        for top in &sp.items {
-            top.walk(&mut |it| {
-                let k = match (&it.content, it.shape) {
-                    (_, Shape::Group) => "group",
-                    (Content::Text(_), _) => "text",
-                    (Content::Graphic(_), _) => "graphic",
-                    (_, Shape::GraphicLine) => "line",
-                    _ => "shape",
-                };
-                let ok = fill.is_none_or(|f| it.fill.swatch == f)
-                    && stroke.is_none_or(|c| it.stroke.swatch == c && it.stroke.weight > 0.0)
-                    && weight.is_none_or(|w| (it.stroke.weight - w).abs() < 1e-6)
-                    && opacity.is_none_or(|o| (it.opacity as f64 - o).abs() < 1e-3)
-                    && kind.is_none_or(|kk| kk == k)
-                    && layer.is_none_or(|l| it.layer == l)
-                    && label.is_none_or(|lb| it.label == lb);
-                if ok {
-                    out.push(it.id);
-                }
-            });
-        }
-    }
-    out
-}
+mod objects;
 
 #[cfg(test)]
 mod object_find_tests {

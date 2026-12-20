@@ -19,6 +19,7 @@ mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
 pub(crate) mod find_forms;
+mod find_glyph;
 pub(crate) mod find_missing;
 pub(crate) mod frame_forms;
 pub(crate) mod framework;
@@ -27,12 +28,14 @@ mod layout_forms;
 pub(crate) mod link_forms;
 #[cfg(test)]
 mod link_tests;
+mod object_format;
 mod options;
 pub(crate) mod paragraph_forms;
 pub(crate) mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
 pub(crate) mod relink_forms;
+pub(crate) mod special_codes;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -160,7 +163,7 @@ impl Dialog {
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
-            "findChange" => json!({"find": "", "change": "", "grep": false, "wholeWord": false, "scope": "document"}),
+            "findChange" => json!({"find": "", "change": "", "wholeWord": false, "scope": "document"}),
             "documentSetup" => json!({}),
             "pdfExport" => {
                 json!({
@@ -263,7 +266,7 @@ impl Dialog {
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
-            (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+            (self.id == "findChange" && matches!(key, "scope" | "story" | "mode")).then(|| (find_mode(self) == "object", find_change_params(self)));
         #[cfg(windows)]
         if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
             self.forget_printer_driver();
@@ -288,8 +291,8 @@ impl Dialog {
                 self.fields.insert(key.into(), value);
             }
         }
-        before.is_some_and(|(object_mode, params)| {
-            object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
+        before.is_some_and(|(object, params)| {
+            object != (find_mode(self) == "object") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
         })
     }
 
@@ -4280,14 +4283,37 @@ pub fn cancel(app: &mut DesignApp) {
     }
 }
 
-/// Find/Change's Case Sensitive: until it is chosen, on for GREP and off for text.
-fn find_case_sensitive(d: &Dialog) -> bool {
-    d.fields.get("caseSensitive").and_then(Value::as_bool).unwrap_or_else(|| d.b("grep"))
+/// Find/Change's search mode, its `mode` field: `text` (the default), `grep`, `glyph` or `object`.
+pub(crate) fn find_mode(d: &Dialog) -> &'static str {
+    match d.fields.get("mode").and_then(Value::as_str) {
+        Some("grep") => "grep",
+        Some("glyph") => "glyph",
+        Some("object") => "object",
+        _ => "text",
+    }
 }
 
+/// Find/Change's Case Sensitive: until it is chosen, on for GREP and off for text.
+fn find_case_sensitive(d: &Dialog) -> bool {
+    d.fields.get("caseSensitive").and_then(Value::as_bool).unwrap_or_else(|| find_mode(d) == "grep")
+}
+
+/// The find.find, find.next and find.change request of Find/Change's Text, GREP or Glyph page (Object sends its own).
 fn find_change_params(d: &Dialog) -> Value {
+    if find_mode(d) == "glyph" {
+        // The engine reads the glyphs alone; what Find what, Change to and the formats hold stays for the other pages.
+        let mut p = json!({
+            "scope": d.s("scope"),
+            "glyph": find_glyph::request(d.fields.get(find_glyph::FIND)),
+            "changeGlyph": find_glyph::request(d.fields.get(find_glyph::CHANGE)),
+        });
+        if let Some(story) = d.fields.get("story") {
+            p["story"] = story.clone();
+        }
+        return p;
+    }
     let mut p = json!({
-        "find": d.s("find"), "change": d.s("change"), "grep": d.b("grep"),
+        "find": d.s("find"), "change": d.s("change"), "grep": find_mode(d) == "grep",
         "caseSensitive": find_case_sensitive(d), "wholeWord": d.b("wholeWord"), "scope": d.s("scope"),
     });
     if let Some(story) = d.fields.get("story") {
@@ -5625,7 +5651,12 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "findChange" => {
-            let result = if d.b("objectMode") { Ok(Value::Null) } else { app.run("find.change", find_change_params(&d)) };
+            // OK changes all; Object has no change of its own here, nor Glyph until its Change Glyph is complete.
+            let result = match find_mode(&d) {
+                "object" => Ok(Value::Null),
+                "glyph" if !find_glyph::complete(d.fields.get(find_glyph::CHANGE)) => Ok(Value::Null),
+                _ => app.run("find.change", find_change_params(&d)),
+            };
             // Confirmation consumes retained bounds before closing, even on an error.
             app.session.reset_find_scope();
             result

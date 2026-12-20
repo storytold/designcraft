@@ -274,6 +274,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if is_window_control(id) {
         return window_control_available(app, id);
     }
+    if id == "app.loadGlyphInFind" {
+        return super::run::selected_glyph_char(app).is_some();
+    }
     if matches!(id, "app.justificationDialog" | "app.hyphenationDialog") {
         return enabled(app, "type.para");
     }

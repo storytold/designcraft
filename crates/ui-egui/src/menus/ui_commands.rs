@@ -224,6 +224,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.findChange", "Find/Change…", Some("Cmd+F"), "{}"),
     (
+        "app.loadGlyphInFind",
+        "Load Selected Glyph In Find",
+        None,
+        "{char?, family?, style?} — opens Find/Change on the Glyph page with Find Glyph set to the character in that font family and style (the Glyphs panel's cell); without char, the one selected character in the font it is set in",
+    ),
+    (
         "app.insertTableDialog",
         "Insert Table…",
         Some("Cmd+Alt+Shift+T"),
