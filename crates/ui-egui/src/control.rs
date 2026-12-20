@@ -7,14 +7,15 @@
 //! - `ui.docking`: the panel layout in use and the focused panel
 //! - `ui.menu.list`: flattened menu tree
 //! - `ui.tool.select {tool}`, `ui.tool.list`
-//! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen"}], mods?}`:
-//!   drive the active tool through the same path as the mouse
+//! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen", mods?}], mods?}`:
+//!   drive the active tool through the same path as the mouse; an event's `mods` replace the request's
 //! - `ui.key {key, shift?, alt?, cmd?}`: synthetic keyboard input
 //! - `ui.text {text}`: insert at the explicit caret, or type into a focused UI field
 //! - `ui.ime {preedit?, active?: [start, end], commit?}`: input method events, as the system IME
 //!   sends them (marked text with its converting clause in characters, then the committed text)
-//! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, shift?…}` / `ui.drag {x, y, toX, toY, steps?}`:
-//!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
+//! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, mods?}` / `ui.drag {x, y, toX, toY, steps?, mods?, modsAt?}`:
+//!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs);
+//!   `modsAt: [{step, mods}]` changes the held modifiers from a drag step on
 //! - `ui.set {brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
 //! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
@@ -251,6 +252,78 @@ fn pointer_counts(p: &Value, drag: bool, pending: usize) -> Result<(u64, u64), S
     Ok((count, steps))
 }
 
+/// Read a `mods` object: `shift`, `alt`, `cmd`, `ctrl` and (for `ui.pointer` only) `space`, each a
+/// boolean. An unknown key or a non-boolean value is an error, never a silent default.
+fn parse_mods(v: &Value, allow_space: bool) -> Result<Mods, String> {
+    let Some(map) = v.as_object() else { return Err("`mods` must be an object".into()) };
+    let mut m = Mods::default();
+    for (key, value) in map {
+        let on = value.as_bool().ok_or_else(|| format!("`mods.{key}` must be true or false"))?;
+        match key.as_str() {
+            "shift" => m.shift = on,
+            "alt" => m.alt = on,
+            "cmd" => m.cmd = on,
+            "ctrl" => m.ctrl = on,
+            "space" if allow_space => m.space = on,
+            other => return Err(format!("unknown modifier `{other}` in `mods`")),
+        }
+    }
+    Ok(m)
+}
+
+fn egui_mods(m: Mods) -> egui::Modifiers {
+    egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: m.cmd && cfg!(target_os = "macos"), command: m.cmd }
+}
+
+/// The modifiers a `ui.click` / `ui.drag` holds: `mods` from the press, and `modsAt` entries (`ui.drag` only), each from its
+/// drag step on. Steps run from 0 (the press) through `steps` (the last move before the release)
+/// and must increase.
+struct HeldMods {
+    base: Mods,
+    at: Vec<(u64, Mods)>,
+    /// Whether `mods` or `modsAt` was given. The top-level flags alone only mark the button
+    /// events, as they always have, and send egui no modifier change.
+    announce: bool,
+}
+
+impl HeldMods {
+    fn parse(p: &Value, drag: bool, steps: u64) -> Result<Self, String> {
+        let base = match p.get("mods") {
+            Some(v) => parse_mods(v, false)?,
+            None => {
+                let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
+                Mods { shift: b("shift"), alt: b("alt"), cmd: b("cmd"), ctrl: b("ctrl"), space: false }
+            }
+        };
+        let mut at = Vec::new();
+        if let Some(list) = p.get("modsAt") {
+            if !drag {
+                return Err("`modsAt` applies to `ui.drag` only".into());
+            }
+            let Some(list) = list.as_array() else { return Err("`modsAt` must be a list of {step, mods}".into()) };
+            for entry in list {
+                let Some(map) = entry.as_object() else { return Err("each `modsAt` entry must be {step, mods}".into()) };
+                if let Some(extra) = map.keys().find(|k| !matches!(k.as_str(), "step" | "mods")) {
+                    return Err(format!("unknown key `{extra}` in a `modsAt` entry"));
+                }
+                let step = map.get("step").and_then(Value::as_u64).ok_or("each `modsAt` entry needs an integer `step`")?;
+                if step > steps {
+                    return Err(format!("`modsAt` step {step} is past the last drag step {steps}"));
+                }
+                if at.last().is_some_and(|(prev, _)| step <= *prev) {
+                    return Err("`modsAt` steps must increase".into());
+                }
+                at.push((step, parse_mods(map.get("mods").ok_or("each `modsAt` entry needs `mods`")?, false)?));
+            }
+        }
+        Ok(Self { base, at, announce: p.get("mods").is_some() || p.get("modsAt").is_some() })
+    }
+
+    fn at_step(&self, step: u64) -> egui::Modifiers {
+        egui_mods(self.at.iter().rev().find(|(s, _)| *s <= step).map_or(self.base, |(_, m)| *m))
+    }
+}
+
 /// Handle one control request. Commands it runs leave the user's system clipboard alone.
 pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     if req.method == AGENT_FOLDERS_METHOD {
@@ -268,13 +341,17 @@ pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) ->
     out
 }
 
-/// `ui.pointer`: canvas-space pointer events straight to the tool.
+/// `ui.pointer`: canvas-space pointer events straight to the tool. Each event holds its own
+/// `mods`, else the request's `mods`; every event is read before the first one runs.
 fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outcome {
     let Some(events) = p.get("events").and_then(Value::as_array) else { return err("missing `events`") };
-    let base_mods: Mods = p.get("mods").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+    let base_mods = match p.get("mods").map(|m| parse_mods(m, true)).transpose() {
+        Ok(m) => m.unwrap_or_default(),
+        Err(e) => return err(e),
+    };
     let view = app.view_info();
     let xf = app.canvas_rect.zip(app.view().copied()).map(|(rect, v)| Xf::new(rect, &v));
-    let mut last = None;
+    let mut parsed = Vec::with_capacity(events.len());
     for e in events {
         let kind = match e.get("kind").and_then(Value::as_str).unwrap_or("") {
             "down" => PointerKind::Down,
@@ -294,13 +371,20 @@ fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outco
         } else {
             designcraft_geom::Point::new(x, y)
         };
-        let mods = e.get("mods").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or(base_mods);
+        let mods = match e.get("mods").map(|m| parse_mods(m, true)).transpose() {
+            Ok(m) => m.unwrap_or(base_mods),
+            Err(e) => return err(e),
+        };
         let clicks = e.get("clicks").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, 255) as u8);
-        if let Err(e) = app.session.pointer(&PointerEvent { kind, pos, mods, clicks }, view) {
+        parsed.push(PointerEvent { kind, pos, mods, clicks });
+    }
+    let mut last = None;
+    for event in &parsed {
+        if let Err(e) = app.session.pointer(event, view) {
             return err(e);
         }
         app.after_engine();
-        last = Some((pos, mods));
+        last = Some((event.pos, event.mods));
     }
     ctx.request_repaint();
     // The tool's cursor where the last event was.
@@ -309,12 +393,21 @@ fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outco
 }
 
 /// `ui.click` and `ui.drag`: screen-space pointer input through egui itself, which reaches every widget.
+///
+/// Held modifiers reach egui as `ModifiersChanged` events ahead of the pointer event they first
+/// apply to, as a real key press does, and are released after the gesture.
 fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
+    let drag = req.method == "ui.drag";
+    let pending = app.control_synthetic.len().saturating_add(app.synthetic.len());
     // Screen-space (egui points) pointer input through egui itself: reaches every widget.
-    let (count, steps) = match pointer_counts(p, req.method == "ui.drag", app.control_synthetic.len().saturating_add(app.synthetic.len())) {
+    let (count, steps) = match pointer_counts(p, drag, pending) {
         Ok(counts) => counts,
+        Err(e) => return err(e),
+    };
+    let held = match HeldMods::parse(p, drag, steps) {
+        Ok(h) => h,
         Err(e) => return err(e),
     };
     let f = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -323,24 +416,42 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
         Some("middle") => egui::PointerButton::Middle,
         _ => egui::PointerButton::Primary,
     };
-    let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
-    let modifiers =
-        egui::Modifiers { alt: b("alt"), ctrl: b("ctrl"), shift: b("shift"), mac_cmd: b("cmd") && cfg!(target_os = "macos"), command: b("cmd") };
     let a = egui::pos2(f("x"), f("y"));
-    let end = if req.method == "ui.drag" { egui::pos2(f("toX"), f("toY")) } else { a };
-    app.control_synthetic.push(egui::Event::PointerMoved(a));
-    app.control_synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers });
-    if req.method == "ui.drag" {
+    let end = if drag { egui::pos2(f("toX"), f("toY")) } else { a };
+    let mut events = Vec::new();
+    let mut shown = egui::Modifiers::NONE;
+    let mut hold = |events: &mut Vec<egui::Event>, step: u64| {
+        let m = held.at_step(step);
+        if held.announce && m != shown {
+            events.push(egui::Event::ModifiersChanged(m));
+            shown = m;
+        }
+        m
+    };
+    let modifiers = hold(&mut events, 0);
+    events.push(egui::Event::PointerMoved(a));
+    events.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers });
+    if drag {
         for i in 1..=steps {
+            hold(&mut events, i);
             let t = i as f32 / steps as f32;
-            app.control_synthetic.push(egui::Event::PointerMoved(a + (end - a) * t));
+            events.push(egui::Event::PointerMoved(a + (end - a) * t));
         }
     }
-    app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
+    let modifiers = held.at_step(steps);
+    events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     for _ in 1..count {
-        app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
-        app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
+        events.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
+        events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     }
+    if shown != egui::Modifiers::NONE {
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    }
+    // Modifier changes are the only events `pointer_counts` did not count.
+    if events.len().saturating_add(pending) > MAX_PENDING_POINTER_EVENTS {
+        return err(format!("pointer input would exceed the {MAX_PENDING_POINTER_EVENTS} pending-event limit"));
+    }
+    app.control_synthetic.extend(events);
     ctx.request_repaint();
     ok(Value::Null)
 }
