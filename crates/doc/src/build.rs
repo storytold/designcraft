@@ -173,6 +173,7 @@ impl Document {
             gutter: if nd.gutter.is_finite() { nd.gutter.max(0.0) } else { Columns::default().gutter },
             positions: None,
         };
+        let (cols, gutter) = (default_columns.count, default_columns.gutter);
         let settings = DocSettings {
             intent: nd.intent,
             page_width: nd.width,
@@ -248,13 +249,13 @@ impl Document {
             suppress_wrap_when_hidden: false,
         });
         // A-Parent.
-        let parent_id = d.add_parent("A", "Parent", nd.columns, nd.gutter, nd.margins);
+        let parent_id = d.add_parent("A", "Parent", cols, gutter, default_margins);
         // Document pages.
-        let pages: Vec<Page> = (0..nd.pages.max(1)).map(|_| d.make_page(Some(parent_id), nd.columns, nd.gutter, nd.margins)).collect();
+        let pages: Vec<Page> = (0..nd.pages.max(1)).map(|_| d.make_page(Some(parent_id), cols, gutter, default_margins)).collect();
         d.spreads = vec![Arc::new(Spread { id: SpreadId(d.alloc()), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true })];
         d.repaginate();
         if nd.primary_text_frame {
-            d.add_primary_frames(nd.columns, nd.gutter);
+            d.add_primary_frames(cols, gutter);
         }
         d
     }
@@ -1220,9 +1221,16 @@ impl Document {
         self.settings.margins.or_else(|| self.page(0).map(|p| p.margins)).unwrap_or_else(|| Margins::uniform(36.0))
     }
 
-    /// The document's default columns (set by New Document or imported MarginPreference).
+    /// Return `p`'s columns normalized to right/single-page orientation (the convention stored
+    /// in `DocSettings.columns`).
+    fn right_oriented_columns(p: &Page) -> Columns {
+        if p.side == PageSide::Left { p.columns.mirrored(p.margin_rect().width()) } else { p.columns.clone() }
+    }
+
+    /// The document's default columns (set by New Document or imported MarginPreference),
+    /// stored in right/single-page orientation.
     pub fn default_columns(&self) -> Columns {
-        self.settings.columns.clone().or_else(|| self.page(0).map(|p| p.columns.clone())).unwrap_or_default()
+        self.settings.columns.clone().or_else(|| self.page(0).map(Self::right_oriented_columns)).unwrap_or_default()
     }
 
     /// Populate document default margins and columns on documents loaded without them (saved
@@ -1243,7 +1251,8 @@ impl Document {
             self.settings.margins = Some(m);
         }
         if self.settings.columns.is_none() {
-            let mut c = self.page(0).or_else(|| self.parents.first().and_then(|p| p.pages.first())).map(|p| p.columns.clone()).unwrap_or_default();
+            let mut c =
+                self.page(0).or_else(|| self.parents.first().and_then(|p| p.pages.first())).map(Self::right_oriented_columns).unwrap_or_default();
             c.count = c.count.clamp(1, crate::MAX_COLUMNS);
             if !c.gutter.is_finite() || c.gutter < 0.0 {
                 c.gutter = Columns::default().gutter;
@@ -2335,5 +2344,57 @@ mod tests {
         let mut bad_cols = d.clone();
         bad_cols.settings.columns = Some(Columns { count: 0, gutter: 12.0, positions: None });
         assert!(bad_cols.check().is_err());
+    }
+
+    #[test]
+    fn document_new_applies_sanitized_defaults_to_pages_and_a_parent() {
+        let d = Document::new(&NewDocument {
+            pages: 1,
+            columns: 0,
+            gutter: -8.0,
+            margins: Margins { top: -5.0, bottom: f64::NAN, inside: -1.0, outside: 24.0 },
+            primary_text_frame: true,
+            ..Default::default()
+        });
+        let expected_margins = Margins { top: 0.0, bottom: 36.0, inside: 0.0, outside: 24.0 };
+        let expected_columns = Columns { count: 1, gutter: 0.0, positions: None };
+        assert_eq!(d.settings.margins, Some(expected_margins));
+        assert_eq!(d.settings.columns, Some(expected_columns.clone()));
+        assert_eq!(d.parents[0].pages[0].margins, expected_margins);
+        assert_eq!(d.parents[0].pages[0].columns, expected_columns);
+        assert_eq!(d.page(0).unwrap().margins, expected_margins);
+        assert_eq!(d.page(0).unwrap().columns, expected_columns);
+        assert!(d.check().is_ok());
+    }
+
+    #[test]
+    fn legacy_left_first_page_normalizes_default_columns_to_right_orientation() {
+        let mut d = Document::new(&NewDocument {
+            pages: 1,
+            start_page: 2,
+            facing_pages: true,
+            columns: 2,
+            gutter: 12.0,
+            margins: Margins::uniform(36.0),
+            ..Default::default()
+        });
+        assert_eq!(d.page(0).unwrap().side, PageSide::Left);
+        let mw = d.page(0).unwrap().margin_rect().width();
+        let left_positions = vec![0.0, 120.0, 132.0, mw];
+        Arc::make_mut(&mut d.spreads[0]).pages[0].columns.positions = Some(left_positions.clone());
+        d.settings.columns = None;
+
+        // Right-oriented normalization flips the left-page positions across the margin box.
+        let expected_right = Columns { count: 2, gutter: 12.0, positions: Some(left_positions) }.mirrored(mw);
+        assert_eq!(d.default_columns(), expected_right);
+
+        d.init_default_margins();
+        assert_eq!(d.settings.columns, Some(expected_right.clone()));
+
+        // Inserting a [None] page after page 0 places it on the Right side with right-oriented positions.
+        d.insert_pages(Some(0), 1, None).unwrap();
+        let right_page = d.page(1).unwrap();
+        assert_eq!(right_page.side, PageSide::Right);
+        assert_eq!(right_page.columns, expected_right);
     }
 }

@@ -657,8 +657,21 @@ pub fn specs() -> Vec<CommandSpec> {
                             outside: (cur.outside * sx).max(0.0),
                         }
                     };
+                    let margins_fit = |m: Margins, pw: f64, ph: f64| {
+                        m.top.is_finite()
+                            && m.bottom.is_finite()
+                            && m.inside.is_finite()
+                            && m.outside.is_finite()
+                            && m.top + m.bottom < ph - 1e-6
+                            && m.inside + m.outside < pw - 1e-6
+                    };
                     // Validate every affected page's resulting margin box before mutating the document.
                     if size_changed || margins.is_some() {
+                        if let Some(m) = margins
+                            && !margins_fit(m, new_w, new_h)
+                        {
+                            return Err(bad(ID, "margins must fit within the page size"));
+                        }
                         for pg in d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| &sp.pages) {
                             let pw = if width_changed { new_w } else { pg.width };
                             let ph = if height_changed { new_h } else { pg.height };
@@ -669,13 +682,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             } else {
                                 pg.margins
                             };
-                            if !m.top.is_finite()
-                                || !m.bottom.is_finite()
-                                || !m.inside.is_finite()
-                                || !m.outside.is_finite()
-                                || m.top + m.bottom >= ph - 1e-6
-                                || m.inside + m.outside >= pw - 1e-6
-                            {
+                            if !margins_fit(m, pw, ph) {
                                 return Err(bad(ID, "margins must fit within the page size"));
                             }
                         }
@@ -691,8 +698,35 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     if let Some(m) = margins {
                         d.settings.margins = Some(m);
-                    } else if scale_margins {
-                        d.settings.margins = Some(scaled_margins(d.default_margins(), old_w, old_h, new_w, new_h));
+                    } else if size_changed {
+                        let current_dm = d.default_margins();
+                        let mut dm = if scale_margins { scaled_margins(current_dm, old_w, old_h, new_w, new_h) } else { current_dm };
+                        let fit_axis = |a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64| {
+                            let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+                            let (ca, cb) = (clean(*a), clean(*b));
+                            let sum = ca + cb;
+                            if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
+                                let ratio = if old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
+                                let factor = if sum <= 1e-6 {
+                                    0.0
+                                } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
+                                    ratio
+                                } else {
+                                    (new_dim * 0.5) / sum
+                                };
+                                *a = ca * factor;
+                                *b = cb * factor;
+                            }
+                        };
+                        if width_changed {
+                            fit_axis(&mut dm.inside, &mut dm.outside, old_w, new_w);
+                        }
+                        if height_changed {
+                            fit_axis(&mut dm.top, &mut dm.bottom, old_h, new_h);
+                        }
+                        if scale_margins || dm != current_dm {
+                            d.settings.margins = Some(dm);
+                        }
                     }
                     if size_changed || scale_margins || margins.is_some() {
                         let dm = d.default_margins();

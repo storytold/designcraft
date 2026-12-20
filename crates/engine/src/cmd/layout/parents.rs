@@ -1276,4 +1276,56 @@ mod parent_base_tests {
         assert_eq!(loaded.settings.margins, Some(designcraft_doc::Margins::uniform(90.0)));
         assert_eq!(loaded.settings.columns.as_ref().map(|c| c.count), Some(4));
     }
+
+    #[test]
+    fn adjust_layout_keeps_default_margins_usable_and_legacy_left_columns_mirror_correctly() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"width": 500.0, "height": 700.0, "pages": 1, "facingPages": true, "margins": 100.0})).unwrap();
+        // Shrink A-Parent's margins so existing pages fit a small resize while document defaults are 100 pt.
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 10.0})).unwrap();
+
+        // Resizing to 150 x 150 without autoAdjustMargins must still keep document default margins usable.
+        s.execute("layout.adjust", &json!({"width": 150.0, "height": 150.0})).unwrap();
+        let dm = s.doc().unwrap().doc.default_margins();
+        assert!(dm.inside + dm.outside < 150.0, "horizontal default margins must fit new document width: {dm:?}");
+        assert!(dm.top + dm.bottom < 150.0, "vertical default margins must fit new document height: {dm:?}");
+
+        let b_id = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap()["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let b_sp = &d.parents[d.parent_index(b_id).unwrap()];
+        for pg in &b_sp.pages {
+            assert!(pg.margin_rect().width() > 0.0, "new parent margin box must have positive width");
+            assert!(pg.margin_rect().height() > 0.0, "new parent margin box must have positive height");
+        }
+        // Narrow custom parents (such as book spines) remain allowed.
+        assert!(s.execute("layout.parents.new", &json!({"prefix": "S", "pages": 1, "width": 24.0, "height": 150.0})).is_ok());
+
+        // Legacy left-first-page dragged columns normalize so a new facing parent keeps Left orientation
+        // on its Left page and mirrors onto its Right page.
+        let mut s2 = crate::Session::new();
+        s2.execute(
+            "file.new",
+            &json!({"width": 500.0, "height": 700.0, "pages": 1, "startPage": 2, "facingPages": true, "margins": 36.0, "columns": 2, "gutter": 12.0}),
+        )
+        .unwrap();
+        let mw = s2.doc().unwrap().doc.page(0).unwrap().margin_rect().width();
+        let left_positions = vec![0.0, 120.0, 132.0, mw];
+        s2.edit(|d, _| {
+            std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].columns.positions = Some(left_positions.clone());
+            d.settings.columns = None;
+            d.init_default_margins();
+            Ok(())
+        })
+        .unwrap();
+        let p_id = designcraft_doc::SpreadId(s2.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap()["id"].as_u64().unwrap());
+        let d2 = &s2.doc().unwrap().doc;
+        let p_sp = &d2.parents[d2.parent_index(p_id).unwrap()];
+        let left_pg = p_sp.pages.iter().find(|p| p.side == designcraft_doc::PageSide::Left).unwrap();
+        let right_pg = p_sp.pages.iter().find(|p| p.side == designcraft_doc::PageSide::Right).unwrap();
+        assert_eq!(left_pg.columns.positions.as_deref(), Some(left_positions.as_slice()));
+        assert_eq!(
+            right_pg.columns.positions,
+            designcraft_doc::Columns { count: 2, gutter: 12.0, positions: Some(left_positions) }.mirrored(mw).positions
+        );
+    }
 }
