@@ -384,6 +384,7 @@ pub(super) fn rename_object_style(d: &mut designcraft_doc::Document, from: &str,
 pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.object.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(CMD, "missing name"))?.to_string();
+    crate::cmd::style::kinds::refuse_builtin_rename(CMD, p, designcraft_doc::StyleKind::Object, &name)?;
     if name == designcraft_doc::NO_OBJECT_STYLE {
         return Err(bad(CMD, format!("`{name}` can't be edited")));
     }

@@ -65,3 +65,23 @@ fn moving_a_style_into_a_group_renames_every_use_for_each_kind() {
         assert!(listed["groups"][kind.id()].as_array().unwrap().iter().any(|g| g == "A/B"), "{kind:?}: the empty group stays: {listed}");
     }
 }
+
+/// Each kind's built-in styles keep their names, and every kind says so the same way, [None]
+/// included.
+#[test]
+fn renaming_a_built_in_style_is_refused_alike_for_every_kind() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let built_ins = [
+        (StyleKind::Paragraph, "[Basic Paragraph]"),
+        (StyleKind::Character, "[None]"),
+        (StyleKind::Object, "[None]"),
+        (StyleKind::Cell, "[None]"),
+        (StyleKind::Table, "[Basic Table]"),
+    ];
+    for (kind, name) in built_ins {
+        let err = s.execute(&format!("style.{}.edit", kind.id()), &json!({"name": name, "rename": "Mine"})).unwrap_err().to_string();
+        assert!(err.contains(&format!("`{name}` is built in and can't be renamed")), "{kind:?} {name}: {err}");
+        assert!(!s.doc().unwrap().doc.styles.has(kind, "Mine"), "{kind:?} {name} kept its name");
+    }
+}

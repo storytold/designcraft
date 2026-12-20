@@ -1066,6 +1066,7 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
 /// follows the style into every use.
 pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.character.edit", "missing name"))?.to_string();
+    crate::cmd::style::kinds::refuse_builtin_rename("style.character.edit", p, designcraft_doc::StyleKind::Character, &name)?;
     if name == designcraft_doc::NO_CHAR_STYLE {
         return Err(bad("style.character.edit", "[None] can't be edited"));
     }
