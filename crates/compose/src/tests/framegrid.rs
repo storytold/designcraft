@@ -748,7 +748,9 @@ mod vertical {
     #[test]
     fn upright_text_scaled_as_the_grid_takes_one_row_a_line() {
         for (h, v) in [(0.8, 1.2), (1.2, 0.8)] {
-            for (r, at) in [(R::EmTop, 0.0), (R::EmCenter, 0.5), (R::EmBottom, 1.0)] {
+            // The roman baseline of the character's own em box is outside the box across the line;
+            // the box is on the row all the same (noted in review).
+            for (r, at) in [(R::EmTop, 0.0), (R::EmCenter, 0.5), (R::EmBottom, 1.0), (R::Baseline, 0.5)] {
                 let (mut d, sid, fid) = doc_with("漢字\n漢字\n漢字", Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
                 let st = d.story_mut(sid).unwrap();
                 st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: h, v_scale: v, line_aki: 6.0, ..Default::default() });
@@ -771,6 +773,57 @@ mod vertical {
                     assert!(close(edge, want), "{h} by {v}, {r:?}, line {k}: {edge} not {want}");
                 }
             }
+        }
+    }
+
+    /// An empty paragraph's mark is upright like the characters typed there: scaled as the grid,
+    /// it takes the rows and the place a character does (noted in review; in InDesign 2027 too an
+    /// empty paragraph takes the rows a typed one does at 80 % by 120 % and 120 % by 80 %).
+    #[test]
+    fn an_empty_paragraph_scaled_as_the_grid_takes_the_rows_a_character_does() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom, R::Baseline, R::IcfTop, R::IcfBottom] {
+            let lines = |text: &str| {
+                let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(0.8);
+                    f.over.v_scale = Some(1.2);
+                });
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                all_lines(&cs).iter().map(|l| l.baseline).collect::<Vec<f64>>()
+            };
+            let (empty, typed) = (lines("漢字\n\n漢字"), lines("漢字\n漢\n漢字"));
+            assert!(empty.len() == 3 && empty.iter().zip(&typed).all(|(a, b)| close(*a, *b)), "{r:?}: empty {empty:?} typed {typed:?}");
+        }
+    }
+
+    /// A line of upright and turned characters takes the same rows whichever comes last (as
+    /// measured in InDesign 2027).
+    #[test]
+    fn a_line_of_upright_and_turned_characters_takes_its_rows_whatever_their_order() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom] {
+            let lines = |text: &str| {
+                let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(0.8);
+                    f.over.v_scale = Some(1.2);
+                });
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                all_lines(&cs).iter().map(|l| em_centre_of(l)).collect::<Vec<f64>>()
+            };
+            let (first, last) = (lines("漢A\n漢A\n漢A"), lines("A漢\nA漢\nA漢"));
+            assert!(first.len() == 3 && first.iter().zip(&last).all(|(a, b)| close(*a, *b)), "{r:?}: 漢A {first:?}, A漢 {last:?}");
         }
     }
 }

@@ -1382,8 +1382,14 @@ pub struct TypeEnv {
 /// The face and em box height a character `c` with `p` is shaped with: a composite font
 /// resolved to its entry for `c` (font, size and vertical scale), and a superscript or subscript
 /// at its Advanced Type size, as [`shape_para`] shapes it. A shaped glyph's em box is
-/// `units_per_em * sy`, which is this height.
-pub(crate) fn em_face(db: &ScopedFonts<'_>, styles: &Styles, p: &CharProps, c: char, adv: &designcraft_doc::AdvancedType) -> (Arc<FontFace>, f64) {
+/// `units_per_em * sy`, which is this height; the last value is the em's width, `units_per_em * sx`.
+pub(crate) fn em_face(
+    db: &ScopedFonts<'_>,
+    styles: &Styles,
+    p: &CharProps,
+    c: char,
+    adv: &designcraft_doc::AdvancedType,
+) -> (Arc<FontFace>, f64, f64) {
     let resolved;
     let p = match styles.composite_font(&p.font_family) {
         Some(font) => {
@@ -1393,7 +1399,7 @@ pub(crate) fn em_face(db: &ScopedFonts<'_>, styles: &Styles, p: &CharProps, c: c
         None => p,
     };
     let (size, _) = effective_size(p, adv);
-    (db.face(&p.font_family, &p.font_style), size * p.v_scale)
+    (db.face(&p.font_family, &p.font_style), size * p.v_scale, size * p.h_scale)
 }
 
 /// Synthesised super/subscript: size and shift from Advanced Type (percent of the font size).

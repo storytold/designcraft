@@ -2651,10 +2651,20 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let mut grid_end = None;
     // An empty line has no glyph to measure: in a frame grid its em box is its paragraph mark's,
     // where a glyph of the mark's face has its own ([`em_box`]; InDesign gives an empty 36 pt
-    // paragraph the rows a 36 pt em box needs).
+    // paragraph the rows a 36 pt em box needs). In a vertical frame the mark is upright, and lies
+    // across the line by its width about the middle of that box, as an upright character does
+    // ([`grid::reference_offset`]).
     let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
         (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
-            .then(|| em_box(&mark_em.face, mark_em.height, asc, desc))
+            .then(|| {
+                let (top, bottom) = em_box(&mark_em.face, mark_em.height, asc, desc);
+                if f.vertical && mark_em.width != mark_em.height {
+                    let (mid, half) = ((top + bottom) / 2.0, mark_em.width.abs() / 2.0);
+                    (mid - half, mid + half)
+                } else {
+                    (top, bottom)
+                }
+            })
             .filter(|(top, bottom)| top.is_finite() && bottom.is_finite())
     };
     let mark_box = mark_box_of(line_glyphs, asc, desc);
@@ -4024,8 +4034,8 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     };
     let mark_em = {
         let mark = story.text.get(prange.end..).and_then(|t| t.chars().next()).unwrap_or('\n');
-        let (face, height) = shape::em_face(db, &doc.styles, &mark_chars, mark, &doc.settings.advanced_type);
-        MarkEm { face, height, model: mark_chars.leading_model }
+        let (face, height, width) = shape::em_face(db, &doc.styles, &mark_chars, mark, &doc.settings.advanced_type);
+        MarkEm { face, height, width, model: mark_chars.leading_model }
     };
     let mark_leading = match mark_chars.leading {
         designcraft_doc::Leading::Auto => mark_chars.size * pp.auto_leading,
@@ -6004,6 +6014,9 @@ fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingMode
 struct MarkEm {
     face: std::sync::Arc<designcraft_fonts::FontFace>,
     height: f64,
+    /// The em's width: what the mark, upright like the characters typed after it, takes across a
+    /// vertical line.
+    width: f64,
     model: designcraft_doc::cjk::LeadingModel,
 }
 

@@ -37,6 +37,11 @@ fn anchor(r: Reference) -> Anchor {
 /// character in vertical text lies across its line by its width, about the middle of its em box
 /// (see [`crate::PlacedGlyph::vertical_xf`]): scaled wider or narrower than it is tall, its box
 /// across the line is as wide as its horizontal scale makes it.
+///
+/// So text in the format of a grid scaled across its lines takes one cell a line, in both
+/// directions. InDesign 2027 measures a scaled character by an em of its point size about the
+/// middle of the scaled one instead, so there such text is off the rows by up to half a row; that
+/// rule needs its half-row steps for lines larger than a cell and isn't built.
 fn boxes(g: &Glyph) -> ((f64, f64), (f64, f64)) {
     let (top, bottom) = crate::cjk_em_box(g);
     if !g.upright || g.sx.abs() == g.sy.abs() {
@@ -48,6 +53,19 @@ fn boxes(g: &Glyph) -> ((f64, f64), (f64, f64)) {
     ((top, bottom), (top + inset_top * 2.0 * half, bottom - inset_bottom * 2.0 * half))
 }
 
+/// The character a line is measured by: its largest. Of an upright and a turned character of one
+/// size, which a vertical line can hold together, the one that is wider across the line.
+fn largest(line: &[Glyph]) -> Option<&Glyph> {
+    let across = |g: &Glyph| {
+        let (top, bottom) = boxes(g).0;
+        bottom - top
+    };
+    line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| {
+        let by_size = a.size.total_cmp(&b.size);
+        if a.upright == b.upright { by_size } else { by_size.then_with(|| across(a).total_cmp(&across(b))) }
+    })
+}
+
 /// The line's grid reference point below its baseline (negative = above), from its largest
 /// character's em box ([`crate::cjk_em_box`], as the leading model measures it) or ICF box
 /// ([`crate::cjk_icf_box`]).
@@ -55,7 +73,7 @@ pub(crate) fn reference_offset(line: &[Glyph], r: Reference) -> f64 {
     if r == Reference::Baseline {
         return 0.0;
     }
-    let Some(g) = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.size.total_cmp(&b.size)) else { return 0.0 };
+    let Some(g) = largest(line) else { return 0.0 };
     let ((top, bottom), (icf_top, icf_bottom)) = boxes(g);
     match r {
         Reference::Baseline => 0.0,
@@ -87,7 +105,7 @@ impl crate::FrameRows {
     /// bottom, as fractions of the em box from its top. A character typed there then stays where
     /// the empty line was.
     pub(crate) fn grid_for(&self, line: &[Glyph], r: Reference, empty: Option<(f64, f64, f64)>) -> (f64, f64) {
-        let face = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.size.total_cmp(&b.size)).map(|g| {
+        let face = largest(line).map(|g| {
             let ((top, bottom), (icf_top, icf_bottom)) = boxes(g);
             let em = (bottom - top).max(1e-9);
             ((0.0 - top) / em, (icf_top - top) / em, (icf_bottom - top) / em)
@@ -103,7 +121,10 @@ impl crate::FrameRows {
             Reference::IcfTop => icf_top,
             Reference::IcfBottom => icf_bottom,
         };
-        (self.top + at.clamp(0.0, 1.0) * self.cell, self.pitch)
+        // The roman baseline of a character scaled wider or narrower than it is tall is outside
+        // its box across a vertical line: it stays where the face puts it, so the box is on the cell.
+        let (low, high) = if r == Reference::Baseline { (-1.0, 2.0) } else { (0.0, 1.0) };
+        (self.top + at.clamp(low, high) * self.cell, self.pitch)
     }
 
     /// Rows a line takes when its paragraph leaves gyoudori to the grid (auto): as many as its
