@@ -72,12 +72,15 @@ pub(crate) fn warning_dialog(uid: u64, problems: &LinkProblems, offer_search: bo
 /// document's links are missing or modified, holds `d` and asks first. `Some` is the confirm's
 /// answer while it asks; `None` lets the output go ahead (no problem, `d` already checked, or the
 /// statuses still being checked: the export's own warnings report what it finds).
+/// The statuses are the engine's as the files are now, not the links worker's last rows, which
+/// lag behind an edit or a file changed since they were made.
 pub(crate) fn hold_output(app: &mut DesignApp, d: &Dialog) -> Option<Result<Value, String>> {
     if d.b(CHECKED) {
         return None;
     }
     let uid = app.session.active()?.uid;
-    let problems = app.link_problems(uid).filter(|problems| !problems.is_empty())?;
+    let rows = app.session.execute("links.list", &json!({})).ok()?;
+    let problems = LinkProblems::from_rows(rows.as_array()?).filter(|problems| !problems.is_empty())?;
     app.link_open.held_output = Some(d.clone());
     app.ui.dialog = Some(Dialog::new(OUTPUT, Value::Object(fields(uid, &problems))));
     Some(Ok(Value::Null))

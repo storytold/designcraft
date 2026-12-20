@@ -102,3 +102,28 @@ fn pdf_export_asks_about_a_modified_link_before_the_file() {
     assert_eq!(rows[0]["status"], "ok", "Update and Continue updates the link: {rows:?}");
     assert!(pdf.exists(), "and goes on to the save step and the export: {:?}", app.ui.status);
 }
+
+/// The check before output looks at the files as they are when OK is pressed: a file changed
+/// after the Links panel's rows were made still stops the export.
+#[test]
+fn pdf_export_asks_about_a_link_changed_after_its_row_was_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (doc, image) = linked_document(dir.path());
+    let ctx = crate::test_window::context();
+    let mut app = opened(&doc, false);
+    for _ in 0..1000 {
+        if !app.session.active().unwrap().links.checking() {
+            break;
+        }
+        app.poll_link_checks(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    settle(&mut app, &ctx, DesignApp::link_rows, LinkProblems::is_empty);
+    let uid = app.session.active().unwrap().uid;
+    assert!(app.link_problems(uid).is_some_and(|problems| problems.is_empty()), "the rows say the link is fine");
+    std::fs::write(&image, designcraft_render::Rendered { width: 12, height: 12, pixels: vec![40; 576] }.to_png()).unwrap();
+
+    open_pdf_export(&mut app);
+    confirm(&mut app).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(link_forms::OUTPUT), "asked before the file");
+}
