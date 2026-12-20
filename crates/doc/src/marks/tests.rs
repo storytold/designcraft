@@ -198,7 +198,7 @@ mod editing {
     }
 
     /// A cross-reference and a caption link survive moving the anchor's and the image's text either
-    /// way; pasting that text gives the copy's anchor an id of its own.
+    /// way; pasting that text, also after a cut, gives the copy's anchor an id of its own.
     #[test]
     fn moves_keep_references_and_pastes_get_fresh_anchors() {
         for forward in [true, false] {
@@ -246,6 +246,20 @@ mod editing {
             assert!(st.anchor_pos(anchor).is_some_and(|p| p >= copy.len()), "the original keeps its id");
             assert_eq!(st.anchors.len(), 2);
             assert_ne!(st.anchors[0].id, st.anchors[1].id, "the copy gets an id of its own");
+
+            // Cut the newest anchor and paste it twice: neither paste takes the cut anchor's id.
+            let cut_id = st.anchors.iter().map(|a| a.id).max().unwrap();
+            let at = st.anchor_pos(cut_id).unwrap();
+            let cut = st.extract(at..at + ANCHOR_MARK.len_utf8());
+            st.delete(at..at + ANCHOR_MARK.len_utf8());
+            for _ in 0..2 {
+                let end = st.len();
+                st.insert_story(end, &cut);
+            }
+            st.check().unwrap();
+            let ids: std::collections::HashSet<u64> = st.anchors.iter().map(|a| a.id).collect();
+            assert!(!ids.contains(&cut_id), "a paste after a cut gets a new anchor id");
+            assert_eq!(ids.len(), st.anchors.len(), "no two anchors share an id");
         }
 
         // An image in a moved table's cell keeps its caption outside the moved text.
