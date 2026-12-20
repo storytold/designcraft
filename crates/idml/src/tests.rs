@@ -7368,16 +7368,24 @@ fn gradient_feather_midpoint_ignores_invalid_stops_and_clamps_location() {
 
     // Unclamped locations clamp to 100 before comparison, keeping the last stop in document order.
     let clamped = from_stops(
-        r#"<OpacityGradientStop Self="s0" Opacity="100" Location="0" Midpoint="50"/>
-           <OpacityGradientStop Self="s1" Opacity="10" Location="150" Midpoint="20"/>
+        r#"<OpacityGradientStop Self="s1" Opacity="10" Location="150" Midpoint="20"/>
            <OpacityGradientStop Self="s2" Opacity="0" Location="120" Midpoint="73"/>"#,
     );
     assert!((clamped.midpoint - 0.73).abs() < 1e-6, "{clamped:?}");
+
+    // Multi-stop feathers (>= 3 valid stops) keep a straight ramp (0.5) so the last segment's
+    // midpoint is not stretched across earlier segments that were discarded.
+    let multi = from_stops(
+        r#"<OpacityGradientStop Self="s0" Opacity="100" Location="0" Midpoint="50"/>
+           <OpacityGradientStop Self="s1" Opacity="50" Location="80" Midpoint="50"/>
+           <OpacityGradientStop Self="s2" Opacity="0" Location="100" Midpoint="87"/>"#,
+    );
+    assert_eq!(multi.midpoint, 0.5, "{multi:?}");
 }
 
 #[test]
 fn gradient_feather_export_writes_midpoint_attribute() {
-    use designcraft_doc::{GradientFeather, Item, ItemId};
+    use designcraft_doc::{GradientFeather, Item, ItemId, ObjectStyle};
     use std::io::Read;
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
@@ -7391,4 +7399,16 @@ fn gradient_feather_export_writes_midpoint_attribute() {
     let spread_name = zip.file_names().filter_map(|n| n.ok()).find(|n| n.starts_with("Spreads/")).unwrap().to_string();
     zip.by_name(&spread_name).unwrap().read_to_string(&mut spread_xml).unwrap();
     assert!(spread_xml.contains(r#"Midpoint="87""#), "{spread_xml}");
+
+    // An object style carrying a gradient feather warns on IDML export (styles write only shadow/feather).
+    d.styles_mut().object.push(ObjectStyle {
+        name: "FeatherStyle".into(),
+        effects: Some(designcraft_doc::Effects {
+            gradient_feather: GradientFeather { on: true, midpoint: 0.87, ..Default::default() },
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let (_, style_warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(style_warnings.iter().any(|w| w.contains("FeatherStyle") && w.contains("Gradient Feather")), "{style_warnings:?}");
 }

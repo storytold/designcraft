@@ -311,19 +311,24 @@ impl<'r> Importer<'r> {
     }
 }
 
-/// The midpoint (0–1) of a `GradientFeatherSetting`'s last valid stop: where the opacity is
-/// halfway between the first and last stop. 0.5 when it is missing.
+/// The midpoint (0–1) of a two-stop `GradientFeatherSetting`: where the opacity is halfway
+/// between the two stops. 0.5 when it is missing or when the feather has more than two valid
+/// stops (the two-stop model discards intermediate stops, so the final segment's midpoint does not
+/// describe the full span).
 fn gradient_feather_midpoint(raw: &El) -> f32 {
     let Some(gf) = raw.find("GradientFeatherSetting") else { return 0.5 };
-    let last = gf
+    let valid: Vec<(f64, &El)> = gf
         .find_all("OpacityGradientStop")
         .filter_map(|e| {
             let loc = e.num("Location")?.clamp(0.0, 100.0);
             let _opacity = e.num("Opacity")?;
             Some((loc, e))
         })
-        .max_by(|(a, _), (b, _)| a.total_cmp(b))
-        .map(|(_, e)| e);
+        .collect();
+    if valid.len() != 2 {
+        return 0.5;
+    }
+    let last = valid.into_iter().max_by(|(a, _), (b, _)| a.total_cmp(b)).map(|(_, e)| e);
     last.and_then(|e| e.num("Midpoint")).map_or(0.5, |m| (m / 100.0).clamp(0.01, 0.99) as f32)
 }
 
