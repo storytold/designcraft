@@ -691,6 +691,7 @@ fn a_graphic_cell_using_the_document_default_profile_is_an_unwritten_loss() {
         clip: None,
         fill: Default::default(),
         color: Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None }),
+        transparency: Default::default(),
     };
     std::sync::Arc::make_mut(story.tables.get_mut(&901).unwrap()).cells[0].graphic = Some(graphic);
     d.stories.insert(StoryId(900), std::sync::Arc::new(story));
