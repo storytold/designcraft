@@ -403,6 +403,6 @@ mod sort_tests {
         // The limit `table.insert` has: the table used to grow by as many rows as were asked for.
         s.execute("table.options", &json!({"headerRows": 5000, "footerRows": 5000})).unwrap();
         let t = table(&s);
-        assert_eq!((t.header_rows(), t.footer_rows(), t.nrows()), (100, 100, 201));
+        assert_eq!((t.header_rows(), t.footer_rows(), t.nrows()), (100, 100, 202), "the two body rows stay");
     }
 }

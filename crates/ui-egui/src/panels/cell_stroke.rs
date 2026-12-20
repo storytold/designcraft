@@ -6,7 +6,7 @@
 //! double-click on a line chooses all outer or all inner lines; a triple-click chooses all lines,
 //! or none when all were chosen.
 
-use designcraft_doc::StrokeType;
+use designcraft_doc::{StoryId, StrokeType};
 use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -192,7 +192,7 @@ fn type_label(lang: &str, v: &Value) -> String {
 // CELL_STROKE_TYPE_APPLICATION_BEGIN
 fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str) -> Option<Value> {
     let (rect, _) = ui.allocate_exact_size(vec2(140.0, 20.0), Sense::hover());
-    type_select(app, ui, id, v, lang, Some(rect), StrokeOwner::Cells)
+    type_select(app, ui, id, v, lang, Some(rect), StrokeOwner::Cells, None)
 }
 // CELL_STROKE_TYPE_APPLICATION_END
 
@@ -205,12 +205,20 @@ enum StrokeOwner {
 }
 
 /// The framework's Type select over the stroke attributes `v`: at `at` in a native parent, else in the
-/// flow of a framework form. Returns the `type` payload of a committed pick.
-/// Named stroke styles come from the active document.
-fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, owner_kind: StrokeOwner) -> Option<Value> {
+/// flow of a framework form. A cell stroke edits the selected cells, else the whole of `whole` (story, table) when
+/// given. Returns the `type` payload of a committed pick. Named stroke styles come from the active document.
+fn type_select(
+    app: &DesignApp,
+    ui: &mut Ui,
+    id: &str,
+    v: &Value,
+    lang: &str,
+    at: Option<Rect>,
+    owner_kind: StrokeOwner,
+    whole: Option<(StoryId, u64)>,
+) -> Option<Value> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
-    let custom: Vec<String> = app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
-    let custom = custom.as_slice();
+    let custom = &stroke_style_names(app);
     // Values are serialized type identities, never translated captions or row ordinals.
     // A built-in and a named style may legitimately have the same displayed name.
     let choices: Vec<(String, String, Value)> = TYPES
@@ -238,6 +246,11 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at
         let grid = st.doc.story(story)?.tables.get(&table)?;
         (range.r0 <= range.r1 && range.c0 <= range.c1 && range.r1 < grid.rows.len() && range.c1 < grid.columns.len())
             .then_some((story.0, table, range.r0, range.r1, range.c0, range.c1))
+    });
+    let target = target.or_else(|| {
+        let (story, table) = whole?;
+        let grid = app.session.active()?.doc.story(story)?.tables.get(&table)?;
+        Some((story.0, table, 0, grid.rows.len().checked_sub(1)?, 0, grid.columns.len().checked_sub(1)?))
     });
     let edges = if id == "csp" {
         ui.data(|data| data.get_temp::<Edges>(egui::Id::unique("cell_stroke_edges"))).unwrap_or([true; 6])
@@ -268,6 +281,11 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at
         None => select.show(ui),
     };
     shown.events.committed().and_then(|key| choices.iter().find(|(actual, _, _)| actual == key).map(|(_, _, payload)| payload.clone()))
+}
+
+/// The document's stroke style names, offered after the built-in types.
+fn stroke_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default()
 }
 
 /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v`
@@ -331,7 +349,7 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
         o.remove("gapOverprint");
     }
     let any = edges.iter().any(|on| *on);
-    let changed = framework::stroke_fields(app, ui, "csp", &values, any);
+    let changed = framework::stroke_fields(app, ui, "csp", &values, any, None);
     if let Some((k, v)) = changed
         && let Err(e) = app.run("table.setCell", json!({"stroke": {k: v, "edges": edges_param(&edges)}}))
     {
@@ -358,6 +376,7 @@ pub(crate) mod framework {
     use craft_ui_widgets::runtime::focus::{ActivateKeys, KeyUse};
     use craft_ui_widgets::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
     use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows};
+    use designcraft_doc::StoryId;
     use egui::{Rect, Ui, Vec2};
     use serde_json::{Value, json};
 
@@ -612,18 +631,34 @@ pub(crate) mod framework {
     /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v` (`table.getCellStroke`
     /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields), plus Overprint Stroke and
     /// Overprint Gap when `v` has an `overprint` key (the caller opts in). The gap fields are disabled while the type
-    /// is solid, which draws no gap. Returns the attribute the user changed.
-    pub(crate) fn stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
-        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Cells)
+    /// is solid, which draws no gap. Its Type edits the selected cells, else the whole of `whole` (story, table) when
+    /// given. Returns the attribute the user changed.
+    pub(crate) fn stroke_fields(
+        app: &DesignApp,
+        ui: &mut Ui,
+        id: &str,
+        v: &Value,
+        enabled: bool,
+        whole: Option<(StoryId, u64)>,
+    ) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Cells, whole)
     }
 
     /// [`stroke_fields`] for a stroke the table keeps (a Table Options pattern): the Type select needs no cell
     /// selection.
     pub(crate) fn table_stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
-        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Table)
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Table, None)
     }
 
-    fn stroke_fields_for(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool, owner: StrokeOwner) -> Option<(&'static str, Value)> {
+    fn stroke_fields_for(
+        app: &DesignApp,
+        ui: &mut Ui,
+        id: &str,
+        v: &Value,
+        enabled: bool,
+        owner: StrokeOwner,
+        whole: Option<(StoryId, u64)>,
+    ) -> Option<(&'static str, Value)> {
         let lang = app.ui.language.clone();
         let mut out = None;
         FieldGroup::new(tr(&lang, "Stroke").to_owned()).id_salt((id, "stroke_fields")).enabled(enabled).show(ui, |ui, _| {
@@ -633,7 +668,7 @@ pub(crate) mod framework {
                 }
             });
             Field::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
-                if let Some(value) = super::type_select(app, ui, id, v, &lang, None, owner) {
+                if let Some(value) = super::type_select(app, ui, id, v, &lang, None, owner, whole) {
                     out = Some(("type", value));
                 }
             });

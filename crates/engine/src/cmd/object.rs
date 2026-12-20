@@ -1567,6 +1567,7 @@ fn renumber_tables(dst: &mut Document, st: &mut Story, depth: usize) -> bool {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.map(|t| tables.get(&t).copied().unwrap_or(t));
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     if depth >= MAX_COPY_DEPTH {
         // The stories below keep the ids of their tables, so the copy is incomplete when they hold tables or notes.

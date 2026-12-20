@@ -4137,3 +4137,32 @@ fn print_booklet_refusals_are_announced() {
         assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
     }
 }
+
+/// Guards Table Options' OK: edits on two pages make one `table.options` that holds only the options edited.
+#[test]
+fn table_options_ok_sends_one_call_with_only_the_changed_keys() {
+    use super::table_layout_kit as kit;
+    let mut app = kit::app(1, false);
+    app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+    app.run("table.insert", json!({"rows": 4, "cols": 3, "headerRows": 1})).unwrap();
+    open_table_options(&mut app, &json!({"section": "headers"})).unwrap();
+    let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+    kit::steps(&mut h, 3);
+    let before = kit::journal(&h, "table.options").len();
+    kit::pick(&mut h, "Repeat Header", "Once per Frame");
+    kit::steps(&mut h, 2);
+    kit::click_first(&mut h, "Table Setup");
+    kit::steps(&mut h, 3);
+    kit::pick(&mut h, "Draw", "Row Strokes in Front");
+    kit::steps(&mut h, 2);
+    assert_eq!(kit::journal(&h, "table.options").len(), before, "the pages only edit the draft");
+    kit::click(&mut h, &[egui::accesskit::Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let calls = kit::journal(&h, "table.options");
+    assert_eq!(calls.len(), before + 1, "one OK is one table.options");
+    let params = calls.last().map(|(_, p)| p.clone()).unwrap_or_default();
+    let mut keys: Vec<&str> =
+        params.as_object().into_iter().flat_map(|p| p.keys().map(String::as_str)).filter(|k| !matches!(*k, "story" | "table")).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["headerBreak", "strokeOrder"], "{params}");
+}

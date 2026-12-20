@@ -1,6 +1,8 @@
 use super::Table;
-use super::cell::{Cell, Column, RowKind};
+use super::cell::{Cell, Column, HeaderSide, RowKind};
 use crate::StartParagraph;
+
+const STRADDLED: &str = "unmerge the cells that span header, body and footer rows first";
 
 impl Table {
     /// Insert `n` rows before row `at` (formatted like the neighbouring row).
@@ -79,11 +81,23 @@ impl Table {
         self.set_regions(&regions);
     }
 
-    /// Insert `n` columns of `width` before column `at`.
+    /// Insert `n` columns of `width` before column `at`, as if inserted beside column `at - 1`
+    /// (see [`Table::insert_cols_beside`]).
     pub fn insert_cols(&mut self, at: usize, n: usize, width: f64) {
+        self.insert_cols_beside(at, n, width, at.saturating_sub(1));
+    }
+
+    /// Insert `n` columns of `width` before column `at`, next to column `beside` (the column the
+    /// user inserted from). The header columns grow when the new columns land inside their block,
+    /// at its outer edge, or at its inner edge when inserted from a header column.
+    pub fn insert_cols_beside(&mut self, at: usize, n: usize, width: f64, beside: usize) {
         let at = at.min(self.ncols());
         if n == 0 {
             return;
+        }
+        let (b0, b1) = self.header_col_block();
+        if b0 < b1 && ((b0 < at && at < b1) || ((at == b0 || at == b1) && (b0..b1).contains(&beside))) {
+            self.options.header_cols = self.options.header_cols.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
         }
         let nc = self.ncols();
         let src = if at < nc { at } else { at.saturating_sub(1) };
@@ -119,6 +133,7 @@ impl Table {
             self.columns.insert(at + k, Column { width });
         }
         self.set_regions(&regions);
+        self.clamp_header_cols();
     }
 
     /// Delete columns `at..at+n` (at least one column always remains).
@@ -130,6 +145,9 @@ impl Table {
             return;
         }
         let end = at + n;
+        let (b0, b1) = self.header_col_block();
+        let deleted_headers = end.min(b1).saturating_sub(at.max(b0));
+        self.options.header_cols = self.options.header_cols.saturating_sub(u32::try_from(deleted_headers).unwrap_or(u32::MAX));
         let mut regions = Vec::new();
         for (r, c, rs, cs) in self.regions() {
             let c1 = c + cs;
@@ -158,6 +176,77 @@ impl Table {
         self.cells = cells;
         self.columns.drain(at..end);
         self.set_regions(&regions);
+        self.clamp_header_cols();
+    }
+
+    /// The header columns as a logical column range `b0..b1` (empty when there are none). They sit
+    /// at the physical left or right edge, which in a right-to-left table is the logical end or
+    /// start.
+    fn header_col_block(&self) -> (usize, usize) {
+        let nc = self.ncols();
+        let h = usize::try_from(self.options.header_cols).unwrap_or(usize::MAX).min(nc.saturating_sub(1));
+        let rtl = self.options.direction == crate::TextDirection::RightToLeft;
+        if (self.options.header_cols_side == HeaderSide::Left) != rtl { (0, h) } else { (nc - h, nc) }
+    }
+
+    /// At least one column stays a body column.
+    fn clamp_header_cols(&mut self) {
+        let max = u32::try_from(self.ncols().saturating_sub(1)).unwrap_or(u32::MAX);
+        self.options.header_cols = self.options.header_cols.min(max);
+    }
+
+    /// Make the body `n` rows long. New rows go after the last body row and are formatted like
+    /// it; removed rows come off the bottom of the body. Header and footer rows stay.
+    pub fn set_body_row_count(&mut self, n: usize) {
+        let body = self.body_rows();
+        let have = body.len();
+        if n < have {
+            self.delete_rows(body.start + n, have - n);
+            return;
+        }
+        let add = n - have;
+        if add == 0 {
+            return;
+        }
+        let Some(last) = body.end.checked_sub(1).filter(|&r| r >= body.start) else {
+            // No body row to copy: `insert_rows` makes rows between headers and footers body rows.
+            self.insert_rows(body.start, add);
+            self.clear_graphics(body.start..body.start + add, 0..self.ncols());
+            return;
+        };
+        self.insert_rows(body.end, add);
+        // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
+        let nc = self.ncols();
+        let row = self.rows[last].clone();
+        for r in body.end..body.end + add {
+            self.rows[r] = row.clone();
+            for c in 0..nc {
+                self.cells[r * nc + c] = self.cells[last * nc + c].blank_like();
+            }
+        }
+        self.clear_graphics(body.end..body.end + add, 0..nc);
+    }
+
+    /// Make the table `n` columns wide, adding or removing columns at the logical end. New
+    /// columns take the last column's width. Returns the logical column where columns were added
+    /// or from which they were removed.
+    pub fn set_column_count(&mut self, n: usize) -> usize {
+        let have = self.ncols();
+        // Header columns at the logical end stay there: columns come and go on their body side.
+        let (b0, b1) = self.header_col_block();
+        let end = if b0 < b1 && b1 == have { b0 } else { have };
+        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return end };
+        if n > have {
+            self.insert_cols_beside(end, n - have, width, end - 1);
+            self.clear_graphics(0..self.nrows(), end..end + (n - have));
+            end
+        } else {
+            let at = end.saturating_sub(have - n);
+            if n < have {
+                self.delete_cols(at, have - n);
+            }
+            at
+        }
     }
 
     /// Move row `from` to position `to` (indices before the move). Refused when merged cells span
@@ -184,7 +273,8 @@ impl Table {
         Ok(())
     }
 
-    /// Move column `from` to position `to`. Refused when merged cells span columns.
+    /// Move column `from` to position `to`. Refused when merged cells span columns. The header
+    /// column count stays: the header block is the edge columns, whichever columns those are.
     pub fn move_col(&mut self, from: usize, to: usize) -> Result<(), String> {
         let (nr, nc) = (self.nrows(), self.ncols());
         if from >= nc || to >= nc {
@@ -216,6 +306,52 @@ impl Table {
                 RowKind::Body
             };
         }
+    }
+
+    /// Set the header and footer row counts (Table Options). Raising a count adds blank rows at
+    /// the top (formatted like the first row) or the bottom (like the last row); lowering one
+    /// turns the rows next to the body into body rows, with their content. One body row stays.
+    /// Refused when a merged cell spans a boundary that lowering a count moves.
+    pub fn set_header_footer_counts(&mut self, header: usize, footer: usize) -> Result<(), String> {
+        let n = self.nrows();
+        if n == 0 {
+            return Ok(());
+        }
+        let (h, f) = (self.header_rows(), self.footer_rows());
+        if (header < h && self.straddles_row(header)) || (footer < f && self.straddles_row(n - footer)) {
+            return Err(STRADDLED.into());
+        }
+        if header > h {
+            self.insert_rows(0, header - h);
+            self.clear_graphics(0..header - h, 0..self.ncols());
+        }
+        if footer > f {
+            let at = self.nrows();
+            self.insert_rows(at, footer - f);
+            self.clear_graphics(at..self.nrows(), 0..self.ncols());
+        }
+        self.set_header_footer(header, footer);
+        Ok(())
+    }
+
+    /// Empty the graphic cells among rows `rows` and columns `cols`: rows and columns that Table
+    /// Options adds copy their neighbours' formatting, not their pictures.
+    fn clear_graphics(&mut self, rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) {
+        let nc = self.ncols();
+        for r in rows {
+            for c in cols.clone() {
+                if let Some(cell) = self.cells.get_mut(r * nc + c) {
+                    cell.graphic = None;
+                }
+            }
+        }
+    }
+
+    /// Whether a merged cell spans the boundary above row `b`.
+    fn straddles_row(&self, b: usize) -> bool {
+        let owners = self.owners();
+        let nc = self.ncols();
+        (0..nc).any(|c| owners.get(b * nc + c).is_some_and(|o| o.0 < b))
     }
 
     /// Header and footer row counts after Table ▸ Convert Rows turns rows `r0..=r1` into `kind`
@@ -250,12 +386,44 @@ impl Table {
         if nh + nf >= n {
             return Err("a table keeps at least one body row".into());
         }
-        let owners = self.owners();
-        let nc = self.ncols();
-        let straddled = |b: usize| (0..nc).any(|c| owners.get(b * nc + c).is_some_and(|o| o.0 < b));
-        if (nh != h && straddled(nh)) || (nf != f && straddled(n - nf)) {
-            return Err("unmerge the cells that span header, body and footer rows first".into());
+        if (nh != h && self.straddles_row(nh)) || (nf != f && self.straddles_row(n - nf)) {
+            return Err(STRADDLED.into());
         }
         Ok((nh, nf))
+    }
+
+    /// The header column count and side after Table ▸ Convert Rows ▸ To Header Columns turns
+    /// logical columns `c0..=c1` into header columns. The columns must touch the existing header
+    /// columns (which then grow), or else the left or right edge (which then holds the header
+    /// columns). Sides are physical: in a right-to-left table, logical column 0 is the rightmost.
+    /// One body column stays. Merged cells may straddle the new boundary.
+    pub fn convert_cols_counts(&self, c0: usize, c1: usize) -> Result<(usize, HeaderSide), String> {
+        let (c0, c1) = (c0.min(c1), c0.max(c1));
+        let nc = self.ncols();
+        if c1 >= nc {
+            return Err("column out of range".into());
+        }
+        let rtl = self.options.direction == crate::TextDirection::RightToLeft;
+        // Physical columns, counted from the left.
+        let (p0, p1) = if rtl { (nc - 1 - c1, nc - 1 - c0) } else { (c0, c1) };
+        let h = usize::try_from(self.options.header_cols).unwrap_or(usize::MAX).min(nc.saturating_sub(1));
+        let side = self.options.header_cols_side;
+        let left = |n: usize| (n, HeaderSide::Left);
+        let right = |n: usize| (n, HeaderSide::Right);
+        let (n, new_side) = match side {
+            HeaderSide::Left if h > 0 && p0 <= h => left(h.max(p1 + 1)),
+            HeaderSide::Right if h > 0 && p1 + 1 >= nc - h => right(h.max(nc - p0)),
+            _ if p0 == 0 && p1 + 1 == nc => return Err("at least one column must stay a body column".into()),
+            _ if p0 == 0 => left(p1 + 1),
+            _ if p1 + 1 == nc => right(nc - p0),
+            _ => return Err("select columns at the left or right edge of the table, or next to its header columns".into()),
+        };
+        if n >= nc {
+            return Err("at least one column must stay a body column".into());
+        }
+        if (n, new_side) == (h, side) {
+            return Err("the columns already are header columns".into());
+        }
+        Ok((n, new_side))
     }
 }

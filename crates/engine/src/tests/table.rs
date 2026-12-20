@@ -595,7 +595,8 @@ fn rows_columns_merge_and_options() {
     s.execute("table.deleteColumn", &json!({"cols": [0, 0]})).unwrap();
     check(&s);
     let t = s.execute("table.get", &json!({})).unwrap();
-    assert_eq!((t["rows"].as_array().unwrap().len(), t["columns"].as_array().unwrap().len()), (4, 3));
+    // Five body rows, one header row added by `headerRows`, one row deleted.
+    assert_eq!((t["rows"].as_array().unwrap().len(), t["columns"].as_array().unwrap().len()), (5, 3));
     s.execute("table.delete", &json!({})).unwrap();
     check(&s);
     let st = s.doc().unwrap();
@@ -1009,7 +1010,7 @@ fn explicit_cell_edges_win_imported_priorities_and_keep_undo_and_file_roundtrip(
 }
 
 #[test]
-fn perimeter_edits_override_imported_sides_and_uniform_border_clears_side_options() {
+fn perimeter_edits_override_imported_sides_and_a_border_edit_reaches_every_side() {
     let (mut s, sid, _) = session_with_frame();
     let r = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
     let tid = r["table"].as_u64().unwrap();
@@ -1030,7 +1031,7 @@ fn perimeter_edits_override_imported_sides_and_uniform_border_clears_side_option
     let before = t.clone();
     s.execute("table.options", &json!({"border": {"weight": 3}})).unwrap();
     let t = table_for(&s, sid, tid);
-    assert!(t.options.borders.iter().all(Option::is_none));
+    assert!(t.options.borders.iter().all(|b| b.as_ref().is_some_and(|b| b.weight == 3.0)), "every side takes the edited weight");
     assert_eq!(t.options.border.weight, 3.0);
     let composed = s.cache.get(&s.doc().unwrap().doc, doc::StoryId(sid), None);
     let frag = composed.frames.iter().flat_map(|f| &f.tables).next().unwrap();
@@ -2056,4 +2057,182 @@ fn pattern_counts_refuse_junk() {
         }
     }
     assert_eq!(only_table(&s), before);
+}
+
+#[test]
+fn header_columns_track_column_edits() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 5})).unwrap()["table"].as_u64().unwrap();
+    let header_cols = |s: &mut Session| s.execute("table.get", &json!({"story": sid, "table": tid})).unwrap()["headerColumns"].as_u64().unwrap();
+    let at = |cols: [usize; 2]| json!({"story": sid, "table": tid, "cols": cols});
+
+    s.execute("table.convertColumnsToHeader", &at([0, 0])).unwrap();
+    let one = header_cols(&mut s);
+    assert!(one > 0);
+    s.execute("table.convertColumnsToHeader", &at([1, 1])).unwrap();
+    let two = header_cols(&mut s);
+    assert!(two > one);
+    assert!(s.execute("table.convertColumnsToHeader", &at([3, 3])).is_err(), "a range in the middle is refused");
+    assert_eq!(header_cols(&mut s), two);
+
+    s.execute("table.insertColumn", &json!({"story": sid, "table": tid, "cols": [0, 0], "where": "right"})).unwrap();
+    let inserted = header_cols(&mut s);
+    assert!(inserted > two);
+    s.execute("table.deleteColumn", &at([1, 1])).unwrap();
+    assert!(header_cols(&mut s) < inserted);
+
+    // Header columns on the right stay as they are when Table Setup adds columns.
+    s.execute("table.options", &json!({"story": sid, "table": tid, "headerColumnsSide": "right"})).unwrap();
+    let right = header_cols(&mut s);
+    s.execute("table.options", &json!({"story": sid, "table": tid, "columns": 8})).unwrap();
+    assert_eq!(header_cols(&mut s), right);
+    check(&s);
+}
+
+#[test]
+fn raising_header_rows_inserts_rows_and_keeps_body_text() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 1})).unwrap();
+    s.execute("text.insert", &json!({"text": "First"})).unwrap();
+    let rows = |t: &Value| t["rows"].as_array().map_or(0, Vec::len);
+    let row_of_first =
+        |t: &Value| t["cells"].as_array().and_then(|cells| cells.iter().find(|c| c["text"] == "First")).and_then(|c| c["row"].as_u64());
+    let before = s.execute("table.get", &json!({})).unwrap();
+    s.execute("table.options", &json!({"headerRows": 1})).unwrap();
+    let raised = s.execute("table.get", &json!({})).unwrap();
+    assert!(rows(&raised) > rows(&before));
+    assert!(row_of_first(&raised).is_some_and(|r| Some(r) >= raised["headerRows"].as_u64()), "the old first row is a body row: {raised}");
+    let caret_row = s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.row as u64);
+    assert_eq!(caret_row, row_of_first(&raised), "the caret stays in the cell it was typing in");
+    s.execute("table.options", &json!({"headerRows": 0})).unwrap();
+    let lowered = s.execute("table.get", &json!({})).unwrap();
+    assert_eq!(lowered["headerRows"], 0);
+    assert_eq!(rows(&lowered), rows(&raised), "lowering keeps the rows and their text");
+    assert!(row_of_first(&lowered).is_some());
+    check(&s);
+}
+
+fn inserted_table_width(indent: bool) -> f64 {
+    let (mut s, sid, _) = session_with_frame();
+    if indent {
+        s.execute("type.para", &json!({"attrs": {"leftIndent": 40, "rightIndent": 10}})).unwrap();
+    }
+    let id = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let d = &s.doc().unwrap().doc;
+    d.story(doc::StoryId(sid)).unwrap().tables[&id].width()
+}
+
+#[test]
+fn a_new_table_takes_the_paragraph_indents_into_account() {
+    assert!(inserted_table_width(true) < inserted_table_width(false));
+}
+
+#[test]
+fn a_drawn_table_fits_its_new_frame() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let items = |s: &Session| s.doc().unwrap().doc.spreads[0].items.len();
+    let before = items(&s);
+    assert!(s.execute("table.insert", &json!({})).is_err(), "without a caret or `rect` there is nowhere to put the table");
+    let journal = s.journal.len();
+    let made = s.execute("table.insert", &json!({"rect": [100, 100, 400, 260], "rows": 3, "cols": 4, "headerRows": 1})).unwrap();
+    assert_eq!(items(&s), before + 1, "one new frame");
+    let journaled: Vec<&str> = s.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(journaled, ["table.insert"], "a replay makes the frame once");
+    assert!(made["frame"].as_u64().is_some(), "{made}");
+    let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
+    let sum = |key: &str, field: &str| t[key].as_array().map_or(0.0, |a| a.iter().filter_map(|x| x[field].as_f64()).sum::<f64>());
+    let (width, height) = (sum("columns", "width"), sum("rows", "height"));
+    assert!(width > 0.0 && width <= 300.0, "the table is inside the frame's width: {width}");
+    assert!(height > 0.0 && height <= 160.0, "the rows fill at most the frame's height: {height}");
+    check(&s);
+}
+
+#[test]
+fn table_options_and_insert_refuse_or_clamp_junk() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].clone();
+    let target = json!({"story": sid, "table": tid});
+    for junk in [json!({"headerColumns": 1e12}), json!({"caption": {"paragraphs": -1}}), json!({"strokeOrder": 5}), json!({"headerBreak": ""})] {
+        let mut p = target.clone();
+        if let (Some(p), Some(junk)) = (p.as_object_mut(), junk.as_object()) {
+            p.extend(junk.clone());
+        }
+        let r = s.execute("table.options", &p);
+        let t = s.execute("table.get", &target).unwrap();
+        let ncols = t["columns"].as_array().map_or(0, Vec::len) as u64;
+        assert!(r.is_err() || t["headerColumns"].as_u64().is_some_and(|n| n < ncols), "{junk}: {t}");
+        assert!(junk.get("headerColumns").is_some() || r.is_err(), "{junk} is refused");
+    }
+    for rect in [json!([f64::NAN, 0, 100, 100]), json!([0, 0, 0.5, 100]), json!([1, 2, 3]), json!("wide")] {
+        assert!(s.execute("table.insert", &json!({"rect": rect})).is_err(), "{rect}");
+    }
+    // Reversed corners name the same rectangle.
+    let made = s.execute("table.insert", &json!({"rect": [400, 300, 100, 100]})).unwrap();
+    let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
+    let width: f64 = t["columns"].as_array().map_or(0.0, |a| a.iter().filter_map(|c| c["width"].as_f64()).sum());
+    assert!(width > 0.0 && width <= 300.0, "{width}");
+    check(&s);
+}
+
+#[test]
+fn caption_paragraphs_follow_count_and_position() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let anchor_para = |st: &doc::Story| st.paras.iter().position(|p| p.table == Some(tid)).unwrap();
+    let flagged = |st: &doc::Story| st.paras.iter().enumerate().filter(|(_, p)| p.caption_of == Some(tid)).map(|(i, _)| i).collect::<Vec<_>>();
+    let para_text = |st: &doc::Story, i: usize| st.text[st.para_ranges()[i].clone()].to_string();
+    let caption = |s: &mut Session, c: Value| s.execute("table.options", &json!({"story": sid, "table": tid, "caption": c})).unwrap();
+
+    caption(&mut s, json!({"paragraphs": 2, "position": "before"}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a - 2, a - 1]);
+    for (i, text) in [(a - 1, "Inner"), (a - 2, "Outer")] {
+        let at = story(&s).para_ranges()[i].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+
+    caption(&mut s, json!({"paragraphs": 1}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a - 1]);
+    assert_eq!(para_text(&st, a - 1), "Inner");
+    let outer = (0..st.paras.len()).find(|&i| para_text(&st, i) == "Outer").expect("the outer paragraph's text stays");
+    assert_eq!(st.paras[outer].caption_of, None);
+
+    caption(&mut s, json!({"position": "after"}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a + 1]);
+    assert_eq!(para_text(&st, a + 1), "Inner", "the caption's text moves with it");
+    check(&s);
+}
+
+#[test]
+fn a_moved_table_leaves_no_stale_caption_link() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert!(story(&s).paras.iter().any(|p| p.caption_of == Some(tid)));
+
+    // Cut the table's paragraph, leaving its caption behind, and paste it at the start of the story.
+    let a = story(&s).table_anchor(tid).unwrap();
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + n + 1})).unwrap();
+    s.execute("edit.cut", &json!({})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+
+    let st = story(&s);
+    assert!(!st.tables.is_empty(), "the table was pasted");
+    for (i, p) in st.paras.iter().enumerate() {
+        if let Some(id) = p.caption_of {
+            assert!(st.caption_paras(id).contains(&i), "paragraph {i} names table {id}, which is not next to it");
+        }
+    }
+    check(&s);
 }

@@ -52,6 +52,60 @@ pub(super) fn uniform_cell_stroke(edges: &[designcraft_doc::CellStrokeAttrs; 4])
     Some(stroke)
 }
 
+/// Caption paragraphs one table may claim, as `table.options` allows.
+const MAX_CAPTION_PARAGRAPHS: usize = 20;
+
+/// A `<Table>` count attribute, saturated to `0..=max`.
+fn count_attr(values: &craft_idml::model::Values, key: &str, max: usize) -> usize {
+    count_in(values.get(key), max)
+}
+
+fn count_in(v: Option<&str>, max: usize) -> usize {
+    v.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(0, |v| v.clamp(0.0, max as f64) as usize)
+}
+
+/// The number of caption paragraphs a `<Table>` gives (`CaptionParagraphCount`), which the story
+/// marks beside the table's anchor paragraph.
+pub(super) fn caption_paragraph_count(e: &El) -> usize {
+    count_in(e.get("CaptionParagraphCount"), MAX_CAPTION_PARAGRAPHS)
+}
+
+fn break_in(v: Option<&str>) -> designcraft_doc::Break {
+    match v.map(str::trim) {
+        Some("OncePerTextFrame") => designcraft_doc::Break::OncePerFrame,
+        Some("OncePerPage") => designcraft_doc::Break::OncePerPage,
+        _ => designcraft_doc::Break::EveryColumn,
+    }
+}
+
+/// Repeat modes, skips, stroke order, header columns and caption position of a `<Table>`, which
+/// craft-idml's `table_options` does not read. `ncols` is the
+/// table's column count as read, which bounds the header columns. Kept out of line: `table` recurses
+/// through nested cells, and the hostile-input sweep imports them on a small stack.
+#[inline(never)]
+fn read_table_layout_options(values: &craft_idml::model::Values, o: &mut designcraft_doc::TableOptions, ncols: usize) {
+    use designcraft_doc::{CaptionPosition, HeaderSide, StrokeOrder};
+    o.header_break = break_in(values.get("BreakHeaders"));
+    o.footer_break = break_in(values.get("BreakFooters"));
+    o.skip_first_header = super::xsd_true(values.get("SkipFirstHeader"));
+    o.skip_last_footer = super::xsd_true(values.get("SkipLastFooter"));
+    // A table the file gives no order draws with the reference's default, Best Joins.
+    o.stroke_order = match values.get("StrokeOrder").map(str::trim) {
+        Some("RowOnTop") => StrokeOrder::RowsInFront,
+        Some("ColumnOnTop") => StrokeOrder::ColumnsInFront,
+        Some("InDesign2Compatibility") => StrokeOrder::Legacy,
+        _ => StrokeOrder::BestJoins,
+    };
+    o.header_cols = count_attr(values, "NumHeaderColumns", ncols.saturating_sub(1)) as u32;
+    o.header_cols_side = if values.get("HeaderColumnsPosition").is_some_and(|v| v.to_ascii_lowercase().contains("right")) {
+        HeaderSide::Right
+    } else {
+        HeaderSide::Left
+    };
+    o.caption_position =
+        if values.get("CaptionPosition").map(str::trim) == Some("BeforeTable") { CaptionPosition::Before } else { CaptionPosition::After };
+}
+
 impl<'r> Importer<'r> {
     /// `<Table>`: rows, columns and cells (cell `Name` is `column:row`).
     pub(super) fn table(&mut self, e: &El) -> Option<Table> {
@@ -135,6 +189,7 @@ impl<'r> Importer<'r> {
         t.options.space_after = table_options.space_after.unwrap_or(t.options.space_after);
         t.options.repeat_header = table_options.repeat_header;
         t.options.repeat_footer = table_options.repeat_footer;
+        read_table_layout_options(&model_table.values, &mut t.options, nc);
         // A local count may enable a pattern disabled by its parent style. Merge before
         // materialization so the parent's colors/tints are still available in that case.
         let mut row_fills = style.row_fills.clone();

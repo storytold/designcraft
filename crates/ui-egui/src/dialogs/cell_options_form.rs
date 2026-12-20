@@ -257,7 +257,7 @@ fn strokes_fills(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
             }
             // The draft holds `overprint`, so the stroke fields show Overprint Stroke and Overprint Gap.
             let values = Value::Object(d.fields.clone());
-            if let Some((k, v)) = stroke::stroke_fields(app, ui, "cell_options", &values, edges.iter().any(|on| *on)) {
+            if let Some((k, v)) = stroke::stroke_fields(app, ui, "cell_options", &values, edges.iter().any(|on| *on), None) {
                 d.fields.insert(k.into(), v);
             }
         });
@@ -326,7 +326,7 @@ fn diagonal_lines(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         }
         GroupBox::new(tr("Line Stroke"), None).id_salt("diagonal_line_stroke").show(ui, |ui, _| {
             let values = Value::Object(diagonal.clone());
-            if let Some((k, v)) = stroke::stroke_fields(app, ui, "diagonal_lines", &values, true) {
+            if let Some((k, v)) = stroke::stroke_fields(app, ui, "diagonal_lines", &values, true, None) {
                 diagonal.insert(k.into(), v);
             }
         });

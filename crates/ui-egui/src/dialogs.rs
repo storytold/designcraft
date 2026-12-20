@@ -39,14 +39,13 @@ mod successor_pending_tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_tests;
-mod table_forms;
+pub(crate) mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
-pub(crate) use table_forms::open_alternating_fills;
-pub(crate) use table_forms::open_alternating_strokes;
+pub(crate) use table_forms::{open_alternating_fills, open_alternating_strokes, open_table_options};
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -143,7 +142,7 @@ impl Dialog {
                 json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
-            "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
+            "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0, "headerColumns": 0, "headerColumnsSide": "left"}),
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
@@ -3648,12 +3647,14 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
         "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
+        // Without a text caret the same dialog makes the table's frame too.
+        "insertTable" if d.b("create") => crate::i18n::tr(&app.ui.language, "Create Table"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" => crate::i18n::tr(&app.ui.language, "Cell Options"),
-        table_forms::ALTERNATING_FILLS_ID | table_forms::ALTERNATING_STROKES_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
+        table_forms::TABLE_OPTIONS_ID | table_forms::ALTERNATING_STROKES_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -4115,7 +4116,7 @@ pub fn diagonal_lines_dialog(app: &mut DesignApp, params: Value) -> Result<Dialo
 }
 
 /// Where the document a dialog that targets cells or a table opened in is now (Cell Options,
-/// Alternating Fills): the dialog keeps `fields["document"]` (uid and identity epoch) and its
+/// Table Options): the dialog keeps `fields["document"]` (uid and identity epoch) and its
 /// `contents`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum DialogDocument {
@@ -4433,22 +4434,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        "insertTable" => {
-            // The table and its style in one step; a style that is gone leaves the document alone,
-            // and the dialog stays open to be corrected.
-            let style = table_style_value(&d);
-            let r = app.run(
-                "table.insert",
-                json!({"rows": d.n("bodyRows").unwrap_or(4.0).max(1.0) as u64, "cols": d.n("columns").unwrap_or(4.0).max(1.0) as u64,
-                    "headerRows": d.n("headerRows").unwrap_or(0.0).max(0.0) as u64, "footerRows": d.n("footerRows").unwrap_or(0.0).max(0.0) as u64,
-                    "tableStyle": style}),
-            );
-            if let Err(e) = &r {
-                app.status(e.clone());
-                app.ui.dialog = Some(d);
-            }
-            r
-        }
+        "insertTable" => table_forms::confirm_insert_table(app, d),
         "numberingSection" => {
             // On an error the dialog stays open to be corrected.
             let r = crate::section_options::confirm(app, &d);
@@ -4458,7 +4444,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        table_forms::ALTERNATING_FILLS_ID | table_forms::ALTERNATING_STROKES_ID => {
+        table_forms::TABLE_OPTIONS_ID | table_forms::ALTERNATING_STROKES_ID => {
             // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
             // or edited.
             let r = table_forms::confirm_table_options(app, &d);

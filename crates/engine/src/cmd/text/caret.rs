@@ -76,32 +76,116 @@ fn hit_byte(s: &Session, frame: ItemId, pt: Point) -> Option<(StoryId, usize, Op
     hit_byte_with(s, frame, pt, compose::hit)
 }
 
+/// A spread point in a text frame, in the frame's composition: the story, its composition, the
+/// frame's index there and the point in frame inner space.
+struct FramePoint {
+    story: StoryId,
+    cs: std::sync::Arc<compose::ComposedStory>,
+    fi: usize,
+    inner: Point,
+}
+
+fn frame_point(s: &Session, frame: ItemId, pt: Point) -> Option<FramePoint> {
+    let st = s.active()?;
+    let loc = st.doc.find(frame)?;
+    let it = st.doc.item_at(&loc)?;
+    let story = it.text_frame()?.story;
+    let xf = st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+    let inner = xf.inverse() * pt;
+    let cs = s.cache.get(&st.doc, story, None);
+    let fi = cs.frames.iter().position(|f| f.frame == frame)?;
+    // Map path-text hits along the curve before choosing the character unit.
+    let inner = cs.frames.get(fi).and_then(|ft| compose::PathTextMap::new(it, ft)).map_or(inner, |m| m.to_line(inner));
+    Some(FramePoint { story, cs, fi, inner })
+}
+
 /// [`hit_byte`] with the hit test: [`compose::hit`] (caret position) or [`compose::hit_char`]
-/// (the character under the point).
+/// (the character under the point). `None` on a repeated header or footer cell, which is locked
+/// ([`miss`] says so).
 pub(super) fn hit_byte_with(
     s: &Session,
     frame: ItemId,
     pt: Point,
     hit: fn(&compose::ComposedStory, usize, Point) -> Option<usize>,
 ) -> Option<(StoryId, usize, Option<CellAddr>)> {
-    let st = s.active()?;
-    let loc = st.doc.find(frame)?;
-    let it = st.doc.item_at(&loc)?;
-    let sid = it.text_frame()?.story;
-    let xf = st.doc.parent_xf(&loc) * st.doc.text_xf(it);
-    let inner = xf.inverse() * pt;
-    let cs = s.cache.get(&st.doc, sid, None);
-    let fi = cs.frames.iter().position(|f| f.frame == frame)?;
-    // Map path-text hits along the curve before choosing the character unit.
-    let inner = cs.frames.get(fi).and_then(|ft| compose::PathTextMap::new(it, ft)).map_or(inner, |m| m.to_line(inner));
-    if let Some((table, row, col, b)) = compose::hit_cell_with(&cs, fi, inner, hit) {
-        return Some((sid, b, Some(CellAddr { table, row, col })));
+    hit_in(&frame_point(s, frame, pt)?, hit)
+}
+
+fn hit_in(fp: &FramePoint, hit: fn(&compose::ComposedStory, usize, Point) -> Option<usize>) -> Option<(StoryId, usize, Option<CellAddr>)> {
+    let (cs, fi, inner) = (&fp.cs, fp.fi, fp.inner);
+    if let Some((table, row, col, b)) = compose::hit_cell_with(cs, fi, inner, hit) {
+        return Some((fp.story, b, Some(CellAddr { table, row, col })));
     }
-    if let Some((id, b)) = compose::hit_note_with(&cs, fi, inner, hit) {
-        return Some((sid, b, Some(CellAddr::footnote(id))));
+    if compose::table::hit_repeated_cell(cs, fi, inner).is_some() {
+        return None;
     }
-    let b = hit(&cs, fi, inner).unwrap_or(0);
-    Some((sid, b, None))
+    if let Some((id, b)) = compose::hit_note_with(cs, fi, inner, hit) {
+        return Some((fp.story, b, Some(CellAddr::footnote(id))));
+    }
+    let b = hit(cs, fi, inner).unwrap_or(0);
+    Some((fp.story, b, None))
+}
+
+/// [`hit_byte`] for a drag that extends the selection: on a repeated header or footer row, the
+/// point moves into the nearest row of the same fragment that is not repeated.
+fn hit_byte_extending(s: &Session, frame: ItemId, pt: Point) -> Option<(StoryId, usize, Option<CellAddr>)> {
+    let mut fp = frame_point(s, frame, pt)?;
+    if let Some(p) = compose::table::off_repeated_row(&fp.cs, fp.fi, fp.inner) {
+        fp.inner = p;
+    }
+    hit_in(&fp, compose::hit)
+}
+
+const REPEATED_HEADER: &str = "This header row repeats the one at the start of the table. Edit it there.";
+const REPEATED_FOOTER: &str = "This footer row repeats the one at the end of the table. Edit it there.";
+
+/// Why a press of `cmd` at spread point `pt` in `frame` found nothing to act on: the status text
+/// for a repeated (locked) header or footer cell, else "not a text frame".
+pub(super) fn miss(s: &Session, frame: ItemId, pt: Point, cmd: &str) -> crate::EngineError {
+    match repeated_row_text(s, frame, pt) {
+        Some(text) => crate::EngineError::Other(text.into()),
+        None => bad(cmd, "not a text frame"),
+    }
+}
+
+/// The status text for the repeated header or footer cell at spread point `pt` in `frame`.
+fn repeated_row_text(s: &Session, frame: ItemId, pt: Point) -> Option<&'static str> {
+    let fp = frame_point(s, frame, pt)?;
+    let (table, row, _) = compose::table::hit_repeated_cell(&fp.cs, fp.fi, fp.inner)?;
+    let kind = s.active()?.doc.story(fp.story)?.tables.get(&table)?.rows.get(row)?.kind;
+    Some(if kind == designcraft_doc::RowKind::Footer { REPEATED_FOOTER } else { REPEATED_HEADER })
+}
+
+impl Session {
+    /// The lock text (English, to translate) when canvas point `p` is over a repeated header or
+    /// footer cell of the frontmost text frame there, at `zoom`. The canvas shows it as the Type
+    /// tool's tooltip with the not-allowed cursor.
+    pub fn repeated_row_at(&self, p: Point, zoom: f64) -> Option<&'static str> {
+        let st = self.active()?;
+        let (sr, sp) = self.layout().spread_at(p)?;
+        let tol = 4.0 / zoom.max(1e-6);
+        let id = st.doc.hit_stack(sr, sp, tol).next()?;
+        let it = st.doc.item(id)?;
+        let frame = if it.is_text_frame() { id } else { designcraft_doc::hit_descendant(it, sp, tol, &|c| c.is_text_frame())? };
+        repeated_row_text(self, frame, sp)
+    }
+
+    /// The status text (English, to translate) when the text cursor is in a header row Skip
+    /// First hides, or a footer row Skip Last hides: such a row has no placed cell, so no caret
+    /// shows.
+    pub fn hidden_row_note(&self) -> Option<(StoryId, CellAddr, &'static str)> {
+        let st = self.active()?;
+        let t = st.selection.text?;
+        let c = t.cell.filter(|c| c.footnote_id().is_none())?;
+        let table = st.doc.story(t.story)?.tables.get(&c.table)?;
+        let text = match table.rows.get(c.row)?.kind {
+            designcraft_doc::RowKind::Header if table.options.skip_first_header => "This row is hidden by Skip First",
+            designcraft_doc::RowKind::Footer if table.options.skip_last_footer => "This row is hidden by Skip Last",
+            _ => return None,
+        };
+        let cs = self.cache.get(&st.doc, t.story, None);
+        compose::find_cell(&cs, c.table, c.row, c.col).is_none().then_some((t.story, c, text))
+    }
 }
 
 /// Select the word, line, paragraph or story at `point` in `frame` (multiple clicks).
@@ -109,7 +193,7 @@ pub(super) fn select_at(s: &mut Session, p: &Value, unit: &str) -> Result<Value>
     const ID: &str = "text.selectAt";
     let frame = id_param(p, "frame").ok_or_else(|| bad(ID, "missing frame"))?;
     let pt = point_param(p, "point").ok_or_else(|| bad(ID, "missing point"))?;
-    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| bad(ID, "not a text frame"))?;
+    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| miss(s, frame, pt, ID))?;
     let (a, e) = unit_at(s, sid, cell, b, unit, ID)?;
     s.text_drag = false;
     s.typing_format = None;
@@ -207,7 +291,9 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
     if needs_convert {
         s.execute("object.content", &json!({"ids": [frame.0], "type": "text"}))?;
     }
-    let (sid, b, cell) = hit_byte(s, frame, pt).ok_or_else(|| bad("text.placeCaret", "not a text frame"))?;
+    // A drag that reaches a repeated header or footer row stops at the nearest row it can select.
+    let hit = if extend { hit_byte_extending(s, frame, pt) } else { hit_byte(s, frame, pt) };
+    let (sid, b, cell) = hit.ok_or_else(|| miss(s, frame, pt, "text.placeCaret"))?;
     // A drag after several clicks: whole units from the one first selected, in either direction.
     if extend
         && let Some(unit) = str_param(p, "unit")
@@ -397,7 +483,7 @@ pub fn prev_word(s: &str, i: usize) -> usize {
 pub(super) fn select_around(s: &mut Session, p: &Value, id: &str, bounds: fn(&str, usize) -> (usize, usize)) -> Result<Value> {
     let frame = id_param(p, "frame").ok_or_else(|| bad(id, "missing frame"))?;
     let pt = point_param(p, "point").unwrap_or(Point::ZERO);
-    let (sid, b, cell) = hit_byte(s, frame, pt).ok_or_else(|| bad(id, "not a text frame"))?;
+    let (sid, b, cell) = hit_byte(s, frame, pt).ok_or_else(|| miss(s, frame, pt, id))?;
     let st = s.doc_mut()?;
     let text = st.doc.text_story(sid, cell).map(|x| x.text.clone()).unwrap_or_default();
     let (anchor, focus) = bounds(&text, floor_char_boundary(&text, b));
