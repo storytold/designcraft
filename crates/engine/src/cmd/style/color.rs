@@ -318,7 +318,10 @@ fn fill_covers(d: &designcraft_doc::Document, fill: &designcraft_doc::Fill, bp: 
         let t = match g.kind {
             designcraft_color::GradientKind::Radial => {
                 let (c, rx, ry) = fill.radial_ellipse(bounds);
-                let (rx, ry) = (rx.max(1e-3), ry.max(1e-3));
+                if !(rx.is_finite() && ry.is_finite() && ry != 0.0) {
+                    return false;
+                }
+                let rx = rx.max(1e-3);
                 ((inner.x - c.x) / rx).hypot((inner.y - c.y) / ry)
             }
             _ => {
@@ -331,8 +334,24 @@ fn fill_covers(d: &designcraft_doc::Document, fill: &designcraft_doc::Fill, bp: 
         if !t.is_finite() {
             return false;
         }
-        let (_, alpha) = g.sample(t.clamp(0.0, 1.0) as f32);
-        return alpha.is_finite() && (alpha.clamp(0.0, 1.0) * 255.0).round() >= 1.0;
+        // Match `set_fill_paint`: interpolate linearly between `display_stops` whose stop alphas
+        // have been quantized to u8 via `color_of` / `to_rgba8`.
+        let stops = g.display_stops();
+        let Some(&(first_o, _, first_a)) = stops.first() else {
+            return false;
+        };
+        let q = |a: f32| if a.is_finite() { (a.clamp(0.0, 1.0) * 255.0).round() } else { 0.0 };
+        let t = t.clamp(0.0, 1.0) as f32;
+        let alpha = if t <= first_o {
+            q(first_a)
+        } else if let Some(w) = stops.windows(2).find(|w| t <= w[1].0) {
+            let span = (w[1].0 - w[0].0).max(1e-6);
+            let u = ((t - w[0].0) / span).clamp(0.0, 1.0);
+            q(w[0].2) + (q(w[1].2) - q(w[0].2)) * u
+        } else {
+            stops.last().map_or(0.0, |s| q(s.2))
+        };
+        return alpha.round() >= 1.0;
     }
     d.resolve_color(&fill.swatch, fill.tint).is_some()
 }

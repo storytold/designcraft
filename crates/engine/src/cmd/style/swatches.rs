@@ -1046,6 +1046,47 @@ mod sample_color_tests {
         s.execute("selection.set", &json!({"ids": [cover]})).unwrap();
         let r = s.execute("color.sample", &json!({"at": [110, 200]})).unwrap();
         assert_blue(&r, "selected overlapping target is excluded from discovery blockers");
+
+        // 5. Radial gradient preserves renderer's un-clamped ry for sub-1e-3 vectors, and gradient
+        // coverage uses u8-quantized display_stops alphas.
+        let grad_frame = s.execute("frame.create", &json!({"rect": [165, 165, 245, 245]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        s.execute(
+            "object.gradient",
+            &json!({
+                "ids": [grad_frame],
+                "kind": "radial",
+                "from": [205.0, 205.0],
+                "to": [205.0005, 205.0],
+                "stops": [
+                    {"location": 0, "color": "#000000", "opacity": 100.0},
+                    {"location": 100, "color": "#000000", "opacity": 0.0}
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(s.execute("color.sample", &json!({"at": [205.0, 205.0]})).is_err(), "opaque radial centre blocks");
+        let r = s.execute("color.sample", &json!({"at": [205.0, 205.0 - 0.00075]})).unwrap();
+        assert_blue(&r, "point outside un-clamped radial ry passes through to blue image");
+
+        // Stop 0 has opacity 0.2% (0.002, rounds to 1/255 in color_of) -> stop 1 has 0% (0/255); at
+        // t=0.4 quantized interpolation is 0.6 (rounds to 1/255, covers) and at t=0.6 it is 0.4 (0/255, passes).
+        s.execute(
+            "object.gradient",
+            &json!({
+                "ids": [grad_frame],
+                "kind": "linear",
+                "angle": 0,
+                "stops": [
+                    {"location": 0, "color": "#000000", "opacity": 0.2},
+                    {"location": 100, "color": "#000000", "opacity": 0.0}
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(s.execute("color.sample", &json!({"at": [197, 205]})).is_err(), "quantized u8 stop alpha covers at t=0.4");
+        let r = s.execute("color.sample", &json!({"at": [213, 205]})).unwrap();
+        assert_blue(&r, "quantized u8 stop alpha passes through at t=0.6");
     }
 }
 
