@@ -427,3 +427,13 @@ pub fn variable_font(family: &str) -> Option<Vec<u8>> {
     }
     with_tables(&base, vec![(*b"fvar", fvar)])
 }
+
+/// `font` with PostScript (CFF) outlines in place of its TrueType ones, for format checks: its
+/// `glyf` and `loca` tables taken out and a stub `CFF ` table (a header only) put in, so it draws
+/// nothing. `None` if `font` can't be read.
+pub fn with_cff_outlines(font: &[u8]) -> Option<Vec<u8>> {
+    let mut tables = tables_of(font)?;
+    tables.retain(|(tag, _)| tag != b"glyf" && tag != b"loca");
+    tables.push((*b"CFF ", vec![1, 0, 4, 1]));
+    assemble(font, tables)
+}

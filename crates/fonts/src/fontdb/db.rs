@@ -1,7 +1,7 @@
 use super::face::{BUNDLED, FontBytes, FontFace, FontSource, enumerate_faces, make_face};
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SysFallback;
-use super::names::has_face;
+use super::names::{file_postscript_name, has_face};
 #[cfg(not(target_arch = "wasm32"))]
 use super::names::has_wws_family;
 use super::outline::font_outline;
@@ -164,14 +164,15 @@ impl FontDb {
         self.add_faces(bytes, FontSource::Memory)
     }
 
-    /// Add the faces of a font file from `source` to the shared fonts, skipping the family and
-    /// style already loaded.
+    /// Add the faces of a font file from `source` to the shared fonts, skipping the faces already
+    /// loaded.
     pub(super) fn add_faces(&self, bytes: Vec<u8>, source: FontSource) -> usize {
         let faces = self.new_faces(bytes, source);
         self.insert_faces(faces)
     }
 
-    /// The faces of a font file from `source` whose family and style aren't loaded yet.
+    /// The faces of a font file from `source` that aren't loaded yet (by family, style and
+    /// PostScript name, see [`has_face`]).
     pub(crate) fn new_faces(&self, bytes: Vec<u8>, source: FontSource) -> Vec<FontFace> {
         self.new_faces_in(FontBytes::Owned(Arc::new(bytes)), source)
     }
@@ -180,19 +181,21 @@ impl FontDb {
     pub(super) fn new_faces_in(&self, bytes: FontBytes, source: FontSource) -> Vec<FontFace> {
         enumerate_faces(bytes.as_slice())
             .into_iter()
-            .filter(|(_, family, style, _)| !has_face(&self.read_faces(), family, style))
+            .filter(|(i, family, style, coords)| {
+                !has_face(&self.read_faces(), family, style, file_postscript_name(bytes.as_slice(), *i, coords).as_deref())
+            })
             .filter_map(|(i, family, style, coords)| make_face(bytes.clone(), source.clone(), i, family, style, coords))
             .collect()
     }
 
     /// Add `faces` to the shared fonts all at once, so a lookup sees all of them or none (not a
-    /// family's bold without its regular), skipping a family and style another thread has added
-    /// meanwhile. Returns the number added.
+    /// family's bold without its regular), skipping a face another thread has added meanwhile.
+    /// Returns the number added.
     pub(super) fn insert_faces(&self, new: Vec<FontFace>) -> usize {
         let mut faces = self.faces.write().unwrap_or_else(PoisonError::into_inner);
         let mut added = 0;
         for f in new {
-            if !has_face(&faces, &f.family, &f.style) {
+            if !has_face(&faces, &f.family, &f.style, f.postscript_name()) {
                 faces.push(Arc::new(f));
                 added += 1;
             }

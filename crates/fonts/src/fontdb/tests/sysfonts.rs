@@ -559,3 +559,32 @@ fn the_font_stores_staging_folder_is_not_scanned() {
     assert_eq!(db.styles(FAMILY), ["Regular"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A family installed as a TrueType font and a CFF font with different PostScript names keeps
+/// both: each format suffix finds its own font, and the family lists once per technology.
+#[test]
+fn a_family_installed_in_two_technologies_keeps_both_fonts() {
+    use crate::fontdb::entries::Technology;
+    use crate::testing::{font_with_names, with_cff_outlines};
+    const FAMILY: &str = "Twofold Sans";
+    let dir = std::env::temp_dir().join(format!("dc-sysfonts-twofold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let font = |postscript: &str| font_with_names(&[(1, FAMILY), (2, "Regular"), (6, postscript)], &['a']).unwrap();
+    std::fs::write(dir.join("Twofold.ttf"), font("TwofoldSansTT-Regular")).unwrap();
+    std::fs::write(dir.join("Twofold.otf"), with_cff_outlines(&font("TwofoldSans-Regular")).unwrap()).unwrap();
+    let db = FontDb::with_font_dirs(vec![dir.clone()]);
+    db.set_system_fallback(false);
+    let fonts = db.scoped(0);
+    let duplicates = |fonts: &ScopedFonts<'_>| -> Vec<Option<Technology>> {
+        fonts.family_entries(true).into_iter().filter(|e| e.family.starts_with(FAMILY)).map(|e| e.duplicate).collect()
+    };
+    let both = [Some(Technology::TrueType), Some(Technology::Cff)];
+    assert!(both.iter().all(|t| duplicates(&fonts).contains(t)), "listed from the catalog: {:?}", duplicates(&fonts));
+    let tt = fonts.face(&format!("{FAMILY} (TT)"), "Regular");
+    let otf = fonts.face(&format!("{FAMILY} (OTF)"), "Regular");
+    assert!(tt.family == FAMILY && otf.family == FAMILY, "both suffixes find the family");
+    assert_ne!(tt.kind().format, otf.kind().format, "each suffix finds its own font");
+    assert!(both.iter().all(|t| duplicates(&fonts).contains(t)), "listed once loaded: {:?}", duplicates(&fonts));
+    let _ = std::fs::remove_dir_all(&dir);
+}

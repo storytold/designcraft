@@ -297,3 +297,16 @@ fn document_fonts_keep_the_installed_wws_styles_that_share_a_typographic_style()
     assert!(fonts.face(WWS_FAMILY, "Light").covers('l'));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A document's own family lists in its scope as the document's alone, and not in the shared fonts.
+#[test]
+fn a_documents_own_family_lists_only_in_its_scope() {
+    const FAMILY: &str = "Entries Own Serif";
+    let db = FontDb::with_font_dirs(vec![]);
+    db.set_system_fallback(false);
+    let r = db.load_document_font_files(vec![("Own.ttf".into(), font_with(FAMILY, &['a']).unwrap())]);
+    assert!(r.faces > 0, "{:?}", r.skipped);
+    let own = db.scoped(r.scope).family_entries(true).into_iter().find(|e| e.family == FAMILY);
+    assert!(own.is_some_and(|e| e.document_only), "the document's own family");
+    assert!(!db.scoped(0).family_entries(true).iter().any(|e| e.family == FAMILY), "not a shared family");
+}

@@ -1,3 +1,4 @@
+use super::entries::Technology;
 use super::face::FontFace;
 use super::{Arc, MetadataProvider, StringId};
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,10 +66,35 @@ pub(super) fn legacy_family_differs(font: &skrifa::FontRef<'_>) -> bool {
     false
 }
 
-/// A face's family and style names (the default instance's style for a variable font).
-/// Is a face of `family` and `style` among `faces`?
-pub(super) fn has_face(faces: &[Arc<FontFace>], family: &str, style: &str) -> bool {
-    faces.iter().any(|f| f.family.eq_ignore_ascii_case(family) && f.style.eq_ignore_ascii_case(style))
+/// Is a face of `family` and `style` with PostScript name `postscript` among `faces`? Two faces of
+/// one family and style with different PostScript names are two fonts (a TrueType and a CFF
+/// copy of a family), both kept; the PostScript name doesn't count when either has none.
+pub(super) fn has_face(faces: &[Arc<FontFace>], family: &str, style: &str, postscript: Option<&str>) -> bool {
+    faces.iter().any(|f| {
+        f.family.eq_ignore_ascii_case(family) && f.style.eq_ignore_ascii_case(style) && same_postscript(f.postscript_name(), postscript)
+    })
+}
+
+/// Are `a` and `b` one face, as [`has_face`] tells them apart?
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn same_face(a: &FontFace, b: &FontFace) -> bool {
+    a.family.eq_ignore_ascii_case(&b.family) && a.style.eq_ignore_ascii_case(&b.style) && same_postscript(a.postscript_name(), b.postscript_name())
+}
+
+fn same_postscript(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => true,
+    }
+}
+
+/// The PostScript name face `index` of `data` will have as a [`FontFace`] (see
+/// [`FontFace::postscript_name`]): none for an instance of a variable font (`coords` set).
+pub(super) fn file_postscript_name(data: &[u8], index: u32, coords: &[([u8; 4], f32)]) -> Option<String> {
+    if !coords.is_empty() {
+        return None;
+    }
+    name(&skrifa::FontRef::from_index(data, index).ok()?, &[StringId::POSTSCRIPT_NAME])
 }
 
 /// A face's WWS family and style names (name IDs 21 and 22), if it has a WWS family and it differs
@@ -132,10 +158,32 @@ fn plain_family(family: &str) -> Option<&str> {
 /// `family` without the font-format suffix layout apps append when a family is installed in
 /// several formats (`Minion Pro (OTF)` → `Minion Pro`), if it has one.
 fn without_format_suffix(family: &str) -> Option<&str> {
+    split_format_suffix(family).map(|(base, _)| base)
+}
+
+/// `family` split into the family and its font-format suffix (`Minion Pro (OTF)` → `Minion Pro`,
+/// `OTF`), if it has one.
+fn split_format_suffix(family: &str) -> Option<(&str, &str)> {
     const FORMATS: [&str; 5] = ["OTF", "TT", "TTF", "TTC", "T1"];
     let (base, suffix) = family.trim_end().strip_suffix(')')?.rsplit_once('(')?;
-    let base = base.trim_end();
-    (!base.is_empty() && FORMATS.iter().any(|f| f.eq_ignore_ascii_case(suffix.trim()))).then_some(base)
+    let (base, suffix) = (base.trim_end(), suffix.trim());
+    (!base.is_empty() && FORMATS.iter().any(|f| f.eq_ignore_ascii_case(suffix))).then_some((base, suffix))
+}
+
+/// The outline technology the format suffix of `family` names (`Minion Pro (OTF)`: CFF), after an
+/// `$ID/` prefix; `None` without a suffix, or for `(T1)`, which names no technology DesignCraft
+/// reads.
+pub(super) fn suffix_technology(family: &str) -> Option<Technology> {
+    let family = family.trim();
+    let family = family.strip_prefix("$ID/").map_or(family, str::trim);
+    let (_, suffix) = split_format_suffix(family)?;
+    if suffix.eq_ignore_ascii_case("OTF") {
+        Some(Technology::Cff)
+    } else if suffix.eq_ignore_ascii_case("T1") {
+        None
+    } else {
+        Some(Technology::TrueType)
+    }
 }
 
 /// The names `family` is looked up under when no font has it as written: without surrounding

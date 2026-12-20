@@ -642,7 +642,9 @@ enum FontFieldPicked {
 }
 
 /// A font field: the shared font picker over the fonts the active document sees (its own ahead of the shared ones), in
-/// `at` or in the flow. Its list has the filter chips with Recently Added, the format icons, the sample texts of
+/// `at` or in the flow. A family installed in two technologies lists as `"<family> (TT)"` and `"<family> (OTF)"`, and a
+/// pick stores that name, which the fonts resolve within its technology. Its list has the filter chips with Recently
+/// Added, the format icons, the sample texts of
 /// [`FONT_SAMPLES`] and the selected text as its preview. Returns what was picked, and the settings when the pass
 /// changed them (stars, recent fonts, the sample text and size), for the caller to store.
 fn show_font_field(
@@ -681,6 +683,7 @@ fn show_font_field(
         .filter_layout(FilterLayout::Chips)
         .format_marks(FormatMarks::Icons)
         .color_format(true)
+        .distinct_duplicates(true)
         .sets(&sets)
         .sample_texts(&samples)
         .preview_text(&sample);

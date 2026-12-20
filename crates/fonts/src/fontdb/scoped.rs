@@ -1,8 +1,11 @@
 #[cfg(test)]
 use super::face::{BUNDLED, FontSource, enumerate_faces};
+use super::entries::Technology;
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
-use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight, wws_of};
+use super::names::{
+    alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight, suffix_technology, wws_of,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use super::names::{catalog_aliases, catalog_wws};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
@@ -299,13 +302,15 @@ impl ScopedFonts<'_> {
     /// Resolve a family + style to a face, falling back to the closest style of the family, then to
     /// Source Sans 3 Regular. Installed system fonts are found by name whatever ran before. A
     /// family that isn't found as written is looked up without surrounding spaces, then without
-    /// InDesign's `$ID/` prefix or a format suffix (`Minion Pro (OTF)` → `Minion Pro`).
+    /// InDesign's `$ID/` prefix or a format suffix (`Minion Pro (OTF)` → `Minion Pro`). A suffix
+    /// picks the family's faces of its technology when the family has both (`(TT)` its TrueType
+    /// font, `(OTF)` its CFF one), else the faces it has.
     pub fn face(&self, family: &str, style: &str) -> Arc<FontFace> {
         let canonical = self
             .canonical_family(family)
             .or_else(|| alternate_names(family).find_map(|f| self.canonical_family(f)))
             .unwrap_or_else(|| self.substitute_family(alternate_names(family).last().unwrap_or(family)));
-        if let Some(f) = self.find_or_load(&canonical, style) {
+        if let Some(f) = self.find_or_load_as(&canonical, style, self.wanted_technology(family)) {
             return f;
         }
         self.find(FALLBACK_FAMILY, style)
@@ -320,11 +325,26 @@ impl ScopedFonts<'_> {
     /// such as a glyph id, must not be read in another.
     pub fn exact_face(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         let canonical = self.canonical_family(family).or_else(|| alternate_names(family).find_map(|f| self.canonical_family(f)))?;
-        let face = self.find_or_load(&canonical, style)?;
+        let face = self.find_or_load_as(&canonical, style, self.wanted_technology(family))?;
         let exact = norm(&face.style) == norm(style)
             || (face.coords.is_empty() && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
             || face.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(&canonical) && norm(&w.1) == norm(style));
         exact.then_some(face)
+    }
+
+    /// The technology the format suffix of `family` asks for (see [`Self::face`]); `None` when it
+    /// has none, or a family is named so as written.
+    fn wanted_technology(&self, family: &str) -> Option<Technology> {
+        suffix_technology(family).filter(|_| self.canonical_family(family).is_none())
+    }
+
+    /// [`Self::find_or_load`], of the faces of `technology` when the family has any.
+    fn find_or_load_as(&self, family: &str, style: &str, technology: Option<Technology>) -> Option<Arc<FontFace>> {
+        let f = self.find_or_load(family, style)?;
+        match technology {
+            Some(t) if Technology::of_face(&f) != t => Some(self.find_named(family, style, &|c| Technology::of_face(c) == t).unwrap_or(f)),
+            _ => Some(f),
+        }
     }
 
     fn find_or_load(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
@@ -509,14 +529,20 @@ impl ScopedFonts<'_> {
         {
             return Some(f);
         }
+        self.find_named(family, style, &|_| true)
+    }
+
+    /// The face of `family` named `style`, else its closest style, among the faces `keep` accepts.
+    fn find_named(&self, family: &str, style: &str, keep: &dyn Fn(&FontFace) -> bool) -> Option<Arc<FontFace>> {
         let faces = self.db.read_faces();
+        let keep = |f: &&Arc<FontFace>| keep(f);
         // The document's fonts first: they stand in for other fonts of the same name and style,
         // and add to the other styles of their family (#2619).
         let named = |f: &&Arc<FontFace>| f.family.eq_ignore_ascii_case(family);
         let own: Vec<&Arc<FontFace>> = self.own().iter().filter(named).collect();
         // An installed face of a style the document has is replaced by it, so it isn't a candidate either.
         let kept = |f: &&Arc<FontFace>| !own.iter().any(|o| norm(&o.style) == norm(&f.style));
-        let mut cands: Vec<&Arc<FontFace>> = own.iter().copied().chain(faces.iter().filter(named).filter(kept)).collect();
+        let mut cands: Vec<&Arc<FontFace>> = own.iter().copied().filter(keep).chain(faces.iter().filter(named).filter(kept).filter(keep)).collect();
         // No face of that typographic family: the family may be a WWS name, whose faces carry
         // their WWS style names.
         let by_wws = cands.is_empty();
@@ -526,7 +552,7 @@ impl ScopedFonts<'_> {
             // These faces are told apart by their WWS style names (see `style_of`), not their typographic ones.
             let wws_style = |f: &FontFace| norm(f.wws.as_ref().map_or(&f.style, |w| &w.1));
             let kept = |f: &&Arc<FontFace>| !own.iter().any(|o| wws_style(o) == wws_style(f));
-            cands = own.iter().copied().chain(faces.iter().filter(aliased).filter(kept)).collect();
+            cands = own.iter().copied().filter(keep).chain(faces.iter().filter(aliased).filter(kept).filter(keep)).collect();
         }
         if cands.is_empty() {
             return None;

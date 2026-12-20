@@ -11,7 +11,7 @@ use super::face::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SYSTEM_FALLBACKS;
 #[cfg(not(target_arch = "wasm32"))]
-use super::names::{catalog_wws, has_catalog_wws_family, norm};
+use super::names::{catalog_wws, has_catalog_wws_family, norm, same_face};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Arc, FontGroup, MetadataProvider, Ordering, PoisonError};
 use super::{FontDb, ScopedFonts};
@@ -441,7 +441,7 @@ impl FontDb {
     }
 
     /// The shared faces of the font files holding `faces`, read in their order (each file once),
-    /// leaving out the family and style already loaded or given by an earlier file.
+    /// leaving out the faces already loaded or given by an earlier file.
     #[cfg(not(target_arch = "wasm32"))]
     fn read_files(&self, faces: &[FaceInfo]) -> Vec<FontFace> {
         let mut read: Vec<Arc<[u8]>> = Vec::new();
@@ -455,7 +455,7 @@ impl FontDb {
             }
             read.push(bytes.clone());
             for f in self.new_faces_in(FontBytes::Shared(bytes), FontSource::Installed(path)) {
-                if !out.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
+                if !out.iter().any(|o| same_face(o, &f)) {
                     out.push(f);
                 }
             }
