@@ -140,23 +140,32 @@ pub(super) fn new_parent(s: &mut crate::Session, p: &Value) -> Result<Value> {
             (w, h) = if landscape { (w.max(h), w.min(h)) } else { (w.min(h), w.max(h)) };
         }
         let count = pages.unwrap_or(if d.settings.facing_pages { 2 } else { 1 });
-        let src = d.page(0).cloned();
-        let (columns, margins) = src
-            .as_ref()
-            .map_or_else(|| (designcraft_doc::Columns::default(), designcraft_doc::Margins::uniform(36.0)), |p| (p.columns.clone(), p.margins));
-        let id = d.add_parent_with_pages(&prefix, &name, count, (w, h), columns, margins);
-        // Dragged column guides carry over to the parent pages they still fit, mirrored
-        // on the parent page across the spine from the first page.
-        if let (Some(src), Some(sp)) = (&src, d.parents.iter_mut().find(|x| x.id == id)) {
-            for pg in &mut std::sync::Arc::make_mut(sp).pages {
-                let columns = pg.columns_from(src);
-                if columns.valid_positions(pg.margin_rect().width()).is_some() {
-                    pg.columns.positions = columns.positions;
+        let base_spread = base.and_then(|b| d.parent_index(b)).and_then(|i| d.parents.get(i)).cloned();
+        let default_margins = d.default_margins();
+        let default_columns = d.default_columns();
+        let id = d.add_parent_with_pages(&prefix, &name, count, (w, h), default_columns.clone(), default_margins);
+        if let Some(sp) = d.parents.iter_mut().find(|x| x.id == id) {
+            let sp = std::sync::Arc::make_mut(sp);
+            for (qi, pg) in sp.pages.iter_mut().enumerate() {
+                if let Some(src) = base_spread.as_ref().and_then(|bsp| bsp.parent_page_at(pg.side, qi).and_then(|bi| bsp.pages.get(bi))) {
+                    pg.margins = src.margins;
+                    let mut columns = pg.columns_from(src);
+                    if columns.valid_positions(pg.margin_rect().width()).is_none() {
+                        columns.positions = None;
+                    }
+                    pg.columns = columns;
+                } else if default_columns.positions.is_some() {
+                    // Document default columns are right/single-oriented; mirror on left pages.
+                    let mw = pg.margin_rect().width();
+                    let columns = if pg.side == designcraft_doc::PageSide::Left { default_columns.mirrored(mw) } else { default_columns.clone() };
+                    if columns.valid_positions(mw).is_some() {
+                        pg.columns.positions = columns.positions;
+                    }
                 }
             }
-        }
-        if let Some(info) = d.parents.iter_mut().find(|x| x.id == id).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
-            info.based_on = base;
+            if let Some(info) = sp.parent.as_mut() {
+                info.based_on = base;
+            }
         }
         Ok(json!({"id": id.0, "prefix": prefix}))
     })
@@ -591,16 +600,17 @@ mod parent_tests {
         assert!(!s.doc().unwrap().editing_parents);
     }
 
-    /// A new parent takes the first page's columns, dragged column guides included: the right
-    /// parent page as the first (right) page has them, the left one mirrored across the spine.
+    /// A new parent takes the document's default columns, dragged column guides included: the right
+    /// parent page as the right/single orientation has them, the left one mirrored across the spine.
     /// `document.inspect` reports where those columns are.
     #[test]
     fn a_new_parent_keeps_dragged_columns() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();
         let dragged = designcraft_doc::Columns { count: 2, gutter: 12.0, positions: Some(vec![0.0, 100.0, 130.0, 540.0]) };
-        // There is no command for dragging a column guide yet, so set what an import would leave.
+        // Set what an IDML import with custom MarginPreference column positions leaves.
         s.edit(|d, _| {
+            d.settings.columns = Some(dragged.clone());
             let pg = &mut std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0];
             (pg.columns, pg.local_margins) = (dragged.clone(), true);
             Ok(())
@@ -1199,5 +1209,71 @@ mod parent_base_tests {
         let d = &s.doc().unwrap().doc;
         let after = d.item(designcraft_doc::ItemId(in_gap)).unwrap().bounds().center().x - d.parents[0].pages[1].x;
         assert!((after - before).abs() < 1e-6, "the gap item keeps its offset to the page after it: {after} vs {before}");
+    }
+
+    #[test]
+    fn modifying_a_parent_keeps_document_setup_and_new_parent_defaults() {
+        let mut s = crate::Session::new();
+        let initial_margins = json!({"top": 20.0, "bottom": 30.0, "inside": 40.0, "outside": 50.0});
+        s.execute(
+            "file.new",
+            &json!({"width": 500.0, "height": 700.0, "pages": 2, "facingPages": true, "margins": initial_margins, "columns": 2, "gutter": 18.0, "bleed": 9.0}),
+        )
+        .unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+
+        // Modify A-Parent's margins, columns, and page size.
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 90.0, "columns": 4, "gutter": 6.0})).unwrap();
+        s.execute("layout.parents.options", &json!({"parent": a_id, "width": 300.0, "height": 400.0})).unwrap();
+
+        // Page 0 follows A-Parent's margins and columns, while Document Setup keeps the document's defaults.
+        assert_eq!(s.doc().unwrap().doc.page(0).unwrap().margins, designcraft_doc::Margins::uniform(90.0));
+        let setup = s.execute("layout.documentSetup", &json!({})).unwrap();
+        assert_eq!(setup["margins"], initial_margins, "A-Parent edits must not change Document Setup margins");
+        assert_eq!((&setup["width"], &setup["height"], &setup["bleed"]), (&json!(500.0), &json!(700.0), &json!([9.0, 9.0, 9.0, 9.0])));
+
+        // A new parent based on [None] gets the document's defaults, not A-Parent's edits.
+        let b_id = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap()["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let b_sp = &d.parents[d.parent_index(b_id).unwrap()];
+        for pg in &b_sp.pages {
+            assert_eq!((pg.width, pg.height), (500.0, 700.0));
+            assert_eq!(pg.margins, designcraft_doc::Margins { top: 20.0, bottom: 30.0, inside: 40.0, outside: 50.0 });
+            assert_eq!((pg.columns.count, pg.columns.gutter), (2, 18.0));
+        }
+
+        // A new parent explicitly based on A-Parent inherits A-Parent's margins and columns.
+        let c_id =
+            designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "C", "basedOn": "A"})).unwrap()["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let c_sp = &d.parents[d.parent_index(c_id).unwrap()];
+        for pg in &c_sp.pages {
+            assert_eq!(pg.margins, designcraft_doc::Margins::uniform(90.0));
+            assert_eq!((pg.columns.count, pg.columns.gutter), (4, 6.0));
+        }
+
+        // Editing Document Setup margins updates document defaults for subsequent new parents and undoes cleanly.
+        s.execute("layout.documentSetup", &json!({"margins": 15.0})).unwrap();
+        assert_eq!(
+            s.execute("layout.documentSetup", &json!({})).unwrap()["margins"],
+            json!({"top": 15.0, "bottom": 15.0, "inside": 15.0, "outside": 15.0})
+        );
+        let d_id = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "D"})).unwrap()["id"].as_u64().unwrap());
+        assert_eq!(
+            s.doc().unwrap().doc.parents[s.doc().unwrap().doc.parent_index(d_id).unwrap()].pages[0].margins,
+            designcraft_doc::Margins::uniform(15.0)
+        );
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.execute("layout.documentSetup", &json!({})).unwrap()["margins"], initial_margins);
+
+        // Legacy saved documents without DocSettings.margins/columns lock in their defaults on load.
+        let mut legacy = s.doc().unwrap().doc.as_ref().clone();
+        legacy.settings.margins = None;
+        legacy.settings.columns = None;
+        let saved = designcraft_format::save(&legacy).unwrap();
+        let loaded = designcraft_format::load(&saved).unwrap();
+        assert_eq!(loaded.settings.margins, Some(designcraft_doc::Margins::uniform(90.0)));
+        assert_eq!(loaded.settings.columns.as_ref().map(|c| c.count), Some(4));
     }
 }

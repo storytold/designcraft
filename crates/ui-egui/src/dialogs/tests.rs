@@ -272,6 +272,26 @@ fn document_setup_keeps_each_pages_margins_unless_they_are_edited() {
     assert_eq!(margins(&app), [12.0; 4]);
 }
 
+#[test]
+fn document_setup_keeps_document_margins_after_editing_a_parent() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "margins": 24, "units": "points"})).unwrap();
+    app.run("layout.marginsAndColumns", json!({"parent": "A", "margins": 84})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.page(0).unwrap().margins.top, 84.0);
+
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.m("marginTop"), Some(24.0), "Document Setup shows the document's margins, not A-Parent's");
+
+    // Editing bleed alone leaves A-Parent and its following pages untouched.
+    setup_fields(&mut app, json!({"bleedTop": "9 pt", "bleedBottom": "9 pt", "bleedInside": "9 pt", "bleedOutside": "9 pt"}));
+    confirm(&mut app).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.parents[0].pages[0].margins.top, 84.0);
+    assert_eq!(doc.page(0).unwrap().margins.top, 84.0);
+    assert_eq!(doc.default_margins().top, 24.0);
+}
+
 /// `count` frames, each through the app's input hook: the framework's runtime needs the pass's input (and the runtime
 /// installed on the context) before a dialog's controls take a press, as `table_layout_kit::steps` does for the other
 /// dialog tests.

@@ -3438,11 +3438,12 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
     let fm = |v: f64| json!(format_measure(v, units));
     let w = cur["width"].as_f64().unwrap_or(612.0);
     let h = cur["height"].as_f64().unwrap_or(792.0);
-    let (page_w, page_h) = app.session.active().and_then(|s| s.doc.page(0)).map(|pg| (pg.width, pg.height)).unwrap_or((w, h));
-    let mt = cur["margins"]["top"].as_f64().unwrap_or(36.0);
-    let mb = cur["margins"]["bottom"].as_f64().unwrap_or(36.0);
-    let mi = cur["margins"]["inside"].as_f64().unwrap_or(36.0);
-    let mo = cur["margins"]["outside"].as_f64().unwrap_or(36.0);
+    let (page_w, page_h, page_margins) =
+        app.session.active().and_then(|s| s.doc.page(0)).map(|pg| (pg.width, pg.height, Some(pg.margins))).unwrap_or((w, h, None));
+    let mt = page_margins.map_or_else(|| cur["margins"]["top"].as_f64().unwrap_or(36.0), |m| m.top);
+    let mb = page_margins.map_or_else(|| cur["margins"]["bottom"].as_f64().unwrap_or(36.0), |m| m.bottom);
+    let mi = page_margins.map_or_else(|| cur["margins"]["inside"].as_f64().unwrap_or(36.0), |m| m.inside);
+    let mo = page_margins.map_or_else(|| cur["margins"]["outside"].as_f64().unwrap_or(36.0), |m| m.outside);
     let mut f = json!({
         "uid": app.session.active().map(|doc| doc.identity_epoch),
         "units": units,

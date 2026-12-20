@@ -455,7 +455,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Setup…",
             ["File"],
             Some("Cmd+Alt+P"),
-            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides keep their size and their place on the page)} → the document setup (margins: the first page's)",
+            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides keep their size and their place on the page)} → the document setup (margins: the document's default margins)",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.documentSetup";
@@ -569,6 +569,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     }
                     if let Some(m) = margins {
+                        d.settings.margins = Some(m);
                         for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
                             for pg in &mut std::sync::Arc::make_mut(sp).pages {
                                 pg.margins = m;
@@ -578,6 +579,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         // columns stay local.
                         d.unmark_matching_local_margins();
                         d.sync_parent_margins();
+                    }
+                    if w.is_some() || margins.is_some() {
+                        let dm = d.default_margins();
+                        let mw = (d.settings.page_width - dm.inside - dm.outside).max(0.0);
+                        if let Some(c) = d.settings.columns.as_mut()
+                            && c.valid_positions(mw).is_none()
+                        {
+                            c.positions = None;
+                        }
                     }
                     if let (Some((guide_before, assigned)), Some(item_before)) = (before_state, item_before) {
                         adjust_layout_repaginated(d, &item_before, &guide_before, &assigned);
@@ -679,7 +689,19 @@ pub fn specs() -> Vec<CommandSpec> {
                     if height_changed {
                         d.settings.page_height = new_h;
                     }
+                    if let Some(m) = margins {
+                        d.settings.margins = Some(m);
+                    } else if scale_margins {
+                        d.settings.margins = Some(scaled_margins(d.default_margins(), old_w, old_h, new_w, new_h));
+                    }
                     if size_changed || scale_margins || margins.is_some() {
+                        let dm = d.default_margins();
+                        let mw = (d.settings.page_width - dm.inside - dm.outside).max(0.0);
+                        if let Some(c) = d.settings.columns.as_mut()
+                            && c.valid_positions(mw).is_none()
+                        {
+                            c.positions = None;
+                        }
                         for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
                             let sp = std::sync::Arc::make_mut(sp);
                             for pg in &mut sp.pages {

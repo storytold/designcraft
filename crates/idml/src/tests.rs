@@ -7317,3 +7317,28 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
         assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
 }
+
+#[test]
+fn idml_round_trip_keeps_document_default_margins_separate_from_modified_a_parent() {
+    let initial = designcraft_doc::Margins { top: 20.0, bottom: 25.0, inside: 30.0, outside: 35.0 };
+    let mut doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument {
+        pages: 2,
+        facing_pages: true,
+        columns: 2,
+        gutter: 14.0,
+        margins: initial,
+        ..Default::default()
+    });
+    for pg in &mut std::sync::Arc::make_mut(&mut doc.parents[0]).pages {
+        pg.margins = designcraft_doc::Margins::uniform(84.0);
+        pg.columns = designcraft_doc::Columns { count: 4, gutter: 6.0, positions: None };
+    }
+    doc.sync_parent_margins();
+
+    let bytes = export_idml(&doc);
+    let back = import_idml(&bytes).unwrap();
+    assert_eq!(back.default_margins(), initial, "Preferences.xml keeps document default margins");
+    assert_eq!((back.default_columns().count, back.default_columns().gutter), (2, 14.0));
+    assert_eq!(back.parents[0].pages[0].margins, designcraft_doc::Margins::uniform(84.0), "A-Parent keeps its own margins");
+    assert_eq!((back.parents[0].pages[0].columns.count, back.parents[0].pages[0].columns.gutter), (4, 6.0));
+}

@@ -907,6 +907,16 @@ impl<'r> Importer<'r> {
             return Err(IdmlError::Invalid("document has no spreads".into()));
         }
         self.settings.lists = std::mem::take(&mut self.lists);
+        if let Some((m, mut c)) = self.default_margins.take() {
+            let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 36.0 };
+            self.settings.margins =
+                Some(designcraft_doc::Margins { top: clean(m.top), bottom: clean(m.bottom), inside: clean(m.inside), outside: clean(m.outside) });
+            c.count = c.count.clamp(1, designcraft_doc::MAX_COLUMNS);
+            if !c.gutter.is_finite() || c.gutter < 0.0 {
+                c.gutter = designcraft_doc::Columns::default().gutter;
+            }
+            self.settings.columns = Some(c);
+        }
         self.clear_inherited_drop_cap_styles();
         // Make sure built-in paragraph styles exist and are first.
         let mut d = Document {
@@ -967,6 +977,7 @@ impl<'r> Importer<'r> {
         // Cross-reference text the format generates exactly is generated again; any other was
         // typed over it and is kept (needs the destinations, resolved above).
         d.drop_generated_xref_text();
+        d.init_default_margins();
         Ok((d, std::mem::take(&mut self.warnings)))
     }
 }

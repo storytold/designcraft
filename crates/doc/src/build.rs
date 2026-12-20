@@ -161,6 +161,18 @@ impl NewDocument {
 impl Document {
     /// Build a new document.
     pub fn new(nd: &NewDocument) -> Document {
+        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 36.0 };
+        let default_margins = Margins {
+            top: clean(nd.margins.top),
+            bottom: clean(nd.margins.bottom),
+            inside: clean(nd.margins.inside),
+            outside: clean(nd.margins.outside),
+        };
+        let default_columns = Columns {
+            count: nd.columns.clamp(1, crate::MAX_COLUMNS),
+            gutter: if nd.gutter.is_finite() { nd.gutter.max(0.0) } else { Columns::default().gutter },
+            positions: None,
+        };
         let settings = DocSettings {
             intent: nd.intent,
             page_width: nd.width,
@@ -170,6 +182,8 @@ impl Document {
             primary_text_frame: nd.primary_text_frame,
             bleed: nd.bleed,
             slug: nd.slug,
+            margins: Some(default_margins),
+            columns: Some(default_columns),
             horizontal_units: nd.units,
             vertical_units: nd.units,
             blend_space: if nd.intent == Intent::Print { crate::BlendSpace::Cmyk } else { crate::BlendSpace::Rgb },
@@ -761,8 +775,16 @@ impl Document {
             }
         }
         let template = self.page(at.saturating_sub(1).min(n.saturating_sub(1))).cloned();
-        let (cols, gutter, margins) =
-            template.as_ref().map(|t| (t.columns.count, t.columns.gutter, t.margins)).unwrap_or((1, 12.0, Margins::uniform(36.0)));
+        let inherited_from_parent = parent.is_none() && template.as_ref().is_some_and(|t| t.parent.is_some() && !t.local_margins);
+        let (cols, gutter, margins, default_positions) = if inherited_from_parent {
+            let c = self.default_columns();
+            (c.count, c.gutter, self.default_margins(), c.positions)
+        } else if let Some(t) = &template {
+            (t.columns.count, t.columns.gutter, t.margins, None)
+        } else {
+            let c = self.default_columns();
+            (c.count, c.gutter, self.default_margins(), c.positions)
+        };
         let mut ids = Vec::new();
         let new_pages: Vec<Page> = (0..count)
             .map(|_| {
@@ -770,10 +792,19 @@ impl Document {
                 if let Some(t) = &template {
                     p.width = t.width;
                     p.height = t.height;
-                    // Dragged column guides too: the same width and margins keep them valid.
-                    // They are taken as for this single page; repaginating mirrors them if the
-                    // page lands on a left page.
-                    p.columns.positions = p.columns_from(t).positions;
+                    if inherited_from_parent {
+                        if let Some(pos) = &default_positions {
+                            let c = Columns { count: cols, gutter, positions: Some(pos.clone()) };
+                            if c.valid_positions(p.margin_rect().width()).is_some() {
+                                p.columns.positions = c.positions;
+                            }
+                        }
+                    } else {
+                        // Dragged column guides too: the same width and margins keep them valid.
+                        // They are taken as for this single page; repaginating mirrors them if the
+                        // page lands on a left page.
+                        p.columns.positions = p.columns_from(t).positions;
+                    }
                 }
                 ids.push(p.id);
                 p
@@ -1182,6 +1213,43 @@ impl Document {
             }
             g
         })
+    }
+
+    /// The document's default margins (set by New Document or Document Setup).
+    pub fn default_margins(&self) -> Margins {
+        self.settings.margins.or_else(|| self.page(0).map(|p| p.margins)).unwrap_or_else(|| Margins::uniform(36.0))
+    }
+
+    /// The document's default columns (set by New Document or imported MarginPreference).
+    pub fn default_columns(&self) -> Columns {
+        self.settings.columns.clone().or_else(|| self.page(0).map(|p| p.columns.clone())).unwrap_or_default()
+    }
+
+    /// Populate document default margins and columns on documents loaded without them (saved
+    /// before `DocSettings` stored them), so later parent edits do not rewrite document defaults.
+    pub fn init_default_margins(&mut self) {
+        if self.settings.margins.is_none() {
+            let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 36.0 };
+            let m = self
+                .page(0)
+                .or_else(|| self.parents.first().and_then(|p| p.pages.first()))
+                .map(|p| Margins {
+                    top: clean(p.margins.top),
+                    bottom: clean(p.margins.bottom),
+                    inside: clean(p.margins.inside),
+                    outside: clean(p.margins.outside),
+                })
+                .unwrap_or_else(|| Margins::uniform(36.0));
+            self.settings.margins = Some(m);
+        }
+        if self.settings.columns.is_none() {
+            let mut c = self.page(0).or_else(|| self.parents.first().and_then(|p| p.pages.first())).map(|p| p.columns.clone()).unwrap_or_default();
+            c.count = c.count.clamp(1, crate::MAX_COLUMNS);
+            if !c.gutter.is_finite() || c.gutter < 0.0 {
+                c.gutter = Columns::default().gutter;
+            }
+            self.settings.columns = Some(c);
+        }
     }
 
     /// Give every document page without local margins its parent page's margins and columns.
@@ -2223,5 +2291,49 @@ mod tests {
         d.set_parent_page_count(pid, 2).unwrap();
         assert!(d.item(gap).is_some(), "an item between two kept pages stays");
         assert!(d.item(on_last).is_none(), "an item on the dropped page goes");
+    }
+
+    #[test]
+    fn document_defaults_stay_isolated_from_a_parent_edits_and_validate() {
+        let initial_margins = Margins { top: 20.0, bottom: 30.0, inside: 40.0, outside: 50.0 };
+        let mut d = Document::new(&NewDocument { pages: 1, columns: 2, gutter: 18.0, margins: initial_margins, ..Default::default() });
+        assert_eq!(d.default_margins(), initial_margins);
+        assert_eq!(d.default_columns(), Columns { count: 2, gutter: 18.0, positions: None });
+
+        // Modify A-Parent and sync to page 0: document defaults and new [None] pages keep the document's defaults.
+        for pg in &mut Arc::make_mut(&mut d.parents[0]).pages {
+            pg.margins = Margins::uniform(90.0);
+            pg.columns = Columns { count: 4, gutter: 6.0, positions: None };
+        }
+        d.sync_parent_margins();
+        assert_eq!(d.page(0).unwrap().margins, Margins::uniform(90.0));
+        assert_eq!(d.default_margins(), initial_margins);
+        assert_eq!(d.default_columns(), Columns { count: 2, gutter: 18.0, positions: None });
+
+        d.insert_pages(Some(0), 1, None).unwrap();
+        let none_page = d.page(1).unwrap();
+        assert_eq!(none_page.parent, None);
+        assert_eq!(none_page.margins, initial_margins);
+        assert_eq!(none_page.columns, Columns { count: 2, gutter: 18.0, positions: None });
+
+        // Legacy documents without settings.margins/columns capture them once on init_default_margins().
+        let mut legacy = Document::new(&NewDocument { pages: 1, margins: Margins::uniform(24.0), columns: 3, gutter: 10.0, ..Default::default() });
+        legacy.settings.margins = None;
+        legacy.settings.columns = None;
+        legacy.init_default_margins();
+        for pg in &mut Arc::make_mut(&mut legacy.parents[0]).pages {
+            pg.margins = Margins::uniform(80.0);
+        }
+        legacy.sync_parent_margins();
+        assert_eq!(legacy.default_margins(), Margins::uniform(24.0));
+        assert_eq!(legacy.default_columns().count, 3);
+
+        // Hostile document defaults fail Document::check().
+        let mut bad_margins = d.clone();
+        bad_margins.settings.margins = Some(Margins { top: -1.0, bottom: 0.0, inside: 0.0, outside: 0.0 });
+        assert!(bad_margins.check().is_err());
+        let mut bad_cols = d.clone();
+        bad_cols.settings.columns = Some(Columns { count: 0, gutter: 12.0, positions: None });
+        assert!(bad_cols.check().is_err());
     }
 }
