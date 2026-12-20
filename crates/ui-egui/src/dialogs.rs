@@ -4951,6 +4951,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     let e = "Choose at least one layout.".to_string();
                     let mut d = d.clone();
                     d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
                     app.ui.dialog = Some(d);
                     return Err(e);
                 }
@@ -4977,6 +4978,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     // Keep the dialog (and the layouts chosen) open, saying why.
                     let mut d = d;
                     d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
                     app.ui.dialog = Some(d);
                     return Err(e);
                 }
