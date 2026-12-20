@@ -610,7 +610,7 @@ mod tests {
 
         // A length in picas is the app's own measure field, not the framework's number field: the same rule holds.
         let doc = h.state_mut().app.session.active_mut().unwrap();
-        doc.doc.settings.vertical_units = designcraft_geom::Unit::Picas;
+        std::sync::Arc::make_mut(&mut doc.doc).settings.vertical_units = designcraft_geom::Unit::Picas;
         idle(&mut h, 3);
         let shown = value(&h, "Row Height");
         assert!(!shown.is_empty(), "one cell shows its row height");
