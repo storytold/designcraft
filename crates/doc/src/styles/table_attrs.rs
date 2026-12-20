@@ -298,18 +298,6 @@ impl CellStrokeAttrs {
             gap_tint: self.gap_tint.filter(|v| !same_tint(*v, stroke.gap_tint)),
         }
     }
-
-    /// These attributes without the ones `mask` sets.
-    fn without(&self, mask: &Self) -> Self {
-        Self {
-            weight: self.weight.filter(|_| mask.weight.is_none()),
-            color: self.color.clone().filter(|_| mask.color.is_none()),
-            tint: self.tint.filter(|_| mask.tint.is_none()),
-            kind: self.kind.clone().filter(|_| mask.kind.is_none()),
-            gap_color: self.gap_color.clone().filter(|_| mask.gap_color.is_none()),
-            gap_tint: self.gap_tint.filter(|_| mask.gap_tint.is_none()),
-        }
-    }
 }
 
 impl AltFillsAttrs {
