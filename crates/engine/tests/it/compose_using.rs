@@ -1,7 +1,8 @@
 //! Compose Using picks the hyphenation exceptions that compose a document: under `both` and
 //! `document` the document's entry for a word breaks it, under `userDictionary` the user
 //! dictionary's. Opening a file whose exceptions disagree with the user dictionary counts the
-//! words for the window's word-list question.
+//! words for the window's word-list question. User dictionaries set during a data-merge preview
+//! reach the template the preview puts back.
 use designcraft_doc::{DictionaryWords, UserDictionaries};
 use designcraft_engine::Session;
 use serde_json::json;
@@ -60,4 +61,22 @@ fn compose_using_picks_the_exceptions_that_break_a_word() {
     reader.set_user_dictionaries(user_dictionary());
     let opened = reader.execute("file.open", &json!({"path": path})).unwrap();
     assert!(opened["wordListConflicts"].as_u64().is_some_and(|n| n > 0), "{opened}");
+}
+
+#[test]
+fn user_dictionaries_set_during_a_data_preview_reach_the_template_it_restores() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let st = s.active_mut().unwrap();
+    let template = st.doc.clone();
+    let mut filled = (*template).clone();
+    filled.title = "record 1".into();
+    st.preview_stash = Some(template);
+    st.doc = std::sync::Arc::new(filled);
+
+    s.set_user_dictionaries(user_dictionary());
+    s.stop_data_preview();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.dictionaries.generation, s.user_dictionaries().generation);
+    assert!(!st.is_dirty(), "the restored template is still the saved document");
 }
