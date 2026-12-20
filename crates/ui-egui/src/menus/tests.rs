@@ -2611,7 +2611,15 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
     let mut scratch = designcraft_engine::Session::new();
     scratch.execute("file.new", &json!({})).unwrap();
     let pdf = scratch.execute("file.exportPdf", &json!({})).unwrap()["base64"].clone();
-    let contexts = ["nothing selected", "text insertion point", "text frame selected", "table cell", "placed PDF selected", "text selected"];
+    let contexts = [
+        "nothing selected",
+        "text insertion point",
+        "text frame selected",
+        "table cell",
+        "placed PDF selected",
+        "text selected",
+        "placed image selected",
+    ];
     // A two-page document, a saved workspace and non-default preferences, a host with window
     // controls, and file dialogs that are dismissed.
     let setup = |context: usize| {
@@ -2649,6 +2657,13 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
             5 => {
                 let f = app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "text": "One Two"})).unwrap();
                 app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 7})).unwrap();
+            }
+            // Image Color Settings needs a placed raster image.
+            6 => {
+                let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+                let f = app.run("frame.create", json!({"rect": [72, 72, 400, 400]})).unwrap()["id"].clone();
+                app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": f})).unwrap();
+                app.run("selection.set", json!({"ids": [f]})).unwrap();
             }
             _ => {}
         }
