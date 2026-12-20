@@ -546,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — copied objects whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -562,6 +562,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from }) = s.clipboard.clone() else {
                     return Err(super::bad("edit.paste", "clipboard is empty"));
+                };
+                let clip = match clip_in_profiles(s, p, clip)? {
+                    Ok(clip) => clip,
+                    Err(question) => return Ok(question),
                 };
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
@@ -608,6 +612,91 @@ pub fn specs() -> Vec<CommandSpec> {
             ok()
         }),
     ]
+}
+
+/// One colour model's answer to a profile question (`profiles` of `file.open` and `edit.paste`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileChoice {
+    Keep,
+    Convert,
+    /// Open only.
+    Discard,
+}
+
+/// The `profiles` param, `{rgb?, cmyk?: keep|convert|discard}` (`discard` only when
+/// `discard`): the choice for RGB and for CMYK, `None` where the param leaves the model out.
+pub(crate) fn profile_choices(p: &Value, command: &str, discard: bool) -> Result<[Option<ProfileChoice>; 2]> {
+    let mut out = [None; 2];
+    let Some(v) = p.get("profiles").filter(|v| !v.is_null()) else { return Ok(out) };
+    let o = v.as_object().ok_or_else(|| super::bad(command, "`profiles` must be an object: {rgb?, cmyk?}"))?;
+    let allowed = if discard { "keep, convert or discard" } else { "keep or convert" };
+    for (key, v) in o {
+        let i = match key.as_str() {
+            "rgb" => 0,
+            "cmyk" => 1,
+            _ => return Err(super::bad(command, format!("unknown colour model `{key}` in `profiles` (rgb or cmyk)"))),
+        };
+        out[i] = match v.as_str() {
+            Some("keep") => Some(ProfileChoice::Keep),
+            Some("convert") => Some(ProfileChoice::Convert),
+            Some("discard") if discard => Some(ProfileChoice::Discard),
+            _ => return Err(super::bad(command, format!("`profiles.{key}` must be {allowed}"))),
+        };
+    }
+    Ok(out)
+}
+
+/// Stands for copies in the profile registry's per-document record (no document has it).
+const CLIP_UID: u64 = u64::MAX;
+
+/// The clipping `clip` as Paste puts it into the active document: unchanged, or with the colours
+/// of each model whose profile differs from the document's converted into the document's space
+/// when the colour policy (or `profiles`) says Convert. `Err` holds the answer when Paste asks
+/// first (`askProfiles` with Ask When Pasting on): `{profileQuestion: {rgb?, cmyk?: {from,
+/// to}}}`, nothing pasted. Only a model the copy is tagged in can differ: content from other
+/// applications, and from documents without their own profile, carries none.
+fn clip_in_profiles(
+    s: &mut Session,
+    p: &Value,
+    clip: Arc<designcraft_doc::Document>,
+) -> Result<std::result::Result<Arc<designcraft_doc::Document>, Value>> {
+    use designcraft_color::cms::{self, Policy, ProfileKind};
+    let choices = profile_choices(p, "edit.paste", false)?;
+    let working = cms::working();
+    if !working.enabled || clip.color_profiles.is_empty() {
+        return Ok(Ok(clip));
+    }
+    // A copy from another DesignCraft may name a profile only its own bytes hold.
+    crate::colormgmt::register_assets(&mut s.color, CLIP_UID, &clip);
+    let target = s.doc()?.doc.color_profiles.clone();
+    let (to, _) = working.for_document(&target);
+    let ask = bool_or(p, "askProfiles", false) && working.ask_paste_mismatch;
+    let mut convert = crate::colormgmt::Models::default();
+    let mut question = serde_json::Map::new();
+    let models = [
+        (ProfileKind::Rgb, "rgb", &clip.color_profiles.rgb, &to.rgb, working.rgb_policy, &mut convert.rgb),
+        (ProfileKind::Cmyk, "cmyk", &clip.color_profiles.cmyk, &to.cmyk, working.cmyk_policy, &mut convert.cmyk),
+    ];
+    for (i, (kind, id, tag, space, policy, converts)) in models.into_iter().enumerate() {
+        // An untagged model, or a tag no profile has, takes the document's space as it is.
+        let Some(from) = tag.as_ref().map(|t| &t.name).filter(|n| cms::same_profile(kind, n, space) == Some(false)) else { continue };
+        match choices[i] {
+            Some(c) => *converts = c == ProfileChoice::Convert,
+            None if ask => {
+                question.insert(id.into(), json!({"from": from, "to": space}));
+            }
+            None => *converts = policy == Policy::Convert,
+        }
+    }
+    if !question.is_empty() {
+        return Ok(Err(json!({"profileQuestion": question})));
+    }
+    if convert == crate::colormgmt::Models::default() {
+        return Ok(Ok(clip));
+    }
+    let mut copy = (*clip).clone();
+    crate::colormgmt::convert_document_colors(&mut copy, &cms::for_document(&clip.color_profiles), &cms::for_document(&target), convert);
+    Ok(Ok(Arc::new(copy)))
 }
 
 /// Put the selected items on the clipboard, with the x Paste measures them from on their spread.
@@ -726,7 +815,8 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     for st in d.stories.values_mut() {
         Arc::make_mut(st).frames.retain(|f| frames.contains(f));
     }
-    // Graphics on the items and in the kept stories (anchored objects, graphic cells, notes).
+    // Graphics on the items and in the kept stories (anchored objects, graphic cells, notes), and
+    // the ICC bytes of the colour profiles the clipping keeps for Paste's colour policy.
     let assets = d.used_assets();
     d.assets.retain(|k, _| assets.contains(k));
     d.hyperlinks.clear();
