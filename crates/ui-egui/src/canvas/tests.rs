@@ -6309,3 +6309,14 @@ fn the_pointer_moving_into_a_dialogs_own_window_leaves_the_canvas() {
         assert!(pointer_elsewhere(&app, ctx), "the pointer is in the dialog's window");
     });
 }
+
+/// A pass that releases the table cursor's held press at A, moves to B and presses again ends the drawn table at A.
+#[test]
+fn table_gesture_ends_at_the_release_before_a_new_press() {
+    let (a, b) = (egui::pos2(40.0, 40.0), egui::pos2(260.0, 180.0));
+    let events = [native_gui_button(a, false), egui::Event::PointerMoved(b), native_gui_button(b, true)];
+    assert_eq!(table_cursor::gesture_release(&events, true, true), (true, Some(a)));
+    // A press of this pass whose release follows it ends where that release is.
+    let events = [native_gui_button(a, true), egui::Event::PointerMoved(b), native_gui_button(b, false)];
+    assert_eq!(table_cursor::gesture_release(&events, false, true), (true, Some(b)));
+}

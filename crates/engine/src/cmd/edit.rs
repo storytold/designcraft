@@ -313,7 +313,7 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
     check_paste_depth(s, &t, &slice)?;
     s.edit(|d, sel| {
         adopt_text(d, &mut slice, source);
-        let (end, r, slice_len, before) = {
+        let (end, r, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
@@ -322,12 +322,38 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
             // be handed to a pasted one.
             let before = anchored_table_ids(st);
             let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
-            pad_end_tables(&mut slice, &caret);
-            let end = st.insert_story(r.start, &slice);
-            (end, r, slice.text.len(), before)
+            // At a table's captioned edge the paste goes past the caption, in paragraphs of its
+            // own, so the caption stays next to its table.
+            let at = st.table_insert_point(r.start);
+            let (past_before, past_after) = (at < r.start, at > r.start);
+            let caption = past_before.then(|| st.paras.get(st.para_at(at)).cloned()).flatten();
+            let padded_last = pad_end_tables(&mut slice, &caret, past_after, past_before);
+            let mut end = st.insert_story(at, &slice);
+            if let Some(caption) = caption {
+                // The paste's first paragraph takes the format the caret's paragraph gives it,
+                // and the caption's first paragraph keeps its own.
+                let first = st.para_at(at);
+                if let Some(p) = st.paras.get_mut(first) {
+                    *p = designcraft_doc::ParaFormat { table: p.table, caption_of: None, ..caret.clone() };
+                }
+                let rest = st.para_at(end);
+                if let Some(p) = st.paras.get_mut(rest) {
+                    *p = caption;
+                }
+                // The caret ends with the pasted text, before the return that ends it.
+                if padded_last {
+                    end = end.saturating_sub(1);
+                }
+            }
+            (end, r, at, slice.text.len(), before)
         };
         if t.cell.is_none() {
-            d.adjust_text_ranges(t.story, r, slice_len);
+            if at == r.start {
+                d.adjust_text_ranges(t.story, r, slice_len);
+            } else {
+                d.adjust_text_ranges(t.story, r, 0);
+                d.adjust_text_ranges(t.story, at..at, slice_len);
+            }
         }
         fresh_pasted_tables(d, t.story, t.cell, &before)?;
         sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
@@ -479,15 +505,20 @@ pub(crate) fn fresh_pasted_tables(
 /// slice's first and last paragraphs into the caret's paragraph, and a table paragraph shows only
 /// its table, so a table there gets an empty paragraph before or after it. So does a caption of a
 /// table in the slice, which would otherwise lose its format or take in the caret's text. The one
-/// after takes the caret paragraph's format, which the text after the caret keeps.
-fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::ParaFormat) {
+/// after takes the caret paragraph's format, which the text after the caret keeps, without its
+/// caption link: the paste reads a slice's `caption_of` as a table id of the slice. `open` and
+/// `close` start and end the paste with a paragraph of its own whatever it holds (a paste moved
+/// past a table's caption). Returns whether a paragraph was added after the slice.
+fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::ParaFormat, open: bool, close: bool) -> bool {
     // At a table's own paragraph the story's table fix-up already gives each table its paragraph;
     // a caption still needs its own.
     let at_table = caret.table.is_some();
     let tables = &slice.tables;
     let own = |p: &designcraft_doc::ParaFormat| (!at_table && p.table.is_some()) || p.caption_of.is_some_and(|id| tables.contains_key(&id));
-    let (pad_first, pad_last) = (slice.paras.first().is_some_and(own), slice.paras.last().is_some_and(own));
-    let plain = designcraft_doc::ParaFormat { table: None, ..caret.clone() };
+    let some = !slice.text.is_empty();
+    let pad_first = slice.paras.first().is_some_and(own) || (open && some && !slice.text.starts_with('\n'));
+    let pad_last = slice.paras.last().is_some_and(own) || (close && some && !slice.text.ends_with('\n'));
+    let plain = designcraft_doc::ParaFormat { table: None, caption_of: None, ..caret.clone() };
     if pad_first {
         slice.text.insert(0, '\n');
         slice.paras.insert(0, plain.clone());
@@ -502,6 +533,7 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
             last.len += 1;
         }
     }
+    pad_last
 }
 
 /// Text from the system clipboard as story text: Unix line ends, and none of the private-use

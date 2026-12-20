@@ -173,6 +173,21 @@ impl Story {
         end + splits.iter().filter(|&&s| s < end).count()
     }
 
+    /// [`Story::insert_story`] for text moved inside this story: `src` was extracted from it and
+    /// its range deleted. Its text anchors keep their ids, so cross-references and hyperlinks to
+    /// them still resolve.
+    pub fn insert_moved(&mut self, pos: usize, src: &Story) -> usize {
+        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
+        let before = self.text[..pos].matches(ANCHOR_MARK).count();
+        let end = self.insert_story(pos, src);
+        for (k, a) in src.anchors.iter().take(src.text.matches(ANCHOR_MARK).count()).enumerate() {
+            if let Some(slot) = self.anchors.get_mut(before + k) {
+                *slot = a.clone();
+            }
+        }
+        end
+    }
+
     /// Append the whole of `other` as new paragraphs after this story's text (threading two
     /// stories merges them this way). Its formatting, notes, endnotes, editorial notes, markers,
     /// anchored objects and tables come along; footnotes, endnotes and editorial notes get ids

@@ -97,6 +97,19 @@ fn check_insert_cell(s: &Session, t: &TextSel) -> Result<()> {
     Ok(())
 }
 
+/// A drawn table's rows share its frame's inner height `h`: each is At Least an equal share
+/// (heights include the cell insets), and never less than its cells' top and bottom insets
+/// (from the table style) plus 3 pt.
+fn share_drawn_height(table: &mut Table, h: f64) {
+    let nc = table.ncols();
+    let share = h / table.nrows().max(1) as f64;
+    for (r, row) in table.rows.iter_mut().enumerate() {
+        let insets = table.cells.iter().skip(r * nc).take(nc).map(|c| c.insets[0] + c.insets[2]).fold(0.0, f64::max);
+        row.height = share.max(insets + 3.0);
+        row.mode = RowHeightMode::AtLeast;
+    }
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let rect = rect_arg(p)?;
     let caret = s.doc()?.selection.text;
@@ -198,13 +211,8 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some((ts, cells)) = &style {
             ts.apply_to(&mut table, cells);
         }
-        // A drawn table's rows share the frame's height.
         if let Some(h) = area_height {
-            let row = (h / table.nrows() as f64).max(3.0);
-            for r in &mut table.rows {
-                r.height = row;
-                r.mode = RowHeightMode::AtLeast;
-            }
+            share_drawn_height(&mut table, h);
         }
         let r = t.range();
         // A caret at another table's captioned edge inserts past that caption.
