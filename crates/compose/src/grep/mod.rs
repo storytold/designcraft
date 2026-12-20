@@ -20,15 +20,16 @@
 //!   groups call each other more than once expands exponentially.
 //!
 //! [`Grep::text`] compiles a Text-tab search (literal text with `^` codes) for the same engine.
+//! [`Replacement`] reads Change to on both tabs: found text, case modifiers, codes and the clipboard.
 
 use std::fmt;
 use std::ops::Range;
 
-use designcraft_doc::story;
-
 mod codes;
+mod replace;
 
 pub use codes::{CODES, Code, GrepEnv, Meaning, VarCode, code};
+pub use replace::{CaseOp, ClipText, Expanded, Piece as ReplacePiece, Replacement};
 
 /// Longest pattern accepted, in bytes.
 pub const MAX_PATTERN: usize = 4096;
@@ -76,17 +77,6 @@ impl From<GrepError> for String {
 
 fn err(msg: impl Into<String>) -> GrepError {
     GrepError(msg.into(), false)
-}
-
-/// Characters a `~` code inserts in Change to (the first is used): none for codes that only Find
-/// what takes or that stand for no character.
-fn tilde(c: char) -> Option<&'static [char]> {
-    let code = codes::code(c).filter(|k| !k.find_only)?;
-    match &code.meaning {
-        Meaning::Char(ch) => Some(std::slice::from_ref(ch)),
-        Meaning::AnyOf(set) => Some(*set),
-        _ => None,
-    }
 }
 
 const H_SPACE: &str = r"\t\p{Zs}";
@@ -399,60 +389,6 @@ fn translate_text(find: &str, env: &GrepEnv) -> Result<String, GrepError> {
     Ok(out)
 }
 
-fn translate_replacement_inner(s: &str, expand_groups: bool) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    let lit = |out: &mut String, c: char| {
-        if expand_groups && c == '$' {
-            out.push_str("$$");
-        } else {
-            out.push(c);
-        }
-    };
-    while let Some(c) = it.next() {
-        match c {
-            '\\' => match it.next() {
-                Some('r') => out.push('\n'),
-                Some('n') => out.push(story::FORCED_LINE_BREAK),
-                Some('t') => out.push('\t'),
-                Some(n) => lit(&mut out, n),
-                None => out.push('\\'),
-            },
-            '~' => match it.peek().and_then(|&n| tilde(n)).and_then(|set| set.first()) {
-                Some(&ch) => {
-                    it.next();
-                    lit(&mut out, ch);
-                }
-                None => out.push('~'),
-            },
-            // `$1abc` is group 1 then "abc"; a `$` before anything but a digit is literal.
-            '$' if expand_groups => match it.peek().copied().filter(char::is_ascii_digit) {
-                Some(d) => {
-                    it.next();
-                    out.push_str("${");
-                    out.push(d);
-                    out.push('}');
-                }
-                None => out.push_str("$$"),
-            },
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// Rewrite a GREP change-to string into an expansion template: `$0`…`$9` are groups; `\r` `\n`
-/// `\t`, `~` codes, any other `$` and `\` + any other character are literal text.
-pub fn translate_replacement(s: &str) -> String {
-    translate_replacement_inner(s, true)
-}
-
-/// Decode a GREP change-to string directly to literal text (with no capture expansion, e.g. for
-/// a format-only GREP Find/Change with no search pattern).
-pub fn translate_literal_replacement(s: &str) -> String {
-    translate_replacement_inner(s, false)
-}
-
 /// Matching options.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GrepOptions {
@@ -532,15 +468,15 @@ impl Grep {
         self.re.find_iter(text).take(limit).map(|m| m.map(|m| m.range()).map_err(run_err)).collect()
     }
 
-    /// The first match starting at or after byte `start`, with its replacement: `template`
-    /// expanded as [`Self::replacements`] does, refused if it would pass `max_bytes`.
-    pub fn replacement_at(&self, text: &str, start: usize, template: &str, max_bytes: usize) -> Result<Option<(Range<usize>, String)>, GrepError> {
+    /// The first match starting at or after byte `start`, with its replacement: `rep` expanded as
+    /// [`Self::replacements`] does, refused if it would pass `max_bytes`.
+    pub fn replacement_at(&self, text: &str, start: usize, rep: &Replacement, clip: ClipText<'_>, max_bytes: usize) -> Result<Option<(Range<usize>, Expanded)>, GrepError> {
         if start > text.len() || !text.is_char_boundary(start) {
             return Ok(None);
         }
         let Some(caps) = self.re.captures_from_pos(text, start).map_err(run_err)? else { return Ok(None) };
         let Some(m) = caps.get(0) else { return Ok(None) };
-        let expanded = expand_within(&fancy_regex::Expander::default(), template, &caps, max_bytes, max_bytes)?;
+        let expanded = rep.expand(Some(&caps), clip, max_bytes).map_err(|e| budget_err(e, max_bytes))?;
         Ok(Some((m.range(), expanded)))
     }
 
@@ -567,19 +503,19 @@ impl Grep {
         Ok((out, more))
     }
 
-    /// Matches in `text` that `keep` accepts and their replacements, `template` expanded per match
-    /// (`$1`…; see [`translate_replacement`]). Stops after the first kept match when `first_only`,
-    /// and with an error once the expanded replacements pass `max_bytes` in all (before any more
-    /// are made).
+    /// Matches in `text` that `keep` accepts and their replacements, `rep` expanded per match (see
+    /// [`Replacement`]). Stops after the first kept match when `first_only`, and with an error
+    /// once the replacements (formatted clipboard copies included) pass `max_bytes` in all,
+    /// before any more are made.
     pub fn replacements(
         &self,
         text: &str,
-        template: &str,
+        rep: &Replacement,
+        clip: ClipText<'_>,
         first_only: bool,
         max_bytes: usize,
         keep: impl Fn(&Range<usize>) -> bool,
-    ) -> Result<Vec<(Range<usize>, String)>, GrepError> {
-        let exp = fancy_regex::Expander::default();
+    ) -> Result<Vec<(Range<usize>, Expanded)>, GrepError> {
         let mut out = Vec::new();
         let mut bytes = 0usize;
         for caps in self.re.captures_iter(text) {
@@ -588,10 +524,10 @@ impl Grep {
             if !keep(&m.range()) {
                 continue;
             }
-            // Written into a buffer that refuses bytes past the budget, so an oversized
-            // expansion is rejected before it is allocated.
-            let expanded = expand_within(&exp, template, &caps, max_bytes.saturating_sub(bytes), max_bytes)?;
-            bytes += expanded.len();
+            // Expanded within what is left, so an oversized expansion is refused before it is
+            // allocated.
+            let expanded = rep.expand(Some(&caps), clip, max_bytes.saturating_sub(bytes)).map_err(|e| budget_err(e, max_bytes))?;
+            bytes = bytes.saturating_add(expanded.bytes(clip.formatted_len));
             out.push((m.range(), expanded));
             if first_only {
                 break;
@@ -601,41 +537,9 @@ impl Grep {
     }
 }
 
-/// `template` expanded for `caps`, refused as soon as it would pass `room` bytes so an oversized
-/// expansion is rejected before it is allocated.
-fn expand_within(
-    exp: &fancy_regex::Expander,
-    template: &str,
-    caps: &fancy_regex::Captures<'_, str>,
-    room: usize,
-    max_bytes: usize,
-) -> Result<String, GrepError> {
-    let mut w = BoundedBuf { buf: Vec::new(), left: room };
-    if exp.write_expansion(&mut w, template, caps).is_err() {
-        return Err(GrepError(format!("the replacements would put more than {max_bytes} bytes in"), true));
-    }
-    String::from_utf8(w.buf).map_err(|_| err("the replacement is not valid UTF-8".to_string()))
-}
-
-/// A byte sink that fails a write that would pass its remaining budget (nothing is copied then).
-struct BoundedBuf {
-    buf: Vec<u8>,
-    left: usize,
-}
-
-impl std::io::Write for BoundedBuf {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if data.len() > self.left {
-            return Err(std::io::ErrorKind::OutOfMemory.into());
-        }
-        self.left -= data.len();
-        self.buf.extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+/// A passed budget named by the whole limit, not by what was left of it.
+fn budget_err(e: GrepError, max_bytes: usize) -> GrepError {
+    if e.is_over_budget() { GrepError(format!("the replacements would put more than {max_bytes} bytes in"), true) } else { e }
 }
 
 fn run_err(e: fancy_regex::Error) -> GrepError {
@@ -648,6 +552,14 @@ mod tests {
 
     fn grep(p: &str) -> Grep {
         Grep::new(p, GrepOptions::default()).unwrap()
+    }
+
+    fn tpl(s: &str) -> Replacement {
+        Replacement::grep(s).unwrap()
+    }
+
+    fn texts(v: Vec<(Range<usize>, Expanded)>) -> Vec<(Range<usize>, String)> {
+        v.into_iter().map(|(r, e)| (r, e.text)).collect()
     }
 
     fn found<'a>(p: &str, text: &'a str) -> Vec<&'a str> {
@@ -708,30 +620,37 @@ mod tests {
         let g = Grep::literal("a.b", GrepOptions { case_insensitive: true, ..Default::default() }).unwrap();
         assert_eq!(g.find_all("axb A.B a.b", 1).unwrap().first(), Some(&(4..7)));
         let g = grep(r"(\d+)\h(\l+)");
-        let tpl = translate_replacement(r"$2~s$1x\r\$$");
-        assert_eq!(g.replacements("5 kg", &tpl, false, usize::MAX, |_| true).unwrap(), [(0..4, "kg\u{A0}5x\n$$".to_string())]);
+        let clip = ClipText::default();
+        let out = g.replacements("5 kg", &tpl(r"$2~s$1x\r\$$"), clip, false, usize::MAX, |_| true).unwrap();
+        assert_eq!(texts(out), [(0..4, "kg\u{A0}5x\n$$".to_string())]);
         // The total expanded size is bounded while the replacements are made, over the matches kept.
         let g = grep("a");
-        assert!(g.replacements("aaaa", "xxxx", false, 15, |_| true).is_err());
-        assert_eq!(g.replacements("aaaa", "xxxx", false, 16, |_| true).unwrap().len(), 4);
-        assert_eq!(g.replacements("aaaa", "xxxx", false, 8, |m| m.start < 2).unwrap().len(), 2);
-        assert_eq!(g.replacements("aaaa", "xxxx", true, 4, |m| m.start >= 2).unwrap(), [(2..3, "xxxx".to_string())]);
+        let x4 = tpl("xxxx");
+        assert!(g.replacements("aaaa", &x4, clip, false, 15, |_| true).is_err());
+        assert_eq!(g.replacements("aaaa", &x4, clip, false, 16, |_| true).unwrap().len(), 4);
+        assert_eq!(g.replacements("aaaa", &x4, clip, false, 8, |m| m.start < 2).unwrap().len(), 2);
+        assert_eq!(texts(g.replacements("aaaa", &x4, clip, true, 4, |m| m.start >= 2).unwrap()), [(2..3, "xxxx".to_string())]);
+        // Formatted clipboard copies count toward the budget too.
+        let clip = ClipText { plain: "", formatted_len: Some(4) };
+        assert!(g.replacements("aaaa", &tpl("~c"), clip, false, 15, |_| true).is_err());
     }
 
     #[test]
     fn replacement_at_and_overlapping_captures_are_bounded() {
         let g = grep("abc");
-        assert_eq!(g.replacement_at("abc", 0, "$0$0", 6).unwrap(), Some((0..3, "abcabc".to_string())));
-        let e = g.replacement_at("abc", 0, "$0$0", 5).unwrap_err();
+        let clip = ClipText::default();
+        let twice = g.replacement_at("abc", 0, &tpl("$0$0"), clip, 6).unwrap();
+        assert_eq!(twice.map(|(r, e)| (r, e.text)), Some((0..3, "abcabc".to_string())));
+        let e = g.replacement_at("abc", 0, &tpl("$0$0"), clip, 5).unwrap_err();
         assert!(e.is_over_budget() && e.0.contains("would put more than"), "{e}");
-        assert_eq!(g.replacement_at("abc", 99, "$0", 6).unwrap(), None);
+        assert_eq!(g.replacement_at("abc", 99, &tpl("$0"), clip, 6).unwrap(), None);
 
         // Every position captures the rest of the text: quadratic output without a budget.
         let g = grep(r"(?=(.*))");
         let text = "x".repeat(2_000);
-        let e = g.replacements(&text, "$1", false, 100_000, |_| true).unwrap_err();
+        let e = g.replacements(&text, &tpl("$1"), clip, false, 100_000, |_| true).unwrap_err();
         assert!(e.0.contains("would put more than"), "{e}");
-        assert_eq!(g.replacements("abc", "$1", false, 100_000, |_| true).unwrap().len(), 4);
+        assert_eq!(g.replacements("abc", &tpl("$1"), clip, false, 100_000, |_| true).unwrap().len(), 4);
     }
 
     #[test]
@@ -773,6 +692,7 @@ mod tests {
 
     #[test]
     fn literal_replacement_decodes_escapes_without_group_expansion() {
-        assert_eq!(translate_literal_replacement(r"$0$1~s\r\n\t\$\\~q\"), format!("$0$1\u{A0}\n{}\t$\\~q\\", story::FORCED_LINE_BREAK));
+        let lit = Replacement::grep_literal(r"$0$1~s\r\n\t\$\\~q\").unwrap().expand(None, ClipText::default(), usize::MAX).unwrap();
+        assert_eq!(lit.text, format!("$0$1\u{A0}\n{}\t$\\~q\\", designcraft_doc::story::FORCED_LINE_BREAK));
     }
 }

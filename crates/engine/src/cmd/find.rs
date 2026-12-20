@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use designcraft_compose::grep::{Grep, GrepError, GrepOptions, translate_literal_replacement, translate_replacement};
+use designcraft_compose::grep::{ClipText, Expanded, Grep, GrepError, GrepOptions, Replacement};
 use designcraft_doc::story::floor_char_boundary;
 use designcraft_doc::{CellAddr, Document, Selection, Story, StoryId, Styles, TextSel};
 use serde_json::{Value, json};
@@ -104,74 +104,6 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
     ]
-}
-
-/// Translate text-search metacharacters (`^p`, `^n`, `^t`, `^^`…) to our story encoding in one pass.
-fn metachars(s: &str) -> String {
-    use designcraft_doc::story;
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '^' {
-            out.push(ch);
-            continue;
-        }
-        let Some(code) = chars.next() else {
-            out.push('^');
-            break;
-        };
-        let mapped = match code {
-            '^' => '^',
-            'p' => '\n',
-            'n' => story::FORCED_LINE_BREAK,
-            't' => '\t',
-            'y' => story::RIGHT_INDENT_TAB,
-            'i' => story::INDENT_HERE,
-            '#' | 'N' => story::PAGE_NUMBER,
-            'X' => story::NEXT_PAGE_NUMBER,
-            'V' => story::PREV_PAGE_NUMBER,
-            'x' => story::SECTION_MARKER,
-            'M' => story::COLUMN_BREAK,
-            'R' => story::FRAME_BREAK,
-            'P' => story::PAGE_BREAK,
-            'L' => story::ODD_PAGE_BREAK,
-            'E' => story::EVEN_PAGE_BREAK,
-            'k' => '\u{200B}',
-            'j' => '\u{200C}',
-            '_' => '\u{2014}',
-            '=' => '\u{2013}',
-            '-' => '\u{AD}',
-            '~' => '\u{2011}',
-            'S' | 's' => '\u{A0}',
-            'm' => '\u{2003}',
-            '>' => '\u{2002}',
-            'f' => '\u{2001}',
-            '|' => '\u{200A}',
-            '%' => '\u{2006}',
-            '<' => '\u{2009}',
-            '4' => '\u{2005}',
-            '3' => '\u{2004}',
-            '.' => '\u{2008}',
-            '/' => '\u{2007}',
-            '8' => '\u{2022}',
-            '2' => '\u{A9}',
-            'e' => '\u{2026}',
-            '7' => '\u{B6}',
-            'r' => '\u{AE}',
-            '6' => '\u{A7}',
-            'd' => '\u{2122}',
-            '{' => '\u{201C}',
-            '}' => '\u{201D}',
-            '[' => '\u{2018}',
-            ']' => '\u{2019}',
-            other => {
-                out.push('^');
-                other
-            }
-        };
-        out.push(mapped);
-    }
-    out
 }
 
 /// `caseSensitive` as asked; unsaid, a GREP search minds case and a text search does not.
@@ -376,25 +308,27 @@ impl Search {
         r: &Range<usize>,
         text: &str,
         range: &Range<usize>,
-        rep: &str,
+        rep: &Replacement,
+        clip: ClipText<'_>,
         grep: bool,
-    ) -> Result<Option<(Range<usize>, String)>> {
+    ) -> Result<Option<(Range<usize>, Expanded)>> {
         let spans = self.spans(d, sid, cell, r);
+        let fixed = || rep.expand(None, clip, MAX_CHANGE_BYTES);
         let Some(re) = &self.re else {
             let inside = !range.is_empty() && spans.unwrap_or_default().iter().any(|s| s.start <= range.start && range.end <= s.end);
-            return Ok(inside.then(|| (range.clone(), rep.to_string())));
+            return if inside { fixed().map(|e| Some((range.clone(), e))).map_err(|e| grep_change_err(e, MAX_CHANGE_BYTES)) } else { Ok(None) };
         };
         let found = if grep {
-            re.replacement_at(text, range.start, rep, MAX_CHANGE_BYTES)
+            re.replacement_at(text, range.start, rep, clip, MAX_CHANGE_BYTES)
         } else {
-            re.find_at(text, range.start).map(|m| m.map(|m| (m, rep.to_string())))
+            re.find_at(text, range.start).and_then(|m| m.map(|m| fixed().map(|e| (m, e))).transpose())
         };
         let found = found.map_err(|e| grep_change_err(e, MAX_CHANGE_BYTES))?;
         Ok(found.filter(|(m, _)| m == range && spans.as_ref().is_none_or(|s| within(s, m))))
     }
 
     /// The edits Change All makes in `text` (target `r` of story `sid`): `rep` expanded for each
-    /// GREP match, else `rep` itself.
+    /// GREP match, else the one expansion of `rep` for every match.
     #[allow(clippy::too_many_arguments)]
     fn replacements(
         &self,
@@ -403,24 +337,30 @@ impl Search {
         cell: Option<CellAddr>,
         r: &Range<usize>,
         text: &str,
-        rep: &str,
+        rep: &Replacement,
+        clip: ClipText<'_>,
         grep: bool,
         first_only: bool,
         max_bytes: usize,
-    ) -> Result<Vec<(Range<usize>, String)>> {
+    ) -> Result<Vec<(Range<usize>, Expanded)>> {
         let limit = if first_only { 1 } else { usize::MAX };
         match (&self.re, self.spans(d, sid, cell, r)) {
             (Some(re), spans) if grep => re
-                .replacements(text, rep, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)))
+                .replacements(text, rep, clip, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)))
                 .map_err(|e| grep_change_err(e, max_bytes)),
             _ => {
                 let found = self.find_all(d, sid, cell, r, text, limit)?;
+                if found.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let one = rep.expand(None, clip, max_bytes).map_err(|e| grep_change_err(e, max_bytes))?;
                 // Every match gets its own copy of the change: bounded before any is made.
-                let per_match = if rep.contains(designcraft_doc::is_break_char) { normalized_break_len(rep, Some('\n')) } else { rep.len() };
+                let text_len = if one.text.contains(designcraft_doc::is_break_char) { normalized_break_len(&one.text, Some('\n')) } else { one.text.len() };
+                let per_match = text_len.saturating_add(one.clip_at.len().saturating_mul(clip.formatted_len.unwrap_or(0)));
                 if found.len().saturating_mul(per_match) > max_bytes {
                     return Err(over_budget(&format!("changing {} matches to {} bytes each", found.len(), per_match), max_bytes));
                 }
-                Ok(found.into_iter().map(|m| (m, rep.to_string())).collect())
+                Ok(found.into_iter().map(|m| (m, one.clone())).collect())
             }
         }
     }
@@ -764,15 +704,80 @@ fn find_in(re: &Search, d: &Document, targets: &[Target], document: Option<usize
     Ok(())
 }
 
-/// The change string: an expansion template (`$1`…) for GREP with a pattern, literal GREP escapes
-/// (`\r`, `\n`, `\t`, `~`…) for GREP with a Find Format alone, else Text metacharacters (`^p`…).
-fn replacement(p: &Value, has_pattern: bool) -> String {
+/// The change string: a GREP template (`$1`, case modifiers…) for GREP with a pattern, the
+/// GREP form without found text for GREP with a Find Format alone, else Text-tab `^` codes.
+fn replacement(p: &Value, has_pattern: bool) -> Result<Replacement> {
     let c = str_param(p, "change").unwrap_or("");
-    match (bool_or(p, "grep", false), has_pattern) {
-        (true, true) => translate_replacement(c),
-        (true, false) => translate_literal_replacement(c),
-        (false, _) => metachars(c),
+    let r = match (bool_or(p, "grep", false), has_pattern) {
+        (true, true) => Replacement::grep(c),
+        (true, false) => Replacement::grep_literal(c),
+        (false, _) => Replacement::text(c),
+    };
+    r.map_err(|e| bad("find.change", e))
+}
+
+/// The clipboard a Change inserts for `^c`/`^C` (`~c`/`~C`).
+#[derive(Default)]
+struct ChangeClip {
+    /// The unformatted text, when the replacement needs it.
+    plain: String,
+    /// The formatted copy for `^c` (objects left out) and the document it was copied from.
+    slice: Option<(Story, Arc<Document>)>,
+    /// Anchored objects, notes, tables or text anchors were left out of `slice`.
+    left_out: bool,
+}
+
+impl ChangeClip {
+    fn text(&self) -> ClipText<'_> {
+        ClipText { plain: &self.plain, formatted_len: self.slice.as_ref().map(|(sl, _)| sl.text.len()) }
     }
+}
+
+/// The clipboard `rep` inserts: the copy made here (`Session::text_clipboard`) while the system
+/// clipboard text the UI passes as `clipboard` is still that copy's text (the rule of
+/// `edit.paste`), else that text. A formatted copy leaves out the objects that can't be
+/// inserted more than once.
+fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeClip> {
+    let (formatted, unformatted) = (rep.uses_clipboard(true), rep.uses_clipboard(false));
+    if !formatted && !unformatted {
+        return Ok(ChangeClip::default());
+    }
+    let given = str_param(p, "clipboard");
+    let copy = s.text_clipboard.as_ref();
+    let mut out = ChangeClip::default();
+    if formatted
+        && let Some((slice, _, source)) = copy.filter(|(_, plain, _)| given.is_none_or(|g| g.replace("\r\n", "\n") == *plain))
+    {
+        let mut sl = super::edit::strip_objects(slice);
+        while let Some(i) = sl.text.find([designcraft_doc::OBJECT_MARK, designcraft_doc::ANCHOR_MARK]) {
+            let n = sl.text[i..].chars().next().map_or(1, char::len_utf8);
+            sl.delete(i..i + n);
+        }
+        out.left_out = sl.text.len() < slice.text.len();
+        out.slice = Some((sl, source.clone()));
+    }
+    if unformatted || out.slice.is_none() {
+        let text = given.map(str::to_string).or_else(|| copy.map(|(_, plain, _)| plain.clone()));
+        let no_text = || bad("find.change", "the clipboard holds no text");
+        out.plain = super::edit::outside_text(&text.ok_or_else(no_text)?).map_err(|_| no_text())?;
+    }
+    Ok(out)
+}
+
+/// `new` with each column, frame or page break ending its paragraph (story.rs contract), and the
+/// clipboard offsets `clip_at` moved with the text after them.
+fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize]) -> String {
+    let mut chars = new.char_indices().peekable();
+    let mut added = Vec::new();
+    while let Some((i, c)) = chars.next() {
+        if designcraft_doc::is_break_char(c) && chars.peek().map(|&(_, n)| n).or(next) != Some('\n') {
+            added.push(i + c.len_utf8());
+        }
+    }
+    for o in clip_at.iter_mut() {
+        *o += added.iter().filter(|&&a| a <= *o).count();
+    }
+    designcraft_doc::end_paragraphs_at_breaks(new, next)
 }
 
 /// Repair byte validity of a text selection once against the final story, without remapping valid offsets.
@@ -811,7 +816,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     re.check(&s.doc()?.doc.styles)?;
     // With no pattern (a Find Format alone), there are no regex captures, so Change stays literal.
     let grep = bool_or(p, "grep", false) && re.re.is_some();
-    let rep = replacement(p, re.re.is_some());
+    let rep = replacement(p, re.re.is_some())?;
+    let clip = change_clipboard(s, p, &rep)?;
     let first_only = bool_or(p, "first", false);
     let attrs = p.get("attrs").cloned();
     let over = char_overrides(attrs.as_ref())?;
@@ -851,7 +857,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let Ok(text) = target_text(&st.doc, *tid, cell, r) else { continue };
                 let local = range.start - r.start..range.end - r.start;
-                if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, grep)? {
+                if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, clip.text(), grep)? {
                     hit = Some(((sid, cell, r.start + m.start..r.start + m.end), out));
                     break;
                 }
@@ -864,11 +870,17 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
-    let (count, changed) = s.edit(|d, sel| {
+    let clip_len = clip.text().formatted_len.unwrap_or(0);
+    let ChangeClip { plain, slice, left_out } = clip;
+    let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
+    let (count, changed, clipped) = s.edit(|d, sel| {
         let styles = d.styles.clone();
         let mut count = 0usize;
         let mut built = 0usize;
         let mut changed = None;
+        // The formatted clipboard copy, adopted into this document before its first insert.
+        let mut slice = slice.map(|(sl, source)| (sl, Some(source)));
+        let mut clipped = false;
         for (sid, cell, r) in targets {
             if found.as_ref().is_some_and(|(at, in_cell, _)| *at != sid || *in_cell != cell) {
                 continue;
@@ -877,7 +889,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             // Collect matches first (positions refer to the original text), apply back to front.
             let text = story.text.get(r.clone()).ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))?;
             let budget = MAX_CHANGE_BYTES.saturating_sub(built);
-            let mut edits: Vec<(std::ops::Range<usize>, String)> = match (&found, &found_out) {
+            let mut found_edits: Vec<(std::ops::Range<usize>, Expanded)> = match (&found, &found_out) {
                 // Change: the found text alone, in the target it lies in.
                 (Some((_, _, range)), Some(out)) => {
                     if r.start <= range.start && range.end <= r.end {
@@ -887,27 +899,48 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 _ => re
-                    .replacements(d, sid, cell, &r, text, &rep, grep, first_only, budget)?
+                    .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget)?
                     .into_iter()
                     .map(|(m, out)| (r.start + m.start..r.start + m.end, out))
                     .collect(),
             };
-            edits.sort_by_key(|(range, _)| range.start);
+            found_edits.sort_by_key(|(range, _)| range.start);
+            let (mut edits, mut clips): (Vec<(std::ops::Range<usize>, String)>, Vec<Vec<usize>>) =
+                found_edits.into_iter().map(|(range, e)| ((range, e.text), e.clip_at)).unzip();
+            if let Some((sl, source)) = slice.as_mut()
+                && clips.iter().any(|c| !c.is_empty())
+                && let Some(source) = source.take()
+            {
+                super::edit::adopt_text(d, sl, &source);
+            }
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             if !format_only {
-                built = built.saturating_add(check_normalized_budget(&st.text, &edits, budget)?);
+                let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_len);
+                let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
+                built = built.saturating_add(check_normalized_budget(&st.text, &edits, room)?).saturating_add(clip_bytes);
             }
-            for (range, new) in edits.iter_mut().rev() {
+            // The length each edit's new text ends up with, clipboard copies included.
+            let mut new_lens = vec![0usize; edits.len()];
+            for (k, ((range, new), clip_at)) in edits.iter_mut().zip(clips.iter_mut()).enumerate().rev() {
                 let changed = if format_only {
                     range.clone()
                 } else {
-                    // A column, frame or page break ends its paragraph (story.rs contract).
                     if new.contains(designcraft_doc::is_break_char) {
-                        *new = designcraft_doc::end_paragraphs_at_breaks(new, st.text.get(range.end..).and_then(|t| t.chars().next()));
+                        *new = end_paragraphs(new, st.text.get(range.end..).and_then(|t| t.chars().next()), clip_at);
                     }
+                    // Over a footnote reference or an anchored object, the note or object goes too.
                     st.replace(range.clone(), new);
-                    range.start..range.start + new.len()
+                    let mut len = new.len();
+                    if let Some((sl, _)) = &slice {
+                        for &off in clip_at.iter().rev() {
+                            let at = range.start + off;
+                            len += st.insert_story(at, sl).saturating_sub(at);
+                            clipped = true;
+                        }
+                    }
+                    range.start..range.start + len
                 };
+                new_lens[k] = changed.len();
                 // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
                 // character formatting needs characters.
                 if let Some(n) = &para_style {
@@ -932,16 +965,15 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 repair_selection(t, st);
             }
             if cell.is_none() && !format_only {
-                for (range, new) in edits.iter().rev() {
-                    d.adjust_text_ranges(sid, range.clone(), new.len());
+                for ((range, _), len) in edits.iter().zip(&new_lens).rev() {
+                    d.adjust_text_ranges(sid, range.clone(), *len);
                 }
             }
             // Change leaves the changed text selected.
             if let Some((_, _, range)) = &found
-                && let Some((_, new)) = edits.first()
+                && let Some(&len) = new_lens.first()
                 && let Some(t) = sel.text.as_mut()
             {
-                let len = if format_only { range.len() } else { new.len() };
                 (t.anchor, t.focus) = (range.start, range.start + len);
                 changed = Some(len);
             }
@@ -950,7 +982,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 break;
             }
         }
-        Ok((count, changed))
+        Ok((count, changed, clipped))
     })?;
     // Change: Find Next goes on after the changed text, in the search's domain.
     if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {
@@ -958,7 +990,11 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         context.after_change(s.doc()?, *sid, *cell, old, len);
         s.find_context = Some(context);
     }
-    Ok(json!({"count": count}))
+    let mut out = json!({"count": count});
+    if clipped && left_out {
+        out["clipboardObjectsLeftOut"] = json!(true);
+    }
+    Ok(out)
 }
 
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {

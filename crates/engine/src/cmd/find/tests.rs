@@ -1051,10 +1051,11 @@ fn text_and_grep_target_forced_line_breaks_and_paragraph_returns_independently()
 #[test]
 fn text_metachars_parse_single_pass_and_extended_codes() {
     use designcraft_doc::story;
-    assert_eq!(super::metachars("^^p"), "^p");
-    assert_eq!(super::metachars("^^^p"), "^\n");
-    assert_eq!(super::metachars("a^"), "a^");
-    assert_eq!(super::metachars("^q"), "^q");
+    let metachars = |t: &str| designcraft_compose::grep::Replacement::text(t).unwrap().expand(None, Default::default(), usize::MAX).unwrap().text;
+    assert_eq!(metachars("^^p"), "^p");
+    assert_eq!(metachars("^^^p"), "^\n");
+    assert_eq!(metachars("a^"), "a^");
+    assert_eq!(metachars("^q"), "^q");
 
     let cases = [
         ("^p", '\n'),
@@ -1078,7 +1079,7 @@ fn text_metachars_parse_single_pass_and_extended_codes() {
         ("^=", '\u{2013}'),
         ("^-", '\u{AD}'),
         ("^~", '\u{2011}'),
-        ("^S", '\u{A0}'),
+        ("^S", '\u{202F}'),
         ("^s", '\u{A0}'),
         ("^m", '\u{2003}'),
         ("^>", '\u{2002}'),
@@ -1104,7 +1105,7 @@ fn text_metachars_parse_single_pass_and_extended_codes() {
         ("^^", '^'),
     ];
     for (token, ch) in cases {
-        assert_eq!(super::metachars(token), ch.to_string(), "token {token}");
+        assert_eq!(metachars(token), ch.to_string(), "token {token}");
     }
 
     let (mut s, sid) = scope_session("a\u{2003}b\u{E006}c\u{2014}d");
