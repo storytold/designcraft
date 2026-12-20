@@ -163,6 +163,11 @@ fn zoom_param(cmd: &str, p: &Value) -> Result<Zoom> {
     }
 }
 
+/// Whether a Show/Hide action may name item `id`: a button or form field.
+fn is_visibility_target(d: &Document, id: ItemId) -> bool {
+    find_item(d, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some())
+}
+
 /// The `targets` of a Show/Hide action: buttons and form fields, each once (a later entry wins).
 fn visibility_targets(cx: &ParseCtx, p: &Value) -> Result<Vec<VisibilityTarget>> {
     const NOT_A_TARGET: &str = "`targets` lists an object that is not a button or form field";
@@ -177,7 +182,7 @@ fn visibility_targets(cx: &ParseCtx, p: &Value) -> Result<Vec<VisibilityTarget>>
             None | Some(Value::Null) => true,
             Some(v) => v.as_bool().ok_or_else(|| bad(cx.cmd, "`targets`: `show` is true or false"))?,
         };
-        if !find_item(cx.doc, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some()) {
+        if !is_visibility_target(cx.doc, id) {
             return Err(bad(cx.cmd, NOT_A_TARGET));
         }
         out.retain(|o| o.id != id);
@@ -241,7 +246,11 @@ fn parse(cx: &ParseCtx, p: &Value, default: Option<&'static str>) -> Result<Opti
             let anchor = p.get("anchor").and_then(Value::as_u64);
             match p.get("document").and_then(Value::as_str).filter(|d| !d.is_empty()) {
                 None => {
-                    let anchor = anchor.ok_or_else(|| bad(id, "`anchor` required: a text anchor id from anchor.list"))?;
+                    // Without an anchor (or with 0, which names none) the action is made broken, so a
+                    // document with no anchors yet can still hold it.
+                    let Some(anchor) = anchor.filter(|a| *a != 0) else {
+                        return Ok(Some(ButtonAction::GoToDestination { anchor: 0, document: String::new(), anchor_name: String::new(), zoom }));
+                    };
                     // Anchors resolve to a page only in top-level stories (as `button_issues` checks).
                     let name = cx.doc.stories.values().flat_map(|st| st.anchors.iter()).find(|a| a.id == anchor).map(|a| a.name.clone());
                     let name = name.ok_or_else(|| bad(id, format!("no text anchor {anchor}")))?;
@@ -252,11 +261,11 @@ fn parse(cx: &ParseCtx, p: &Value, default: Option<&'static str>) -> Result<Opti
                     if !designcraft_doc::is_safe_file_path(document) {
                         return Err(bad(id, "`document` must be a relative path or a local absolute path"));
                     }
-                    let name = p
-                        .get("anchorName")
-                        .and_then(Value::as_str)
-                        .filter(|n| !n.is_empty())
-                        .ok_or_else(|| bad(id, "`anchorName` required: the destination's name in `document`"))?;
+                    // An empty name (a document with no anchors) makes the action broken until one is chosen.
+                    let name = match p.get("anchorName") {
+                        None | Some(Value::Null) => "",
+                        Some(v) => v.as_str().ok_or_else(|| bad(id, "`anchorName` is the destination's name in `document`"))?,
+                    };
                     ButtonAction::GoToDestination {
                         anchor: anchor.unwrap_or(0),
                         document: document_ref(document, cx.path),
@@ -391,12 +400,24 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let Some(entry) = list.get_mut(index) else { return Err(bad(ID, format!("`{}` has no action {index}", event.id()))) };
     let reparse = p.get("action").is_some_and(|v| !v.is_null()) || ACTION_PARAMS.iter().any(|k| p.get(*k).is_some());
+    if !reparse && enabled.is_none() {
+        // Nothing to change: no undo step.
+        return Ok(json!({"action": entry.action}));
+    }
     if reparse {
         // The action's current values, with the given params over them: a new kind keeps what
-        // it shares with the old one (a page action's zoom), and `enabled` stays.
-        let mut merged = serde_json::to_value(&entry.action).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        // it shares with the old one (a page action's zoom), and `enabled` stays. Stored Show/Hide
+        // targets that are gone drop out, so an edit can repair the action; given ones are checked.
+        let current = match &entry.action {
+            ButtonAction::ShowHide { targets } => {
+                let doc = &s.doc()?.doc;
+                ButtonAction::ShowHide { targets: targets.iter().filter(|t| is_visibility_target(doc, t.id)).copied().collect() }
+            }
+            other => other.clone(),
+        };
+        let mut merged = serde_json::to_value(&current).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
         merged.remove("kind");
-        merged.insert("action".into(), json!(action_id(&entry.action)));
+        merged.insert("action".into(), json!(action_id(&current)));
         for key in ACTION_PARAMS.iter().chain(&["action"]) {
             if let Some(v) = p.get(*key) {
                 merged.insert((*key).to_string(), v.clone());
@@ -444,33 +465,38 @@ fn hidden_until_triggered(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// `it` as `button.list` lists it, if it is a button.
+fn button_entry(it: &Item) -> Option<Value> {
+    let b = it.button.as_ref()?;
+    let events: Vec<Value> = b
+        .events
+        .iter()
+        .map(|e| {
+            let actions: Vec<Value> = e.actions.iter().map(|a| json!({"enabled": a.enabled, "action": a.action})).collect();
+            json!({"event": e.event, "actions": actions})
+        })
+        .collect();
+    Some(json!({
+        "id": it.id.0,
+        "name": it.name,
+        "hiddenUntilTriggered": it.hidden_until_triggered,
+        "events": events,
+        // The first enabled On Release or Tap / On Release action, for scripts written
+        // when a button had one action.
+        "action": b.release_actions().next(),
+    }))
+}
+
+/// The buttons on the document's spreads, then those anchored in text.
 fn list_buttons(s: &mut Session, _: &Value) -> Result<Value> {
     let d = &s.doc()?.doc;
     let mut out = Vec::new();
     for sp in &d.spreads {
         for top in &sp.items {
-            top.walk(&mut |it| {
-                let Some(b) = &it.button else { return };
-                let events: Vec<Value> = b
-                    .events
-                    .iter()
-                    .map(|e| {
-                        let actions: Vec<Value> = e.actions.iter().map(|a| json!({"enabled": a.enabled, "action": a.action})).collect();
-                        json!({"event": e.event, "actions": actions})
-                    })
-                    .collect();
-                out.push(json!({
-                    "id": it.id.0,
-                    "name": it.name,
-                    "hiddenUntilTriggered": it.hidden_until_triggered,
-                    "events": events,
-                    // The first enabled On Release or Tap / On Release action, for scripts written
-                    // when a button had one action.
-                    "action": b.release_actions().next(),
-                }));
-            });
+            top.walk(&mut |it| out.extend(button_entry(it)));
         }
     }
+    out.extend(d.anchored_items().into_iter().filter_map(|(_, it)| button_entry(it)));
     Ok(Value::Array(out))
 }
 
@@ -543,7 +569,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert to Button",
             ["Object", "Interactive"],
             None,
-            "{ids?, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap), action: page|firstPage|lastPage|nextPage|previousPage|url|destination|showHide|state|nextState|previousState|previousView|nextView|openFile|viewZoom|none (default nextPage), page?: 0-based, zoom?: inherit|fitPage|fitWidth|fitHeight|fitVisible|actualSize, url?, anchor?: a text anchor id (anchor.list), document?: another .designcraft file, anchorName?: the destination's name in `document`, targets?: [{id, show}] (buttons and form fields), object?: a multi-state object (default the only one), state?: index or name, wrap?: bool, path?: a relative or local absolute path, view?: actualSize|fitPage|fitWidth|fitVisible|singlePage|singlePageContinuous|twoUp|twoUpContinuous|rotateClockwise|rotateCounterclockwise} → {buttons} — the objects become buttons whose `event` runs this one action (its other events stay; none: no longer buttons); a button without a name is named Button N",
+            "{ids?, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap), action: page|firstPage|lastPage|nextPage|previousPage|url|destination|showHide|state|nextState|previousState|previousView|nextView|openFile|viewZoom|none (default nextPage), page?: 0-based, zoom?: inherit|fitPage|fitWidth|fitHeight|fitVisible|actualSize, url?, anchor?: a text anchor id (anchor.list; left out, the action has no destination yet), document?: another .designcraft file, anchorName?: the destination's name in `document` (left out, none yet), targets?: [{id, show}] (buttons and form fields), object?: a multi-state object (default the only one), state?: index or name, wrap?: bool, path?: a relative or local absolute path, view?: actualSize|fitPage|fitWidth|fitVisible|singlePage|singlePageContinuous|twoUp|twoUpContinuous|rotateClockwise|rotateCounterclockwise} → {buttons} — the objects become buttons whose `event` runs this one action (its other events stay; none: no longer buttons); a button without a name is named Button N",
             has_selection,
             set_button
         ),
@@ -564,7 +590,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Button Action",
             [],
             None,
-            "{id, event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set, over the action's current values} → {action}",
+            "{id, event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set, over the action's current values (stored Show/Hide targets that are gone drop out)} → {action}; with nothing to change, no edit",
             super::has_doc,
             edit_action
         ),
@@ -762,7 +788,7 @@ fn press_button(s: &mut crate::Session, p: &Value) -> crate::Result<Value> {
     let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| super::bad(ID, "`id` required"))?;
     let cache = s.cache.clone();
     let st = s.doc_mut()?;
-    if !st.doc.item(id).is_some_and(|it| it.button.is_some() || it.form_field.is_some()) {
+    if !find_item(&st.doc, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some()) {
         return Err(super::bad(ID, "no such button"));
     }
     let doc = st.doc.clone();

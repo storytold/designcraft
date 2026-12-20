@@ -481,10 +481,12 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
 
     let mut show_hide = Vec::new();
     let mut multi = Vec::new();
-    for other in doc.all_items().into_iter().filter_map(|i| doc.item(i)) {
+    // Items anchored in text are targets too, as the commands take them.
+    let anchored = doc.anchored_items().into_iter().map(|(_, it)| it);
+    for other in doc.all_items().into_iter().filter_map(|i| doc.item(i)).chain(anchored) {
         let name = if other.name.is_empty() { format!("{} {}", tr(app, "Object"), other.id.0) } else { other.name.clone() };
         if other.id != id && (other.button.is_some() || other.form_field.is_some()) {
-            let page = doc.page_of_item(other.id).map(|p| doc.page_name(p)).unwrap_or_default();
+            let page = doc.page_of_placed_item(other.id).map(|p| doc.page_name(p)).unwrap_or_default();
             show_hide.push((other.id, format!("{name} ({} {page})", tr(app, "Page"))));
         }
         if !other.states.is_empty() {
@@ -908,7 +910,9 @@ fn draw_action_settings(
                     });
                 });
                 if let Some(pick) = out.output.events.committed().copied().filter(|p| editable && *p != current && *p < 3) {
-                    let mut next: Vec<VisibilityTarget> = targets.iter().filter(|t| t.id != *tid).copied().collect();
+                    // Targets no longer listed (deleted, or no longer a button or field) drop out, which repairs a broken action.
+                    let listed = |id: ItemId| v.show_hide.iter().any(|(other, _)| *other == id);
+                    let mut next: Vec<VisibilityTarget> = targets.iter().filter(|t| t.id != *tid && listed(t.id)).copied().collect();
                     if pick < 2 {
                         next.push(VisibilityTarget { id: *tid, show: pick == 0 });
                     }

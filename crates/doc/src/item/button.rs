@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{Deserialize, Item, ItemId, Serialize};
-use crate::Document;
+use crate::{Document, StoryId};
 
 fn yes() -> bool {
     true
@@ -464,12 +464,34 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
             it.walk(&mut |i| items.push(i));
         }
     }
-    items.extend(doc.anchored_items().into_iter().map(|(_, i)| i));
+    let anchored = doc.anchored_items();
+    items.extend(anchored.iter().map(|(_, i)| *i));
     let by_id: HashMap<ItemId, &Item> = items.iter().map(|i| (i.id, *i)).collect();
+    // Buttons by page: an anchored one is on the page of its story's first frame; those on no
+    // page (parent pages, the pasteboard) come last. The sort is stable, so ties keep the walk's order.
+    let owners: HashMap<ItemId, StoryId> = anchored.iter().map(|(sid, i)| (i.id, *sid)).collect();
+    let mut buttons: Vec<(usize, &Item)> = items
+        .iter()
+        .filter(|i| i.button.is_some())
+        .map(|i| {
+            let page = match owners.get(&i.id) {
+                Some(sid) => doc.story_page(*sid),
+                None => doc.page_of_item(i.id),
+            };
+            (page.unwrap_or(usize::MAX), *i)
+        })
+        .collect();
+    buttons.sort_by_key(|(page, _)| *page);
     // Anchors resolve to a page only in top-level stories.
     let anchors: HashSet<u64> = doc.stories.values().flat_map(|st| st.anchors.iter().map(|a| a.id)).collect();
     let broken = |a: &ButtonAction| match a {
-        ButtonAction::GoToDestination { anchor, document, .. } => document.is_empty() && !anchors.contains(anchor),
+        ButtonAction::GoToDestination { anchor, document, anchor_name, .. } => {
+            if document.is_empty() {
+                !anchors.contains(anchor)
+            } else {
+                anchor_name.is_empty()
+            }
+        }
         ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.contains_key(&t.id)),
         ButtonAction::GoToState { object, state } => by_id.get(object).is_none_or(|o| *state >= o.states.len()),
         ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. } => {
@@ -478,7 +500,7 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         _ => false,
     };
     let mut out = Vec::new();
-    for it in items.iter().copied() {
+    for (_, it) in buttons {
         let Some(b) = &it.button else { continue };
         for e in &b.events {
             for (index, a) in e.actions.iter().enumerate().filter(|(_, a)| a.enabled) {
@@ -497,6 +519,21 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
 }
 
 impl Document {
+    /// The page item `id` sits on: its own, or for an item anchored in text, the page of its
+    /// story's first frame. None on parent pages and the pasteboard.
+    pub fn page_of_placed_item(&self, id: ItemId) -> Option<usize> {
+        if self.find(id).is_some() {
+            return self.page_of_item(id);
+        }
+        let (sid, _) = self.anchored_items().into_iter().find(|(_, it)| it.id == id)?;
+        self.story_page(sid)
+    }
+
+    /// The page of the first frame of story `sid`.
+    fn story_page(&self, sid: StoryId) -> Option<usize> {
+        self.story(sid).and_then(|st| st.frames.first()).and_then(|f| self.page_of_item(*f))
+    }
+
     /// Turns each legacy `button` value read from a file into an On Release or Tap action. A
     /// file that also has `buttonEvents` keeps those.
     pub fn migrate_legacy_buttons(&mut self) {

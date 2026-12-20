@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+/// The item `id`, on a spread or anchored in text.
+fn find(doc: &Document, id: ItemId) -> Option<&Item> {
+    doc.item(id).or_else(|| doc.anchored_item(id))
+}
+
 /// How many page visits Previous View can step back through.
 const HISTORY_LIMIT: usize = 256;
 
@@ -90,12 +95,12 @@ impl ButtonRuntime {
 
     /// Run the enabled actions of `id`'s `event` list in order.
     pub fn press(&mut self, doc: &Document, cache: &Cache, id: ItemId, event: ButtonEvent) -> Vec<Effect> {
-        let Some(list) = doc.item(id).and_then(|it| it.button.as_ref()).and_then(|b| b.events.iter().find(|e| e.event == event)) else {
+        let Some(list) = find(doc, id).and_then(|it| it.button.as_ref()).and_then(|b| b.events.iter().find(|e| e.event == event)) else {
             return Vec::new();
         };
         let event_supported = event.supported(ExportTarget::Preview);
         // Next and Previous Page count from the button's own page.
-        let own_page = doc.page_of_item(id).unwrap_or(self.page);
+        let own_page = doc.page_of_placed_item(id).unwrap_or(self.page);
         let pages = doc.page_count();
         let mut effects = Vec::new();
         for (index, entry) in list.actions.iter().enumerate() {
@@ -124,7 +129,7 @@ impl ButtonRuntime {
                     }
                 }
                 ButtonAction::ShowHide { targets, .. } => {
-                    if targets.iter().any(|t| doc.item(t.id).is_none()) {
+                    if targets.iter().any(|t| find(doc, t.id).is_none()) {
                         Err(SkipReason::Broken)
                     } else {
                         for t in targets {
@@ -133,7 +138,7 @@ impl ButtonRuntime {
                         Ok(None)
                     }
                 }
-                ButtonAction::GoToState { object, state, .. } => match doc.item(*object) {
+                ButtonAction::GoToState { object, state, .. } => match find(doc, *object) {
                     Some(it) if *state < it.states.len() => {
                         self.set_state(it, *state);
                         Ok(None)
@@ -188,7 +193,7 @@ impl ButtonRuntime {
 
     /// One state forward or back; without `wrap` it stops at the last or first state.
     fn step_state(&mut self, doc: &Document, object: ItemId, forward: bool, wrap: bool) -> Result<Option<Effect>, SkipReason> {
-        let it = doc.item(object).ok_or(SkipReason::Broken)?;
+        let it = find(doc, object).ok_or(SkipReason::Broken)?;
         let cur = self.state_of(it).ok_or(SkipReason::Broken)?;
         let n = it.states.len();
         let next = match (forward, wrap) {
@@ -207,7 +212,8 @@ impl ButtonRuntime {
     pub fn snapshot(&self, doc: &Document) -> Value {
         let mut shown = serde_json::Map::new();
         let mut states = serde_json::Map::new();
-        for it in doc.all_items().into_iter().filter_map(|id| doc.item(id)) {
+        let anchored = doc.anchored_items().into_iter().map(|(_, it)| it);
+        for it in doc.all_items().into_iter().filter_map(|id| doc.item(id)).chain(anchored) {
             if it.hidden_until_triggered || self.shown.contains_key(&it.id) {
                 shown.insert(it.id.0.to_string(), json!(self.is_shown(it)));
             }

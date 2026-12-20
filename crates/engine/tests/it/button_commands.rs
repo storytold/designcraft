@@ -118,16 +118,22 @@ fn issues_list_what_a_target_cannot_carry_and_what_is_gone() {
     let parts = [frame(&mut s, 72.0), frame(&mut s, 144.0)];
     let m = s.execute("states.create", &json!({"ids": parts})).unwrap()["id"].as_u64().unwrap();
     let b = frame(&mut s, 300.0);
-    let warnings = |s: &mut Session| s.execute("file.exportPdf", &json!({})).unwrap()["warnings"].as_array().unwrap().len();
+    let warnings = |s: &mut Session| -> Vec<String> {
+        let r = s.execute("file.exportPdf", &json!({})).unwrap();
+        r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str().map(str::to_string)).collect()
+    };
     let without = warnings(&mut s);
     s.execute("button.addAction", &json!({"ids": [b], "event": "rollOver", "action": "state", "object": m, "state": 1})).unwrap();
+    let name = button(&mut s, b)["name"].as_str().unwrap().to_string();
+    assert!(!name.is_empty(), "adding an action names the button");
+    let names_it = |ws: &[String]| ws.iter().any(|w| w.contains(&format!("\"{name}\"")));
     let issues = |s: &mut Session, target: &str| -> Vec<String> {
         let r = s.execute("button.issues", &json!({"target": target})).unwrap();
         r.as_array().unwrap().iter().filter(|i| i["id"] == b).map(|i| i["reason"].as_str().unwrap().to_string()).collect()
     };
     assert_eq!(issues(&mut s, "pdf"), ["unsupported"], "PDF carries no state actions yet");
     assert!(issues(&mut s, "preview").is_empty(), "the preview runs them");
-    assert!(warnings(&mut s) > without, "the PDF export reports the action it leaves out");
+    assert!(!names_it(&without) && names_it(&warnings(&mut s)), "the PDF export reports the action it leaves out, by its button");
 
     s.execute("edit.clear", &json!({"ids": [m]})).unwrap();
     assert_eq!(issues(&mut s, "preview"), ["broken"], "with its object deleted the action is broken");
@@ -146,6 +152,7 @@ fn hostile_action_params_are_errors_that_leave_the_document_alone() {
         json!({"action": "openFile", "path": "//host/x"}),
         json!({"action": "openFile", "path": "file:///etc/passwd"}),
         json!({"action": "openFile", "path": "javascript:x"}),
+        json!({"action": "openFile", "path": " javascript:x"}),
         json!({"action": "openFile", "path": "docs/a\u{0}.pdf"}),
         json!({"action": "showHide", "targets": [{"id": plain, "show": true}]}),
         json!({"action": "state", "object": m, "state": 9}),

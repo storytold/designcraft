@@ -69,8 +69,11 @@ pub(crate) fn link_action(button: &Button) -> Option<&ButtonAction> {
 }
 
 /// The enabled button actions of the exported pages a non-interactive PDF leaves out: all but
-/// the one each button keeps as a link.
+/// the one each button keeps as a link. Those [`designcraft_doc::button_issues`] lists for PDF
+/// (unsupported or broken) are not counted: the export reports each of them on its own.
 pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
+    let issues: HashSet<(ItemId, ButtonEvent, usize)> =
+        designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect();
     let mut seen = HashSet::new();
     let mut n = 0usize;
     visit(doc, sheets, |_, _, it| {
@@ -78,7 +81,12 @@ pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
         if !seen.insert(it.id) {
             return;
         }
-        let enabled = b.events.iter().flat_map(|e| e.actions.iter()).filter(|a| a.enabled).count();
+        let enabled = b
+            .events
+            .iter()
+            .flat_map(|e| e.actions.iter().enumerate().map(move |(i, a)| (e.event, i, a)))
+            .filter(|(event, i, a)| a.enabled && !issues.contains(&(it.id, *event, *i)))
+            .count();
         let linked = usize::from(it.form_field.is_none() && link_action(b).is_some());
         n += enabled.saturating_sub(linked);
     });
@@ -116,6 +124,28 @@ pub(crate) fn show_groups(doc: &Document, sheets: &[Sheet]) -> Vec<(ItemId, bool
         present.into_iter().filter(|id| hidden.contains(id) || targets.contains(id)).map(|id| (id, !hidden.contains(&id))).collect();
     out.sort();
     out
+}
+
+/// The items of the exported pages that start hidden until triggered but that no exported
+/// Show/Hide action shows (a multi-state object, which only state actions show), each once.
+pub(crate) fn never_shown<'d>(doc: &'d Document, sheets: &[Sheet]) -> Vec<&'d Item> {
+    let mut hidden: Vec<&Item> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut shown = HashSet::new();
+    visit(doc, sheets, |_, _, it| {
+        if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) && seen.insert(it.id) {
+            hidden.push(it);
+        }
+        if let Some(b) = &it.button {
+            for (_, a) in exported_actions(b) {
+                if let ButtonAction::ShowHide { targets } = a {
+                    shown.extend(targets.iter().filter(|t| t.show && t.id != it.id).map(|t| t.id));
+                }
+            }
+        }
+    });
+    hidden.retain(|it| !shown.contains(&it.id));
+    hidden
 }
 
 /// The absolute page sheet `sh` starts with (next and previous page are relative to it).

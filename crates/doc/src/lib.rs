@@ -1187,7 +1187,8 @@ pub fn is_safe_link_url(url: &str) -> bool {
 /// Whether a button's Open File path may be written: a relative path or a local absolute one.
 /// A URL scheme (anything before `:` but a single drive letter) or a network share (`\\host`,
 /// `//host`) could make a recipient's viewer contact an attacker, as [`is_safe_link_url`] guards
-/// against for links.
+/// against for links. Leading or trailing whitespace is refused too: a viewer may trim it and
+/// then read a scheme (" javascript:x").
 pub fn is_safe_file_path(path: &str) -> bool {
     let separator = |c: char| c == '/' || c == '\\';
     let mut chars = path.chars();
@@ -1198,7 +1199,8 @@ pub fn is_safe_file_path(path: &str) -> bool {
             h.next().is_some_and(|c| c.is_ascii_alphabetic()) && h.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
         looks_like_scheme && head.len() != 1
     });
-    !path.is_empty() && !path.chars().any(char::is_control) && !share && !scheme
+    let padded = path.trim() != path;
+    !path.is_empty() && !padded && !path.chars().any(char::is_control) && !share && !scheme
 }
 
 impl HyperlinkDest {

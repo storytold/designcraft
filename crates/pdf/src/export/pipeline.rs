@@ -183,12 +183,22 @@ pub(crate) fn buttons_interactive(opts: &PdfOptions) -> bool {
 /// or PDF/A: this update comes after krilla's validator ran, and its NeedAppearances fields and
 /// Screen annotations aren't allowed in PDF/A.
 ///
+/// `interactive`: buttons become push-button fields (see [`buttons_interactive`]).
+///
 /// False when fields were left out because the written file's structure couldn't be read, so the
-/// frames whose text stood in for their widgets must be drawn again.
-fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Document, cache: &Cache, sheets: &[Sheet], opts: &PdfOptions) -> bool {
+/// frames whose text stood in for their widgets must be drawn again, and buttons written as links.
+fn add_form_fields(
+    bytes: &mut Vec<u8>,
+    warnings: &mut Vec<String>,
+    doc: &Document,
+    cache: &Cache,
+    sheets: &[Sheet],
+    opts: &PdfOptions,
+    interactive: bool,
+) -> bool {
     let fields = crate::forms::collect(doc, sheets);
     let media = if opts.media { crate::forms::collect_media(doc, sheets) } else { Vec::new() };
-    let buttons = buttons_interactive(opts) && crate::forms::actions::any(doc, sheets);
+    let buttons = interactive && crate::forms::actions::any(doc, sheets);
     if fields.is_empty() && media.is_empty() && !buttons {
         return true;
     }
@@ -214,9 +224,11 @@ fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Docume
             true
         }
         None => {
-            warnings.push("form fields and media couldn't be added to this PDF".into());
-            // Media alone leaves no frame text behind, so only fields need the export redone.
-            fields.is_empty()
+            let what = if buttons { "form fields, media and button actions" } else { "form fields and media" };
+            warnings.push(format!("{what} couldn't be added to this PDF"));
+            // Media alone leaves no frame text behind, so only fields need the export redone; so do
+            // buttons, which got no link and whose hidden targets sit behind optional content.
+            fields.is_empty() && !buttons
         }
     }
 }
@@ -255,9 +267,28 @@ fn add_button_targets(
     groups
 }
 
-/// The warning for the button actions a PDF that isn't interactive leaves out, if any.
-fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions) -> Option<String> {
+/// One warning per item of the exported pages that starts hidden until triggered with no action in
+/// an interactive PDF able to show it.
+fn never_shown_warnings(doc: &Document, sheets: &[Sheet]) -> Vec<String> {
+    crate::forms::actions::never_shown(doc, sheets)
+        .into_iter()
+        .map(|it| {
+            let name = if it.name.is_empty() { format!("Object {}", it.id.0) } else { it.name.clone() };
+            format!("\"{name}\" is hidden until triggered, but no action in this PDF shows it")
+        })
+        .collect()
+}
+
+/// The warning for the button actions a PDF without push-button fields leaves out, if any.
+/// `failed`: the PDF was to be interactive, but its fields couldn't be added.
+fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed: bool) -> Option<String> {
     let n = crate::forms::actions::left_out(doc, sheets);
+    if failed {
+        return crate::forms::actions::any(doc, sheets).then(|| {
+            let lost = if n > 0 { format!(", and {n} button actions were left out") } else { String::new() };
+            format!("button actions couldn't be added to this PDF: each button keeps at most one link{lost}")
+        });
+    }
     (n > 0).then(|| {
         if form_fields_exported(opts.standard) {
             format!("{n} button actions were left out: only an interactive PDF carries them")
@@ -268,7 +299,8 @@ fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions) -> Opti
 }
 
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
-/// instead when the fields can't be added (the export is redone once without this).
+/// instead when the fields can't be added (the export is redone once without this). The redo
+/// also writes buttons as links, without push-button fields or show/hide groups.
 fn export_with_form_fields(
     doc: &Document,
     cache: &Cache,
@@ -392,7 +424,8 @@ fn export_with_form_fields(
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
     }
-    let interactive = buttons_interactive(opts);
+    // The redo after the fields couldn't be added writes buttons as links.
+    let interactive = buttons_interactive(opts) && hide_field_text;
     if interactive {
         ex.show_groups = add_button_targets(pdf, doc, cache, &sheets);
     }
@@ -454,9 +487,11 @@ fn export_with_form_fields(
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
-    let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts);
-    if !interactive {
-        warnings.extend(left_out_warning(doc, &sheets, opts));
+    let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts, interactive);
+    if interactive {
+        warnings.extend(never_shown_warnings(doc, &sheets));
+    } else {
+        warnings.extend(left_out_warning(doc, &sheets, opts, buttons_interactive(opts)));
     }
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
