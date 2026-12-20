@@ -1,0 +1,100 @@
+//! Find/Change across all open documents, and Find/Change › Glyph.
+use std::collections::BTreeSet;
+
+use designcraft_engine::Session;
+use serde_json::{Value, json};
+
+/// A new document, made active, whose one story holds `text`; returns the story id.
+fn open_with(s: &mut Session, text: &str) -> u64 {
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": text})).unwrap()["story"].as_u64().unwrap()
+}
+
+fn story_text(s: &Session, doc: usize, sid: u64) -> String {
+    s.documents()[doc].doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone()
+}
+
+fn undo_steps(s: &Session) -> Vec<usize> {
+    s.documents().iter().map(|d| d.history.undo.len()).collect()
+}
+
+#[test]
+fn all_documents_finds_changes_and_steps_through_every_open_document() {
+    let mut s = Session::new();
+    let a = open_with(&mut s, "cat and cat");
+    let b = open_with(&mut s, "one cat");
+    let c = open_with(&mut s, "no match");
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    let all = |extra: Value| {
+        let mut p = json!({"find": "cat", "scope": "allDocuments"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+
+    let found = s.execute("find.find", &all(json!({}))).unwrap();
+    let docs: BTreeSet<u64> = found.as_array().unwrap().iter().map(|m| m["document"].as_u64().unwrap()).collect();
+    assert_eq!(docs, BTreeSet::from([0, 1]), "matches come from both documents with a match: {found}");
+
+    // Find Next goes through the first document, then the second, then stops.
+    let mut visited = Vec::new();
+    loop {
+        let hit = s.execute("find.next", &all(json!({}))).unwrap();
+        if hit.is_null() {
+            break;
+        }
+        visited.push(hit["document"].as_u64().unwrap());
+        assert_eq!(s.active_index(), Some(visited[visited.len() - 1] as usize), "the found text's document is active");
+        assert!(visited.len() <= 3, "Find Next visits each document once: {visited:?}");
+    }
+    assert_eq!(visited, [0, 0, 1]);
+
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    let before = undo_steps(&s);
+    let r = s.execute("find.change", &all(json!({"change": "dog"}))).unwrap();
+    assert_eq!(r["count"], 3);
+    assert_eq!(s.active_index(), Some(0), "the active document is active again");
+    assert!(!story_text(&s, 0, a).contains("cat") && !story_text(&s, 1, b).contains("cat"));
+    let after = undo_steps(&s);
+    assert!(after[0] > before[0] && after[1] > before[1], "each changed document gets an undo step: {before:?} → {after:?}");
+    assert_eq!(after[2], before[2], "a document without a match gets none");
+    assert_eq!(story_text(&s, 2, c), "no match");
+
+    // Undo in one document restores only that one.
+    s.execute("file.activate", &json!({"index": 1})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(story_text(&s, 1, b), "one cat");
+    assert!(!story_text(&s, 0, a).contains("cat"));
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(story_text(&s, 0, a), "cat and cat");
+}
+
+#[test]
+fn glyph_search_finds_and_changes_the_character_in_one_font_only() {
+    let mut s = Session::new();
+    let sid = open_with(&mut s, "Q Q Q");
+    let set = |s: &mut Session, at: usize, family: &str, style: &str| {
+        s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at + 1})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fontFamily": family, "fontStyle": style}})).unwrap();
+    };
+    set(&mut s, 0, "Source Serif 4", "Regular");
+    set(&mut s, 2, "Source Sans 3", "Regular");
+    set(&mut s, 4, "Source Serif 4", "Bold");
+    let family_at = |s: &mut Session, at: usize| {
+        s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at + 1})).unwrap();
+        s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["fontFamily"].clone()
+    };
+    let serif_q = json!({"family": "Source Serif 4", "style": "Regular", "char": "Q"});
+
+    let found = s.execute("find.find", &json!({"glyph": serif_q})).unwrap();
+    let starts: Vec<u64> = found.as_array().unwrap().iter().map(|m| m["start"].as_u64().unwrap()).collect();
+    assert_eq!(starts, [0], "only the Q in that family and style: {found}");
+
+    let r = s
+        .execute("find.change", &json!({"glyph": serif_q, "changeGlyph": {"family": "Source Sans 3", "style": "Regular", "char": "R"}}))
+        .unwrap();
+    assert_eq!(r["count"], 1);
+    assert_eq!(s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text, "R Q Q");
+    assert_eq!(family_at(&mut s, 0), "Source Sans 3", "the change glyph's font");
+    assert_eq!(family_at(&mut s, 4), "Source Serif 4", "the other occurrences keep theirs");
+}
