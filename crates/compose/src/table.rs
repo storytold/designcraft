@@ -570,6 +570,7 @@ pub(crate) fn place_table(
     let mut started = None;
     loop {
         let bottom = col.y1 - reserve;
+        let mut met_here = false;
         if r >= body_end {
             // A table with no body rows still has to fit its header and footer rows inside the column.
             if y + footer_h <= bottom + 0.01 {
@@ -580,6 +581,7 @@ pub(crate) fn place_table(
             // A row its start option has just moved needs no further move.
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
+            met_here = met;
             let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.
@@ -628,7 +630,14 @@ pub(crate) fn place_table(
                 cur.start(start, cols, frames, doc);
                 started = Some(r);
             }
-            None => cur.next_column(cols),
+            None => {
+                cur.next_column(cols);
+                // The row didn't fit where its start option put it: it still has to start on a
+                // page of the asked parity, not on whatever frame comes next.
+                if met_here {
+                    cur.start_at_top(table.rows[r].start, frames, doc);
+                }
+            }
         }
         if !skip_path_frames(cur, frames) {
             return false;
