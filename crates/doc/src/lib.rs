@@ -215,6 +215,59 @@ pub struct LayoutRange {
     pub end: usize,
 }
 
+/// Reads one hyphenation exception entry: the lowercase word and its breaks, each a char
+/// position in that word with a rank from 1 (best) to 3 (poorest).
+///
+/// A run of k tildes inside the word is a break of rank `min(k, 3)`; `\~` is a tilde that belongs
+/// to the word. A tilde before the first letter means never hyphenate (`Some(vec![])`), and
+/// tildes after the last letter are ignored. An entry with no tilde at all means never hyphenate
+/// when `no_tilde_never` is set (the document's exception list), else `None`: a plain word that
+/// hyphenates by the usual rules (a user dictionary's added words).
+///
+/// One pass over the entry, so a long entry full of breaks reads in time linear in its length.
+pub fn parse_hyphenation_exception(entry: &str, no_tilde_never: bool) -> (String, Option<Vec<(usize, u8)>>) {
+    let mut word = String::new();
+    // The word's length in chars, kept as it grows.
+    let mut len = 0;
+    let mut breaks = Vec::new();
+    let mut tildes = 0u8;
+    let (mut any_tilde, mut never) = (false, false);
+    let mut chars = entry.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            tildes = tildes.saturating_add(1);
+            any_tilde = true;
+            continue;
+        }
+        let c = if c == '\\' && chars.peek() == Some(&'~') {
+            chars.next();
+            '~'
+        } else {
+            c
+        };
+        if tildes > 0 {
+            if len == 0 {
+                never = true;
+            } else {
+                breaks.push((len, tildes.min(3)));
+            }
+            tildes = 0;
+        }
+        for l in c.to_lowercase() {
+            word.push(l);
+            len += 1;
+        }
+    }
+    let breaks = if never || (!any_tilde && no_tilde_never) {
+        Some(Vec::new())
+    } else if any_tilde {
+        Some(breaks)
+    } else {
+        None
+    };
+    (word, breaks)
+}
+
 impl Document {
     /// A stroke type with named styles resolved (unknown names draw solid).
     pub fn stroke_kind(&self, t: &StrokeType) -> StrokeType {
@@ -230,31 +283,14 @@ impl Document {
         }
     }
 
-    /// Hyphenation exceptions by lowercase word: the break positions (char indices; empty = never
-    /// hyphenate).
-    pub fn hyphenation_exception_map(&self) -> std::collections::HashMap<String, Vec<usize>> {
+    /// Hyphenation exceptions by lowercase word: each break position (a char index) with its rank,
+    /// 1 best to 3 poorest. Empty = never hyphenate. See [`parse_hyphenation_exception`].
+    pub fn hyphenation_exception_map(&self) -> std::collections::HashMap<String, Vec<(usize, u8)>> {
         self.hyphenation_exceptions
             .iter()
-            .map(|e| {
-                let mut word = String::new();
-                // The word's length in chars, kept as it grows (counting it again at every `~`
-                // was quadratic in the exception's length).
-                let mut len = 0;
-                let mut breaks = Vec::new();
-                for c in e.trim().chars() {
-                    if c == '~' {
-                        if breaks.last() != Some(&len) && len > 0 {
-                            breaks.push(len);
-                        }
-                    } else {
-                        for l in c.to_lowercase() {
-                            word.push(l);
-                            len += 1;
-                        }
-                    }
-                }
-                breaks.retain(|b| *b < len);
-                (word, breaks)
+            .filter_map(|e| {
+                let (word, breaks) = parse_hyphenation_exception(e, true);
+                breaks.map(|b| (word, b))
             })
             .collect()
     }
