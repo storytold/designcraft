@@ -724,7 +724,14 @@ mod framework_path {
         frames(&mut h, 0.0, 4);
         let shown = THUMB_RENDERS.with(std::cell::Cell::get) - opened;
         assert!(shown > 2, "several pages are in view: {shown}");
-        let mut time = 0.0;
+        // Typing: the frames before the pause compare no thumbnail with the edited document.
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 3})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "y"})).unwrap();
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get);
+        assert_eq!(frames(&mut h, 1.0, 3), 0);
+        assert_eq!(THUMB_COMPARISONS.with(std::cell::Cell::get), compared, "a keystroke's frames compare nothing");
+        frames(&mut h, 1.0 + THUMB_QUIET_SECS + 0.01, shown + 1);
+        let mut time = 1.0;
         // The frame after each command, then frames past THUMB_QUIET_SECS, one per thumbnail in view.
         let mut redraws_after = |h: &mut Installed, id: &str, params: serde_json::Value| {
             let revision = h.state().session.active().unwrap().revision;

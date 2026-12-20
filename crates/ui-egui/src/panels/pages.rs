@@ -200,15 +200,7 @@ fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<eg
                 }
         });
     }
-    if let Some((rev, _, _, drawn)) = map.get_mut(&key)
-        && *rev != st.revision
-        && still_current(drawn, &st.doc, &app.session.cache, of)
-    {
-        // Nothing it shows changed: it is of this revision too, and costs no render.
-        *rev = st.revision;
-        drawn.0 = Arc::downgrade(&st.doc);
-    }
-    if let Some((rev, pending, tex, _)) = map.get(&key) {
+    if let Some((rev, pending, tex, drawn)) = map.get_mut(&key) {
         if *rev == st.revision {
             // Images it drew as decoding have finished since: draw it again, in batches.
             let stale = pending.and_then(|(images, at)| (images != designcraft_render::images::generation()).then_some(at + THUMB_IMAGES_SECS - now));
@@ -224,6 +216,14 @@ fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<eg
             }
         }
         let wait = THUMB_QUIET_SECS - (now - clock.changed_at);
+        // Asked only once it would be drawn again, so the frames of each keystroke compare nothing.
+        if wait <= 0.0 && *rev != st.revision && still_current(drawn, &st.doc, &app.session.cache, of) {
+            // Nothing it shows changed: it is of this revision too, and costs no render.
+            *rev = st.revision;
+            drawn.0 = Arc::downgrade(&st.doc);
+            ctx.data_mut(|d| d.insert_temp(clock_id, clock));
+            return tex.clone();
+        }
         if wait > 0.0 || clock.refreshed >= THUMB_REFRESHES_PER_FRAME {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
             ctx.data_mut(|d| d.insert_temp(clock_id, clock));
