@@ -1769,9 +1769,9 @@ fn unembed(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `links.update`: re-read the modified links (one, or every one) from where they resolve.
 fn update(s: &mut Session, p: &Value) -> Result<Value> {
-    let (d, document, open) = {
+    let (d, document) = {
         let st = s.doc()?;
-        (st.doc.clone(), st.path.clone(), st.links.clone())
+        (st.doc.clone(), st.path.clone())
     };
     let document = document.as_deref().map(Path::new);
     let LinkListChecks { text: checks, images, .. } = &mut s.link_checks;
@@ -1789,14 +1789,13 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let mut fresh = Vec::new();
-    for a in
-        d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, Some(&open)).0 == "modified")
-    {
+    // The files are asked here, not the check the open of the document started: until that is in,
+    // it says `checking`, and Update would do nothing to a file the Links panel shows as changed.
+    for a in d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, None).0 == "modified") {
         if let Some(at) = update_source(a, document) {
             fresh.push((a.id, relinked_asset(a, &at, document, true)?));
         }
     }
-    drop(open);
     let mut fresh_texts = Vec::new();
     for (sid, path, at) in texts {
         let (bytes, before) = read_text(&at)?;

@@ -7,8 +7,8 @@ use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
 use super::{
-    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind,
-    ToolKey, Xf, json, pos2, vec2,
+    Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, ToolKey, Xf, json,
+    pos2, vec2,
 };
 
 /// Whether the pointer this canvas's window last saw is in another of the app's windows: a
@@ -183,16 +183,18 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
 /// and that point in its spread.
 fn pick_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.pick_stack(sr, sp, 4.0 / zoom.max(1e-6), &st.selection.items).next()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.pick_stack(sr, sp, tol, &st.selection.items).next()?;
     Some((id, sp))
 }
 
 /// [`item_at`] with the point in spread space.
 fn hit_point_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.hit_stack(sr, sp, 4.0 / zoom.max(1e-6)).next()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.hit_stack(sr, sp, tol).next()?;
     Some((id, sp))
 }
 
