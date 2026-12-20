@@ -1852,6 +1852,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pages"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
+dependencies = [
+ "craft-text",
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-pathops"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
@@ -2122,6 +2132,14 @@ dependencies = [
  "roxmltree 0.21.2",
  "thiserror 2.0.21",
  "usvg 0.48.1",
+]
+
+[[package]]
+name = "craft-text"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2714,6 +2732,7 @@ name = "designcraft-doc"
 version = "0.23.0"
 dependencies = [
  "chrono",
+ "craft-pages",
  "designcraft-color",
  "designcraft-geom",
  "proptest",

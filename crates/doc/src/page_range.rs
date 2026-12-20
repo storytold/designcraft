@@ -58,8 +58,11 @@ pub fn resolve_page_range(doc: Option<&Document>, text: &str, count: usize, numb
     if count == 0 {
         return Err(PageRangeError::NoPage(format!("page `{t}` does not exist")));
     }
-    // craft-pages reads a lone `-` as every page; here it is a part with nothing on either side.
-    if let Some(part) = t.split([',', ';']).map(str::trim).find(|p| *p == "-") {
+    // A lone `-` is every page by position, as callers have always read it; a section range
+    // names a page on at least one side.
+    if numbering == PageNumbering::Section
+        && let Some(part) = t.split([',', ';']).map(str::trim).find(|p| *p == "-")
+    {
         return Err(PageRangeError::Bad(format!("bad page range `{part}`")));
     }
     let names = Names::new(doc, count, numbering);
@@ -213,9 +216,11 @@ mod tests {
         assert!(matches!(section("iv-ii"), Err(PageRangeError::Backwards(_))));
         assert!(matches!(section("SecZ:1"), Err(PageRangeError::NoPage(_))));
         assert!(absolute("ii").is_err(), "names don't resolve in absolute numbering");
-        for refused in ["0", "+0", "-", "--,,-", "99999999999999999999999"] {
+        for refused in ["0", "+0", "--,,-", "99999999999999999999999"] {
             assert!(section(refused).is_err() && absolute(refused).is_err(), "accepted {refused:?}");
         }
+        assert!(section("-").is_err());
+        assert_eq!(absolute("-"), Ok((0..n).collect()), "existing calls read a lone `-` as every page");
         for every in ["", "  ", "ALL"] {
             assert_eq!(section(every), Ok((0..n).collect()), "{every:?}");
         }
