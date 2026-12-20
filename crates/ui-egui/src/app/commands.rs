@@ -82,7 +82,7 @@ impl DesignApp {
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
-            Ok(v) => self.row_start_notice(id, &params, v),
+            Ok(v) => self.row_start_notice(id, v),
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
@@ -156,17 +156,17 @@ impl DesignApp {
     }
 
     /// A Start Row change from a shortcut happens away from focus: say it in the status bar.
-    fn row_start_notice(&mut self, id: &str, params: &Value, result: &Value) {
-        if let Some(msg) = row_start_message(id, params, result) {
+    fn row_start_notice(&mut self, id: &str, result: &Value) {
+        if let Some(msg) = row_start_message(id, result) {
             self.status(crate::i18n::tr(&self.ui.language, msg));
         }
     }
 }
 
 /// What a Start Row change says in the status bar.
-fn row_start_message(id: &str, params: &Value, result: &Value) -> Option<&'static str> {
+fn row_start_message(id: &str, result: &Value) -> Option<&'static str> {
     let start = match id {
-        "table.setKeepOptions" => params.get("start")?,
+        "table.setKeepOptions" => result.get("start")?,
         "text.insert" => result.get("startRow")?,
         _ => return None,
     };
