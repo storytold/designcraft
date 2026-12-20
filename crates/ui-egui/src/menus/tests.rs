@@ -2685,7 +2685,9 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
     ];
     let arrangement = ["docking", "dockingHidden", "floating"];
     let mut failed = Vec::new();
-    for (id, ..) in quick_commands().filter(|(id, ..)| UI_COMMANDS.iter().any(|c| c.0 == *id)) {
+    // Open App Fonts Folder… needs the app's settings folder and the system's file manager; the test host has neither.
+    let needs_the_os = ["app.openAppFontsFolder"];
+    for (id, ..) in quick_commands().filter(|(id, ..)| UI_COMMANDS.iter().any(|c| c.0 == *id) && !needs_the_os.contains(id)) {
         let mut errors = Vec::new();
         for (i, context) in contexts.iter().enumerate() {
             let mut app = setup(i);
