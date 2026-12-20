@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), preset?: name (a built-in PDF preset, as file.exportPdf), useDocumentSettings?: bool (the print settings stored with the document, see document.outputSettings, under the keys given here; not with preset), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
             has_doc,
             print
         ),
@@ -94,7 +94,7 @@ impl PageSequence {
     }
 }
 
-struct PageOrder {
+pub(crate) struct PageOrder {
     sequence: PageSequence,
     reverse_order: bool,
 }
@@ -118,7 +118,7 @@ fn craft_print_accepts_driver_option(base_args: &[String], key: &str, value: &st
 }
 
 impl PageOrder {
-    fn parse(p: &Value, spreads: bool) -> Result<Self> {
+    pub(crate) fn parse(p: &Value, spreads: bool) -> Result<Self> {
         let sequence = match p.get("sequence") {
             None | Some(Value::Null) => PageSequence::All,
             Some(Value::String(s)) => match s.as_str() {
@@ -155,7 +155,7 @@ impl PageOrder {
 }
 
 /// The job `p` asks for, as `id` (`file.print` or `file.printBooklet`) was asked.
-pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
+pub(crate) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
     let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
     let collate = bool_opt(id, p, "collate", true)?;
     // The booklet's `duplex` takes `auto` too; it has been made a concrete value by now, so only the list says so.
@@ -237,6 +237,7 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(target_arch = "wasm32")]
     {
+        let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
         let page_count = s.doc()?.doc.page_count();
         let opts = super::export::options(p, page_count)?;
         let order = PageOrder::parse(p, opts.spreads)?;
@@ -278,6 +279,8 @@ fn print_with_backend(
 ) -> Result<Value> {
     #[cfg(windows)]
     let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
+    // After the staged settings are taken, so a refused `preset` consumes them too.
+    let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;

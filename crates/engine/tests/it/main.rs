@@ -27,6 +27,8 @@ mod layer_delete_unused;
 #[cfg(not(target_arch = "wasm32"))]
 mod layer_merge_descendants;
 mod list_deletes;
+#[cfg(not(target_arch = "wasm32"))]
+mod output_settings;
 mod param_keys;
 mod pdf_backend;
 #[cfg(not(target_arch = "wasm32"))]
