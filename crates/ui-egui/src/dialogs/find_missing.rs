@@ -257,7 +257,7 @@ pub(crate) fn relinked_status(lang: &str, result: &Value) -> String {
 fn search(app: &mut DesignApp, asset: u64, folder: &str, exact_names: bool, ctx: Option<&egui::Context>) {
     let lang = app.ui.language.clone();
     let root = PathBuf::from(folder);
-    if folder.is_empty() || !root.is_dir() {
+    if folder.is_empty() || !designcraft_engine::io::is_dir(&root) {
         message(app, tr(&lang, "{folder} is not a folder").replace("{folder}", folder));
         return;
     }
