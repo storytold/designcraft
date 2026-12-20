@@ -79,6 +79,15 @@ Data merge runs through `engine.execute` like any command: `data.source.select`,
 `.remove`, `data.options`, `data.preview` / `data.preview.stop`, `data.merge`. `data.merge` creates and activates a new
 merged document; the template stays as it was ([agents.md](agents.md#data-merge)).
 
+Linked files work the same way: `links.list`, `links.summary` (what is missing, modified or still being checked),
+`links.relink` (`asset`, `item` or `story`; `findOthers`), `links.relinkFolder`, `links.findMissing`, `links.update`,
+`links.unlink`, `links.embed`, `links.unembed` and `links.goTo` ([linked-artwork.md](linked-artwork.md)). The window's
+prompts over them are UI commands: `links.findMissingDialog` opens Find Missing Links (desktop, when a graphic is
+missing), `links.relinkExtensionDialog {asset?}` opens Relink File Extension (desktop), and
+`links.searchChosenFolder {on?}` sets Search for Missing Links in the Chosen Folder (toggles without `on`) and returns
+`{on}`. The warnings on open and before output are dialogs (`linkWarning`, `linkCheckOutput`); `ui.dialog.cancel`
+closes them.
+
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 
 The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and other agents.
