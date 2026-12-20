@@ -26,6 +26,7 @@ pub(crate) mod paragraph_forms;
 mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
+pub(crate) mod special_codes;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
