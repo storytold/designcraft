@@ -858,10 +858,10 @@ fn replacements(lang: &str, styles: &designcraft_doc::Styles, kind: StyleKind, e
     names.into_iter().map(|n| (n.clone(), crate::i18n::style_name(lang, &n).to_owned())).collect()
 }
 
-/// The draft's replacement, or the kind's default one.
+/// The draft's replacement, or the kind's "no style", so a delete keeps the text's look unless the user picks another.
 fn replacement(d: &Dialog, kind: StyleKind) -> String {
     let replace = d.s("replaceWith");
-    if replace.is_empty() { kind.default_replacement().to_owned() } else { replace }
+    if replace.is_empty() { kind.plain().to_owned() } else { replace }
 }
 
 /// Whether the page keeps the text's look: on unless unticked, and only when the replacement is the kind's "no style".
@@ -878,7 +878,7 @@ fn delete_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, (kind, names): (Sty
     let prompt = crate::i18n::tr(&lang, replace_prompt(kind, in_use(&st.doc, kind, names))).to_owned();
     let entries = replacements(&lang, &st.doc.styles, kind, excluded);
     if !d.fields.contains_key("replaceWith") {
-        d.fields.insert("replaceWith".into(), json!(kind.default_replacement()));
+        d.fields.insert("replaceWith".into(), json!(kind.plain()));
     }
     let replace = d.s("replaceWith");
     Stack::new().id_salt(("delete_style", salt.to_owned())).fill_width().show(ui, |ui, _| {
