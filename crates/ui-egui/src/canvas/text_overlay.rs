@@ -125,16 +125,19 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
 /// Says once, through the polite live region, that the caret is in a cell outside its container
 /// cell: it is the only signal, since the cell and its caret are clipped away. The cell last
 /// announced is kept, so each move into it announces again but a redraw does not.
+/// The cell last announced as hidden: the document's uid, the story and the cell.
+type HiddenCell = (u64, designcraft_doc::StoryId, designcraft_doc::CellAddr);
+
 pub(super) fn forget_hidden_cell(ctx: &egui::Context) {
     let key = egui::Id::unique("hidden-cell-announced");
-    ctx.data_mut(|d| d.remove::<Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)>>(key));
+    ctx.data_mut(|d| d.remove::<Option<HiddenCell>>(key));
 }
 
 fn announce_hidden_cell(app: &DesignApp, ctx: &egui::Context, story: designcraft_doc::StoryId, cell: designcraft_doc::CellAddr, hidden: bool) {
     let key = egui::Id::unique("hidden-cell-announced");
-    let now = (story, cell);
-    let last: Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)> =
-        ctx.data(|d| d.get_temp::<Option<(designcraft_doc::StoryId, designcraft_doc::CellAddr)>>(key)).flatten();
+    // The document is part of the key: two copies of one document have the same story and cell ids.
+    let now = (app.session.active().map_or(0, |st| st.uid), story, cell);
+    let last: Option<HiddenCell> = ctx.data(|d| d.get_temp::<Option<HiddenCell>>(key)).flatten();
     if hidden && last != Some(now) {
         craft_ui_widgets::contract::announce(
             ctx,
