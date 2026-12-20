@@ -3390,6 +3390,33 @@ fn a_combined_resize_that_ends_within_the_cell_limit_is_not_refused_for_its_orde
 }
 
 #[test]
+fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // Longer and wider than Table Options' caps, as an imported table can be, within the table limits.
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 597);
+        t.insert_cols(0, 247, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    let size = |s: &Session| {
+        let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+        (t.body_rows().len(), t.ncols())
+    };
+    let (rows, cols) = size(&s);
+    assert!(rows > crate::cmd::table::MAX_BODY_ROWS as usize && cols > crate::cmd::table::MAX_COLUMNS as usize);
+    s.execute("table.options", &json!({"table": tid, "bodyRows": rows, "columns": cols})).unwrap();
+    assert_eq!(size(&s), (rows, cols), "the table's own counts remove nothing");
+    s.execute("table.options", &json!({"table": tid, "bodyRows": rows - 10, "columns": cols - 10})).unwrap();
+    assert_eq!(size(&s), (rows - 10, cols - 10), "a shrink removes only what was asked");
+    let before = size(&s);
+    assert!(s.execute("table.options", &json!({"table": tid, "columns": cols + 10})).is_err(), "a count past the cap and the table is refused");
+    assert_eq!(size(&s), before);
+}
+
+#[test]
 fn an_unchanged_caption_edit_on_a_nested_table_adds_no_undo_step() {
     let (mut s, _, _) = session_with_frame();
     s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
