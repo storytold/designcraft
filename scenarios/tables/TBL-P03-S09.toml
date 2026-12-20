@@ -12,8 +12,8 @@ request = { method = "ui.set", params = { panel = "swatches" } }
 request = { method = "ui.set", params = { panel = "stroke" } }
 [[step]]
 cmd = "window.panel.float"
-params = { panel = "swatches", x = 900, y = 300, width = 300, height = 420 }
-note = "the default window is short: the Swatches list shows one row until it is taller"
+params = { panel = "swatches", x = 300, y = 420, width = 300, height = 420 }
+note = "the default window is short: the Swatches list shows one row until it is taller; it floats over the empty page area below the table, clear of the docked Stroke panel"
 [[step]]
 select = { rows = [1, 2], cols = [0, 1] }
 [[step]]
@@ -34,21 +34,18 @@ expect = { query = "table.layout", params = { story = "$t/story", table = "$t/ta
 click_label = { name_contains = "Stroke (X)" }
 note = "the Stroke well brings the stroke to the front (the X key goes to the focused panel's controls, not the canvas, after a swatch click)"
 # The proxy's line nodes have no thickness and share points (Left's centre is Inner Horizontal's end,
-# Top's centre is Inner Vertical's end), so each press is placed on its own line away from the shared points.
+# Top's centre is Inner Vertical's end), so each press is placed on its own line, a quarter of the way
+# along it, away from the shared points; the points come from the accessibility tree.
 [[step]]
 click_label = { role = "CheckBox", name = "Bottom" }
 [[step]]
-click = [1188, 625]
-note = "Left"
+click_label = { role = "CheckBox", name = "Left", fx = 0.5, fy = 0.25 }
 [[step]]
-click = [1236, 625]
-note = "Right"
+click_label = { role = "CheckBox", name = "Right", fx = 0.5, fy = 0.25 }
 [[step]]
-click = [1198, 639]
-note = "Inner Horizontal"
+click_label = { role = "CheckBox", name = "Inner Horizontal", fx = 0.25, fy = 0.5 }
 [[step]]
-click = [1212, 650]
-note = "Inner Vertical"
+click_label = { role = "CheckBox", name = "Inner Vertical", fx = 0.5, fy = 0.25 }
 [[step]]
 expect = { query = "a11y", find = { role = "CheckBox", name = "Top" }, path = "/checked", equals = true }
 [[step]]

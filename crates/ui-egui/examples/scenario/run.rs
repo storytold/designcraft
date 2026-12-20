@@ -616,12 +616,16 @@ impl Runner<'_> {
     /// The middle of the first accessibility node matching `arg` (a name, or fields to match), in
     /// screen points.
     fn label_point(&mut self, arg: &Value) -> Result<(f64, f64), StepError> {
-        let find = if arg.is_string() { json!({"name": arg}) } else { arg.clone() };
+        let mut find = if arg.is_string() { json!({"name": arg}) } else { arg.clone() };
+        // `fx`, `fy`: the point's fractions of the node's bounds (default the middle), for nodes whose
+        // middle is shared with another node, such as the edge proxy's lines.
+        let frac = |find: &mut Value, k: &str| find.as_object_mut().and_then(|o| o.remove(k)).and_then(|v| v.as_f64()).unwrap_or(0.5);
+        let (fx, fy) = (frac(&mut find, "fx"), frac(&mut find, "fy"));
         let nodes = self.d.a11y().map_err(|e| from_err("a11y", e))?;
         let node = find_node(&nodes, &find).ok_or_else(|| fail(format!("a node {}", short(&find, 120)), "none in the accessibility tree"))?;
         let b = node.get("bounds").and_then(Value::as_array).ok_or_else(|| fail("bounds on the node", short(&node, 160)))?;
         let n = |i: usize| b.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-        Ok(((n(0) + n(2)) / 2.0, (n(1) + n(3)) / 2.0))
+        Ok((n(0) + (n(2) - n(0)) * fx, n(1) + (n(3) - n(1)) * fy))
     }
 
     /// Moves the real pointer to `p` (`{x, y}`, screen points) and waits out egui's tooltip delay

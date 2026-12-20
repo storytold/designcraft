@@ -115,7 +115,9 @@ Actions:
   of writing an offset.
 - `select = { rows = [a, b], cols = [a, b] }`: a cell selection (`table.select`).
 - `click_label = "OK"` or `{ role = "Button", name = "OK" }`: click the middle of the first
-  accessibility node that matches.
+  accessibility node that matches. `fx`, `fy` (default 0.5) click at that fraction of the node's
+  bounds instead, for nodes that share their middle with another node (the Stroke panel's proxy
+  lines); `hover_label` takes them too.
 - `click_in = { rect = [x0, y0, x1, y1], fx = 0.5, fy = 0.5 }`: press and release at that
   fraction of the rect, in document coordinates through the active tool (`ui.pointer`), or on
   screen with `space = "screen"`. The rect usually comes from a saved result
