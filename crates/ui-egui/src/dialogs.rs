@@ -19,15 +19,20 @@ mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
 pub(crate) mod find_forms;
+pub(crate) mod find_missing;
 pub(crate) mod frame_forms;
 pub(crate) mod framework;
 pub(crate) mod import_forms;
 mod layout_forms;
+pub(crate) mod link_forms;
+#[cfg(test)]
+mod link_tests;
 mod options;
 pub(crate) mod paragraph_forms;
 pub(crate) mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
+pub(crate) mod relink_forms;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3753,6 +3758,8 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
                 (false, false) => "Place PDF",
             },
         ),
+        link_forms::WARNING | link_forms::OUTPUT => crate::i18n::tr(&app.ui.language, link_forms::title(&d.id)),
+        relink_forms::EXTENSION | relink_forms::UNLINK_MISSING => crate::i18n::tr(&app.ui.language, relink_forms::title(&d.id)),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
         "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
@@ -3786,6 +3793,7 @@ pub(crate) fn has_cancel(d: &Dialog) -> bool {
     match d.id.as_str() {
         "alert" => false,
         "profileAlert" => colormgmt_forms::asks_paste(d),
+        id if link_forms::is_link_dialog(id) => false,
         _ => true,
     }
 }
@@ -3799,6 +3807,8 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        link_forms::WARNING | link_forms::OUTPUT => crate::i18n::tr(&app.ui.language, link_forms::accept_label(&d.id)).to_string(),
+        relink_forms::UNLINK_MISSING => crate::i18n::tr(&app.ui.language, "Unlink").to_string(),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
@@ -3828,6 +3838,12 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         // cancelled): the framework dialog answers OK and Cancel inside a pass.
         crate::shortcuts_dialog::show(app, ctx);
         if shortcuts {
+            return;
+        }
+    }
+    if app.find_missing.is_some() {
+        find_missing::show(app, ctx);
+        if app.ui.dialog.as_ref().is_some_and(|d| d.id == find_missing::DIALOG_ID) {
             return;
         }
     }
@@ -4219,6 +4235,9 @@ pub fn cancel(app: &mut DesignApp) {
         app.session.reset_find_scope();
     }
     let mut d = app.ui.dialog.take();
+    if d.as_ref().is_some_and(|d| d.id == find_missing::DIALOG_ID) {
+        app.find_missing = None;
+    }
     if d.as_ref().is_some_and(|d| d.id == crate::shortcuts_dialog::DIALOG_ID) {
         let _ = crate::shortcuts_dialog::close(app, false);
     }
@@ -4332,6 +4351,10 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
     let Some(mut d) = app.ui.dialog.take() else { return Err("no dialog open".into()) };
     if d.id == crate::shortcuts_dialog::DIALOG_ID {
         return crate::shortcuts_dialog::close(app, true).map(|()| Value::Null);
+    }
+    if d.id == find_missing::DIALOG_ID {
+        find_missing::close(app);
+        return Ok(Value::Null);
     }
     if matches!(
         d.id.as_str(),
@@ -4886,6 +4909,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
+            // Missing or modified links are said before printing, not after.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             #[cfg(windows)]
             if let Some(error) = d.print_driver.error.clone() {
                 app.ui.dialog = Some(d);
@@ -4926,6 +4953,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
+            // Missing or modified links are said before the booklet is printed or saved.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             if params["print"] != json!(true) {
                 return crate::menus::print_booklet(app, &params, d);
             }
@@ -4949,6 +4980,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(r)
         }
         "epubExport" => {
+            // Missing or modified links are said before the export, before the document is changed.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             let split = epub_export_split(&d);
             let stored = app.session.active().map(|st| st.doc.settings.epub_split.clone());
             if stored.as_ref() != Some(&split) {
@@ -4974,6 +5009,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             }
         }
+        link_forms::WARNING => link_forms::confirm_warning(app, d),
+        link_forms::OUTPUT => link_forms::confirm_output(app, d),
+        relink_forms::EXTENSION => relink_forms::confirm_extension(app, d),
+        relink_forms::UNLINK_MISSING => relink_forms::confirm_unlink(app, d),
         "pdfExport" => {
             // Resolutions that don't read keep the dialog open to be fixed, rather than silently
             // not downsampling.
@@ -5076,6 +5115,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         })
                 });
             }
+            // Missing or modified links are said before the file is asked for, not after the export.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
             } else if let Some(remembered) = app.pdf_export_name() {
@@ -5108,10 +5151,17 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
     Ok(Value::Null)
 }
 
-/// The Preferences choices made with radio buttons, each only as a value the dialog shows: Save
-/// documents as (File Handling) and When Pasting from Other Applications (Clipboard Handling).
+/// The Preferences choices made from fixed lists, each only as a value the dialog shows: Save
+/// documents as (File Handling), When Pasting from Other Applications (Clipboard Handling), and
+/// Default Relink Folder and Find Missing Links When Opening (File Handling › Links).
 fn radio_prefs(d: &Dialog, prefs: &mut Value) {
-    for (key, shown) in [("saveFormat", ["designcraft", "idml"]), ("clipboardPaste", ["formatted", "textOnly"])] {
+    const CHOICES: [(&str, &[&str]); 4] = [
+        ("saveFormat", &["designcraft", "idml"]),
+        ("clipboardPaste", &["formatted", "textOnly"]),
+        ("relinkFolder", &["original", "recent", "document"]),
+        ("findMissingLinks", &["auto", "ask", "off"]),
+    ];
+    for (key, shown) in CHOICES {
         let v = d.s(key);
         if shown.contains(&v.as_str()) {
             prefs[key] = json!(v);
@@ -5135,6 +5185,7 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             let mut prefs = json!({"scaleStrokes": d.b("scaleStrokes"), "dimensionsIncludeStroke": d.b("dimensionsIncludeStroke"), "transformationsAreTotals": d.b("transformationsAreTotals"), "absolutePageNumbers": d.b("absolutePageNumbers"), "highlightHj": d.b("highlightHj"), "highlightKeeps": d.b("highlightKeeps"), "highlightCustomTracking": d.b("highlightCustomTracking"), "highlightSubstitutedFonts": d.b("highlightSubstitutedFonts"), "richBlackOutput": d.b("richBlackOutput"), "typographersQuotes": d.b("typographersQuotes"), "showFontNamesInEnglish": d.b("showFontNamesInEnglish"), "smartTextReflow": d.b("smartTextReflow"),
                     "autocorrect": d.b("autocorrect"), "showAddedText": d.b("showAddedText"), "showNoteAnchors": d.b("showNoteAnchors"),
                     "recoveryMinutes": d.n("recoveryMinutes").unwrap_or(0.5), "linkTextFiles": d.b("linkTextFiles"),
+                    "relinkPreservesDimensions": d.b("relinkPreservesDimensions"), "checkLinksOnOpen": d.b("checkLinksOnOpen"),
                     "recentFilesMax": d.n("recentFilesMax").unwrap_or(20.0).clamp(0.0, f64::from(designcraft_engine::MAX_RECENT_FILES)) as u32,
                     "autocorrectList": d.s("autocorrectText").lines().filter_map(|l| {
                         let (a, b) = l.split_once('→').or_else(|| l.split_once("->"))?;
@@ -5151,7 +5202,7 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                     prefs[key] = json!(d.b(key));
                 }
             }
-            // Save documents as (File Handling) and Paste (Clipboard Handling): only a choice the dialog shows.
+            // Save documents as, the link choices (File Handling) and Paste (Clipboard Handling): only a choice the dialog shows.
             radio_prefs(&d, &mut prefs);
             // Every check comes before anything changes: the units' text, each page's own apply, then
             // `prefs.set`, which checks everything it is given before it changes anything. A value that

@@ -115,7 +115,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // 72 ppi by default unless the file says otherwise; scale so it fits the page when huge. PDF pages
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
-    let (nw, nh) = eps_size.or_else(|| designcraft_render::natural_size(&bytes, pdf_page as usize)).unwrap_or((pw as f64, ph as f64));
+    let (nw, nh) = natural_size(&bytes, eps_size, pdf_page, (pw, ph));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
@@ -443,6 +443,13 @@ fn eps_size(bytes: &[u8], command: &str) -> Result<Option<(f64, f64)>> {
     designcraft_images::eps_size(bytes)
         .map(Some)
         .ok_or_else(|| bad(command, "the EPS has a missing or invalid bounding box (dimensions must be 0.001–20,000 points)"))
+}
+
+/// A file's natural size in points, as File › Place sizes its graphic before a PDF crop: an EPS's
+/// bounding box (`eps`), else the size the file states (a PDF page, an SVG, a raster at its
+/// resolution), else its pixel size `px` at 72 ppi.
+pub(crate) fn natural_size(bytes: &[u8], eps: Option<(f64, f64)>, page: u32, px: (u32, u32)) -> (f64, f64) {
+    eps.or_else(|| designcraft_render::natural_size(bytes, page as usize)).unwrap_or((px.0 as f64, px.1 as f64))
 }
 
 /// The graphic `frame` shows (in it, or as the one graphic pasted into it) and the transform from

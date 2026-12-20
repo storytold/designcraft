@@ -789,6 +789,12 @@ pub struct Asset {
     /// Whether a save writes the bytes into the document or only the link to them.
     #[serde(default, skip_serializing_if = "Storage::is_embedded")]
     pub storage: Storage,
+    /// A small bitmap placed from a file that the document keeps a copy of ([`Storage::Embedded`])
+    /// while still following its file: the link record stays, its status is the file's (OK,
+    /// Modified, Missing), and Update reads the file again. Drawing and output use the copy.
+    /// Readers that don't know the field see a plain embedded graphic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_embedded: bool,
     /// A small preview drawn while the full file can't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
@@ -1079,6 +1085,15 @@ impl Asset {
     /// An embedded asset holding the ICC bytes of the document profile `name`.
     pub fn icc_profile(id: AssetId, name: &str, bytes: Vec<u8>) -> Asset {
         Asset { id, name: name.into(), mime: ICC_PROFILE_MIME.into(), data: AssetData::embedded(bytes), ..Default::default() }
+    }
+
+    /// Forget the file the asset's bytes came from: its path, size and time, and content hash.
+    /// The caller makes the bytes the document's own.
+    pub fn clear_link(&mut self) {
+        self.set_link(None, None);
+        self.link_relative = None;
+        self.link_hash = None;
+        self.auto_embedded = false;
     }
 
     /// A raster image (PNG, JPEG, GIF, WebP, TIFF, BMP, PSD), as opposed to a PDF, EPS or SVG.

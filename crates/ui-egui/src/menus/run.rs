@@ -1460,6 +1460,13 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "links.editOriginal" => open_link(app, p, false),
         "links.reveal" => open_link(app, p, true),
+        "links.findMissingDialog" => crate::dialogs::find_missing::open(app),
+        "links.relinkExtensionDialog" => crate::dialogs::relink_forms::open_relink_extension(app, p),
+        "links.searchChosenFolder" => {
+            let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.relink_search_folder);
+            app.ui.relink_search_folder = on;
+            Ok(json!({"on": on}))
+        }
         "window.controlBarFocus" => {
             if app.session.active().is_none() {
                 return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));

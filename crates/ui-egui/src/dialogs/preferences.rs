@@ -990,7 +990,8 @@ fn autocorrect(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
 }
 
-/// File Handling: how often recovery data is saved, how many recent items show, and links to placed text and spreadsheet files.
+/// File Handling: how often recovery data is saved, how many recent items show, and how links are made, relinked and
+/// checked.
 fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     group(ui, &tr("Document Recovery Data"), |ui| {
@@ -998,7 +999,31 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         let recent = Range { default: 20.0, min: 0.0, max: f64::from(designcraft_engine::MAX_RECENT_FILES), step: 1.0 };
         number(ui, d, "recentFilesMax", &tr("Number of Recent Items to Display:"), recent, 0, None);
     });
-    group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text and Spreadsheet Files")));
+    group(ui, &tr("Links"), |ui| {
+        check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text and Spreadsheet Files"));
+        check(ui, d, "relinkPreservesDimensions", &tr("Relink Preserves Image Dimensions"));
+        let relink_folder = d.s("relinkFolder");
+        choose_text(
+            ui,
+            d,
+            "relinkFolder",
+            &tr("Default Relink Folder"),
+            &relink_folder,
+            &[("original", "Folder of the Original Link"), ("recent", "Most Recent Folder"), ("document", "Document Folder")],
+            lang,
+        );
+        let find_missing = d.s("findMissingLinks");
+        choose_text(
+            ui,
+            d,
+            "findMissingLinks",
+            &tr("Find Missing Links When Opening"),
+            &find_missing,
+            &[("auto", "Find and Relink Automatically"), ("ask", "Ask First"), ("off", "Don't Search")],
+            lang,
+        );
+        check(ui, d, "checkLinksOnOpen", &tr("Check Links When Opening Documents"));
+    });
     group(ui, &tr("Saving"), |ui| {
         let save_format = d.s("saveFormat");
         choose_text(

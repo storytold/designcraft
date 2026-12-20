@@ -188,8 +188,9 @@ impl DesignApp {
         None
     }
 
-    /// Ask for a folder, the dialog titled `title` (File › Export Layouts and Versions). `then`
-    /// runs with its path on a later frame; Cancel runs nothing.
+    /// Ask for a folder, the dialog titled `title` (File › Export Layouts and Versions), starting
+    /// in the active document's folder. `then` runs with its path on a later frame; Cancel runs
+    /// nothing.
     #[track_caller]
     pub(crate) fn ask_folder(
         &mut self,
@@ -198,19 +199,84 @@ impl DesignApp {
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
+        let directory = self.session.active().and_then(|d| d.path.as_deref()).and_then(folder_of);
+        #[cfg(target_arch = "wasm32")]
+        let directory = None;
+        self.ask_folder_at(title, bound, directory, then)
+    }
+
+    /// [`Self::ask_folder`] starting in `directory` when given (else where the system picker
+    /// chooses).
+    #[track_caller]
+    pub(crate) fn ask_folder_at(
+        &mut self,
+        title: &str,
+        bound: Bound,
+        directory: Option<PathBuf>,
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let mut dialog = craft_dialogs::FileDialog::folder().title(title);
-            if let Some(folder) = self.session.active().and_then(|d| d.path.as_deref()).and_then(folder_of) {
-                dialog = dialog.directory(folder);
+            if let Some(directory) = directory {
+                dialog = dialog.directory(directory);
             }
             self.ask_file(dialog, bound, Step::Open(Box::new(then)));
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (title, bound, then);
+            let _ = (title, bound, directory, then);
             Err(NO_PICKER.into())
         }
+    }
+
+    /// Where a relink picker for the graphic `asset` starts (Relink…, Relink to Folder…, Locate,
+    /// Relink File Extension), by Preferences › File Handling › Default Relink Folder. Original:
+    /// the folder of the graphic's stored link when that folder exists, else the document's
+    /// folder. Recent: the last relink pick's folder, else as Original. Document: the document's
+    /// folder, else as Original. `None` leaves the start to the system picker.
+    pub(crate) fn relink_start_folder(&self, asset: Option<u64>) -> Option<PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use designcraft_engine::RelinkFolder;
+            let original = || {
+                let st = self.session.active();
+                let link = asset.and_then(|a| st?.doc.assets.get(&designcraft_doc::AssetId(a))?.link.as_deref());
+                // A stored link may be relative to the document.
+                let document = st.and_then(|st| st.path.as_deref()).map(std::path::Path::new);
+                let resolved = link.and_then(|link| designcraft_engine::io::document_path(link, document).ok());
+                resolved
+                    .and_then(|path| folder_of(&path.to_string_lossy()))
+                    .filter(|folder| folder.is_dir())
+                    .or_else(|| self.open_dialog_document_folder())
+            };
+            match self.session.prefs.relink_folder {
+                RelinkFolder::Original => original(),
+                RelinkFolder::Recent => self.ui.last_relink_folder.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir()).or_else(original),
+                RelinkFolder::Document => self.open_dialog_document_folder().or_else(original),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = asset;
+            None
+        }
+    }
+
+    /// Keeps the folder of a relink pick (a file's folder, or a picked folder itself) as
+    /// [`crate::state::UiState::last_relink_folder`].
+    pub(crate) fn remember_relink_pick(&mut self, path: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let picked = std::path::Path::new(path);
+            let folder = if picked.is_dir() { Some(picked.to_path_buf()) } else { folder_of(path) };
+            if let Some(folder) = folder {
+                self.ui.last_relink_folder = Some(folder.to_string_lossy().into_owned());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = path;
     }
 
     /// Ask where to save `name`: beside the active document once it has been saved, else in the

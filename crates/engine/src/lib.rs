@@ -544,6 +544,16 @@ pub struct Prefs {
     /// Preferences › File Handling › Create Links When Placing Text and Spreadsheet Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
     pub link_text_files: bool,
+    /// Preferences › File Handling › Relink Preserves Image Dimensions: a relinked graphic keeps
+    /// the old one's box (fitted inside it with a uniform scale) instead of its scale percentage.
+    pub relink_preserves_dimensions: bool,
+    /// Preferences › File Handling › Default Relink Folder: where the relink file pickers start.
+    pub relink_folder: RelinkFolder,
+    /// Preferences › File Handling › Find Missing Links When Opening.
+    pub find_missing_links: FindMissingLinks,
+    /// Preferences › File Handling › Check Links When Opening Documents: missing and modified
+    /// links are reported when a document opens.
+    pub check_links_on_open: bool,
     /// File › Open Recent: documents opened or saved, most recent first.
     pub recent_files: Vec<String>,
     /// Preferences › File Handling › Number of Recent Items to Display (0 keeps no list).
@@ -714,6 +724,33 @@ pub enum PasteFrom {
     TextOnly,
 }
 
+/// Where the relink file pickers start (Preferences › File Handling › Default Relink Folder).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelinkFolder {
+    /// The folder of the chosen link's stored path when it exists, else the document's folder.
+    #[default]
+    Original,
+    /// The folder of the last relink pick, else as `Original`.
+    Recent,
+    /// The document's folder, else as `Original`.
+    Document,
+}
+
+/// What opening a document with missing links does (Preferences › File Handling › Find Missing
+/// Links When Opening).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindMissingLinks {
+    /// Search near the document and relink what is found.
+    #[default]
+    Auto,
+    /// Ask before searching.
+    Ask,
+    /// Don't search.
+    Off,
+}
+
 /// A starter autocorrect list (common English typing slips).
 pub fn default_autocorrect() -> Vec<(String, String)> {
     [
@@ -765,6 +802,10 @@ impl Default for Prefs {
             show_note_anchors: true,
             recovery_minutes: 0.5,
             link_text_files: false,
+            relink_preserves_dimensions: true,
+            relink_folder: RelinkFolder::Original,
+            find_missing_links: FindMissingLinks::Auto,
+            check_links_on_open: true,
             recent_files: Vec::new(),
             recent_files_max: 20,
             save_format: SaveFormat::Designcraft,

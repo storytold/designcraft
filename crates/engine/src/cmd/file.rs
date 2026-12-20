@@ -27,7 +27,7 @@ pub(crate) use open::{document_fonts, load_document_fonts, open_profiles};
 pub use package::is_zipped_package;
 pub(crate) use package::keep_font_scope;
 pub(crate) use place::{
-    crop_pdf, crop_pdf_from, document_of, pdf_page, pdf_page_info, policy_color, prepare_placed, read_source, validate_placement,
+    crop_pdf, crop_pdf_from, document_of, natural_size, pdf_page, pdf_page_info, policy_color, prepare_placed, read_source, validate_placement,
 };
 pub use registry::specs;
 pub(crate) use save::keep_title;

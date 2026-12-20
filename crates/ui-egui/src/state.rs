@@ -475,6 +475,13 @@ pub struct UiState {
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
     /// `color_settings`, so a loaded working space stays chosen).
     pub color_profiles: Vec<String>,
+    /// The folder of the last file or folder picked for a relink (Relink…, Relink to Folder…,
+    /// Locate, Relink File Extension): where the pickers start with Default Relink Folder set to
+    /// Most Recent Folder.
+    pub last_relink_folder: Option<String>,
+    /// Links panel › Search for Missing Links in the Chosen Folder: Relink… also relinks the other
+    /// missing graphics found from the chosen file, and Relink to Folder… relinks only missing ones.
+    pub relink_search_folder: bool,
     /// View › Proof Colors and View › Proof Setup.
     pub proof_colors: bool,
     pub proof_setup: designcraft_color::cms::ProofSetup,
@@ -744,6 +751,8 @@ impl Default for UiState {
             special_characters_grid: false,
             color_settings: None,
             color_profiles: Vec::new(),
+            last_relink_folder: None,
+            relink_search_folder: true,
             proof_colors: false,
             proof_setup: Default::default(),
             dynamic_spelling: false,

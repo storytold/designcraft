@@ -187,7 +187,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Placing & links | Vector/page formats (PDF/AI/SVG/EPS place) | P0 | P |
 | Placing & links | Placing INDD/IDML pages | P2 | P |
 | Placing & links | Text import (TXT/DOCX/RTF) | P0 | D |
-| Placing & links | Links panel | P0 | D |
+| Placing & links | Links panel | P0 | D | partial (window) |
 | Placing & links | Effective/actual PPI | P0 | D |
 | Placing & links | Relink to folder / extension | P1 | D |
 | Placing & links | Copy Links To / Package | P1 | D |

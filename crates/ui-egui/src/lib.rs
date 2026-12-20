@@ -238,6 +238,8 @@ pub struct DesignApp {
     /// operating-system timeout.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) links_worker: links_worker::State,
+    pub(crate) link_open: crate::app::link_open::LinkOpen,
+    pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,

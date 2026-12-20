@@ -201,7 +201,7 @@ config works across the suite) keep the agent to the folders you give it:
 
 - Every file a command reads must lie inside a **read root**: `open_document`, `file.open`,
   `file.openIdml`, `place_image` and `file.place` / `place.load` / `media.options` with a `path`,
-  `links.relink`, `links.relinkFolder`, `color.loadProfile`, `swatch.load`, `library.open`,
+  `links.relink`, `links.relinkFolder`, `links.findMissing` with `dirs` (and every file its search reads), `color.loadProfile`, `swatch.load`, `library.open`,
   `book.open`, `book.replace`, `data.source.select`, `data.merge` and `file.importXml` / `xml.loadDtd` with a `path`,
   and `file.recovery.list` / `file.recovery.open` with a `dir`. A DesignCraft document names more
   files than the agent does: linked images, data sources, book chapters, the `Document Fonts` folder
@@ -278,7 +278,7 @@ files it was given rather than guarding against other software on the computer.
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |
 | Window tools (`screenshot`, `click`, `drag`, `menu_list`, `ui_inspect`, `ui_set`, `dialog_*`) | Return an error explaining how to connect | Work |
-| UI-only commands via `execute` (`view.*`, `window.*`, `help.*`, `edit.dynamicSpelling`, and `app.*` except `app.links`) | Error | Work |
+| UI-only commands via `execute` (`view.*`, `window.*`, `help.*`, `edit.dynamicSpelling`, `links.findMissingDialog`, `links.relinkExtensionDialog`, `links.searchChosenFolder`, and `app.*` except `app.links`) | Error | Work |
 
 In connected mode every tool maps to a control-channel method (`engine.execute`, `ui.render`, `ui.pointer`, …), so
 what the agent does shows up live in the window. A failed request is not resent: the operation may have completed,
@@ -325,6 +325,19 @@ Table menu items stay disabled while nothing in a table is selected.
 `table.get` returns the table model. `table.layout` returns where the table is drawn: each row and cell placed in a
 frame, with its page, its rect on that page, the fill and edge strokes as drawn, whether a cell's content doesn't fit,
 and the rows that didn't fit in any frame.
+
+## Linked files
+
+Every link action runs headless through `execute`: `links.list`, `links.summary` (the missing and modified links, and
+how many are still being checked, the facts the window's warnings show), `links.relink` with `asset`, `item` (one placed
+graphic, an id from `links.list`'s `uses`) or `story` and optional `findOthers`, `links.relinkFolder` (also with
+`extension`), `links.findMissing {dirs?}`, `links.update`, `links.unlink`, `links.embed` and `links.unembed`. Exports never
+ask about links headless; their results keep their `warnings`. Details: [linked-artwork.md](linked-artwork.md).
+
+```text
+execute          {"command": "links.summary", "params": {}}
+execute          {"command": "links.findMissing", "params": {"dirs": ["/work/project/art"]}}
+```
 
 ## Text and image fitting
 
