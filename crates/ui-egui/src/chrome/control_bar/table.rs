@@ -264,7 +264,17 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
     separator(ui);
 
     // Stroke and fill: the edge proxy shared with the Stroke panel, weight and type, then the stroke and fill chips.
-    group(ui, "table_stroke_fill", STROKE_W, |ui, rect| {
+    // The captions take what their translations need: the group grows past its usual width instead of pushing the Fill
+    // chip out of it.
+    let stroke_label = tr("Stroke");
+    let fill_label = tr("Fill");
+    let stroke_caption_w = kit::caption_width(ui, &stroke_label);
+    let fill_caption_w = kit::caption_width(ui, &fill_label);
+    let stroke_chip_x = STROKE_X + stroke_caption_w + 4.0;
+    let fill_x = stroke_chip_x + CHIP_W + 12.0;
+    let fill_chip_x = fill_x + fill_caption_w + 4.0;
+    let stroke_w = STROKE_W.max(fill_chip_x + CHIP_W);
+    group(ui, "table_stroke_fill", stroke_w, |ui, rect| {
         let proxy_at = Rect::from_min_size(rect.min + vec2(0.0, (HEIGHT - PROXY) / 2.0), vec2(PROXY, PROXY));
         let names = cell_stroke::framework::EDGE_LABELS.map(|label| crate::i18n::tr(&lang, label).to_owned());
         let chosen = crate::panels::properties::place(ui, proxy_at, |ui| {
@@ -305,13 +315,6 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
         if let Some(kind) = picked.filter(|kind| any_edge && !shown_type(kind)) {
             commands.push(("table.setCell", targeted(&target, &cell_keys, json!({"stroke": {"type": kind, "edges": edge_names}}))));
         }
-        let stroke_label = tr("Stroke");
-        let fill_label = tr("Fill");
-        let stroke_caption_w = kit::caption_width(ui, &stroke_label);
-        let fill_caption_w = kit::caption_width(ui, &fill_label);
-        let stroke_chip_x = STROKE_X + stroke_caption_w + 4.0;
-        let fill_x = stroke_chip_x + CHIP_W + 12.0;
-        let fill_chip_x = fill_x + fill_caption_w + 4.0;
         cell(ui, rect, STROKE_X, 1, stroke_caption_w, any_edge, |ui, at| kit::caption(ui, Some(at), &stroke_label));
         let color = shown("color");
         let picked = cell(ui, rect, stroke_chip_x, 1, CHIP_W, any_edge, |ui, at| {
@@ -607,6 +610,18 @@ mod tests {
         assert!(ran.is_empty(), "nothing runs: {ran:?}");
         assert_eq!(undo_depth(&h), before, "no undo step");
         assert_eq!(value(&h, "Rows"), "3", "the field shows the real count again");
+
+        // A length in picas is the app's own measure field, not the framework's number field: the same rule holds.
+        let doc = h.state_mut().app.session.active_mut().unwrap();
+        std::sync::Arc::make_mut(&mut doc.doc).settings.vertical_units = designcraft_geom::Unit::Picas;
+        idle(&mut h, 3);
+        let shown = value(&h, "Row Height");
+        assert!(!shown.is_empty(), "one cell shows its row height");
+        let ran = commit(&mut h, "Row Height", "abc");
+        assert!(ran.is_empty(), "nothing runs: {ran:?}");
+        assert_eq!(undo_depth(&h), before, "no undo step");
+        assert_eq!(value(&h, "Row Height"), shown, "the field shows the row height again");
+        assert!(node(&h, "Row Height", FIELDS).is_focused(), "the field keeps the keyboard");
     }
 
     #[test]
