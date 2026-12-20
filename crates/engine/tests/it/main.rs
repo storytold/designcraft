@@ -33,6 +33,7 @@ mod save_state_atomicity;
 #[cfg(not(target_arch = "wasm32"))]
 mod scripting_guide;
 mod stroke_tint_range;
+mod table_layout;
 mod table_rows_columns;
 mod table_style_apply;
 mod table_style_clear;

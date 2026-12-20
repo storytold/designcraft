@@ -21,6 +21,7 @@ mod caption;
 mod cell;
 mod clear;
 mod content;
+mod layout;
 mod navigate;
 mod options;
 mod paste;
