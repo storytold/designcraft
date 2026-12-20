@@ -559,14 +559,3 @@ fn huge_header_without_data_is_rejected_before_allocating() {
     assert!(holds(&short).is_none());
     assert!(super::decode(&short).is_none());
 }
-
-/// A duotone PSD decodes as grey, so its colour model is grey: Image Color Settings must not
-/// offer it RGB profiles.
-#[test]
-fn a_duotone_psd_is_a_grey_image() {
-    use crate::colour::{ImageKind, image_kind};
-    let duotone = Psd::new(8, vec![gray()]).write();
-    assert_eq!(image_kind(&duotone), Some(ImageKind::Gray));
-    let rgb = Psd::new(3, vec![gray(), gray(), gray()]).write();
-    assert_eq!(image_kind(&rgb), Some(ImageKind::Rgb));
-}

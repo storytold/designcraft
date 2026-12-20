@@ -48,3 +48,31 @@ fn colour_management_off_ignores_an_assigned_profile() {
     assert_ne!(ink(&press, &device), ink(&SourceChoice::Default, &device), "the assigned profile applies");
     assert_eq!(ink(&press, &off), ink(&SourceChoice::Default, &off));
 }
+
+/// A flat 8-bit PSD of `mode` (3 = RGB, 8 = duotone) with `channels` raw 2x2 planes.
+fn flat_psd(mode: u16, channels: u16) -> Vec<u8> {
+    let (w, h) = (2u32, 2u32);
+    let mut b = b"8BPS".to_vec();
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(channels.to_be_bytes());
+    b.extend(h.to_be_bytes());
+    b.extend(w.to_be_bytes());
+    b.extend(8u16.to_be_bytes());
+    b.extend(mode.to_be_bytes());
+    // Colour mode data, image resources, layer and mask info: all empty.
+    for _ in 0..3 {
+        b.extend(0u32.to_be_bytes());
+    }
+    b.extend(0u16.to_be_bytes());
+    b.extend(vec![128u8; (w * h) as usize * channels as usize]);
+    b
+}
+
+/// A duotone PSD decodes as grey, so Image Color Settings must not offer it RGB profiles.
+#[test]
+fn a_duotone_psd_is_a_grey_image() {
+    use designcraft_images::colour::{ImageKind, image_kind};
+    assert_eq!(image_kind(&flat_psd(8, 1)), Some(ImageKind::Gray));
+    assert_eq!(image_kind(&flat_psd(3, 3)), Some(ImageKind::Rgb));
+}
