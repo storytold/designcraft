@@ -236,6 +236,10 @@ fn end_at_content(w: Range, used: Option<Range>) -> Option<Range> {
     (last.row >= w.first.row && last.col >= w.first.col).then_some(Range { first: w.first, last })
 }
 
+fn overlaps(a: &Range, b: &Range) -> bool {
+    a.first.row <= b.last.row && a.last.row >= b.first.row && a.first.col <= b.last.col && a.last.col >= b.first.col
+}
+
 /// `Sheet1!A1:G15` for [`crate::RangeName`].
 pub(crate) fn sheet_range(sheet: &str, range: Range) -> String {
     format!("{}!{}", craft_xlsx::quote_sheet(sheet), range.a1())
@@ -245,8 +249,7 @@ pub(crate) fn sheet_range(sheet: &str, range: Range) -> String {
 /// cells outside the window keeps these: the merged cells show their text.
 pub(crate) fn outside_origins(window: Option<Range>, merges: &[Range]) -> HashSet<CellRef> {
     let Some(w) = window else { return HashSet::new() };
-    let reaches = |m: &Range| m.first.row <= w.last.row && m.last.row >= w.first.row && m.first.col <= w.last.col && m.last.col >= w.first.col;
-    merges.iter().filter(|m| !w.contains(m.first) && reaches(m)).map(|m| m.first).collect()
+    merges.iter().filter(|m| !w.contains(m.first) && overlaps(m, &w)).map(|m| m.first).collect()
 }
 
 /// The warning for a read the cell or text budget stopped.
@@ -297,13 +300,19 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
     let window = match window {
         None => used,
         Some(w) => {
-            // A formatted table also shows cells that hold only a fill or border.
-            let painted = data
+            // A formatted table also shows cells that hold only a fill or border. A reader may
+            // pass cells from the whole sheet: only those inside the range end it.
+            let shown = data
                 .cells
                 .iter()
-                .filter(|(_, c)| opts.table.formatted() && c.look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints))
+                .filter(|(_, c)| {
+                    c.kind != Kind::Empty || opts.table.formatted() && c.look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints)
+                })
                 .map(|(at, _)| *at);
-            end_at_content(w, used_range(painted.chain(used.into_iter().flat_map(|u| [u.first, u.last])), &[]))
+            let pictures = data.pictures.iter().filter(|_| opts.pictures).map(|p| p.at);
+            let inside = shown.chain(pictures).filter(|at| w.contains(*at));
+            let merges: Vec<Range> = data.merges.iter().filter(|m| overlaps(m, &w)).copied().collect();
+            end_at_content(w, used_range(inside, &merges))
         }
     };
     let Some(window) = window else { return empty(opts, &data, warnings) };
