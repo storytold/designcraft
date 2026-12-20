@@ -1553,3 +1553,54 @@ fn tiff_relink_keeps_the_placement_s_layer_options() {
     assert_eq!(s.doc().unwrap().doc.assets[&g.asset].mime, "image/tiff", "the graphic shows the TIFF");
     assert!(g.layer_options.is_some(), "the placement keeps its layer options");
 }
+
+/// Relinking one missing graphic with `findOthers` relinks the other missing ones in the same
+/// undo step: one moved with its subfolder (found by the relink's folder change), one moved from
+/// another folder into the new file's folder (found by its name). A same-named file with other
+/// contents is not taken: its graphic stays missing and is named in `notFound`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn relink_with_find_others_relinks_the_other_missing_graphics() {
+    let dir = TempDir::new("find-others");
+    let svg = |w: u32| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="10"/>"#);
+    let (art, elsewhere) = (dir.0.join("art"), dir.0.join("elsewhere"));
+    std::fs::create_dir_all(art.join("sub")).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let files = [art.join("a.svg"), art.join("sub/b.svg"), art.join("d.svg"), elsewhere.join("e.svg")];
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    for f in &files {
+        std::fs::write(f, svg(10)).unwrap();
+        s.doc_mut().unwrap().selection = Default::default();
+        placed(&mut s, json!({"path": f.to_string_lossy()}));
+    }
+    // The folder moves into a subfolder tree; e.svg lands beside a.svg; d.svg's file is replaced
+    // by another graphic of the same name.
+    let moved = dir.0.join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::rename(&art, moved.join("art")).unwrap();
+    std::fs::rename(elsewhere.join("e.svg"), moved.join("art/e.svg")).unwrap();
+    std::fs::write(moved.join("art/d.svg"), svg(20)).unwrap();
+
+    let by_name = |s: &Session, name: &str| s.doc().unwrap().doc.assets.values().find(|a| a.name == name).unwrap().clone();
+    let missing = |s: &Session, name: &str| {
+        let document = s.doc().unwrap().path.as_deref().map(Path::new);
+        image_status(&by_name(s, name), document, &mut ImageChecks::new(), None).0 == "missing"
+    };
+    let names = ["a.svg", "b.svg", "d.svg", "e.svg"];
+    assert!(names.iter().all(|n| missing(&s, n)), "every graphic is missing after the move");
+    assert!(by_name(&s, "d.svg").link_hash.is_some(), "the test needs d.svg's recorded hash");
+    let a = by_name(&s, "a.svg").id;
+
+    let undo = s.doc().unwrap().history.undo.len();
+    let path = moved.join("art/a.svg");
+    let r = s.execute("links.relink", &json!({"asset": a.0, "path": path.to_string_lossy(), "findOthers": true})).unwrap();
+    assert!(!missing(&s, "a.svg") && !missing(&s, "b.svg") && !missing(&s, "e.svg"), "{r}");
+    assert!(missing(&s, "d.svg"), "a file with other contents is not taken");
+    assert_eq!(r["others"]["relinked"], 2, "{r}");
+    assert_eq!(r["others"]["notFound"], json!(["d.svg"]), "{r}");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1, "one undo step");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(names.iter().all(|n| missing(&s, n)), "one undo makes them all missing again");
+}
