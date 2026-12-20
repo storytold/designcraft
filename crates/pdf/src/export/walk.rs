@@ -43,6 +43,18 @@ impl Exporter<'_> {
         }
     }
 
+    /// A level's blend and opacity around the part of the object it covers (nothing for a level
+    /// at Normal 100 %). Returns the number of pushes.
+    fn push_level(s: &mut Surface, t: &designcraft_doc::Transparency) -> usize {
+        Self::push_group(s, t.opacity, t.blend)
+    }
+
+    fn pop_n(s: &mut Surface, n: usize) {
+        for _ in 0..n {
+            s.pop();
+        }
+    }
+
     /// A spread or parent item, inside its structure tag when tagging.
     fn top_item(&mut self, s: &mut Surface, it: &Item, parent: Affine, page: Option<usize>, on_parent: bool) {
         if !self.opts.tagged || !item_exported(it) {
@@ -339,7 +351,9 @@ impl Exporter<'_> {
             && let Some(p) = &path
             && let Some(paint) = self.fill_paint(&it.fill, bp.bounding_box())
         {
+            let n = Self::push_level(s, &it.levels.fill);
             self.fill_item_path(s, &it.fill, paint, p);
+            Self::pop_n(s, n);
         }
         s.pop();
         // The clip in page space, so the children keep their absolute transforms.
@@ -359,7 +373,9 @@ impl Exporter<'_> {
             && let Some(p) = &path
         {
             s.push_transform(&tf(xf));
+            let n = Self::push_level(s, &it.levels.stroke);
             self.stroke(s, it, &bp, p);
+            Self::pop_n(s, n);
             s.pop();
         }
         for _ in 0..pushes {
@@ -390,7 +406,9 @@ impl Exporter<'_> {
             && let Some(p) = path
             && let Some(paint) = self.fill_paint(&it.fill, bp.bounding_box())
         {
+            let n = Self::push_level(s, &it.levels.fill);
             self.fill_item_path(s, &it.fill, paint, p);
+            Self::pop_n(s, n);
         }
         if frame_art {
             s.end_tagged();
@@ -407,7 +425,9 @@ impl Exporter<'_> {
         {
             let cs = self.composed(tfr.story, page);
             if let Some(ft) = cs.frame(it.id) {
+                let n = Self::push_level(s, &it.levels.text);
                 self.frame_objects(s, ft, tfr.story, xf * self.doc.text_local(it), page);
+                Self::pop_n(s, n);
             }
         }
     }
@@ -443,13 +463,16 @@ impl Exporter<'_> {
         let mut drawn = false;
         match &it.content {
             Content::Graphic(g) => {
+                let level = &g.transparency;
                 let g = &drawn_graphic(it, g, self.doc);
                 if let Some(p) = path {
                     s.push_clip_path(p, &FillRule::NonZero);
+                    let n = Self::push_level(s, level);
                     // An explicit all-on choice is `Some(&[])`, not the file's defaults: passing
                     // `None` would embed the source's default-hidden layers and skip the rewrite
                     // error that a stale choice must raise.
                     self.graphic(s, g, it.has_pdf_layer_override().then_some(it.pdf_hidden_layers.as_slice()));
+                    Self::pop_n(s, n);
                     s.pop();
                 }
             }
@@ -459,6 +482,7 @@ impl Exporter<'_> {
             Content::Text(_) if self.field_items.contains(&it.id) => {}
             Content::Text(tfr) => {
                 let cs = self.composed(tfr.story, page);
+                let level = Self::push_level(s, &it.levels.text);
                 if let (Some(ft), Some(pt)) = (cs.frame(it.id), &tfr.options.path) {
                     // Type on a path: the glyphs as outlines along the path.
                     for (si, gp) in designcraft_compose::path_glyphs(&cs, ft, bp, pt) {
@@ -511,6 +535,7 @@ impl Exporter<'_> {
                         s.pop();
                     }
                 }
+                Self::pop_n(s, level);
             }
             _ => {}
         }
@@ -524,7 +549,9 @@ impl Exporter<'_> {
             if frame_art {
                 s.start_tagged(ContentTag::Artifact(Artifact::new(ArtifactType::Other, None)));
             }
+            let n = Self::push_level(s, &it.levels.stroke);
             self.stroke(s, it, bp, p);
+            Self::pop_n(s, n);
             if frame_art {
                 s.end_tagged();
             }

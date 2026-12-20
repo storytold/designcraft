@@ -134,7 +134,8 @@ pub(super) fn threaded(d: &designcraft_doc::Document, it: &designcraft_doc::Item
     it.text_frame().and_then(|t| d.story(t.story)).is_some_and(|st| st.frames.len() > 1)
 }
 
-/// Soft effects other than the gradient feather (which PDF export draws itself).
+/// Soft effects other than the object's gradient feather (which PDF export draws itself), or any
+/// effect on the fill, stroke, text or graphic level: the PDF writer draws none of those.
 fn raster_effects(it: &designcraft_doc::Item) -> bool {
     let e = &it.effects;
     e.drop_shadow.on
@@ -145,6 +146,13 @@ fn raster_effects(it: &designcraft_doc::Item) -> bool {
         || e.bevel.on
         || e.satin.on
         || e.directional_feather.on
+        || level_effects(it)
+}
+
+/// Whether a level other than the object level carries effects.
+fn level_effects(it: &designcraft_doc::Item) -> bool {
+    let l = &it.levels;
+    l.fill.effects.any() || l.stroke.effects.any() || l.text.effects.any() || it.graphic().is_some_and(|g| g.transparency.effects.any())
 }
 
 /// A copy of `d` where spread-level objects with soft effects are 300 ppi images of their whole
@@ -216,8 +224,8 @@ fn walk_printed<'a>(it: &'a designcraft_doc::Item, f: &mut impl FnMut(&'a design
     }
 }
 
-/// A drop shadow is the object's only soft effect, and the PDF writer draws its shadow itself
-/// (a leaf object, not a group or a frame with items pasted into it).
+/// A drop shadow is the object's only soft effect, no other level has effects, and the PDF writer
+/// draws its shadow itself (a leaf object, not a group or a frame with items pasted into it).
 fn shadow_only(it: &designcraft_doc::Item) -> bool {
     let e = &it.effects;
     e.drop_shadow.on
@@ -229,6 +237,7 @@ fn shadow_only(it: &designcraft_doc::Item) -> bool {
             || e.satin.on
             || e.directional_feather.on
             || e.gradient_feather.on)
+        && !level_effects(it)
         && it.children().is_empty()
         && !it.has_nested_items()
 }
