@@ -391,13 +391,23 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The Flex Layout container directly holding `id`, if any.
+pub(crate) fn parent_container(d: &Document, id: ItemId) -> Option<ItemId> {
+    let loc = d.find(id)?;
+    let (_, parent) = loc.path.split_last()?;
+    if parent.is_empty() {
+        return None;
+    }
+    let parent_loc = designcraft_doc::ItemLoc { spread: loc.spread, path: parent.to_vec() };
+    d.item_at(&parent_loc).filter(|c| c.flex.is_some()).map(|c| c.id)
+}
+
 /// An object moved inside a container goes to the place it was dropped on: before the nearest
 /// object if it lies before that one's centre along the main axis, else after it.
 pub(crate) fn drop_in_container(d: &mut Document, id: ItemId) {
     let Some(loc) = d.find(id) else { return };
-    let Some((&at, parent)) = loc.path.split_last() else { return };
-    let parent_loc = designcraft_doc::ItemLoc { spread: loc.spread, path: parent.to_vec() };
-    let Some(cid) = d.item_at(&parent_loc).filter(|c| c.flex.is_some()).map(|c| c.id) else { return };
+    let Some((&at, _)) = loc.path.split_last() else { return };
+    let Some(cid) = parent_container(d, id) else { return };
     let Some(c) = d.item_mut(cid) else { return };
     let Some(f) = c.flex.clone() else { return };
     let Content::Group { items } = &mut c.content else { return };
