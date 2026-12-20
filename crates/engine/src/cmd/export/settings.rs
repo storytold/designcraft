@@ -220,7 +220,7 @@ fn merge_setting(base: &mut Map<String, Value>, key: &str, v: &Value) {
         }
         ("compression", Some(Value::Object(classes)), Value::Object(over)) => {
             for (class, given) in over {
-                if given.get("ppi").is_some()
+                if given.get("ppi").is_some_and(|ppi| !ppi.is_null())
                     && given.get("abovePpi").is_none()
                     && let Some(Value::Object(c)) = classes.get_mut(class)
                 {
