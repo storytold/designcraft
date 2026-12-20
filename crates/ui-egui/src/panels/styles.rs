@@ -259,12 +259,15 @@ pub(crate) mod framework {
         }
     }
 
-    /// Whether a style of `kind` can be duplicated or copied: not the kind's "no style" ([No Paragraph Style], [None])
-    /// nor [No table style]. A table style that a loaded document names [None] is an ordinary style.
+    /// Whether a style of `kind` can be duplicated or copied, as `style.duplicate` and `style.copyToGroup` allow: not the
+    /// paragraph, character or object "no style" ([No Paragraph Style], [None]) nor [No table style]. Cell style [None]
+    /// and a table style that a loaded document names [None] are copied as ordinary styles.
     pub(crate) fn duplicable(kind: StyleKind, name: &str) -> bool {
         match kind {
+            StyleKind::Paragraph | StyleKind::Character | StyleKind::Object => name != kind.plain(),
             StyleKind::Table => name != designcraft_doc::NO_TABLE_STYLE,
-            _ => name != kind.plain(),
+            // Cell style [None] copies to an ordinary style.
+            StyleKind::Cell => true,
         }
     }
 
@@ -517,9 +520,8 @@ pub(crate) mod framework {
         if item(ui, "new_group_from_styles", tr("New Group From Styles…"), !picked.names.is_empty()) {
             acts.push(Act::NewGroup(kind, picked.parent(), picked.names.clone()));
         }
-        let copies = picked.copies.iter().filter(|n| !kind.is_builtin(n)).cloned().collect::<Vec<_>>();
-        if item(ui, "copy_to_group", tr("Copy To Group…"), !copies.is_empty() || !picked.groups.is_empty()) {
-            acts.push(Act::CopyToGroup(kind, copies, picked.groups.clone()));
+        if item(ui, "copy_to_group", tr("Copy To Group…"), !picked.copies.is_empty() || !picked.groups.is_empty()) {
+            acts.push(Act::CopyToGroup(kind, picked.copies.clone(), picked.groups.clone()));
         }
         if item(ui, "duplicate_style", tr("Duplicate Style"), !picked.copies.is_empty()) {
             acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "names": picked.copies})));
@@ -585,9 +587,8 @@ pub(crate) mod framework {
         if item(ui, "duplicate", tr("Duplicate Style"), !copies.is_empty()) {
             acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "names": copies})));
         }
-        let copied: Vec<String> = copies.iter().filter(|n| !kind.is_builtin(n)).cloned().collect();
-        if item(ui, "copy_to_group", tr("Copy To Group…"), !copied.is_empty()) {
-            acts.push(Act::CopyToGroup(kind, copied, Vec::new()));
+        if item(ui, "copy_to_group", tr("Copy To Group…"), !copies.is_empty()) {
+            acts.push(Act::CopyToGroup(kind, copies.to_vec(), Vec::new()));
         }
         if names.is_empty() {
             return;
@@ -1998,6 +1999,21 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Alpha", "Beta"], "for every selected style");
         assert!(h.state().session.active().unwrap().doc.styles.para("Alpha").is_some(), "the dialog only asks");
+    }
+
+    /// Duplicate Style and Copy To Group are offered for a kind's "no style" exactly when the engine copies it: cell
+    /// style [None] and [Basic Table] are, the paragraph, character and object ones are not.
+    #[test]
+    fn duplicate_is_offered_for_a_no_style_name_exactly_when_the_engine_copies_it() {
+        use designcraft_doc::StyleKind;
+        let kinds = [StyleKind::Paragraph, StyleKind::Character, StyleKind::Object, StyleKind::Cell, StyleKind::Table];
+        for kind in kinds {
+            let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({})).unwrap();
+            let name = kind.plain();
+            let copied = app.run("style.duplicate", json!({"kind": kind.id(), "names": [name]})).is_ok();
+            assert_eq!(framework::duplicable(kind, name), copied, "{name} ({kind:?}): the panel and the engine agree");
+        }
     }
 
     /// A group row focused without the arrow keys (a screen reader's Focus) is the group the panel menu's Delete Style
