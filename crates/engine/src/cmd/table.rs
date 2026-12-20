@@ -39,6 +39,7 @@ pub(crate) use cell::check_stroke_edges;
 pub(crate) use clear::clear_cells;
 pub(crate) use content::{cell_graphic, fit_in_cell};
 pub(crate) use navigate::{Arrow, extend_cells, leave_cell};
+pub(crate) use options::overset_owners;
 pub use registry::specs;
 pub(crate) use selection::{GRAPHIC_CELL_HOLDS_NO_TEXT, is_graphic_cell, one_selected_cell_to_text, step_cell};
 pub(crate) use sizing::composed_row_heights;
