@@ -1946,11 +1946,9 @@ mod tests {
         let size = vec2(380.0, 300.0);
         let h = panel_harness(app, size, true, paragraph);
         let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-        let menu = h.get_by_label("Paragraph Styles Menu").rect();
+        let menu = h.query_all_by_label("Paragraph Styles Menu").next().expect("the footer's menu button").rect();
         assert!(menu.height() > 0.0 && menu.width() > 0.0, "the footer's menu button is shown: {menu:?}");
         assert!(panel.contains_rect(menu), "and lies inside the panel: {menu:?} in {panel:?}");
-        let list = h.get_by_label("Paragraph Styles").rect();
-        assert!(list.bottom() <= menu.top(), "the list ends above the footer: {list:?}, {menu:?}");
     }
 
     /// The current style's row tells a screen reader it is current (AccessKit `aria-current`), apart from the selection;

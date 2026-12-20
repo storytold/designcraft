@@ -476,7 +476,8 @@ pub(super) fn pick_list_described(
 
 /// [`pick_list`] with a well that is at least `least` tall.
 fn pick_list_at_least(ui: &mut Ui, salt: &str, label: &str, items: &[String], current: Option<usize>, max_rows: usize, least: f32) -> Option<usize> {
-    pick_rows(ui, salt, label, (items, &[]), current, max_rows, least)
+    let none: &[Option<String>] = &[];
+    pick_rows(ui, salt, label, (items, none), current, max_rows, least)
 }
 
 /// The list of [`pick_list`]: `items` with their `descriptions` (none past its end).

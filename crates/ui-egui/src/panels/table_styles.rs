@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 use super::styles::StyleRow;
 use super::styles::framework::{
-    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect, last_rect,
-    list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items, style_text,
+    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect,
+    last_rect, list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items, style_text,
 };
 use crate::DesignApp;
 use crate::dialogs::table_style_forms;

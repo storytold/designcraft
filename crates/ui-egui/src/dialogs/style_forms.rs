@@ -2058,9 +2058,7 @@ pub(crate) mod tests {
             .collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let at = |label: &str, path: Option<&str>| {
-            rows.iter()
-                .position(|(_, l, d)| l == label && d.as_deref() == path)
-                .unwrap_or_else(|| panic!("no row {label} ({path:?}) in {rows:?}"))
+            rows.iter().position(|(_, l, d)| l == label && d.as_deref() == path).unwrap_or_else(|| panic!("no row {label} ({path:?}) in {rows:?}"))
         };
         let (root, g, g_s, copy, copy_s) =
             (at("[Root]", None), at("G", Some("G")), at("S", Some("G › S")), at("G copy", Some("G copy")), at("S", Some("G copy › S")));
