@@ -2060,6 +2060,14 @@ fn a_drawn_table_fits_its_new_frame() {
     let (width, height) = (sum("columns", "width"), sum("rows", "height"));
     assert!(width > 0.0 && width <= 300.0, "the table is inside the frame's width: {width}");
     assert!(height > 0.0 && height <= 160.0, "the rows fill at most the frame's height: {height}");
+    // A frame too short for its rows: each row's least height still holds its cells' insets.
+    let made = s.execute("table.insert", &json!({"rect": [100, 300, 400, 310], "rows": 4, "cols": 2})).unwrap();
+    let st = s.doc().unwrap().doc.story(doc::StoryId(made["story"].as_u64().unwrap())).unwrap();
+    let t = &st.tables[&made["table"].as_u64().unwrap()];
+    for (r, row) in t.rows.iter().enumerate() {
+        let insets = (0..t.ncols()).filter_map(|c| t.cell(r, c)).map(|c| c.insets[0] + c.insets[2]).fold(0.0, f64::max);
+        assert!(insets > 0.0 && row.height > insets, "row {r}: {} pt for {insets} pt of insets", row.height);
+    }
     check(&s);
 }
 
