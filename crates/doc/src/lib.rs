@@ -357,9 +357,16 @@ impl InkSettings {
 /// The four process ink names, in plate order.
 pub const PROCESS_INKS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
 
-/// `name` as a process ink name in title case, when it is one in any ASCII case.
+/// `name` as a process ink name in title case, when it is one in any ASCII case. Commands
+/// accept process names in any case; the document stores and matches them in title case only,
+/// as output does: a spot ink named `cyan` has a plate of its own.
 pub fn process_ink_name(name: &str) -> Option<&'static str> {
     PROCESS_INKS.into_iter().find(|p| p.eq_ignore_ascii_case(name))
+}
+
+/// Whether `name` is one of the four process ink names, exactly.
+pub fn is_process_ink(name: &str) -> bool {
+    PROCESS_INKS.contains(&name)
 }
 
 impl InkManager {
@@ -368,26 +375,21 @@ impl InkManager {
     }
 
     fn position(&self, name: &str) -> Option<usize> {
-        match process_ink_name(name) {
-            Some(p) => self.inks.iter().position(|s| s.name.eq_ignore_ascii_case(p)),
-            None => self.inks.iter().position(|s| s.name == name),
-        }
+        self.inks.iter().position(|s| s.name == name)
     }
 
-    /// The settings stored for `name`: process names match in any ASCII case, spot names exactly.
+    /// The settings stored for ink `name`, matched exactly.
     pub fn settings(&self, name: &str) -> Option<&InkSettings> {
         self.position(name).map(|i| &self.inks[i])
     }
 
-    /// Changes `name`'s settings with `f`, adding an entry when there is none (process names
-    /// stored in title case). An entry left equal to the defaults is removed, so a document whose
+    /// Changes `name`'s settings with `f`, adding an entry when there is none. An entry left equal to the defaults is removed, so a document whose
     /// inks were changed back saves as one that never changed them.
     pub fn set(&mut self, name: &str, f: impl FnOnce(&mut InkSettings)) {
         let i = match self.position(name) {
             Some(i) => i,
             None => {
-                let name = process_ink_name(name).map_or_else(|| name.to_string(), str::to_string);
-                self.inks.push(InkSettings { name, ..InkSettings::default() });
+                self.inks.push(InkSettings { name: name.to_string(), ..InkSettings::default() });
                 self.inks.len() - 1
             }
         };

@@ -354,7 +354,7 @@ impl Document {
             n.s(b);
         }
         for ink in &mut self.inks.inks {
-            if crate::process_ink_name(&ink.name).is_none() {
+            if !crate::is_process_ink(&ink.name) {
                 n.s(&mut ink.name);
             }
         }

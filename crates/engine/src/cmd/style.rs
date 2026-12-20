@@ -347,7 +347,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if d.swatch(&name).is_some_and(|w| w.locked) {
                     return Err(bad("swatch.delete", "special swatches can't be deleted"));
                 }
-                if d.swatch(&name).is_some_and(is_spot_swatch) && designcraft_doc::process_ink_name(&name).is_none() {
+                if d.swatch(&name).is_some_and(is_spot_swatch) && !designcraft_doc::is_process_ink(&name) {
                     d.inks.inks.retain(|s| s.name != name);
                 }
                 d.swatches.retain(|w| w.name != name);
@@ -568,7 +568,11 @@ fn is_ink_name(d: &designcraft_doc::Document, name: &str) -> bool {
 /// Applies one checked entry to `d`. An error leaves `d` half changed; the caller's
 /// `Session::edit` discards it.
 fn apply_ink_change(d: &mut designcraft_doc::Document, c: InkChange) -> Result<()> {
-    let name = c.ink;
+    // A process name in another case means the process ink, unless a spot swatch has that name.
+    let name = match designcraft_doc::process_ink_name(&c.ink) {
+        Some(p) if !d.swatch(&c.ink).is_some_and(is_spot_swatch) => p.to_string(),
+        _ => c.ink,
+    };
     if c.to_process.is_some() || c.alias.is_some() {
         if !d.swatch(&name).is_some_and(is_spot_swatch) {
             return Err(bad("ink.options", format!("`{name}` isn't a spot ink")));

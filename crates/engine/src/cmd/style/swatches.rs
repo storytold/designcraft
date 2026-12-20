@@ -461,7 +461,8 @@ mod ink_tests {
         s.execute("ink.options", &json!({"allToProcess": true})).unwrap();
         assert!(!pdf(&mut s).contains("Pantone"), "all spots to process");
         let l = s.execute("ink.list", &json!({})).unwrap();
-        assert_eq!(l["inks"][0]["alias"], "Pantone B");
+        let a = l["inks"].as_array().unwrap().iter().find(|i| i["name"] == "Pantone A").unwrap();
+        assert_eq!(a["alias"], "Pantone B");
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
         assert!(designcraft_pdf::inks::spot_output(&back, &designcraft_pdf::inks::ink_set(&back), "Pantone A").1, "IDML ConvertToProcess");
         assert!(back.inks.aliases.iter().any(|(a, b)| a == "Pantone A" && b == "Pantone B"), "IDML AliasInkName");

@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use craft_prepress::{Alternate, CmsConversion, Ink, InkId, InkSet, Process, Spot, neutral_density_from_l, normalize_name};
 use designcraft_color::Color;
 use designcraft_color::swatch::{ColorType, Swatch, SwatchValue};
-use designcraft_doc::{Document, process_ink_name};
+use designcraft_doc::{Document, is_process_ink};
 
 fn is_spot(w: &Swatch) -> bool {
     matches!(w.value, SwatchValue::Color { color_type: ColorType::Spot, .. })
@@ -166,7 +166,7 @@ pub fn ink_list(doc: &Document) -> Vec<DocInk> {
     mark_duplicates(&mut out, &colors);
 
     for s in &doc.inks.inks {
-        if process_ink_name(&s.name).is_some() || out.iter().any(|i| i.name == s.name) {
+        if is_process_ink(&s.name) || out.iter().any(|i| i.name == s.name) {
             continue;
         }
         // All Spots to Process converts a placed graphic's spot inks too.
@@ -191,10 +191,10 @@ pub fn ink_list(doc: &Document) -> Vec<DocInk> {
 /// compared after [`normalize_name`].
 pub fn prints(doc: &Document, name: &str) -> bool {
     let name = normalize_name(name);
-    if process_ink_name(&name).is_some() {
+    if is_process_ink(&name) {
         return doc.inks.prints(&name);
     }
-    doc.inks.inks.iter().find(|s| process_ink_name(&s.name).is_none() && normalize_name(&s.name) == name).is_none_or(|s| s.print)
+    doc.inks.inks.iter().find(|s| !is_process_ink(&s.name) && normalize_name(&s.name) == name).is_none_or(|s| s.print)
 }
 
 /// The working CMYK space as output converts to it, built as the Separations Preview builds
