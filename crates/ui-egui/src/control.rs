@@ -10,6 +10,8 @@
 //! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen", mods?}], mods?}`:
 //!   drive the active tool through the same path as the mouse; an event's `mods` replace the request's
 //! - `ui.key {key, shift?, alt?, cmd?}`: synthetic keyboard input
+//! - `ui.clipboard.set {text}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
+//!   from, in place of the system clipboard (another application's copy; what Copy and Cut wrote)
 //! - `ui.text {text}`: insert at the explicit caret, or type into a focused UI field
 //! - `ui.ime {preedit?, active?: [start, end], commit?}`: input method events, as the system IME
 //!   sends them (marked text with its converting clause in characters, then the committed text)
@@ -529,6 +531,16 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             ctx.request_repaint();
             ok(Value::Null)
         }
+        // Another application's copy: Paste commands run afterwards by control read it, until a
+        // Copy or Cut under control replaces it. The system clipboard is never touched.
+        "ui.clipboard.set" => {
+            let Some(text) = s("text") else { return err("missing `text`") };
+            app.control_clipboard.set_from_elsewhere(text.to_string());
+            ok(Value::Null)
+        }
+        // What the control clipboard holds: the text of the last Copy or Cut under control, or of
+        // `ui.clipboard.set`.
+        "ui.clipboard.get" => ok(json!({"text": app.control_clipboard.text()})),
         "ui.move" => {
             let pos = egui::pos2(p.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32, p.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32);
             app.control_synthetic.push(egui::Event::PointerMoved(pos));
@@ -845,6 +857,10 @@ mod automation_contract_tests {
         assert_eq!(switched["ok"], true, "{switched}");
 
         let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        // Paste in Place at the caret would paste the copy that `set` replaced: refused.
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.pasteInPlace", "params": {}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
         assert_eq!(refused["ok"], false, "{refused}");
         assert_eq!(app.session.documents()[1].doc.page(0).unwrap().parent, Some(doc1_parent));
         assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, Some(doc0_parent));
@@ -1237,6 +1253,85 @@ mod tests {
         let _ = app.run("edit.paste", json!({}));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(text(&app).contains("SECRET"));
+    }
+
+    #[test]
+    fn control_clipboard_holds_another_apps_copy_and_what_copy_wrote() {
+        let (user, services) = crate::test_clipboard::fake_clipboard(Some("USER CLIPBOARD"), None);
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+        let ctx = crate::test_window::context();
+        let call = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _) = ControlRequest::new(method, params);
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => v,
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let r = call(app, "engine.execute", json!({"command": command, "params": params}));
+            assert_eq!(r["ok"], true, "{command}: {r}");
+            r["result"].clone()
+        };
+        run(&mut app, "file.new", json!({}));
+        let rows = "a\tb\nc\td";
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": rows}))["story"].clone();
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        let text = |app: &DesignApp| app.session.active().unwrap().doc.story(sid).unwrap().text.clone();
+
+        run(&mut app, "text.select", json!({"story": story, "anchor": 0, "focus": rows.chars().count()}));
+        run(&mut app, "edit.copy", json!({}));
+        let copied = call(&mut app, "ui.clipboard.get", json!({}))["result"]["text"].as_str().unwrap().to_string();
+        assert!(copied.contains('\t'), "Copy's text is what a spreadsheet would receive: {copied:?}");
+
+        // Another application copies: Paste now takes that, not the copy made here.
+        let foreign = "from another app";
+        assert_eq!(call(&mut app, "ui.clipboard.set", json!({"text": foreign}))["ok"], true);
+        let held = call(&mut app, "ui.clipboard.get", json!({}))["result"]["text"].as_str().unwrap().to_string();
+        assert_ne!(held, copied);
+        assert_eq!(held, foreign);
+        run(&mut app, "edit.paste", json!({}));
+        assert!(text(&app).contains(foreign) && !text(&app).contains('\t'), "{:?}", text(&app));
+
+        // The user's clipboard was neither read nor written.
+        let user = user.borrow();
+        assert!(user.written.is_empty(), "control copies must not reach the system clipboard");
+        assert_eq!(user.text.as_deref(), Some("USER CLIPBOARD"));
+        assert!(call(&mut app, "ui.clipboard.set", json!({}))["ok"] == false, "`text` is required");
+    }
+
+    #[test]
+    fn control_paste_with_its_own_text_pastes_that_text() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let (req, _) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => {
+                    assert_eq!(v["ok"], true, "{command}: {v}");
+                    v["result"].clone()
+                }
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        run(&mut app, "file.new", json!({}));
+        // Objects copied under control after the clipboard was set from elsewhere.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "elsewhere"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let shape = run(&mut app, "frame.create", json!({"rect": [10, 10, 60, 60]}))["id"].clone();
+        run(&mut app, "selection.set", json!({"ids": [shape]}));
+        run(&mut app, "edit.copy", json!({}));
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "ab"}))["story"].clone();
+        run(&mut app, "text.select", json!({"story": story, "anchor": 2}));
+        let pasted = run(&mut app, "edit.paste", json!({"text": "typed"}));
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped", "{pasted}");
+        // Empty text is no text: with another app's copy on the clipboard there is nothing to paste.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "new"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.paste", "params": {"text": ""}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped");
     }
 }
 
