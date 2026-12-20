@@ -900,6 +900,8 @@ mod tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                transparency: Default::default(),
+                color: None,
             });
             let mut obj = AnchoredObject::new(item, Default::default());
             obj.caption_id = Some(caption);
