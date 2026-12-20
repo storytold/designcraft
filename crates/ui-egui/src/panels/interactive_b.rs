@@ -716,7 +716,9 @@ fn draw_action_list(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: boo
             if matches!(v.focus, Some(PendingFocus::Row(_))) {
                 let _ = craft_ui_widgets::runtime::focus::request(ui.ctx(), craft_ui_widgets::runtime::focus::FocusTarget::Id(out.response.id));
             }
-            ui.data_mut(|d| d.insert_temp(v.ids.list_state, (out.response.id, out.response.has_focus())));
+            // `has_focus` reads the context, so it can't run inside `data_mut`.
+            let state = (out.response.id, out.response.has_focus());
+            ui.data_mut(|d| d.insert_temp(v.ids.list_state, state));
         }
     }
 }
