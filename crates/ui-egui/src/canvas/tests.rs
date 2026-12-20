@@ -6320,3 +6320,23 @@ fn table_gesture_ends_at_the_release_before_a_new_press() {
     let events = [native_gui_button(a, true), egui::Event::PointerMoved(b), native_gui_button(b, false)];
     assert_eq!(table_cursor::gesture_release(&events, false, true), (true, Some(b)));
 }
+
+/// A clicked table's frame holds its rows when the default table style gives the cells large insets: the frame's
+/// height counts the insets the new table takes, not a default cell's.
+#[test]
+fn a_clicked_tables_frame_fits_the_default_table_styles_insets() {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Roomy", "insets": 30})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Roomy", "body": "Roomy"})).unwrap();
+    s.execute("style.table.setDefault", &json!({"name": "Roomy"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2});
+    let row = table_cursor::click_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2);
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let table = &doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()];
+    assert!(table.cells.iter().all(|c| c.insets[0] >= 30.0), "the table takes the default style's insets");
+    assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}

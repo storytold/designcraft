@@ -13,17 +13,18 @@ const CLICK_PX: f32 = 4.0;
 const CLICK_COLUMN_PT: f64 = 72.0;
 const CLICK_ROW_PT: f64 = 18.0;
 
-/// A clicked table's row height: at least [`CLICK_ROW_PT`], and enough for a default cell's top and bottom insets
-/// and one line of the default paragraph style (the new frame's text), so the rows fit the frame made for them.
-fn click_row_height(doc: &designcraft_doc::Document) -> f64 {
+/// A clicked table's row height: at least [`CLICK_ROW_PT`], and enough for the largest top and bottom insets of the
+/// cells `table.insert` makes with `params` (under the table style they take) and one line of the default paragraph
+/// style (the new frame's text), so the rows fit the frame made for them.
+pub(super) fn click_row_height(doc: &designcraft_doc::Document, params: &Value, header: usize, footer: usize, cols: usize) -> f64 {
     let (pp, cp) = doc.styles.resolve_para_style(&doc.styles.default_paragraph);
     let line = match cp.leading {
         designcraft_doc::Leading::Auto => cp.size * pp.auto_leading,
         designcraft_doc::Leading::Points(v) => v,
     };
-    let insets = designcraft_doc::Cell::default().insets;
+    let insets = designcraft_engine::cmd::table::insert_row_insets(doc, params, header, footer, cols);
     // A point to spare, so rounding in composition never pushes the last row out.
-    let row = insets[0] + insets[2] + line.max(cp.size) + 1.0;
+    let row = insets + line.max(cp.size) + 1.0;
     if row.is_finite() { row.ceil().max(CLICK_ROW_PT) } else { CLICK_ROW_PT }
 }
 
@@ -140,9 +141,11 @@ fn spread_rect(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point), end: P
     let start = xf.to_screen(layout.to_canvas(spread, a));
     if (end - start).length() < CLICK_PX {
         let n = |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default).max(0.0);
-        let rows = n("rows", 4.0).max(1.0) + n("headerRows", 0.0) + n("footerRows", 0.0);
+        let (header, footer) = (n("headerRows", 0.0), n("footerRows", 0.0));
+        let rows = n("rows", 4.0).max(1.0) + header + footer;
         let cols = n("cols", 4.0).max(1.0);
-        return Some([a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * click_row_height(&st.doc)]);
+        let row = click_row_height(&st.doc, params, header as usize, footer as usize, cols as usize);
+        return Some([a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * row]);
     }
     let b = layout.to_spread(spread, xf.to_canvas(end));
     Some([a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])

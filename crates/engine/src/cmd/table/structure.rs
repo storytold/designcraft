@@ -15,7 +15,16 @@ pub const MAX_CONVERTED_CELLS: u64 = MAX_BODY_ROWS * MAX_COLUMNS;
 /// existing style. None when the document holds no [Basic Table] (a new table's look). Anything
 /// but an existing style's name is an error.
 fn table_style_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<(designcraft_doc::TableStyle, Vec<designcraft_doc::CellStyle>)>> {
-    let styles = &s.doc()?.doc.styles;
+    table_style_in(&s.doc()?.doc, p, cmd)
+}
+
+/// [`table_style_param`] in `doc`.
+fn table_style_in(
+    doc: &designcraft_doc::Document,
+    p: &Value,
+    cmd: &str,
+) -> Result<Option<(designcraft_doc::TableStyle, Vec<designcraft_doc::CellStyle>)>> {
+    let styles = &doc.styles;
     let exists = |name: &str| styles.table.iter().any(|x| x.name == name);
     let basic = designcraft_doc::BASIC_TABLE;
     let name = match p.get("tableStyle") {
@@ -31,6 +40,20 @@ fn table_style_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<(design
         return if name == basic { Ok(None) } else { Err(bad(cmd, format!("no table style `{name}`"))) };
     }
     Ok(Some((styles.resolve_table_style(name), styles.cell.clone())))
+}
+
+/// The largest top plus bottom cell inset of the table `table.insert` with parameters `p` makes in
+/// `doc`, with `header` and `footer` rows and `cols` columns, under the table style it takes, so a
+/// frame drawn for the table can be made tall enough for its rows.
+pub fn insert_row_insets(doc: &designcraft_doc::Document, p: &Value, header: usize, footer: usize, cols: usize) -> f64 {
+    // Region styles differ by row kind and by first, middle or last column only, so a table with
+    // at most one row of each kind and three columns holds every cell look of the full one.
+    let mut table = Table::new(0, 1, cols.clamp(1, 3), header.min(1), footer.min(1), 100.0);
+    // A style `table.insert` refuses makes no table; the default cell's insets stand in.
+    if let Ok(Some((ts, cells))) = table_style_in(doc, p, "table.insert") {
+        ts.apply_to(&mut table, &cells);
+    }
+    table.cells.iter().map(|c| c.insets[0] + c.insets[2]).fold(0.0, f64::max)
 }
 
 /// The `rect` of `table.insert`: absent, or four finite numbers, normalized so x0 < x1 and
