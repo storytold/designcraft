@@ -1600,19 +1600,23 @@ mod style_tests {
     }
 
     #[test]
-    fn clearing_overrides_resets_what_the_style_leaves_unset_and_keeps_the_text() {
+    fn clearing_overrides_gives_back_what_the_style_sets_and_keeps_the_text() {
         let (mut s, sid) = with_table();
         s.execute("style.cell.create", &json!({"name": "Roomy", "insets": 9})).unwrap();
-        s.execute("table.setCell", &json!({"row": 0, "col": 0, "fill": "[Black]", "text": "Kept"})).unwrap();
-        let fill = |s: &Session| table(s, sid).cell(0, 0).unwrap().fill.clone();
-        assert_ne!(fill(&s), designcraft_doc::Cell::default().fill);
+        s.execute("style.cell.apply", &json!({"name": "Roomy", "row": 0, "col": 0})).unwrap();
+        let insets = |s: &Session| table(s, sid).cell(0, 0).unwrap().insets;
+        let styled = insets(&s);
+        // An override: the cell's own value where the style sets another.
+        s.execute("table.setCell", &json!({"row": 0, "col": 0, "insets": 3, "text": "Kept"})).unwrap();
+        let own = insets(&s);
+        assert_ne!(own, styled);
 
         s.execute("style.cell.apply", &json!({"name": "Roomy", "row": 0, "col": 0})).unwrap();
-        assert_eq!(fill(&s), "[Black]", "a plain apply keeps the cell's own fill");
+        assert_eq!(insets(&s), own, "a plain apply keeps the cell's own insets");
 
         s.execute("style.cell.apply", &json!({"name": "Roomy", "row": 0, "col": 0, "clearOverrides": true})).unwrap();
         let cell = table(&s, sid).cell(0, 0).unwrap().clone();
-        assert_eq!(cell.fill, designcraft_doc::Cell::default().fill, "the fill goes back to a new cell's");
+        assert_eq!(cell.insets, styled, "the insets go back to the style's");
         assert_eq!((cell.style.as_str(), cell.text.text.as_str()), ("Roomy", "Kept"));
     }
 
