@@ -264,6 +264,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         });
     }
     if id.starts_with("fit.") || id == "object.clearFittingOptions" {
+        if app.session.active().is_some_and(|st| st.selection.anchored.is_some()) {
+            return id == "fit.contentProportionally" && enabled(app, "object.fit");
+        }
         let command = if id == "object.clearFittingOptions" { id } else { "object.fit" };
         return enabled(app, command)
             && (id == "fit.frameToContent"

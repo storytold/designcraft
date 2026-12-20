@@ -2815,6 +2815,66 @@ fn a_right_click_on_the_page_opens_the_canvas_menu_and_its_rows_run() {
 }
 
 #[test]
+fn proportional_fitting_contains_the_selected_anchored_image() {
+    use designcraft_doc::ItemId;
+    use designcraft_geom::Rect;
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let host = app.run("frame.create", json!({"rect": [36, 36, 200, 200], "content": "text", "text": "Before and after."})).unwrap();
+    let doc = &app.session.doc().unwrap().doc;
+    let story = doc.item(ItemId(host["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+    let frame = app.run("frame.create", json!({"rect": [236, 36, 256, 96]})).unwrap();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": frame["id"]})).unwrap();
+    app.run("object.fit", json!({"mode": "fillProportionally", "ids": [frame["id"]]})).unwrap();
+    app.run("anchored.insert", json!({"ids": [frame["id"]], "story": story.0, "pos": 7})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [270, 36, 290, 96]})).unwrap();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": other["id"]})).unwrap();
+    app.run("anchored.select", json!({"story": story.0, "index": 0})).unwrap();
+
+    let object = |app: &DesignApp| app.session.doc().unwrap().doc.story(story).unwrap().objects[0].clone();
+    let before = object(&app);
+    let picture_bounds = |item: &designcraft_doc::Item| {
+        let graphic = item.graphic().unwrap();
+        graphic.xf.transform_rect_bbox(Rect::new(0.0, 0.0, graphic.size.0, graphic.size.1))
+    };
+    assert!(picture_bounds(&before.item).width() > before.item.inner_bounds().width());
+    let page_item = |app: &DesignApp| app.session.doc().unwrap().doc.item(ItemId(other["id"].as_u64().unwrap())).unwrap().clone();
+    let page_before = page_item(&app);
+    app.run("object.fit", json!({"id": other["id"], "mode": "fitContentToFrame"})).unwrap();
+    let page_after = page_item(&app);
+    assert_ne!(page_after.content, page_before.content);
+    assert_eq!(picture_bounds(&page_after), page_after.inner_bounds());
+    assert_eq!(object(&app).item.content, before.item.content);
+    assert!(menu_enabled(&app, "fit.contentProportionally"));
+    assert!(!menu_enabled(&app, "fit.frameToContent"));
+    run_ui(&mut app, "fit.contentProportionally", &json!({})).unwrap().unwrap();
+
+    let after = object(&app);
+    assert_eq!(after.item.path, before.item.path);
+    assert_eq!(after.item.xf, before.item.xf);
+    assert_eq!(after.position, before.position);
+    let frame = after.item.inner_bounds();
+    let picture = picture_bounds(&after.item);
+    assert!(picture.x0 >= frame.x0 - 1e-8 && picture.x1 <= frame.x1 + 1e-8);
+    assert!(picture.y0 >= frame.y0 - 1e-8 && picture.y1 <= frame.y1 + 1e-8);
+    assert!((picture.width() - frame.width()).abs() < 1e-8);
+    assert!((picture.width() / picture.height() - 2.0).abs() < 1e-8);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(object(&app).item.content, before.item.content);
+
+    let layer = before.item.layer.0;
+    for (flag, unavailable) in [("locked", true), ("visible", false)] {
+        app.run("layer.set", json!({"id": layer, flag: unavailable})).unwrap();
+        assert!(app.session.doc().unwrap().selection.anchored.is_some());
+        assert!(!menu_enabled(&app, "fit.contentProportionally"));
+        app.run("layer.set", json!({"id": layer, flag: !unavailable})).unwrap();
+        assert!(menu_enabled(&app, "fit.contentProportionally"));
+    }
+}
+
+#[test]
 fn frame_context_menus_share_the_existing_fitting_submenu() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
