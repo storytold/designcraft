@@ -339,17 +339,19 @@ fn x1a_dropped_inks_warning_says_they_wont_print() {
     assert!(warnings.iter().all(|w| !w.contains("converted to process")), "{warnings:?}");
 }
 
-/// The `rg` (DeviceRGB fill) operands of the first page's content, in order.
+/// The three-component fill operands of the first page's content, in order: `rg` (DeviceRGB),
+/// or `sc`/`scn` in an RGB space (PDF/A writes its RGB through an ICC-based space).
 fn rgb_fills(bytes: &[u8]) -> Vec<Vec<f32>> {
     let pdf = Pdf::new(bytes.to_vec()).unwrap();
     let content = pdf.pages().iter().next().unwrap().page_stream().unwrap().to_vec();
     let text = String::from_utf8_lossy(&content);
     let tokens: Vec<&str> = text.split_whitespace().collect();
+    let number = |i: usize| tokens[i].parse::<f32>().ok();
     tokens
         .iter()
         .enumerate()
-        .filter(|(i, t)| **t == "rg" && *i >= 3)
-        .map(|(i, _)| tokens[i - 3..i].iter().map(|s| s.parse().unwrap()).collect())
+        .filter(|(i, t)| matches!(**t, "rg" | "sc" | "scn") && *i >= 3 && (*i == 3 || number(i - 4).is_none()))
+        .filter_map(|(i, _)| (i - 3..i).map(number).collect::<Option<Vec<f32>>>())
         .collect()
 }
 
