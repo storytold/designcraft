@@ -15,10 +15,10 @@ use crate::{DocState, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "find.objects", "Find Object", [], None,
-        "{fill?, stroke?: swatch, strokeWeight?, opacity? (0–1), kind?: text|graphic|shape|line|group, layer?, label?, select?: bool (default true)} → {ids} — Find/Change › Object, through the document",
+        "{fill?, stroke?: swatch, strokeWeight?, opacity? (0–1), kind?: text|graphic|shape|line|group, layer?, label?, objectStyle?: object style name, attrs?: {path: value} (dotted paths into the object's saved fields under fill, stroke, corners, opacity, blend, effects, wrap or nonprinting, such as stroke.type.kind, stroke.tint, corners.corners.0.shape, wrap.mode, effects.dropShadow.distance; short forms stroke.kind, corners.shape and corners.size; a path holds when the object already has that value; an unknown root or path, or a value its field can't take, is an error), effectsOn?: {dropShadow|innerShadow|outerGlow|innerGlow|bevel|satin|basicFeather|directionalFeather|gradientFeather: bool} (on or off; an absent or null effect is ignored; basicFeather is on while effects.feather is above 0), select?: bool (default true)} → {ids} — Find/Change › Object, through the document (spreads, then parent spreads, nested objects included)",
         has_doc, |s, p| {
             s.reset_find_scope();
-            let ids = find_objects(&s.doc()?.doc, p);
+            let ids = objects::Criteria::parse(&s.doc()?.doc, p, "find.objects")?.find(&s.doc()?.doc);
             if p.get("select").and_then(Value::as_bool).unwrap_or(true) && !ids.is_empty() {
                 let st = s.doc_mut()?;
                 st.selection = designcraft_doc::Selection::items(ids.clone());
@@ -31,35 +31,65 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All (Object)",
             [],
             None,
-            "{…the criteria of find.objects, change: {fill?, stroke?, strokeWeight?, opacity?}} → {changed}",
+            "{…the criteria of find.objects, selected?: bool (Change: only the selected objects that meet the criteria), change: {fill?, stroke?, strokeWeight?, opacity?, attrs?: {path: value} (the paths of find.objects' attrs, set in key order and clamped as the field's own commands clamp them: opacities and tints 0–1, weights, sizes and distances 0 or more; a swatch path must name a swatch of the document), effectsOn?: {effect: bool} (the effects of find.objects' effectsOn, switched after attrs; basicFeather false sets effects.feather to 0, basicFeather true needs effects.feather above 0 in the same attrs)}} → {changed} — all changes are one undo step; an error changes nothing",
             has_doc,
             |s, p| {
+                const ID: &str = "find.changeObjects";
                 s.reset_find_scope();
-                let ids = find_objects(&s.doc()?.doc, p);
-                let ch = p.get("change").cloned().unwrap_or(Value::Null);
-                if !ch.is_object() {
-                    return Err(bad("find.changeObjects", "`change` required"));
-                }
-                s.edit(|d, _| {
-                    for id in &ids {
-                        let Some(it) = d.item_mut(*id) else { continue };
-                        if let Some(f) = ch.get("fill").and_then(Value::as_str) {
-                            it.fill = designcraft_doc::Fill::swatch(f);
-                        }
-                        if let Some(c) = ch.get("stroke").and_then(Value::as_str) {
-                            it.stroke.swatch = c.to_string();
-                        }
-                        if let Some(w) = ch.get("strokeWeight").and_then(Value::as_f64) {
-                            it.stroke.weight = w.max(0.0);
-                        }
-                        if let Some(o) = ch.get("opacity").and_then(Value::as_f64) {
-                            it.opacity = o.clamp(0.0, 1.0) as f32;
+                let st = s.doc()?;
+                let d = &st.doc;
+                let crit = objects::Criteria::parse(d, p, ID)?;
+                let change = objects::Change::parse(d, p.get("change").unwrap_or(&Value::Null), ID)?;
+                let selected = bool_or(p, "selected", false);
+                let mut changed = Vec::new();
+                for sp in d.spreads.iter().chain(d.parents.iter()) {
+                    for top in &sp.items {
+                        let mut err = None;
+                        top.walk(&mut |it| {
+                            if err.is_none() && crit.matches(it) && (!selected || st.selection.items.contains(&it.id)) {
+                                match change.apply(d, it, ID) {
+                                    Ok(new) => changed.push(new),
+                                    Err(e) => err = Some(e),
+                                }
+                            }
+                        });
+                        if let Some(e) = err {
+                            return Err(e);
                         }
                     }
-                    Ok(json!({"changed": ids.len()}))
+                }
+                if changed.is_empty() {
+                    return Ok(json!({"changed": 0}));
+                }
+                let n = changed.len();
+                s.edit(move |d, _| {
+                    for new in &changed {
+                        if let Some(it) = d.item_mut(new.id) {
+                            objects::copy_changed(new, it);
+                        }
+                    }
+                    Ok(json!({"changed": n}))
                 })
             }
         ),
+        cmd!(noundo "find.nextObject", "Find Next (Object)", [], None,
+        "{…the criteria of find.objects} → {id} or null — selects the first object that meets the criteria after the selected object, in find.objects' order; with no selection, or one that isn't a single object of that order, from the beginning; null after the last (no wrap)",
+        has_doc, |s, p| {
+            s.reset_find_scope();
+            let st = s.doc()?;
+            let order = objects::Criteria::parse(&st.doc, p, "find.nextObject")?.walk(&st.doc);
+            let start = match st.selection.items.as_slice() {
+                [one] => order.iter().position(|(id, _)| id == one).map_or(0, |k| k + 1),
+                _ => 0,
+            };
+            let Some(id) = order.get(start..).unwrap_or_default().iter().find_map(|(id, ok)| ok.then_some(*id)) else {
+                return Ok(Value::Null);
+            };
+            let st = s.doc_mut()?;
+            st.selection = designcraft_doc::Selection::items(vec![id]);
+            st.bump_revision();
+            Ok(json!({"id": id.0}))
+        }),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
             "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?: bool, caseSensitive?: bool (default: true with grep, else false), wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
             has_doc, find),
@@ -999,45 +1029,7 @@ mod glyph;
 #[cfg(test)]
 mod tests;
 
-/// Objects matching Find/Change › Object criteria, in document order (nested ones included).
-fn find_objects(d: &designcraft_doc::Document, p: &Value) -> Vec<designcraft_doc::ItemId> {
-    use designcraft_doc::{Content, Shape};
-    let fill = str_param(p, "fill");
-    let stroke = str_param(p, "stroke");
-    let weight = p.get("strokeWeight").and_then(Value::as_f64);
-    let opacity = p.get("opacity").and_then(Value::as_f64);
-    let kind = str_param(p, "kind");
-    let layer = str_param(p, "layer").and_then(|n| d.layers.iter().find(|l| l.name == n).map(|l| l.id));
-    if str_param(p, "layer").is_some() && layer.is_none() {
-        return vec![];
-    }
-    let label = str_param(p, "label");
-    let mut out = Vec::new();
-    for sp in d.spreads.iter().chain(d.parents.iter()) {
-        for top in &sp.items {
-            top.walk(&mut |it| {
-                let k = match (&it.content, it.shape) {
-                    (_, Shape::Group) => "group",
-                    (Content::Text(_), _) => "text",
-                    (Content::Graphic(_), _) => "graphic",
-                    (_, Shape::GraphicLine) => "line",
-                    _ => "shape",
-                };
-                let ok = fill.is_none_or(|f| it.fill.swatch == f)
-                    && stroke.is_none_or(|c| it.stroke.swatch == c && it.stroke.weight > 0.0)
-                    && weight.is_none_or(|w| (it.stroke.weight - w).abs() < 1e-6)
-                    && opacity.is_none_or(|o| (it.opacity as f64 - o).abs() < 1e-3)
-                    && kind.is_none_or(|kk| kk == k)
-                    && layer.is_none_or(|l| it.layer == l)
-                    && label.is_none_or(|lb| it.label == lb);
-                if ok {
-                    out.push(it.id);
-                }
-            });
-        }
-    }
-    out
-}
+mod objects;
 
 #[cfg(test)]
 mod object_find_tests {
