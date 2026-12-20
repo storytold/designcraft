@@ -21,7 +21,7 @@ impl Table {
         if at == 0 && row.kind == RowKind::Footer {
             row.kind = RowKind::Body;
         }
-        let template: Vec<Cell> = (0..nc).map(|c| self.cell(src, c).map(Cell::blank_like).unwrap_or_default()).collect();
+        let template: Vec<Cell> = (0..nc).map(|c| self.cell(src, c).map(Cell::new_like).unwrap_or_default()).collect();
         let regions: Vec<_> = self
             .regions()
             .into_iter()
@@ -101,13 +101,13 @@ impl Table {
         for r in 0..self.nrows() {
             for c in 0..nc {
                 if c == at {
-                    let t = self.cells[r * nc + src].blank_like();
+                    let t = self.cells[r * nc + src].new_like();
                     cells.extend(std::iter::repeat_n(t, n));
                 }
                 cells.push(self.cells[r * nc + c].clone());
             }
             if at == nc {
-                let t = self.cells[r * nc + src].blank_like();
+                let t = self.cells[r * nc + src].new_like();
                 cells.extend(std::iter::repeat_n(t, n));
             }
         }

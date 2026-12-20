@@ -51,13 +51,18 @@ pub(crate) fn open_options(app: &mut DesignApp, cell: bool, name: &str) {
     let id = if cell { "cellStyleOptions" } else { "tableStyleOptions" };
     let mut d = Dialog::new(id, json!({"name": name, "rename": name}));
     d.document = active_document(app);
-    app.ui.dialog = Some(d);
+    super::replace_dialog(app, d);
 }
 
 /// New Cell Style (`cell`) or New Table Style: the options form in new mode, named with the first free "Cell Style N"
 /// or "Table Style N". With a target cell (table) it holds that cell's (table's) look, each attribute set; without one
 /// every attribute is on "(Ignore)". Whether it opened: not without a document.
 pub fn open_new(app: &mut DesignApp, cell: bool) -> bool {
+    if app.session.active().is_none() {
+        return false;
+    }
+    // The prefill is the document's own look, not an open dialog's preview of another.
+    super::end_open_dialog_preview(app);
     let Some(st) = app.session.active() else { return false };
     let styles = &st.doc.styles;
     let taken = |n: &str| if cell { styles.cell.iter().any(|s| s.name == n) } else { styles.table.iter().any(|s| s.name == n) };
@@ -70,12 +75,12 @@ pub fn open_new(app: &mut DesignApp, cell: bool) -> bool {
     let id = if cell { "cellStyleOptions" } else { "tableStyleOptions" };
     let mut d = Dialog::new(id, fields);
     d.document = active_document(app);
-    app.ui.dialog = Some(d);
+    super::replace_dialog(app, d);
     true
 }
 
-/// The look of the target as a style: the cell the selection starts in (its owner when merged), or the table at the
-/// selection, as the `table.*` commands find them.
+/// The look of the target as a style: the cell the selection starts in (its owner when merged; the top-left cell's
+/// owner at a table anchor), or the table at the selection, as the `table.*` commands find them.
 fn target_look(app: &DesignApp, cell: bool) -> Option<Value> {
     let st = app.session.active()?;
     let doc = &st.doc;
@@ -91,7 +96,8 @@ fn target_look(app: &DesignApp, cell: bool) -> Option<Value> {
     };
     let t = doc.story(story)?.tables.get(&table)?;
     if cell {
-        let (r, c) = at?;
+        // At a table anchor the whole table is the target, and its top-left cell gives the look.
+        let (r, c) = at.unwrap_or((0, 0));
         let (r, c) = t.owner(r, c);
         serde_json::to_value(cell_look(t.cell(r, c)?)).ok()
     } else {
@@ -396,7 +402,7 @@ fn general_fields(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, base: &Value, st
     let (name_label, based_label) = (tr(app, "Style Name:"), tr(app, "Based On:"));
     let plain_base = Value::Null;
     let plain = Attrs::new("", &plain_base);
-    let built_in = d.s("name").starts_with('[') && !d.b("new");
+    let built_in = matches!(shortcut.0, ShortcutKind::Table) && d.s("name") == designcraft_doc::BASIC_TABLE && !d.b("new");
     field(ui, &name_label, "style_name", |ui| text(ui, d, &plain, "rename", &name_label, !built_in));
     // No base is its own choice: the built-in style can hold formatting, so choosing it is not the same.
     let mut entries: Vec<(String, String)> = vec![(String::new(), tr(app, "No Base Style"))];

@@ -197,11 +197,26 @@ fn commit(
         if let Some(f) = also {
             f(d);
         }
-        moves.apply(d, kind).map_err(|e| bad(cmd, e))
+        let before = based_on_catalog(d, kind);
+        moves.apply(d, kind).map_err(|e| bad(cmd, e))?;
+        // A rename to the name a style's missing base has would base it on itself.
+        if let (Some(before), Some(after)) = (before, based_on_catalog(d, kind)) {
+            crate::cmd::table::check_renames_no_loop(cmd, &moves.renames, &before, &after)?;
+        }
+        Ok(())
     })?;
     let renamed = moves.renamed();
     follow_at_caret(s, kind, &renamed);
     Ok(renamed)
+}
+
+/// Each cell or table style's name and base, for the loop check of a move; `None` for the other kinds.
+fn based_on_catalog(d: &Document, kind: StyleKind) -> Option<Vec<(String, Option<String>)>> {
+    match kind {
+        StyleKind::Cell => Some(d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect()),
+        StyleKind::Table => Some(d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect()),
+        _ => None,
+    }
 }
 
 /// `style.group {kind, names?, groups?, group, before?}` → `{renamed}`.

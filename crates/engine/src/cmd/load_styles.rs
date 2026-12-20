@@ -583,7 +583,13 @@ impl Loaded {
         // The styles before the load: tables keep their overrides against them, and a redefined object style's old
         // paragraph style chain resolves in them.
         let before = std::mem::replace(&mut d.styles, std::sync::Arc::new(self.styles));
+        let new_swatches = !self.swatches.is_empty();
         d.swatches.extend(self.swatches);
+        if new_swatches {
+            // A copied gradient's stops cache the source's colours; a stop naming a swatch this
+            // document already had takes this document's colour.
+            d.refresh_gradient_stops();
+        }
         d.settings.lists.extend(self.lists);
         if self.restyle {
             restyle_tables(d, &before);

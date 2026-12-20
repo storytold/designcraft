@@ -73,6 +73,18 @@ impl Kind {
         if self.is_cell() { "style.cell.breakLink" } else { "style.table.breakLink" }
     }
 
+    /// Whether `n` is one of the kind's built-in styles, which can't be deleted: [None] for cells, [Basic Table] and
+    /// [No table style] for tables. A style the user named in brackets is an ordinary style.
+    fn built_in(self, n: &str) -> bool {
+        if self.is_cell() { n == designcraft_doc::NO_CELL_STYLE } else { n == designcraft_doc::BASIC_TABLE || n == designcraft_doc::NO_TABLE_STYLE }
+    }
+
+    /// Whether style `n` has an options dialog and can be duplicated: all but the cell style [None], which holds no
+    /// formatting.
+    fn editable(self, n: &str) -> bool {
+        !(self.is_cell() && n == designcraft_doc::NO_CELL_STYLE)
+    }
+
     fn first_name(self) -> &'static str {
         if self.is_cell() { "Cell Style 1" } else { "Table Style 1" }
     }
@@ -373,9 +385,9 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
         .collect();
     let open = app.ui.style_groups_open.clone();
     // The style Delete acts on: the current one, unless it is a built-in one.
-    let deletable = current_name.clone().filter(|n| !n.starts_with('['));
-    // [No table style] (a table whose link was broken) is no style to edit or copy.
-    let editable_current = current_name.clone().filter(|n| n != designcraft_doc::NO_CELL_STYLE && n != designcraft_doc::NO_TABLE_STYLE);
+    let deletable = current_name.clone().filter(|n| !kind.built_in(n));
+    // [No table style] (a table whose link was broken) is no style to edit, copy or redefine.
+    let editable_current = current_name.clone().filter(|n| kind.editable(n) && n != designcraft_doc::NO_TABLE_STYLE);
     let can_redefine = designcraft_engine::cmd::find_command(kind.redefine()).is_some_and(|c| (c.enabled)(&app.session).is_ok())
         && current_name.as_deref().is_some_and(|n| n != designcraft_doc::NO_TABLE_STYLE);
     // Whether Break Link to Style applies, and the style it breaks from: any table style but [No table style]
@@ -584,7 +596,7 @@ fn apply(kind: Kind, n: &str, clear_overrides: bool, clear_cell_styles: bool) ->
 /// no target, the second makes the style the default for new tables first. Alt clears overrides as it applies;
 /// Alt+Shift in Table Styles also clears the cells' own cell styles.
 fn click_steps(panel: &Panel<'_>, n: &str, double: bool, (alt, shift): (bool, bool)) -> Vec<Step> {
-    let editable = n != designcraft_doc::NO_CELL_STYLE;
+    let editable = panel.kind.editable(n);
     let mut steps = Vec::new();
     if double {
         if !panel.kind.is_cell() && !panel.target {
@@ -653,7 +665,7 @@ fn style_menu(
     let kind = panel.kind;
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let label = style_text(lang, n);
-    let editable = n != designcraft_doc::NO_CELL_STYLE;
+    let editable = kind.editable(n);
     let row_label = format!("{label}{}", if panel.current == Some(n) && panel.overrides.is_some() { "+" } else { "" });
     let menu = Menu::context(row_label, opener.0).id(opener.1).show(ui, |ui, _| {
         if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", label), true) {
@@ -782,5 +794,22 @@ mod tests {
         idle(&mut h, 3);
         double_click(&mut h, "Grid");
         assert_eq!(default_table(&h), before, "no setDefault with a table");
+    }
+
+    /// A table style a loaded document names `[None]` is an ordinary table style: it has options. Only the cell
+    /// style of that name holds no formatting.
+    #[test]
+    fn a_table_style_named_like_the_empty_cell_style_has_options() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.session
+            .edit(|d, _| {
+                d.styles_mut().table.push(designcraft_doc::TableStyle { name: designcraft_doc::NO_CELL_STYLE.into(), ..Default::default() });
+                Ok(())
+            })
+            .unwrap();
+        let mut h = harness(app);
+        double_click(&mut h, designcraft_doc::NO_CELL_STYLE);
+        assert_eq!(h.state_mut().ui.dialog.take().map(|d| d.id), Some("tableStyleOptions".to_owned()));
     }
 }

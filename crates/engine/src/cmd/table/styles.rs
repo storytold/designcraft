@@ -397,7 +397,7 @@ impl Follow<'_> {
 }
 
 /// How one table follows a catalog change: its style name after, its resolved table style before
-/// and after, and the owner cells whose chain changes.
+/// and after, and the cells whose chain changes.
 struct TableMove {
     name: String,
     old_ts: designcraft_doc::TableStyle,
@@ -405,7 +405,7 @@ struct TableMove {
     cells: Vec<CellMove>,
 }
 
-/// How one owner cell follows: its chains before and after, its `style` after, and whether its
+/// How one cell follows: its chains before and after, its `style` after, and whether its
 /// values move to the new chain (false: they stay, [`Follow::keep_cell_look`]).
 struct CellMove {
     at: (usize, usize),
@@ -424,10 +424,8 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
     let new_ts = after.table_style_named(&name);
     let mut cells = Vec::new();
     if cells_changed || old_ts != new_ts {
-        let mut owners = t.owners();
-        owners.sort_unstable();
-        owners.dedup();
-        for (r, c) in owners {
+        // Covered cells too: merging keeps their formatting for an unmerge to show.
+        for (r, c) in t.positions() {
             let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
             let old = CellChain::build(&before.cell, &old_ts, t, r, c, &cell.style, false);
             let direct = old.direct.as_deref().map(|d| f.cell_after(d)).unwrap_or_default();
@@ -530,6 +528,23 @@ fn loops_back(name: &str, styles: &[(String, Option<String>)]) -> bool {
 /// style's missing base has, or a base that now loops. `styles` is the catalog after the edit.
 pub(crate) fn check_no_loop(cmd: &str, name: &str, styles: &[(String, Option<String>)]) -> Result<()> {
     if loops_back(name, styles) { Err(bad(cmd, "based-on would create a cycle")) } else { Ok(()) }
+}
+
+/// Refuse renames (`from`, `to`) of several styles whose final catalog has one of them based on itself.
+/// `before` and `after` are the catalog before and after the renames. As with an edit, a style already in
+/// a loop doesn't refuse its rename: a rename keeps a loop, it creates none through that style.
+pub(crate) fn check_renames_no_loop(
+    cmd: &str,
+    renames: &[(String, String)],
+    before: &[(String, Option<String>)],
+    after: &[(String, Option<String>)],
+) -> Result<()> {
+    for (from, to) in renames {
+        if !loops_back(from, before) {
+            check_no_loop(cmd, to, after)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuse an edit of the style `name` only for a loop the edit creates: a style already in a loop can still
@@ -909,20 +924,19 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
     crate::cmd::style::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Table, "style.table.duplicate")
 }
 
-/// Deleting with Preserve Formatting off: the attributes `style` (resolved) sets and `cell` does
-/// not override go back to a new cell's values, and the cell loses the style name. Paragraphs
-/// keep their paragraph style.
-fn strip_cell_style(style: &designcraft_doc::CellStyle, cell: &mut designcraft_doc::Cell) {
-    let overridden = style.differs(cell);
-    let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
-    style.reset_only(cell, &attrs);
+/// Deleting with Preserve Formatting off: the attributes the styles of `chain` (resolved, in the
+/// order they were applied) set go back to a new cell's values, except those where `cell`
+/// overrides the value the chain gave it, and the cell loses the style name. Paragraphs keep their
+/// paragraph style.
+fn strip_cell_styles(chain: &[designcraft_doc::CellStyle], cell: &mut designcraft_doc::Cell) {
+    designcraft_doc::CellStyle::reset_chain(chain, cell);
     cell.style.clear();
 }
 
 /// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
 /// not override go back to a new table's values, cells still holding a region style `style`
 /// names lose it and the other region styles their place gives them, as in
-/// [`strip_cell_style`], and the table loses the style name.
+/// [`strip_cell_styles`], and the table loses the style name.
 fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
     let overridden = style.differs(t);
     let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
@@ -938,15 +952,12 @@ fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_d
     for r in 0..t.rows.len() {
         for c in 0..nc {
             let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()).filter(|h| names.contains(&h)) else { continue };
-            // The cell holds the highest-precedence style it got, and the lower ones under it:
-            // strip from the top, so a lower style's value for an attribute the top one set reads
-            // as overridden and stays reset.
-            let mut order = vec![held.clone()];
-            order.extend(style.region_styles(t, r, c).into_iter().rev().filter(|n| *n != held));
+            // The cell holds the highest-precedence style it got, applied over the lower ones.
+            let mut chain: Vec<_> = style.region_styles(t, r, c).into_iter().filter(|n| *n != held).collect();
+            chain.push(held);
+            let chain: Vec<_> = chain.iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
             if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                for region in &order {
-                    strip_cell_style(&designcraft_doc::resolve_cell_style(cells, region), cell);
-                }
+                strip_cell_styles(&chain, cell);
             }
         }
     }
@@ -1006,7 +1017,7 @@ pub(crate) fn delete_cell_style(d: &mut Document, name: &str, repl: &str, strip:
             |t| {
                 for cell in t.cells.iter_mut().filter(|c| c.style == name) {
                     if strip {
-                        strip_cell_style(&gone, cell);
+                        strip_cell_styles(std::slice::from_ref(&gone), cell);
                     }
                     cell.style.clear();
                 }
@@ -1060,10 +1071,14 @@ pub(crate) fn delete_table_style(d: &mut Document, name: &str, repl: &str, strip
 }
 
 /// `style.table.setDefault`: the table style `table.insert` and `table.convertFromText` apply when
-/// they name none; [Basic Table] resets it to no style.
+/// they name none; [Basic Table] resets it to no style, and [No table style] is refused.
 pub(super) fn set_default(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.setDefault";
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    // [No table style] marks a broken link, not a style a new table can take.
+    if name == designcraft_doc::NO_TABLE_STYLE {
+        return Err(bad(ID, format!("`{name}` can't be the default table style")));
+    }
     let styles = &s.doc()?.doc.styles;
     if name != designcraft_doc::BASIC_TABLE && !styles.table.iter().any(|t| t.name == name) {
         return Err(bad(ID, format!("no table style `{name}`")));

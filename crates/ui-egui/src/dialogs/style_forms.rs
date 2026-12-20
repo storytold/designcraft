@@ -717,7 +717,8 @@ pub(crate) fn open_delete(app: &mut DesignApp, kind: StyleKind, names: &[String]
     if names.len() > 1 {
         fields["names"] = json!(names);
     }
-    app.ui.dialog = Some(bound_dialog(app, delete_id(kind), fields));
+    let dialog = bound_dialog(app, delete_id(kind), fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// New Style Group: a group inside `parent` (`""`: the root), named with the first free "Style Group N", that takes
@@ -731,13 +732,15 @@ pub(crate) fn open_new_group(app: &mut DesignApp, kind: StyleKind, parent: &str,
         .find(|n| !groups.contains(&join(parent, n)))
         .unwrap_or_default();
     let fields = json!({"kind": kind.id(), "parent": parent, "names": names, "name": name});
-    app.ui.dialog = Some(bound_dialog(app, GROUP_NAME_ID, fields));
+    let dialog = bound_dialog(app, GROUP_NAME_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// Rename Style Group: the last segment of `group`'s path.
 pub(crate) fn open_rename_group(app: &mut DesignApp, kind: StyleKind, group: &str) {
     let fields = json!({"kind": kind.id(), "group": group, "parent": designcraft_doc::group_of(group), "name": designcraft_doc::leaf_of(group)});
-    app.ui.dialog = Some(bound_dialog(app, GROUP_NAME_ID, fields));
+    let dialog = bound_dialog(app, GROUP_NAME_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// Copy To Group for `names` and `groups` of `kind`.
@@ -746,7 +749,8 @@ pub(crate) fn open_copy_to_group(app: &mut DesignApp, kind: StyleKind, names: Ve
         return;
     }
     let fields = json!({"kind": kind.id(), "names": names, "groups": groups, "group": ""});
-    app.ui.dialog = Some(bound_dialog(app, COPY_TO_GROUP_ID, fields));
+    let dialog = bound_dialog(app, COPY_TO_GROUP_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// The styles in `group` and its subgroups, in the order the panel lists them.
@@ -775,7 +779,8 @@ pub(crate) fn open_delete_group(app: &mut DesignApp, kind: StyleKind, group: &st
     let Some(st) = app.session.active() else { return };
     let names = styles_in_group(&st.doc.styles, kind, group);
     let fields = json!({"kind": kind.id(), "group": group, "names": names, "page": 0, "replace": {}, "preserve": {}});
-    app.ui.dialog = Some(bound_dialog(app, DELETE_GROUP_ID, fields));
+    let dialog = bound_dialog(app, DELETE_GROUP_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
 }
 
 /// A dialog's title.

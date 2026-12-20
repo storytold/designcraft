@@ -89,6 +89,9 @@ fn redefine_from_a_table_whose_fills_start_at_zero_keeps_the_fills() {
     s.execute("style.table.redefine", &json!({"table": table})).unwrap();
     let t = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].clone();
     assert!(t.options.alt_rows.is_some(), "the fills the redefine captured stay on the table");
+    let found = s.execute("table.styleOverrides", &json!({"table": table})).unwrap();
+    let overrides = found["table"]["overrides"].as_array().unwrap();
+    assert!(!overrides.iter().any(|a| a == "rowFills"), "the style holds the fills the table paints: {overrides:?}");
 }
 
 /// The composed height of the table's first row.
@@ -163,6 +166,36 @@ fn sort_keeps_built_ins_first_and_orders_the_rest_by_name() {
     assert_eq!(listed["cell"], json!(["[None]", "Alpha", "beta", "Delta", "gamma", "Heads/ace", "Heads/zed"]));
 }
 
+#[test]
+fn group_refuses_a_move_to_a_bracketed_name() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    for name in ["Group/[No table style]", "Group/Grid"] {
+        s.execute("style.table.create", &json!({"name": name})).unwrap();
+    }
+    let before = s.execute("style.list", &json!({})).unwrap()["table"].clone();
+
+    let names = json!(["Group/Grid", "Group/[No table style]"]);
+    assert!(s.execute("style.group", &json!({"kind": "table", "names": names, "group": ""})).is_err());
+    assert_eq!(s.execute("style.list", &json!({})).unwrap()["table"], before, "nothing moves, not even the valid one");
+
+    s.execute("style.group", &json!({"kind": "table", "names": ["Group/Grid"], "group": ""})).unwrap();
+    assert_ne!(s.execute("style.list", &json!({})).unwrap()["table"], before, "a move to an ordinary name goes through");
+}
+
+#[test]
+fn group_refuses_a_move_that_closes_a_based_on_loop() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    // B names A's grouped name as its base before A moves there.
+    s.execute("style.cell.create", &json!({"name": "A", "basedOn": "B"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "B", "basedOn": "Group/A"})).unwrap();
+    let before = s.execute("style.list", &json!({})).unwrap()["cell"].clone();
+
+    assert!(s.execute("style.group", &json!({"kind": "cell", "names": ["A"], "group": "Group"})).is_err());
+    assert_eq!(s.execute("style.list", &json!({})).unwrap()["cell"], before);
+}
+
 /// A table whose first cell uses a cell style setting fill and insets, with the insets
 /// overridden on the cell; the cell before and after deleting that style, with `preserveFormatting`
 /// when given.
@@ -208,21 +241,53 @@ fn delete_without_preserve_formatting_strips_every_region_style_a_cell_got() {
     let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
     let sid = r["story"].as_u64().unwrap();
     s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
-    s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
     // A header cell gets the body style first, then the header style over it.
-    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
-    s.execute("style.cell.create", &json!({"name": "Head", "vj": "center"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 9})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "vj": "center", "fill": "[Paper]"})).unwrap();
     s.execute("style.table.create", &json!({"name": "Grid", "body": "Body", "header": "Head"})).unwrap();
     s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
-    let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables.values().next().unwrap().cell(0, 0).unwrap().clone();
+    // The other header cell's fill, set by hand, overrides the header style with the body style's value.
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 1, "fill": "[Black]"})).unwrap();
+    let at = |s: &Session, c| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, c).unwrap().clone();
+    let header = |s: &Session| at(s, 0);
     let blank = Cell::default();
     let styled = header(&s);
     assert_eq!(styled.style, "Head");
-    assert!(styled.fill != blank.fill && styled.vj != blank.vj, "the header cell has both styles' attributes");
+    assert!(styled.insets != blank.insets && styled.vj != blank.vj, "the header cell has both styles' attributes");
 
     s.execute("style.table.delete", &json!({"name": "Grid", "preserveFormatting": false})).unwrap();
     let stripped = header(&s);
     assert_eq!(stripped.vj, blank.vj, "the header style's attribute goes");
-    assert_eq!(stripped.fill, blank.fill, "and so does the body style's");
+    assert_eq!(stripped.insets, blank.insets, "and so does the body style's");
+    assert_eq!(stripped.fill, blank.fill, "and the fill both set");
     assert!(stripped.style.is_empty());
+    assert_eq!(at(&s, 1).fill, "[Black]", "a fill set over the header style stays, though it equals the body style's");
+}
+
+#[test]
+fn delete_without_preserve_formatting_keeps_only_the_stroke_fields_a_cell_overrides() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "stroke": {"weight": 2, "color": "[Paper]"}})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "stroke": {"weight": 2, "color": "[Black]"}})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Grid", "body": "Body", "header": "Head"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
+    // The header cell's stroke colour, set by hand, overrides the header style with the body style's value.
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"color": "[Paper]", "edges": ["all"]}})).unwrap();
+    let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    let blank = Cell::default();
+    let styled = header(&s);
+    assert!(styled.strokes.iter().zip(&blank.strokes).all(|(e, b)| e.weight != b.weight && e.color != b.color));
+
+    s.execute("style.table.delete", &json!({"name": "Grid", "preserveFormatting": false})).unwrap();
+    let stripped = header(&s);
+    for (i, edge) in stripped.strokes.iter().enumerate() {
+        assert_eq!(edge.color, styled.strokes[i].color, "edge {i}: the colour set by hand stays");
+        assert_eq!(edge.weight, blank.strokes[i].weight, "edge {i}: the weight the styles set goes back to a new cell's");
+    }
 }

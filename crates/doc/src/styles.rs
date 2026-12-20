@@ -475,6 +475,13 @@ impl AltFillsAttrs {
             return;
         }
         let mut value = fills.clone().unwrap_or_default();
+        self.set_on(&mut value);
+        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
+        *fills = (value.first > 0).then_some(value);
+    }
+
+    /// Writes the attributes set here into `value`, which stays a pattern whatever its counts.
+    pub(crate) fn set_on(&self, value: &mut crate::table::AltFills) {
         if let Some(v) = self.first {
             value.first = v;
         }
@@ -499,8 +506,6 @@ impl AltFillsAttrs {
         if let Some(v) = self.skip_last {
             value.skip_last = v;
         }
-        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
-        *fills = (value.first > 0).then_some(value);
     }
 }
 
@@ -734,7 +739,9 @@ impl TableStyle {
             for c in 0..nc {
                 let names = self.region_styles(t, r, c);
                 if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                    for name in &names {
+                    // A region naming no style in the catalog is skipped, as `CellChain::build`
+                    // skips it, so `cell.style` never names a missing style.
+                    for name in names.iter().filter(|name| cells.iter().any(|s| s.name == **name)) {
                         resolve_cell_style(cells, name).apply_to(cell);
                     }
                 }
@@ -821,6 +828,45 @@ impl TableStyle {
     }
 }
 
+impl CellStyle {
+    /// Overlay the attributes `style` sets, as a style based on this one or a later region
+    /// style applied over it would: stroke edges field by field. Name and based-on stay.
+    pub fn merge(&mut self, style: &CellStyle) {
+        if style.fill.is_some() {
+            self.fill = style.fill.clone();
+        }
+        if style.fill_tint.is_some() {
+            self.fill_tint = style.fill_tint;
+        }
+        if let Some(insets) = style.insets {
+            self.inset_overrides = insets.map(Some);
+        }
+        for (slot, value) in self.inset_overrides.iter_mut().zip(style.inset_overrides) {
+            if value.is_some() {
+                *slot = value;
+            }
+        }
+        if style.vj.is_some() {
+            self.vj = style.vj;
+        }
+        if style.first_baseline.is_some() {
+            self.first_baseline = style.first_baseline;
+        }
+        if style.first_baseline_min.is_some() {
+            self.first_baseline_min = style.first_baseline_min;
+        }
+        if let Some(stroke) = &style.stroke {
+            self.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));
+        }
+        for (slot, attrs) in self.strokes.iter_mut().zip(&style.strokes) {
+            slot.merge(attrs);
+        }
+        if style.paragraph_style.is_some() {
+            self.paragraph_style = style.paragraph_style.clone();
+        }
+    }
+}
+
 /// Resolve a cell style with the same 32-level/cycle limit as paragraph styles.
 pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
     let mut chain = Vec::new();
@@ -834,38 +880,7 @@ pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
     }
     let mut out = CellStyle { name: name.into(), ..Default::default() };
     for style in chain.into_iter().rev() {
-        if style.fill.is_some() {
-            out.fill = style.fill.clone();
-        }
-        if style.fill_tint.is_some() {
-            out.fill_tint = style.fill_tint;
-        }
-        if let Some(insets) = style.insets {
-            out.inset_overrides = insets.map(Some);
-        }
-        for (slot, value) in out.inset_overrides.iter_mut().zip(style.inset_overrides) {
-            if value.is_some() {
-                *slot = value;
-            }
-        }
-        if style.vj.is_some() {
-            out.vj = style.vj;
-        }
-        if style.first_baseline.is_some() {
-            out.first_baseline = style.first_baseline;
-        }
-        if style.first_baseline_min.is_some() {
-            out.first_baseline_min = style.first_baseline_min;
-        }
-        if let Some(stroke) = &style.stroke {
-            out.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));
-        }
-        for (slot, attrs) in out.strokes.iter_mut().zip(&style.strokes) {
-            slot.merge(attrs);
-        }
-        if style.paragraph_style.is_some() {
-            out.paragraph_style = style.paragraph_style.clone();
-        }
+        out.merge(style);
     }
     out
 }
@@ -1191,5 +1206,21 @@ mod tests {
         let names = ["Body", "Body 2"];
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Body"), "Body 3");
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Head"), "Head");
+    }
+
+    #[test]
+    fn clearing_overrides_under_a_style_that_sets_only_a_fill_colour_keeps_the_tables_own_counts() {
+        let own = crate::table::AltFills { first: 2, first_color: "[Paper]".into(), next: 2, next_color: "[Black]".into(), ..Default::default() };
+        let mut t = crate::table::Table::new(1, 4, 4, 0, 0, 100.0);
+        t.options.alt_rows = Some(own.clone());
+        t.options.alt_cols = Some(own.clone());
+        let colour = AltFillsAttrs { first_color: Some("[Black]".into()), ..Default::default() };
+        let ts = TableStyle { name: "Tinted".into(), row_fills: colour.clone(), column_fills: colour, ..Default::default() };
+        restyle_table(&mut t, &ts, &ts, false);
+        for fills in [&t.options.alt_rows, &t.options.alt_cols] {
+            let fills = fills.as_ref().expect("the pattern stays");
+            assert_eq!((fills.first, fills.next), (own.first, own.next), "the style sets no counts");
+            assert_ne!(fills.first_color, own.first_color, "the style's colour replaces the table's own");
+        }
     }
 }

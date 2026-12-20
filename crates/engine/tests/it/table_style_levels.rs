@@ -40,6 +40,22 @@ fn a_style_edit_keeps_cell_overrides_and_passes_on_the_rest() {
     assert_eq!(own.insets, other.insets);
 }
 
+/// A value the cell sets on one part of an edge keeps only that part: an edit of the style's
+/// edge colour still reaches a cell whose edge weight is its own.
+#[test]
+fn a_style_edit_moves_the_parts_of_an_edge_the_cell_leaves_to_it() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Ruled", "stroke": {"weight": 1, "color": "[Black]"}})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Ruled", "table": table})).unwrap();
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 3, "edges": "top"}})).unwrap();
+    let before = cell(&s, sid, table, 0, 0).strokes[0].clone();
+
+    s.execute("style.cell.edit", &json!({"name": "Ruled", "stroke": {"weight": 1, "color": CYAN}})).unwrap();
+    let top = cell(&s, sid, table, 0, 0).strokes[0].clone();
+    assert_eq!(top.color, CYAN, "the colour the cell leaves to the style follows the edit");
+    assert_eq!(top.weight, before.weight, "the weight the cell set stays");
+}
+
 /// A cell style applied to a cell directly sits above the region styles of the table style, so
 /// an edit of the table's body region leaves it, while the body cells follow the new region.
 #[test]
@@ -56,6 +72,24 @@ fn a_table_style_edit_keeps_a_directly_applied_cell_style() {
     let (direct, body) = (cell(&s, sid, table, 0, 0), cell(&s, sid, table, 1, 1));
     assert_eq!((direct.style.as_str(), direct.fill.as_str()), ("Note", "[Black]"), "the direct style stays");
     assert_eq!((body.style.as_str(), body.fill.as_str()), ("Wide Body", CYAN), "region cells follow the region");
+}
+
+/// Merging keeps a covered cell's formatting for an unmerge to show, so a style edit reaches the
+/// covered cell too and the unmerged cell shows the edited value.
+#[test]
+fn a_style_edit_reaches_cells_a_merge_covers() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    s.execute("table.merge", &json!({"table": table, "rows": [1, 1], "cols": [0, 1]})).unwrap();
+    let before = cell(&s, sid, table, 1, 1);
+
+    s.execute("style.cell.edit", &json!({"name": "Body", "fill": CYAN})).unwrap();
+    s.execute("table.unmerge", &json!({"table": table, "row": 1, "col": 0})).unwrap();
+    let (owner, uncovered) = (cell(&s, sid, table, 1, 0), cell(&s, sid, table, 1, 1));
+    assert_ne!(uncovered.fill, before.fill, "the uncovered cell follows the edit");
+    assert_eq!(uncovered.fill, owner.fill, "and matches the cell that covered it");
 }
 
 /// A table style that sets only part of the row fill pattern leaves the rest to the table: a

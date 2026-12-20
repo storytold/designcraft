@@ -6,11 +6,11 @@ use designcraft_doc::{StyleKind, Styles};
 use super::kinds::kind_param;
 use super::{Result, Session, Value, json};
 
-/// The sorted order as indices into `names`: built-ins (`[…]`) first in their current order, then
-/// ungrouped styles, then each group (`Group/Name`) with its styles among themselves. Names compare
-/// lowercased, ties by bytes.
-fn sorted(names: &[&str]) -> Vec<usize> {
-    let (mut order, mut rest): (Vec<usize>, Vec<usize>) = (0..names.len()).partition(|&i| names[i].starts_with('['));
+/// The sorted order as indices into `names` of kind `kind`: built-ins first in their current order,
+/// then ungrouped styles, then each group (`Group/Name`) with its styles among themselves. Names
+/// compare lowercased, ties by bytes.
+fn sorted(kind: StyleKind, names: &[&str]) -> Vec<usize> {
+    let (mut order, mut rest): (Vec<usize>, Vec<usize>) = (0..names.len()).partition(|&i| kind.is_builtin(names[i]));
     rest.sort_by_cached_key(|&i| {
         let name = names[i];
         let (group, base) = name.rsplit_once('/').unwrap_or(("", name));
@@ -29,7 +29,7 @@ fn reorder<T>(v: &mut Vec<T>, order: &[usize]) {
 pub(super) fn sort(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.sort";
     let kind = kind_param(ID, p)?;
-    let order = sorted(&s.doc()?.doc.styles.names(kind));
+    let order = sorted(kind, &s.doc()?.doc.styles.names(kind));
     if order.iter().enumerate().all(|(i, &j)| i == j) {
         return Ok(json!({"order": s.doc()?.doc.styles.names(kind)}));
     }
