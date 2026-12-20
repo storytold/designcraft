@@ -17433,6 +17433,28 @@ fn footer_rows_follow_where_the_table_continues() {
     assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the row starts in the next frame");
     assert!(frags[0].1.cell(4, 0).is_some(), "the column it leaves ends with the footer");
 
+    // A row too tall for frame 1's second column goes on to frame 2, so frame 1's one fragment
+    // ends with the footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 80.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(
+        0,
+        table(2, |t| {
+            for (row, h) in t.rows.iter_mut().zip([30.0, 100.0, 10.0]) {
+                row.height = h;
+            }
+            t.options.footer_break = Break::OncePerFrame;
+        }),
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the tall row skips the second column");
+    assert!(frags[0].1.cell(2, 0).is_some(), "frame 1 ends with the footer");
+
     // Two 50 pt body rows kept together and an 80 pt footer in a 125 pt frame: with Skip Last
     // the run fits whole, with no footer under it.
     let mut d = Document::new(&NewDocument::default());
