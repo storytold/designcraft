@@ -340,19 +340,34 @@ impl Tool for EyedropperTool {
             }
             return vec![Action::Exec("color.sample".into(), p)];
         }
-        let Some((sr, id)) = hit else { return vec![] };
+        let Some((_, id)) = hit else { return vec![] };
         if !selected {
             return vec![Action::Exec("selection.set".into(), json!({"ids": [id.0]}))];
         }
         // With text selected, clicking text picks up its formatting (InDesign's Eyedropper).
-        if cx.selection.text.is_some() && cx.doc.item(id).is_some_and(|it| it.is_text_frame()) {
-            let p = cx.layout.to_spread(sr, ev.pos);
-            return vec![Action::Exec("type.pickUpFormat".into(), json!({"frame": id.0, "point": [p.x, p.y]}))];
+        // A text frame inside a group counts too.
+        if cx.selection.text.is_some()
+            && let Some((fsr, frame)) = cx.hit_text_frame(ev.pos)
+        {
+            let p = cx.layout.to_spread(fsr, ev.pos);
+            return vec![Action::Exec("type.pickUpFormat".into(), json!({"frame": frame.0, "point": [p.x, p.y]}))];
         }
         // With text selected, the text takes the object's fill colour, or its stroke colour when
         // the Stroke box is in front.
-        let mut p = json!({"from": id.0});
-        if cx.stroke_in_front {
+        // Over a group the colour comes from the frontmost shape under the pointer that has one.
+        let stroke = cx.stroke_in_front;
+        let mut from = id;
+        if cx.selection.items.is_empty()
+            && let Some(it) = cx.doc.item(id)
+            && let Some((_, sp)) = cx.layout.spread_at(ev.pos)
+        {
+            let has_colour = |c: &designcraft_doc::Item| if stroke { !c.stroke.is_none() } else { !c.fill.is_none() };
+            if let Some(found) = designcraft_doc::hit_descendant(it, sp, cx.tol(4.0), &|c| !c.is_group() && has_colour(c)) {
+                from = found;
+            }
+        }
+        let mut p = json!({"from": from.0});
+        if stroke {
             p["target"] = json!("stroke");
         }
         vec![Action::Exec("object.matchAttributes".into(), p)]

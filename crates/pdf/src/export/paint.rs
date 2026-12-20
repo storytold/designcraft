@@ -91,6 +91,15 @@ impl Exporter<'_> {
                 }
             }
         }
+        // Into sRGB every stop is RGB: a grey stop beside others is the same display grey in RGB,
+        // so the shading has one space and nothing to warn about.
+        if self.srgb && expanded.iter().any(|(_, c, _)| !matches!(c, Color::Gray { .. })) {
+            for (_, c, _) in &mut expanded {
+                if let Color::Gray { k } = *c {
+                    *c = Color::rgb(1.0 - k, 1.0 - k, 1.0 - k);
+                }
+            }
+        }
         // A PDF shading needs one color space. Midpoint expansion can introduce RGB even
         // when every authored stop is CMYK/Gray; PDF/A can also change the output space.
         let components = |c: &Color| match c {

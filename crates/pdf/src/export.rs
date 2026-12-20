@@ -31,6 +31,7 @@ use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 mod booklet;
 mod common;
 mod graphics;
+mod grayscale;
 mod images;
 mod metadata;
 mod paint;
@@ -41,6 +42,7 @@ pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, me
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
+pub use grayscale::{GrayPage, gray_pdf};
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
@@ -110,6 +112,9 @@ pub(crate) struct Exporter<'a> {
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
+    /// Output into sRGB: as `rgb_only`, and spot colours (whatever the Ink Manager says) and
+    /// [Registration] are written as process colours, so the file names no ink.
+    pub(crate) srgb: bool,
     /// Output: colours and images go into this destination CMYK.
     pub(crate) to_cmyk: Option<Arc<crate::color_out::CmykConverter>>,
     /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and

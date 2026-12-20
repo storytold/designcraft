@@ -8,7 +8,6 @@ use super::text_forms::pick_list;
 use super::{CHANGE_FORMAT, CharFields, Dialog, FIND_FORMAT, FORMAT_EDIT, FORMAT_SECTIONS};
 use super::{char_sections, framework::Form};
 use crate::DesignApp;
-use crate::framework_transform::Artwork;
 use craft_ui_panels::dialog::Dialog as FrameworkDialog;
 use craft_ui_panels::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui_widgets::buttons::{Button, IconButton};
@@ -576,7 +575,7 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
             d.fields.insert(key.into(), json!(value));
         }
         let picker_label = tr(if find_field { "Insert Special Character for Find" } else { "Insert Special Character for Change" });
-        let opener = IconButton::new(IconSpec::glyph(&Artwork("chevron-right")))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id("chevron-right")))
             .id_salt(("find_special", key))
             .label(picker_label.clone())
             .tooltip(picker_label.clone())
@@ -615,7 +614,7 @@ fn format_box(ui: &mut Ui, d: &mut Dialog, lang: &str, find: bool) {
             });
             Stack::new().id_salt(("find_format_buttons", key)).show(ui, |ui, _| {
                 let specify = tr(specify);
-                if IconButton::new(IconSpec::glyph(&Artwork("find-format")))
+                if IconButton::new(IconSpec::svg(crate::icons::id("find-format")))
                     .id_salt(("find_format_specify", key))
                     .label(specify.clone())
                     .tooltip(specify)
@@ -637,7 +636,7 @@ fn format_box(ui: &mut Ui, d: &mut Dialog, lang: &str, find: bool) {
                     d.fields.insert(FORMAT_EDIT.into(), Value::Object(edit));
                 }
                 let clear = tr("Clear specified attributes");
-                if IconButton::new(IconSpec::glyph(&Artwork("trash")))
+                if IconButton::new(IconSpec::svg(crate::icons::id("trash")))
                     .id_salt(("find_format_clear", key))
                     .label(clear.clone())
                     .tooltip(clear)
@@ -661,16 +660,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         d.fields.remove(FORMAT_EDIT);
         return;
     };
-    let mut fd = Dialog {
-        id: "changeFormat".into(),
-        fields: d.fields.get(FORMAT_EDIT).and_then(Value::as_object).cloned().unwrap_or_default(),
-        unit: d.unit,
-        vertical_unit: None,
-        contents: None,
-        document: None,
-        announce_status: false,
-        move_pages_source: None,
-    };
+    let mut fd = Dialog::new("changeFormat", d.fields.get(FORMAT_EDIT).cloned().unwrap_or_default());
+    fd.unit = d.unit;
     if fd.s("section").is_empty() {
         fd.fields.insert("section".into(), json!("style"));
     }
@@ -678,7 +669,7 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let base = json!({});
     let cf = CharFields { base: &base, sparse: true };
     let mut opened = true;
-    let out = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
+    let dialog = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
         .id_salt("find_format_settings")
         .opened(Bind::bound(&mut opened))
         .enabled(ui.is_enabled())
@@ -686,7 +677,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         .closable(false)
         .outer_gesture(false)
         .close_on_enter(true)
-        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
+        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)]);
+    let out = super::framework::in_own_window(dialog, super::framework::own_windows(app), true)
         .show(ui, |ui, _| {
             let section = fd.s("section");
             Row::new().id_salt("find_format_layout").fill_width().gap(Gap::Section).show(ui, |ui, _| {
@@ -829,6 +821,15 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         if !d.s("error").is_empty() {
             line(ui, &d.s("error"));
         }
+        // In a browser, which can't look beside the file: the package folder (or its Document Fonts folder) brings the
+        // document's own fonts, as opening it on the desktop does.
+        if missing_count > 0
+            && app.services.pick_folder.is_some()
+            && Button::new(tr("Choose the Document's Folder…")).id_salt("find_font_document_folder").show(ui).clicked()
+            && let Err(e) = app.pick_folder("documentFonts")
+        {
+            d.fields.insert("error".into(), json!(e));
+        }
         line(
             &mut *ui,
             &tr("Fonts in Document: {count}    Missing: {missing}")
@@ -885,7 +886,8 @@ fn user_dictionary(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
         line(ui, &tr("Type a word with ~ at each allowed break (ex~am~ple); without ~ the word is never hyphenated."));
         Row::new().id_salt("user_dictionary_add").fill_width().show(ui, |ui, _| {
             text(ui, d, "word", &tr("Word"), true);
-            add |= Button::new(tr("Add")).id_salt("user_dictionary_add_button").show(ui).clicked();
+            add |=
+                Button::new(crate::i18n::tr_context(&lang, "Add", "dictionary").to_owned()).id_salt("user_dictionary_add_button").show(ui).clicked();
         });
         Stack::new().id_salt("user_dictionary_words").fill_width().scroll(Scroll::vertical()).room_height(180.0).show(ui, |ui, _| {
             for (at, word) in words.iter().enumerate() {
@@ -1044,6 +1046,30 @@ mod tests {
     }
 
     /// Regression: Replace All sends the chosen font and replacement to `font.replace` and keeps the dialog open.
+    /// In a browser (it has a folder picker and can't look beside the file), Find Font offers Choose the Document's
+    /// Folder… while fonts are missing, and the button asks for the document's fonts; on the desktop, or with none
+    /// missing, there is no such button.
+    #[test]
+    fn find_font_offers_the_documents_folder_in_a_browser_while_fonts_are_missing() {
+        const BUTTON_LABEL: &str = "Choose the Document's Folder\u{2026}";
+        let fonts = |missing: bool| json!({"_fonts": [{"family": "Gone Family", "style": "Regular", "missing": missing}]});
+        let h = open(app_with_text(), "findFont", fonts(true));
+        assert!(!kit::shows(&h, BUTTON_LABEL), "the desktop reads the folder beside the file itself");
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+        let browser = || {
+            let mut app = app_with_text();
+            let seen = asked.clone();
+            app.services.pick_folder = Some(Box::new(move |request: crate::ImportRequest| seen.lock().unwrap().push(request.purpose)));
+            app
+        };
+        let h = open(browser(), "findFont", fonts(false));
+        assert!(!kit::shows(&h, BUTTON_LABEL), "nothing is missing");
+        let mut h = open(browser(), "findFont", fonts(true));
+        kit::click(&mut h, BUTTON, BUTTON_LABEL, 0);
+        assert_eq!(*asked.lock().unwrap(), ["folder:documentFonts"]);
+        assert_eq!(kit::draft(&h).s("error"), "", "the request went out");
+    }
+
     #[test]
     fn find_font_replace_all_sends_the_draft_and_stays_open() {
         let mut h = open(app_with_text(), "findFont", json!({}));

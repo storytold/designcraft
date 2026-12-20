@@ -32,6 +32,17 @@ struct Target {
     spread: Option<usize>,
 }
 
+impl Target {
+    /// The page number, or the first and last of the pages of a spread (`2-3`).
+    fn label(&self) -> String {
+        match (self.pages.first(), self.pages.last()) {
+            (Some(a), Some(b)) if a != b => format!("{}-{}", a + 1, b + 1),
+            (Some(a), _) => (a + 1).to_string(),
+            _ => 1.to_string(),
+        }
+    }
+}
+
 /// `so_far` plus the base64 that `bytes` encode to, or an error when the images come to more than
 /// `limit` of it. The length is projected from the encoded image rather than measured after
 /// encoding it again, so the limit is not passed in order to discover it.
@@ -91,7 +102,18 @@ fn color_param(id: &str, p: &Value, kind: Kind) -> Result<ImageColor> {
     Ok(color)
 }
 
-fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Value> {
+/// What an image export asks for, checked: the images it makes and the options of each.
+struct Plan {
+    targets: Vec<Target>,
+    ppi: f64,
+    quality: u8,
+    color: ImageColor,
+    transparent: bool,
+    bleed: bool,
+    path: Option<String>,
+}
+
+fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
     let st = s.doc()?;
     let count = st.doc.page_count();
     let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());
@@ -141,6 +163,21 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     } else {
         pages.iter().map(|&abs| Target { pages: vec![abs], spread: None }).collect()
     };
+    Ok(Plan { targets, ppi, quality, color, transparent, bleed, path })
+}
+
+/// The labels (`3`, `2-3`) the images of an export of `p` are numbered by, once its options are
+/// checked: the same refusals as running `file.exportPng` (`png`) or `file.exportJpeg`, and
+/// nothing is rendered or written. With several images, [`file_name`] puts each label into the
+/// file's name.
+pub fn image_labels(s: &Session, png: bool, p: &Value) -> Result<Vec<String>> {
+    let (id, kind) = if png { ("file.exportPng", Kind::Png) } else { ("file.exportJpeg", Kind::Jpeg) };
+    Ok(plan(s, p, id, kind)?.targets.iter().map(Target::label).collect())
+}
+
+fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Value> {
+    let st = s.doc()?;
+    let Plan { targets, ppi, quality, color, transparent, bleed, path } = plan(s, p, id, kind)?;
 
     let scale = ppi / 72.0;
     // Paper is artwork: a transparent background means not drawing it either, or every page would
@@ -163,10 +200,7 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     for t in &targets {
         let made = (|| -> Result<Value> {
             let first = t.pages.first().copied().unwrap_or_default();
-            let label = match (t.pages.first(), t.pages.last()) {
-                (Some(a), Some(b)) if a != b => format!("{}-{}", a + 1, b + 1),
-                _ => (first + 1).to_string(),
-            };
+            let label = t.label();
             // The rendered pixels are let go once encoded, before the file is written or turned
             // into base64, so an image never holds both at once.
             let (width, height, bytes) = {
@@ -219,7 +253,7 @@ fn names_a_folder(path: &str) -> bool {
 /// `page.jpg` for one image, `page-3.jpg` for page 3 of several (`page-2-3.jpg` for the spread of
 /// pages 2 and 3): the number goes before the extension, as other layout applications name a
 /// range of pages exported as images.
-fn file_name(path: &str, label: &str, numbered: bool) -> String {
+pub fn file_name(path: &str, label: &str, numbered: bool) -> String {
     if !numbered {
         return path.to_string();
     }

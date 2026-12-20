@@ -308,7 +308,16 @@ pub(crate) fn relink_to_folder(app: &mut DesignApp) -> Result<Value, String> {
     let title = crate::i18n::tr(&app.ui.language, "Relink to Folder").to_string();
     app.ask_folder(&title, Bound::Document, |app, dir| {
         if let Ok(v) = app.run("links.relinkFolder", json!({"dir": dir})) {
-            app.status(crate::i18n::tr(&app.ui.language, "Relinked {count}").replace("{count}", &v["relinked"].to_string()));
+            let count = v["relinked"].to_string();
+            let unread: Vec<&str> = v["failed"].as_array().map(|f| f.iter().filter_map(|f| f["name"].as_str()).collect()).unwrap_or_default();
+            let msg = if unread.is_empty() {
+                crate::i18n::tr(&app.ui.language, "Relinked {count}").replace("{count}", &count)
+            } else {
+                crate::i18n::tr(&app.ui.language, "Relinked {count}; couldn't read {files}")
+                    .replace("{count}", &count)
+                    .replace("{files}", &unread.join(", "))
+            };
+            app.status(msg);
         }
         Ok(Value::Null)
     })
@@ -469,9 +478,9 @@ fn preflight_dot(t: &Tokens, checking: bool, errors: usize) -> egui::Color32 {
     if checking {
         t.text_dim
     } else if errors == 0 {
-        egui::Color32::from_rgb(60, 200, 90)
+        t.good
     } else {
-        egui::Color32::from_rgb(235, 50, 50)
+        t.bad
     }
 }
 
@@ -605,6 +614,26 @@ mod framework {
         if rows.is_empty() {
             Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
             return;
+        }
+        // The canvas selection leads the chosen row: when it changes to a placed graphic, that graphic's asset becomes the
+        // chosen one. Between changes a click on a row still picks it.
+        let seen_key = egui::Id::unique(("links_panel_seen", app.session.active().map(|st| st.uid)));
+        let selected: Vec<u64> = app.session.active().map(|st| st.selection.items.iter().map(|item| item.0).collect()).unwrap_or_default();
+        if ui.data(|d| d.get_temp::<Vec<u64>>(seen_key)).as_ref() != Some(&selected) {
+            let followed = app
+                .session
+                .active()
+                .and_then(|st| {
+                    st.selection.items.iter().find_map(|item| match &st.doc.item(*item)?.content {
+                        designcraft_doc::Content::Graphic(g) => Some(g.asset.0),
+                        _ => None,
+                    })
+                })
+                .filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
+            if followed.is_some() {
+                chosen = followed;
+            }
+            ui.data_mut(|d| d.insert_temp(seen_key, selected));
         }
         // Status and Page · PPI are as wide as their widest entry (a chip sized to its words, a short readout) and Name
         // takes the rest, so a file name stays readable and every column fits the panel; long source paths are cut.
@@ -924,7 +953,7 @@ mod ui223_links_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -1045,6 +1074,17 @@ mod ui223_links_tests {
         click(&mut h, "studio-a/photo.svg");
         click(&mut h, "Go To");
         assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[0]]);
+    }
+
+    #[test]
+    fn ui223_links_chosen_row_follows_the_canvas_selection() {
+        let (app, items, assets) = graphics();
+        let mut h = harness(app);
+        click(&mut h, "studio-a/photo.svg");
+        h.state_mut().session.active_mut().unwrap().selection.items = vec![items[1]];
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
     }
 
     #[test]
@@ -1425,7 +1465,7 @@ mod ui_preflight_navigation_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
