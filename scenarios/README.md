@@ -101,8 +101,11 @@ Actions:
 - `hover_label = "name"` or `{ role, name }`: move the real pointer to the middle of the first
   accessibility node that matches and wait out the tooltip delay; the `cursor` observer then
   reads the tooltip. `hover = [x, y]` (screen points) or `{ x, y, space = "canvas" }` hovers a point.
-- `paste = "text"`: what Cmd/Ctrl+V delivers.
-- `clipboard_set = "text"`: another application's copy (`ui.clipboard.set`). Edit › Paste and the
+- `paste = "text"`: what Cmd/Ctrl+V delivers. `paste = { text = "…", html = "<table>…</table>" }` is
+  another application's copy with its HTML flavour beside its text (`ui.paste`); `html` always goes
+  with `text`. The paste reads the HTML only with the Type tool selected, a caret in a text frame
+  outside table cells, clipboard handling not "Text Only", and a `text` that holds a TAB and a line break.
+- `clipboard_set = "text"` or `{ text, html }`: another application's copy (`ui.clipboard.set`). Edit › Paste and the
   other Paste commands run afterwards read it, until a Copy or Cut replaces it. What a Copy or Cut
   under control wrote is read with `expect = { query = "ui.clipboard.get", path = "/text", … }`.
 - `dialog_open = "id"`, `dialog_set = { field, value }`, `dialog_confirm = true`,
