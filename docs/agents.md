@@ -153,3 +153,26 @@ parent's shared artwork and clears its assignments from document pages and other
 Local override copies remain as ordinary editable objects; document pages and their own content
 remain. Undo restores the parent and its relationships in one step. Deleting the last parent
 returns the canvas to document pages. Parent navigation is a separate operation.
+
+## Find/Change codes
+
+`find.find`, `find.next` and `find.change` read the Text tab's `^` codes, or with `grep: true` the
+same letters after `~` in a regular expression. Codes marked "find" are refused in `change`.
+
+| Code | Finds or inserts |
+|---|---|
+| `^p` `^b` `^n` `^t` | paragraph return, standard return, forced line break, tab (GREP: `\r`, `~b`, `\n`, `\t`) |
+| `^s` `^S` `^(` | nonbreaking space, fixed-width nonbreaking space, ideographic space |
+| `"` `'` | any double or single quote; `^"` `^'` (GREP `~"` `~'`, `\"`) only the straight one |
+| `^9` `^$` `^?` `^w` | find, Text tab: a digit, a letter, any character but a paragraph end, one space or tab |
+| `^K` `^5` | find: any kanji; Japanese bullet |
+| `^F` `^I` `^a` `^#` | find: footnote reference, index marker, anchored object, any page number |
+| `^v` | find: any text variable; `^Y` `^Z` `^u` `^T` `^H` `^l` `^O` `^o` `^D` one kind |
+| `^c` `^C` | change: the clipboard with or without its formatting (`clipboard` passes the system clipboard's text) |
+| `\u` `\l` `\U` `\L` `\E` | change, GREP: uppercase or lowercase the next character, or the text up to `\E` |
+
+`scope: "allDocuments"` searches every open document; each match carries `document`.
+`glyph: {family, style, char|unicode|gid}` finds one character in one font, and `changeGlyph` with
+`find.change` replaces it. Object search (`find.objects`, `find.nextObject`, `find.changeObjects`)
+takes `attrs` (dotted paths such as `"stroke.weight"` or `"effects.dropShadow.distance"`),
+`effectsOn` and `objectStyle`.
