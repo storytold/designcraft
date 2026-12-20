@@ -1,0 +1,30 @@
+id = "TBL-P05-S12"
+title = "A graphic cell selects as a cell, refuses typed text, and Backspace empties it"
+features = ["TBL-030"]
+observed_by = ["document", "ui"]
+setup = "table-5x3"
+
+# An 8 × 8 blue PNG made for this scenario, embedded in the cell.
+[[step]]
+cmd = "table.placeGraphic"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, name = "blue.png", embed = true, base64 = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGPQqDiBFTEMLQkAAtVaAcSRe60AAAAASUVORK5CYII=" }
+[[step]]
+expect = { query = "links.list", contains = { name = "blue.png" } }
+
+# A Type-tool click in the graphic cell's drawn rect (table.layout): the columns need not be equal.
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 2, col = 1 }
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 2, c0 = 1, r1 = 2, c1 = 1 } }
+# The app refuses typed text in a graphic cell and says why.
+[[step]]
+text = "q"
+expect_error = "a graphic cell holds no text"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "graphic cell holds no text" }, exists = true, note = "the status bar's message" }
+[[step]]
+key = "Backspace"
+[[step]]
+expect = { query = "links.list", not_contains = { name = "blue.png" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/text", equals = "" }

@@ -1,0 +1,34 @@
+# Setups for the TBL-P05 scenarios that need more than table-5x3 (see _setups.toml).
+
+# A table split over two threaded frames. Two single-column text frames on page 1, the first 128 pt
+# tall (72..200) and the second 400 pt tall (300..700), threaded; the table has 1 header row and 15
+# body rows, every row exactly 30 pt high. So frame 1 holds rows 0..3 and frame 2 shows the repeated
+# header, then rows 4..15 (the scenario checks this with table.layout). The Type tool is active; no
+# caret is placed. Saved values: $f1, $f2 (frame.create results: id, story), $th (text.thread
+# result: story) and $t (table.insert result: story, table).
+[[p05-threaded-table]]
+cmd = "file.new"
+[[p05-threaded-table]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 200], content = "text" }
+save = "f1"
+[[p05-threaded-table]]
+cmd = "frame.create"
+params = { rect = [72, 300, 432, 700], content = "text" }
+save = "f2"
+[[p05-threaded-table]]
+cmd = "text.thread"
+params = { from = "$f1/id", to = "$f2/id" }
+save = "th"
+[[p05-threaded-table]]
+tool = "type"
+[[p05-threaded-table]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p05-threaded-table]]
+cmd = "table.insert"
+params = { rows = 15, cols = 3, headerRows = 1 }
+save = "t"
+[[p05-threaded-table]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 15], height = 30, mode = "exactly" }

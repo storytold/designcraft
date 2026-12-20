@@ -1,0 +1,24 @@
+id = "TBL-P12-S02"
+title = "Typing in a cell field edits that cell on the page, and the table stays"
+features = ["TBL-135"]
+observed_by = ["document", "a11y"]
+setup = "p12-table"
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+focus_label = { role = "MultilineTextInput", name = "Row 1, Column 1" }
+[[step]]
+text = "x"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", contains = "x" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", contains = "Apple", note = "the typing was added to the cell text, not in place of it" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/1/text", equals = "3", note = "the other cells are unchanged" }
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", contains = "\uE009", note = "the story keeps the table's anchor" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, path = "/value", contains = "x", note = "the field shows it" }
+[[step]]
+screenshot = "The page: the cell shows the typed letter"

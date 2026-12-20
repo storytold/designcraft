@@ -1,0 +1,46 @@
+id = "TBL-P08A-S02"
+title = "A fill set with the caret in the inner table changes only the inner table; an outer cell targets the outer table"
+features = ["TBL-013"]
+observed_by = ["document"]
+setup = "p08a-nested"
+note = "The Table panel sends table.setCell without story/table, so the selection picks the table. The panel's own display of values has no known a11y names and is left to a person."
+
+[[step]]
+snapshot = { name = "outer_before", query = "table.get", params = { story = "$o/story", table = "$o/table" } }
+[[step]]
+snapshot = { name = "inner_before", query = "table.get", params = { story = "$i/story", table = "$i/table" } }
+[[step]]
+caret = { story = "$i/story", table = "$i/table", row = 1, col = 1, at = "end" }
+[[step]]
+cmd = "table.setCell"
+params = { rows = [0, 1], cols = [0, 1], fill = "C=100 M=0 Y=0 K=0" }
+note = "no story/table: the target is the table the caret is in (the inner one)"
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table" }, path = "/cells", changed = "inner_before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table" }, path = "/cells/3/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells", same = "outer_before" }
+# A stroke on the inner table does not reach the outer one either.
+[[step]]
+cmd = "table.setCell"
+params = { rows = [0, 1], cols = [0, 1], stroke = { weight = 3, color = "C=0 M=100 Y=0 K=0" } }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$i/story", table = "$i/table", rows = [1, 1], cols = [1, 1] }, path = "/weight", equals = 3 }
+note = "verify: table.getCellStroke result field name (weight) and that it returns the cell's whole stroke"
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$o/story", table = "$o/table", rows = [1, 1], cols = [1, 1] }, path = "/weight", not_equals = 3 }
+# Caret in an outer cell: commands without a table act on the outer table.
+[[step]]
+caret = { story = "$o/story", table = "$o/table", row = 1, col = 1, at = "end" }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/table", equals = "$o/table" }
+[[step]]
+cmd = "table.setCell"
+params = { row = 1, col = 1, fill = "C=0 M=100 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/3/fill", equals = "C=0 M=100 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table" }, path = "/cells/3/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+person = "Open the Table panel with the caret in the inner table, then in an outer cell: the panel shows each table's own fill and stroke."

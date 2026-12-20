@@ -1,0 +1,37 @@
+id = "TBL-P05-S13"
+title = "Screen reader: cell moves, cell ranges, leaving the table and Select Cell are announced"
+features = ["TBL-132", "TBL-143", "TBL-018"]
+observed_by = ["a11y"]
+setup = "table-5x3"
+differs_live = "checks the live-region text in-process; hearing it through VoiceOver or NVDA stays an optional person check"
+
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+snapshot = { name = "drained", query = "announcements", note = "reads (and so clears) what the caret step said" }
+[[step]]
+key = "ArrowRight"
+[[step]]
+expect = { query = "announcements", contains = "Row 2, column 2" }
+# ArrowRight put the caret at the start of "3"; from there Shift+ArrowRight would select that
+# character. At the end of the cell's text it takes in the next cell.
+[[step]]
+key = "End"
+[[step]]
+key = "Shift+ArrowRight"
+[[step]]
+expect = { query = "announcements", contains = "2 cells selected" }
+
+[[step]]
+caret = { row = 0, col = 0, at = "start" }
+[[step]]
+key = "ArrowLeft"
+[[step]]
+expect = { query = "announcements", contains = "Before table" }
+
+[[step]]
+caret = { row = 2, col = 2, at = "end" }
+[[step]]
+menu = "Table › Select › Select Cell"
+[[step]]
+expect = { query = "announcements", contains = "1 cell selected" }

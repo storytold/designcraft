@@ -1,0 +1,37 @@
+id = "TBL-P12-S01"
+title = "The Story Editor shows the text before, a table block with a header row and one field per cell, then the text after"
+features = ["TBL-135", "TBL-136"]
+observed_by = ["a11y"]
+setup = "p12-table"
+note = "Order on the screen is read from the nodes' top edges (bounds y). The icon, the triangle and the header's expanded state are not in the accessibility dump; an expanded block is told by its cell fields being there (TBL-P12-S04 reads the state with app.storyEditorTable)."
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Story Editor", value = "Before" }, exists = true, note = "the text before the table" }
+[[step]]
+snapshot = { name = "before", query = "a11y", find = { role = "MultilineTextInput", name = "Story Editor", value = "Before" } }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/bounds/1", greater = "before", note = "the header row is below the text before" }
+[[step]]
+expect = { query = "a11y", find = { role = "Group", name = "Table: 3 rows, 3 columns" }, exists = true, note = "the block is a group named like its header" }
+[[step]]
+snapshot = { name = "header", query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, path = "/bounds/1", greater = "header", note = "the first cell field is below the header" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, path = "/value", equals = "Apple" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 3" }, path = "/value", equals = "red" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 3, Column 1" }, path = "/value", equals = "Plum" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 3, Column 3" }, path = "/value", equals = "green" }
+[[step]]
+snapshot = { name = "last", query = "a11y", find = { role = "MultilineTextInput", name = "Row 3, Column 3" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Story Editor, after table 1", value = "After" }, path = "/bounds/1", greater = "last", note = "the text after the table is below the last cell field" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Story Editor", value = "Before" }, path = "/value", not_contains = "\uE009", note = "the table anchor is not in the text" }
+[[step]]
+screenshot = "The Story Editor with the table block expanded"

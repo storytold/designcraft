@@ -1,0 +1,24 @@
+id = "TBL-P12-S03"
+title = "Select All and Delete in the text before the table delete that text only: the table and the text after stay"
+features = ["TBL-135"]
+observed_by = ["document", "a11y"]
+setup = "p12-table"
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+focus_label = { role = "MultilineTextInput", name = "Story Editor", value = "Before" }
+[[step]]
+key = "Cmd+A"
+[[step]]
+key = "Delete"
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", not_contains = "Before" }
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", contains = "\uE009", note = "the table's anchor is still in the story" }
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", contains = "After" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Apple", note = "the table still has its text" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, exists = true, note = "the editor still shows the table block" }

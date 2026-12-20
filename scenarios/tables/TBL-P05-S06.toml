@@ -1,0 +1,22 @@
+id = "TBL-P05-S06"
+title = "Shift+arrows grow and shrink a cell selection around the starting cell"
+features = ["TBL-143"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+key = "Shift+ArrowRight"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 1, c0 = 0, r1 = 1, c1 = 1 } }
+[[step]]
+key = "Shift+ArrowDown"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 1, c0 = 0, r1 = 2, c1 = 1 } }
+[[step]]
+key = "Shift+ArrowLeft"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 1, c0 = 0, r1 = 2, c1 = 0 } }
+[[step]]
+screenshot = "two cells selected (tinted)"

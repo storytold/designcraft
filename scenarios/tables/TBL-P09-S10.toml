@@ -1,0 +1,34 @@
+id = "TBL-P09-S10"
+title = "Edit [Basic Table]: Space Before reaches existing tables without a style and a newly inserted table"
+features = ["TBL-108"]
+observed_by = ["document", "ui"]
+setup = "p09-plain"
+
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/spaceBefore", not_equals = 14 }
+[[step]]
+click_label = { role = "Button", name = "[Basic Table]" }
+count = 2
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/name", equals = "[Basic Table]" }
+[[step]]
+dialog_set = { field = "spaceBefore", value = 14 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/spaceBefore", equals = 14 }
+# A new table takes it too.
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 0, focus = 0 }
+[[step]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2 }
+save = "t2"
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table", cells = false }, path = "/options/spaceBefore", equals = 14 }
+note = "verify: if a table inserted by the command does not take it, retry through Table > Insert Table (the dialog)"

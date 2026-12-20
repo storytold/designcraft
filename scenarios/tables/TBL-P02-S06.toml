@@ -1,0 +1,67 @@
+id = "TBL-P02-S06"
+title = "Paste After puts copied whole rows after the caret's row (selected); onto a whole column they come in turned as columns"
+features = ["TBL-043", "TBL-044"]
+observed_by = ["document", "ui"]
+setup = "p02-table"
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 5, col = 0, at = "end" }
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.pasteAfter", enabled = false }, note = "nothing copied yet" }
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.pasteBefore", enabled = false } }
+[[step]]
+select = { rows = [2, 3], cols = [0, 2] }
+[[step]]
+menu = "Edit › Copy"
+note = "verify: Copy is enabled for a whole-row selection (spec B4). Fallback: cmd = 'edit.copy'."
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.pasteAfter", enabled = true } }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 5, col = 0, at = "end" }
+[[step]]
+cmd = "table.pasteAfter"
+note = "the command, not the menu item: the menu path checks the system clipboard against the app's own copy, and a control-mode copy never writes the system clipboard (see S06b)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 9 }
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 6, c0 = 0, r1 = 7, c1 = 2 }, note = "the pasted rows are selected" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/18/text", equals = "Apple" }
+note = "row 6, col 0"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/21/text", equals = "Pear" }
+note = "row 7, col 0"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/24/text", equals = "Total" }
+note = "the footer row moved down to row 8"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/footerRows", equals = 1 }
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Paste After" }
+# Whole column selected: the copied rows come in as two new columns (turned).
+[[step]]
+select = { rows = [0, 8], cols = [1, 1] }
+[[step]]
+cmd = "table.pasteAfter"
+note = "the command, not the menu item: the menu path checks the system clipboard against the app's own copy, and a control-mode copy never writes the system clipboard (see S06b)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns", length = 5 }
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 0, c0 = 2, r1 = 8, c1 = 3 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/2/text", equals = "Apple" }
+note = "copied row 0 becomes new column 0: its cells run down (5 columns now: row 0 col 2)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/text", equals = "3" }
+note = "row 1, col 2"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/12/text", equals = "red" }
+note = "row 2, col 2"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "Pear" }
+note = "copied row 1 becomes new column 1"
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns", length = 3 }

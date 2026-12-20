@@ -1,0 +1,44 @@
+id = "TBL-P04-S04"
+title = "Pattern presets: Two Rows at a Time shows the preset; First 2 / Next 3 shows Custom; picking Custom with 1/1 stays Custom"
+features = ["TBL-079"]
+observed_by = ["ui", "a11y"]
+setup = "p04-table"
+note = "The pattern is picked by clicking the select and its option. verify: the option nodes are reachable by name once the list is open. The counts are typed into the draft with dialog_set because both runs' count fields are named Rows (or Columns), which a name lookup cannot tell apart."
+
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Alternating Pattern" }, path = "/value", contains = "None" }
+[[step]]
+click_label = { role = "ComboBox", name = "Alternating Pattern" }
+[[step]]
+click_label = "Two Rows at a Time"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokesOn", equals = true }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokes/first", equals = 2 }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokes/next", equals = 2 }
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Alternating Pattern" }, path = "/value", contains = "Two Rows at a Time" }
+[[step]]
+dialog_set = { field = "rowStrokes", value = { first = 2, next = 3, firstStroke = { weight = 1, type = { kind = "solid" }, color = "[Black]", tint = 1, gapColor = "[None]", gapTint = 1, overprint = false, gapOverprint = false }, nextStroke = { weight = 0.25, type = { kind = "solid" }, color = "[Black]", tint = 1, gapColor = "[None]", gapTint = 1, overprint = false, gapOverprint = false }, skipFirst = 0, skipLast = 0 } }
+note = "First 2 and Next 3 typed"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Alternating Pattern" }, path = "/value", contains = "Custom" }
+[[step]]
+dialog_set = { field = "rowStrokes", value = { first = 1, next = 1, firstStroke = { weight = 1, type = { kind = "solid" }, color = "[Black]", tint = 1, gapColor = "[None]", gapTint = 1, overprint = false, gapOverprint = false }, nextStroke = { weight = 0.25, type = { kind = "solid" }, color = "[Black]", tint = 1, gapColor = "[None]", gapTint = 1, overprint = false, gapOverprint = false }, skipFirst = 0, skipLast = 0 } }
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Alternating Pattern" }, path = "/value", contains = "Every Other Row", note = "1 and 1 is the first preset" }
+[[step]]
+click_label = { role = "ComboBox", name = "Alternating Pattern" }
+[[step]]
+click_label = "Custom"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Alternating Pattern" }, path = "/value", contains = "Custom", note = "picked, so it stays Custom although the counts match a preset" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokesCustom", equals = true }
+[[step]]
+screenshot = "the Row Strokes page showing Custom"
+[[step]]
+dialog_cancel = true

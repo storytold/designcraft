@@ -1,0 +1,64 @@
+id = "TBL-P02-S05"
+title = "Alt-drag a whole body row onto a header row copies it as a header row (copy cursor); without Alt the drop is refused"
+features = ["TBL-041", "TBL-042"]
+observed_by = ["document", "ui"]
+setup = "p02-table"
+differs_live = "the real Alt key and pointer path; the cursor is the tool's answer from the pointer request, not egui's icon in the window"
+
+# Whole first body row selected by a click on its start edge (x = 72, the table's left edge).
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 2, col = 0, fx = 0, real = true }
+note = "a real click on the start edge of the first body row (the left edge of its drawn rect): the row selects"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 2, c0 = 0, r1 = 2, c1 = 2 } }
+# Without Alt the drop onto a header row is refused.
+[[step]]
+pointer = { events = [ { kind = "down", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1 } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 1, col = 1 } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 0, col = 1 } }, { kind = "up", cell = { story = "$t/story", table = "$t/table", row = 0, col = 1 } } ] }
+expect_error = "header and footer rows must stay first and last"
+note = "the drop is refused: the pointer request reports why"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerRows", equals = 2 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Item" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/text", equals = "Apple" }
+note = "the body row did not move"
+# With Alt pressed before the release it is a copy.
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 2, col = 0, fx = 0, real = true }
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 2, c0 = 0, r1 = 2, c1 = 2 } }
+[[step]]
+pointer = { events = [ { kind = "down", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1 } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 1, col = 1 } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 0, col = 1 } } ] }
+save = "noalt"
+[[step]]
+expect = { saved = "noalt", path = "/cursor", not_equals = "Copy", note = "no Alt yet" }
+note = "ui.pointer returns the tool's cursor at its last event, computed with that event's modifiers (the canvas asks the tool with egui's modifiers, which a pointer event's mods don't set)"
+[[step]]
+pointer = { events = [ { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 0, col = 1 }, mods = { alt = true } } ] }
+save = "alt"
+[[step]]
+expect = { saved = "alt", path = "/cursor", equals = "Copy", note = "Alt held over a header row: the copy cursor" }
+[[step]]
+pointer = { events = [ { kind = "up", cell = { story = "$t/story", table = "$t/table", row = 0, col = 1 }, mods = { alt = true } } ] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerRows", equals = 3 }
+note = "the copy took the kind of the drop row"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 8 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Apple" }
+note = "copy goes before the row dropped on (header row 0)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/1/text", equals = "3" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/2/text", equals = "red" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "Item" }
+note = "the old header row 0 is row 1 now"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 0, c0 = 0, r1 = 0, c1 = 2 }, note = "the selection becomes the copies" }

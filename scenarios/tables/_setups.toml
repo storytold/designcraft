@@ -1,0 +1,77 @@
+# Named setups for the Tables scenarios. Each is a list of steps, run before a scenario's own
+# steps when the scenario says `setup = "<name>"`. A step may run another setup with `use`.
+
+# P05: a new document, a text frame with a line of text, then a 5 × 3 table (1 header row,
+# 4 body rows) with a word in most cells. The Type tool is active. Saved values: $frame (the
+# frame.create result: id, story) and $t (the table.insert result: story, table).
+#
+#        col 0   col 1   col 2
+# row 0  Name    Qty     Note     (header)
+# row 1  Apple   3       red
+# row 2  Pear    5       ripe
+# row 3  Plum    7
+# row 4  Fig             end
+[[table-5x3]]
+cmd = "file.new"
+
+[[table-5x3]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+
+[[table-5x3]]
+tool = "type"
+
+# The caret goes in the new frame's story explicitly: a new frame does not take it.
+[[table-5x3]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+
+[[table-5x3]]
+cmd = "text.insert"
+params = { text = "Cell selection test" }
+
+[[table-5x3]]
+cmd = "table.insert"
+params = { rows = 4, cols = 3, headerRows = 1 }
+save = "t"
+
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "Name" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 1, text = "Qty" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 2, text = "Note" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "Apple" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "3" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 2, text = "red" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "Pear" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, text = "5" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 2, text = "ripe" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 0, text = "Plum" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 1, text = "7" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, text = "Fig" }
+[[table-5x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 2, text = "end" }

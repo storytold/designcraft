@@ -1,0 +1,29 @@
+id = "TBL-P12-S10"
+title = "A nested table shows as a table block inside its cell, and typing after it in the outer cell keeps it"
+features = ["TBL-135"]
+observed_by = ["a11y", "document"]
+setup = "p12-nested"
+note = "The indent of the nested block is not in the accessibility dump (a node's bounds are its whole row), so it is not asserted; the screenshot shows it."
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 2 rows, 1 columns" }, exists = true, note = "the outer table's header row" }
+[[step]]
+snapshot = { name = "outer", query = "a11y", find = { role = "TreeItem", name = "Table: 2 rows, 1 columns" } }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 1 rows, 1 columns" }, path = "/bounds/1", greater = "outer", note = "the nested table's header row is below the outer one: inside the outer cell" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1, after table 1" }, exists = true, note = "the outer cell's text after the nested table has its own field" }
+[[step]]
+screenshot = "The nested table block inside the outer cell, indented one more step"
+[[step]]
+focus_label = { role = "MultilineTextInput", name = "Row 1, Column 1, after table 1" }
+[[step]]
+text = "x"
+[[step]]
+expect = { query = "table.get", params = { story = "$outer/story", table = "$outer/table" }, path = "/cells/0/text", contains = "x" }
+[[step]]
+expect = { query = "table.get", params = { story = "$outer/story", table = "$outer/table" }, path = "/cells/0/text", contains = "\uE009", note = "the nested table's anchor is still in the outer cell" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 1 rows, 1 columns" }, exists = true, note = "and the editor still shows it" }

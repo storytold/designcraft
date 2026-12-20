@@ -1,0 +1,43 @@
+# Setups for the TBL-P08A scenarios (nested tables). Same format as _setups.toml.
+
+# A new document, a text frame with a line of text, then a 2 x 2 table 300 pt wide (columns 150
+# pt each, as table.insert makes equal columns) whose four cells all have insets of 10 pt.
+# The Type tool is active; the caret is NOT placed in a cell. Saved values: $frame (id, story)
+# and $o (story, table: the outer table).
+[[p08a-outer]]
+cmd = "file.new"
+[[p08a-outer]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[p08a-outer]]
+tool = "type"
+[[p08a-outer]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[p08a-outer]]
+cmd = "text.insert"
+params = { text = "Nested tables" }
+[[p08a-outer]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2, width = 300 }
+save = "o"
+[[p08a-outer]]
+cmd = "table.setCell"
+params = { story = "$o/story", table = "$o/table", rows = [0, 1], cols = [0, 1], insets = 10 }
+
+# p08a-outer, then a 2 x 2 table inserted with the caret in outer cell (0, 0), as Table >
+# Insert Table does. Its default width is the cell width less the insets (130 pt, columns 65 pt).
+# The inner cell (0, 0) reads "orig". Saved value: $i (story, table, parent: the inner table).
+# The selection afterwards is not specified: each scenario places its own caret.
+[[p08a-nested]]
+use = "p08a-outer"
+[[p08a-nested]]
+caret = { story = "$o/story", table = "$o/table", row = 0, col = 0, at = "end" }
+[[p08a-nested]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2 }
+save = "i"
+[[p08a-nested]]
+cmd = "table.setCell"
+params = { story = "$i/story", table = "$i/table", row = 0, col = 0, text = "orig" }

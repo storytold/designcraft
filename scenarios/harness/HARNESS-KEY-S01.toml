@@ -1,0 +1,28 @@
+# Harness self-check: one `key = "Enter"` step makes exactly one paragraph break.
+id = "HARNESS-KEY-S01"
+title = "one Enter key step adds exactly one paragraph"
+observed_by = ["document"]
+
+[[step]]
+cmd = "file.new"
+[[step]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[step]]
+tool = "type"
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[step]]
+text = "a"
+[[step]]
+expect = { query = "document.inspect", path = "/stories/0/paragraphs", equals = 1 }
+[[step]]
+key = "Enter"
+[[step]]
+expect = { query = "document.inspect", path = "/stories/0/paragraphs", equals = 2 }
+[[step]]
+key = "Enter"
+[[step]]
+expect = { query = "document.inspect", path = "/stories/0/paragraphs", equals = 3 }

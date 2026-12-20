@@ -1,0 +1,6 @@
+id = "TBL-P06-S09"
+title = "Preferences > Clipboard Handling > Text Only pastes the HTML table as tab-separated text"
+features = ["TBL-007"]
+observed_by = ["document"]
+setup = "p06-3x3"
+not_scriptable = "repeats step 8, which needs ui.paste html (the clipboard's text/html flavour): follow-up to designcraft#4657. The preference itself is covered by TBL-P06-S11."

@@ -1,0 +1,14 @@
+# Setups for the TBL-P03 scenarios (Cell Options). Same format as _setups.toml. They build on
+# `table-5x3` (a header row 0 and body rows 1-4, three columns; $frame and $t as there).
+# Cell (r, c) is entry r * 3 + c of table.get's `cells`; table.layout's `rows` are in row order
+# while the table sits in one frame.
+
+# table-5x3 with a 40 x 40 px picture in the empty cell (4, 1). The picture is generated here:
+# a solid blue PNG, base64. The default fit scales it to the cell's content width, and the At
+# Least row grows to its height. $pic is the table.placeGraphic result.
+[[p03-graphic]]
+use = "table-5x3"
+[[p03-graphic]]
+cmd = "table.placeGraphic"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, base64 = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMElEQVR42u3NQQkAAAgEsItjOnMayxKCn8H+S/W8iFgsFovFYrFYLBaLxWKxWHxnAZyRi/kyGq9GAAAAAElFTkSuQmCC", name = "blue.png", embed = true }
+save = "pic"

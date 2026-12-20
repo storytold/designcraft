@@ -1,0 +1,44 @@
+id = "TBL-P07-S03"
+title = "One Undo removes the placed table, its swatches and its picture"
+features = ["TBL-005", "TBL-138"]
+observed_by = ["document"]
+setup = "p07-frame"
+
+[[step]]
+snapshot = { name = "swatches0", query = "document" }
+[[step]]
+snapshot = { name = "text0", query = "story.get", params = { story = "$frame/story" } }
+[[step]]
+snapshot = { name = "links0", query = "links.list" }
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+expect = { query = "document", path = "/swatches", contains = "R=255 G=255 B=0" }
+[[step]]
+expect = { query = "links.list", contains = { storage = "embedded" } }
+[[step]]
+menu = "Edit › Undo"
+note = "one Undo"
+[[step]]
+expect = { query = "story.get", params = { story = "$frame/story" }, path = "/text", same = "text0" }
+note = "the table is gone"
+[[step]]
+expect = { query = "document", path = "/swatches", same = "swatches0" }
+note = "the yellow swatch went with it"
+[[step]]
+expect = { query = "links.list", same = "links0" }
+note = "the embedded picture went with it"

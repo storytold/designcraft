@@ -1,0 +1,162 @@
+# Setups for the TBL-P02 scenarios. Same format as _setups.toml. Saved values: $frame (frame.create
+# result: id, story) and $t (table.insert result: story, table). No caret is set: scenarios place it.
+#
+# Canvas geometry the border, corner and drag scenarios assume (page 1, frame rect [72, 72, 432, 400],
+# zero text inset, the table alone at the start of its story): the table's top left is (72, 72);
+# column widths 100, 80, 100 (x 72..172, 172..252, 252..352); every row exactly 30 pt high, so row i
+# spans y = 72 + 30 i .. 72 + 30 (i + 1) and the bottom edge is y = 282. TBL-P02-S03 checks the first
+# body row's bounds against these numbers before it drags.
+
+# 2 header rows, 4 body rows, 1 footer row, 3 columns; the first body row (row 2) has a fill.
+#        col 0   col 1   col 2
+# row 0  Item    Qty     Note     (header)
+# row 1                           (header)
+# row 2  Apple   3       red      (body, filled [Black])
+# row 3  Pear    5       ripe
+# row 4  Plum    7
+# row 5  Fig             end
+# row 6  Total                    (footer)
+[[p02-table]]
+cmd = "file.new"
+[[p02-table]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[p02-table]]
+tool = "type"
+[[p02-table]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[p02-table]]
+cmd = "table.insert"
+params = { rows = 4, cols = 3, headerRows = 2, footerRows = 1 }
+save = "t"
+[[p02-table]]
+cmd = "table.setColumnWidth"
+params = { story = "$t/story", table = "$t/table", cols = [0, 0], width = 100 }
+[[p02-table]]
+cmd = "table.setColumnWidth"
+params = { story = "$t/story", table = "$t/table", cols = [1, 1], width = 80 }
+[[p02-table]]
+cmd = "table.setColumnWidth"
+params = { story = "$t/story", table = "$t/table", cols = [2, 2], width = 100 }
+[[p02-table]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 6], height = 30, mode = "exactly" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [0, 2], fill = "[Black]" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "Item" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 1, text = "Qty" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 2, text = "Note" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "Apple" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, text = "3" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 2, text = "red" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 0, text = "Pear" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 1, text = "5" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 2, text = "ripe" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, text = "Plum" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, text = "7" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 5, col = 0, text = "Fig" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 5, col = 2, text = "end" }
+[[p02-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 6, col = 0, text = "Total" }
+
+# 1 header row, 6 body rows, 1 footer row, 3 columns, for the Sort dialog. Column 0 holds the sort
+# keys in a shuffled order; column 1 breaks the B / b tie.
+#        col 0   col 1   col 2
+# row 0  Item    Qty     Note     (header)
+# row 1  B       z
+# row 2  2       x
+# row 3          x                (empty key)
+# row 4  b       a
+# row 5  1a      x
+# row 6  10      x
+# row 7  Total                    (footer)
+[[p02-sort]]
+cmd = "file.new"
+[[p02-sort]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[p02-sort]]
+tool = "type"
+[[p02-sort]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[p02-sort]]
+cmd = "table.insert"
+params = { rows = 6, cols = 3, headerRows = 1, footerRows = 1 }
+save = "t"
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "Item" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 1, text = "Qty" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 2, text = "Note" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "B" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "z" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "2" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, text = "x" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 1, text = "x" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, text = "b" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, text = "a" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 5, col = 0, text = "1a" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 5, col = 1, text = "x" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 6, col = 0, text = "10" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 6, col = 1, text = "x" }
+[[p02-sort]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 7, col = 0, text = "Total" }

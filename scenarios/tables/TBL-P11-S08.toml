@@ -1,0 +1,26 @@
+id = "TBL-P11-S08"
+title = "When the next frame cannot hold the heading and the first row, the heading stays, the table is not overset, and Keep Violations shows the heading"
+features = ["TBL-065"]
+observed_by = ["document", "render", "person"]
+setup = "p11-keep-tight"
+note = "The checklist names View › Highlight Keep Violations. There is no such menu item: the setting is the check box Keep Violations under Highlight in Preferences › Composition (prefs.set highlightKeeps). The per-line keep_violation flag has no query; only the render shows it, so that step is for a person."
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 0, frame = "$f2/id" }, note = "the first row is alone in frame 2" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/overset", length = 0, note = "no row is overset" }
+[[step]]
+expect = { query = "story.get", params = { story = "$th/story" }, path = "/overset", exists = false }
+[[step]]
+cmd = "text.selectAt"
+params = { frame = "$f1/id", point = [100, 120], unit = "paragraph" }
+save = "end1"
+[[step]]
+expect = { saved = "end1", path = "/anchor", equals = 6, note = "the last line of frame 1 is the heading: it stayed" }
+[[step]]
+cmd = "prefs.set"
+params = { highlightKeeps = true }
+[[step]]
+cmd = "edit.deselectAll"
+[[step]]
+person = "Frame 1: the Heading line is shaded yellow (a keep violation). Frame 2 starts with the table's first row, and the table is complete."

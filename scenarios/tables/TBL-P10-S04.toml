@@ -1,0 +1,32 @@
+id = "TBL-P10-S04"
+title = "Alt-click on a style applies it and drops the cell's own fill; a plain click keeps it"
+features = ["TBL-120"]
+observed_by = ["document", "a11y"]
+setup = "p10-body"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+# Plain click: the style applies, the own fill stays.
+[[step]]
+click_label = { role = "Button", name = "Body+" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, exists = true }
+# Alt-click: apply and clear overrides.
+[[step]]
+click_label = { role = "Button", name = "Body+" }
+alt = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Body" }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, exists = false }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body" }, exists = true }

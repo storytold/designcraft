@@ -1,0 +1,44 @@
+id = "TBL-P09-S12"
+title = "Cell Style Options: per-edge stroke edits change only the edited edges on cells using the style"
+features = ["TBL-105"]
+observed_by = ["document", "a11y"]
+setup = "p09-shaded"
+
+# Shaded starts with a left stroke, so there is an edge to put on (Ignore).
+[[step]]
+cmd = "style.cell.edit"
+params = { name = "Shaded", strokes = { left = { weight = 2 } } }
+[[step]]
+snapshot = { name = "top_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1], edges = "top" } }
+[[step]]
+snapshot = { name = "bottom_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [1, 1], edges = "bottom" } }
+[[step]]
+snapshot = { name = "left_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0], edges = "left" } }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+click_label = { role = "Button", name = "Shaded" }
+count = 2
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "cellStyleOptions" }
+# Edge Top: a 4 pt stroke.
+[[step]]
+dialog_set = { field = "strokesEdge", value = "top" }
+[[step]]
+dialog_set = { field = "strokes", value = { top = { weight = 4 } } }
+# Edge Left: tick (Ignore).
+[[step]]
+dialog_set = { field = "strokesEdge", value = "left" }
+[[step]]
+click_label = "(Ignore)"
+note = "the stroke group's per-edge check box: the only control of that name in the cell form while no select is open. verify: its role"
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1], edges = "top" }, path = "/weight", greater = "top_before" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [1, 1], edges = "bottom" }, path = "/weight", same = "bottom_before" }
+note = "bottom was not edited (outer edge, so no neighbour shares it)"
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0], edges = "left" }, path = "/weight", less = "left_before" }
+note = "an edge put on (Ignore) goes back to the value the rest of the chain gives (1.0 Black here), below the style's 2.0 (P10 rule, rollup decision 8)"

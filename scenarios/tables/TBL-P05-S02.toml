@@ -1,0 +1,21 @@
+id = "TBL-P05-S02"
+title = "Left from the first cell leaves the table; typing makes a paragraph above it"
+features = ["TBL-132"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+snapshot = { name = "table", query = "table.get", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+caret = { row = 0, col = 0, at = "start" }
+[[step]]
+key = "ArrowLeft"
+[[step]]
+expect = { query = "selection", path = "/text/cell", exists = false }
+[[step]]
+text = "Intro"
+# "Intro" ends a paragraph of its own, right before the table's anchor character (U+E009).
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", contains = "Intro\n" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", same = "table" }

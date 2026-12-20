@@ -1,0 +1,22 @@
+id = "TBL-P11-S05"
+title = "Start Row › On Next Page on several body rows starts the first selected row on the next page"
+features = ["TBL-145", "TBL-144"]
+observed_by = ["document", "ui"]
+setup = "p11-pages"
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 2, page = 0 }, note = "before: all rows are on page 1" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+select = { rows = [2, 4], cols = [0, 0] }
+[[step]]
+menu = "Table › Start Row › On Next Page"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 2, page = 1 }, note = "the first selected row is the first row of page 2" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 2, frame = "$f2/id" } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 1, page = 0 }, note = "the row before it stays" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Row starts on next page" }, exists = true }

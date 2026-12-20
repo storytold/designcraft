@@ -1,0 +1,21 @@
+# Harness self-check: a generated fixture (crates/ui-egui/examples/scenario/fixtures.rs) places
+# through the app's own reader. A spreadsheet places its first sheet as a table.
+id = "HARNESS-FIX-S01"
+title = "prices.xlsx places its first sheet as a table"
+observed_by = ["document"]
+
+[[step]]
+cmd = "file.new"
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+cmd = "file.place"
+params = { path = "$x/path", rect = [36, 36, 576, 400] }
+save = "p"
+# The caret at the table's anchor character (the story holds only the table).
+[[step]]
+cmd = "text.select"
+params = { story = "$p/story", anchor = 0, focus = 0 }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 0, text = "Beta" } }

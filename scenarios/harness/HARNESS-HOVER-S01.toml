@@ -1,0 +1,12 @@
+# Harness self-check: hover_label moves the real pointer and waits out the tooltip delay, and the
+# cursor observer reads the tooltip.
+id = "HARNESS-HOVER-S01"
+title = "Hovering a tool button shows its tooltip"
+observed_by = ["ui"]
+
+[[step]]
+cmd = "file.new"
+[[step]]
+hover_label = { role = "Button", name = "Type Tool" }
+[[step]]
+expect = { query = "cursor", path = "/tooltip", contains = "Type Tool" }

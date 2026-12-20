@@ -1,0 +1,84 @@
+id = "TBL-P10-S07"
+title = "Table style apply variants: plain, Alt, Alt+Shift and the row menu's Clear Cell Styles"
+features = ["TBL-120", "TBL-121", "TBL-122"]
+observed_by = ["document", "a11y"]
+setup = "p10-note"
+
+[[step]]
+caret = { row = 3, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+# Table's own Space Before (Table Options) and a cell's own fill.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", spaceBefore = 20 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/options/spaceBefore", equals = 20 }
+# 1. Plain click: both stay, Note stays.
+[[step]]
+click_label = { role = "Button", name_contains = "Data" }
+note = "the row is found by name_contains: it reads Data+ while the table has its own option (checked by TBL-P10-S07b)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/options/spaceBefore", equals = 20 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Note" }
+# 2. Alt-click: both go, Note stays.
+[[step]]
+click_label = { role = "Button", name_contains = "Data" }
+alt = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/options/spaceBefore", not_equals = 20 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/fill", not_equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Note" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "[Paper]" }
+# Table's own Space Before (Table Options) and a cell's own fill.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", spaceBefore = 20 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+# 3. Alt+Shift-click: both go and Note is replaced by the region style.
+[[step]]
+click_label = { role = "Button", name_contains = "Data" }
+alt = true
+shift = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/options/spaceBefore", not_equals = 20 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/fill", not_equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Head" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fillTint", equals = 0.75 }
+# 4. Row menu: Apply Data, Clear Cell Styles.
+[[step]]
+cmd = "style.cell.apply"
+params = { name = "Note", story = "$t/story", table = "$t/table", row = 2, col = 1 }
+# Table's own Space Before (Table Options) and a cell's own fill.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", spaceBefore = 20 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+click_label = { role = "Button", name_contains = "Data" }
+button = "right"
+[[step]]
+click_label = "Apply \"Data\", Clear Cell Styles"
+note = "row context menu item; roles of menu items are not named in the code, so no role is given"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Head" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/options/spaceBefore", equals = 20 }

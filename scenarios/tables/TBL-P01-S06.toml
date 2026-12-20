@@ -1,0 +1,39 @@
+id = "TBL-P01-S06"
+title = "Header Rows 0 to 1 adds a blank row at the top; the old first row's text stays in a body row"
+features = ["TBL-055"]
+observed_by = ["document", "ui"]
+setup = "table-5x3"
+note = "The setup's header row is first turned into a body row with table.options headerRows 0 (rows and text stay), so the dialog starts at 0 as the checklist does."
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", headerRows = 0 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/headerRows", equals = 0 }
+[[step]]
+snapshot = { name = "before", query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false } }
+[[step]]
+caret = { row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Table › Table Options › Headers and Footers…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "headers" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/headerRows", equals = 0 }
+[[step]]
+dialog_set = { field = "headerRows", value = 1 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/headerRows", equals = 1 }
+# A row was added: the body keeps its rows, so the total grew by one.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/bodyRows", same = "before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 0, col = 0, text = "" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, text = "Name" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 5, col = 0, text = "Fig" } }
+[[step]]
+screenshot = "blank header row on top"

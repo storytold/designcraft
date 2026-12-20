@@ -1,0 +1,33 @@
+id = "TBL-P01-S13"
+title = "EPUB export: header column cells are th scope=row, the caption is inside <caption>, numbers match the page"
+features = ["TBL-058", "TBL-063", "TBL-060"]
+observed_by = ["export"]
+setup = "table-5x3"
+note = "Numbering (the third part of the checklist step) needs a query for generated list labels and is not checked here."
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", headerColumns = 1, caption = { paragraphs = 1, position = "after" } }
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 0, focus = 0 }
+[[step]]
+cmd = "text.move"
+params = { dir = "storyEnd" }
+[[step]]
+key = "ArrowUp"
+[[step]]
+text = "Fruit prices"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/text", equals = "Fruit prices" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerColumns", equals = 1 }
+[[step]]
+cmd = "file.exportEpub"
+params = { path = "$out/tables.epub" }
+[[step]]
+expect = { query = "zip_entry", params = { path = "$out/tables.epub" }, contains = ".xhtml" }
+[[step]]
+expect = { query = "zip_entry", params = { path = "$out/tables.epub", entry = "content.xhtml" }, contains = "<th scope=\"row\"><p class=\"basic-paragraph\">Apple</p>" }
+[[step]]
+expect = { query = "zip_entry", params = { path = "$out/tables.epub", entry = "content.xhtml" }, contains = "Fruit prices</p>\n</caption>" }

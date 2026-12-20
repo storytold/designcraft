@@ -1,0 +1,38 @@
+id = "TBL-P02-S12"
+title = "Committed Alt-drag add, duplicate and corner resize are announced: Added 1 row, Duplicated 1 row, Resized table"
+features = ["TBL-037", "TBL-042", "TBL-047"]
+observed_by = ["a11y", "document"]
+setup = "p02-table"
+differs_live = "a screen reader; announcements are read from the live region node"
+
+[[step]]
+snapshot = { name = "drained", query = "announcements" }
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1 }, by = [0, 20], modsAt = [{ step = 1, mods = { alt = true } }] }
+note = "as S03"
+[[step]]
+expect = { query = "announcements", contains = "Added 1 row" }
+note = "verify: posted when the gesture commits"
+[[step]]
+cmd = "edit.undo"
+[[step]]
+snapshot = { name = "drained2", query = "announcements" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 2, col = 0, fx = 0, real = true }
+note = "as S05"
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 2, col = 1 }, to = { story = "$t/story", table = "$t/table", row = 0, col = 1 }, modsAt = [{ step = 1, mods = { alt = true } }] }
+note = "a real pointer drag: the announcement is made by the canvas input path, which ui.pointer events skip"
+[[step]]
+expect = { query = "announcements", contains = "Duplicated 1 row" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+snapshot = { name = "drained3", query = "announcements" }
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 6, col = 2, fx = 1, fy = 1 }, by = [60, 21] }
+note = "as S08"
+[[step]]
+expect = { query = "announcements", contains = "Resized table" }

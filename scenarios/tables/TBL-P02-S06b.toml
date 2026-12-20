@@ -1,0 +1,14 @@
+id = "TBL-P02-S06b"
+title = "Copying whole rows puts their text on the system clipboard, a tab between cells and a newline between rows"
+features = ["TBL-043"]
+observed_by = ["document"]
+setup = "p02-table"
+not_scriptable = "the app writes the system clipboard only for real keyboard or menu input, not for control or synthetic input (app/commands.rs: system_clipboard is false while in_control), so the runner can't make the copy that writes it"
+
+[[step]]
+select = { rows = [2, 3], cols = [0, 2] }
+[[step]]
+menu = "Edit › Copy"
+[[step]]
+expect = { query = "clipboard", contains = "Apple\t3\tred\nPear\t5\tripe" }
+note = "verify: plain text, tab between cells and newline between rows, for another app"

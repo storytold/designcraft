@@ -1,0 +1,50 @@
+id = "TBL-P02-S08"
+title = "Dragging the lower-right corner grows the whole table (diagonal cursor); Shift keeps the proportions; one undo step Resize Table"
+features = ["TBL-047"]
+observed_by = ["document", "ui"]
+setup = "p02-table"
+differs_live = "the real Shift key and pointer path"
+
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns/0/width", equals = 100 }
+[[step]]
+snapshot = { name = "orig", query = "table.get", params = { cells = false } }
+[[step]]
+hover_cell = { story = "$t/story", table = "$t/table", row = 6, col = 2, fx = 1, fy = 1 }
+note = "the lower-right corner of the table: the footer row's last cell, bottom right in table.layout"
+[[step]]
+expect = { query = "cursor", path = "/icon", equals = "ResizeNwSe" }
+# Plain drag: width 280 -> 340 (x1.21), height 210 -> 231 (x1.1).
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 6, col = 2, fx = 1, fy = 1 }, by = [60, 21] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns/0/width", greater = "orig" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/0/height", greater = "orig" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+snapshot = { name = "plain", query = "table.get", params = { cells = false } }
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Resize Table" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "document.history", path = "/undo", not_contains = "Resize Table" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns/0/width", same = "orig" }
+# Shift after the press keeps the proportions: both factors become the larger one (x1.21).
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 6, col = 2, fx = 1, fy = 1 }, by = [60, 21], modsAt = [{ step = 1, mods = { shift = true } }] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns/0/width", same = "plain" }
+note = "the width factor is the same in both drags"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/0/height", greater = "plain" }
+note = "the height factor rose from 1.1 to 1.21"
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Resize Table" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "document.history", path = "/undo", not_contains = "Resize Table" }

@@ -1,0 +1,44 @@
+id = "TBL-P01-S09"
+title = "To Header Columns makes Header Columns 1 on the left; inserting a column inside the block grows the count"
+features = ["TBL-058", "TBL-059"]
+observed_by = ["document", "ui"]
+setup = "table-5x3"
+note = "The 'inside the block' insert uses two header columns (the first converted by the menu, the second by the same menu on column 1) and inserts to the right of column 0. Run as table.insertColumn; the Table › Insert menu items insert next to the caret column the same way."
+
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+select = { what = "column", col = 0 }
+[[step]]
+menu = "Table › Convert Rows › To Header Columns"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerColumns", equals = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerColumnsSide", equals = "left" }
+
+# The dialog's Headers and Footers page shows the same.
+[[step]]
+menu = "Table › Table Options › Headers and Footers…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/headerColumns", equals = 1 }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/headerColumnsSide", equals = "left" }
+[[step]]
+screenshot = "Headers and Footers page: Header Columns 1, Position Left"
+[[step]]
+dialog_cancel = true
+
+# Extend the block to two columns, then insert a column inside it.
+[[step]]
+select = { what = "column", col = 1 }
+[[step]]
+menu = "Table › Convert Rows › To Header Columns"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerColumns", equals = 2 }
+[[step]]
+snapshot = { name = "two", query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false } }
+[[step]]
+cmd = "table.insertColumn"
+params = { story = "$t/story", table = "$t/table", cols = [0, 0], where = "right" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerColumns", greater = "two" }

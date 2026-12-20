@@ -1,0 +1,94 @@
+id = "TBL-P01-S07"
+title = "Repeat Header / Footer modes (Every Text Column, Once per Frame, Skip First, Skip Last) show the header and footer where the mode says"
+features = ["TBL-055"]
+observed_by = ["document"]
+setup = "p01-threaded-table"
+note = "table.layout lists every drawn row with its frame, column and whether it is a repeated copy. Frame 1 has two columns (0 and 1); frame 2 has one. All three fragments are on page 1."
+
+# Premise: the table fills both columns of frame 1 and continues in frame 2; nothing is overset.
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/overset", length = 0 }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 0, kind = "header", repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 1, kind = "body" } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "body" } }
+
+# Every Text Column (the default): the header tops every column and frame; the footer closes every one but is
+# the table's own only at the very end.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", repeatHeader = true, repeatFooter = true, headerBreak = "everyColumn", footerBreak = "everyColumn" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/rows", contains = { frame = "$f1/id", column = 1, kind = "header", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "header", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 0, kind = "footer", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 1, kind = "footer", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "footer", repeated = false } }
+[[step]]
+snapshot = { name = "every_col", query = "table.layout", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+screenshot = "Every Text Column: header and footer in every column"
+
+# Once per Frame: the header and footer show once in each frame, not in every column of frame 1.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", headerBreak = "oncePerFrame", footerBreak = "oncePerFrame" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/rows", contains = { frame = "$f1/id", column = 0, kind = "header", repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", not_contains = { frame = "$f1/id", column = 1, kind = "header" } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "header", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", not_contains = { frame = "$f1/id", column = 0, kind = "footer" } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 1, kind = "footer", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "footer", repeated = false } }
+[[step]]
+screenshot = "Once per Frame: header and footer once in each frame"
+
+# Once per Page: both frames are on page 1, so the header shows once on that page and the footer once at the
+# table's end.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", headerBreak = "oncePerPage", footerBreak = "oncePerPage" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/rows", not_contains = { kind = "header", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", not_contains = { kind = "footer", repeated = true } }
+
+# Back to Every Text Column, then Skip First: no header in the first part; its first repeat in the next
+# column is the editable one.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", headerBreak = "everyColumn", footerBreak = "everyColumn", skipFirstHeader = true }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/rows", not_contains = { frame = "$f1/id", column = 0, kind = "header" } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 1, kind = "header", repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "header", repeated = true } }
+[[step]]
+screenshot = "Skip First: the first column has no header, the next ones do"
+
+# Skip Last: no footer in the last part; the last one shown, at the end of frame 1, is the editable one.
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", skipFirstHeader = false, skipLastFooter = true }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/rows", not_contains = { frame = "$f2/id", kind = "footer" } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 1, kind = "footer", repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 0, kind = "footer", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", column = 0, kind = "header", repeated = false } }
+[[step]]
+screenshot = "Skip Last: no footer in the last part"

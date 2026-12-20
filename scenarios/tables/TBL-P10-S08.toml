@@ -1,0 +1,36 @@
+id = "TBL-P10-S08"
+title = "Clear Attributes Not Defined By Style removes a 2 pt stroke and keeps the style's fill and insets"
+features = ["TBL-123"]
+observed_by = ["document", "a11y"]
+setup = "p10-body"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, stroke = { weight = 2, edges = "bottom" } }
+note = "bottom edge of the last row's first cell: an outer edge, so no neighbouring cell shares it. The table's border may win the drawn weight; if the first check fails, read the cell's own edge another way."
+[[step]]
+snapshot = { name = "w_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [0, 0], edges = "bottom" } }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [0, 0], edges = "bottom" }, path = "/weight", equals = 2 }
+[[step]]
+caret = { row = 4, col = 0, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+snapshot = { name = "drained", query = "announcements" }
+note = "empties the live-region log before the command"
+[[step]]
+click_label = "Cell Styles Menu"
+[[step]]
+click_label = "Clear Attributes Not Defined By Style"
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [0, 0], edges = "bottom" }, path = "/weight", less = "w_before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/12/insets", equals = [6, 6, 6, 6] }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [0, 0] }, path = "/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [0, 0] }, path = "/fillTint", equals = 0.25 }
+[[step]]
+expect = { query = "announcements", contains = "Cleared attributes not defined by style" }
+note = "optional check in the hand test"

@@ -1,0 +1,5 @@
+id = "TBL-P01-S11"
+title = "A numbered paragraph style (list Tables, format Table ^#.) numbers three tables Table 1., Table 2., Table 3. in story order; a repeated header shows its source's number"
+features = ["TBL-060"]
+observed_by = ["document", "render"]
+not_scriptable = "needs a query that returns the generated list label of a paragraph or cell (the text 'Table 1.'); story.get and table.get return stored text only, and the label exists only in composed glyphs (generated_text). A repeated header's label also needs table.layout"

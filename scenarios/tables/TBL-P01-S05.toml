@@ -1,0 +1,33 @@
+id = "TBL-P01-S05"
+title = "Table border weight 3 pt applies to all four outer edges and keeps their colours"
+features = ["TBL-062"]
+observed_by = ["document", "ui"]
+setup = "table-5x3"
+note = "The dialog's `border` field is an object of the stroke attributes; only the keys given are edited (table_forms.rs table_options_params). Verify /options/borders holds four entries after the edit."
+
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+snapshot = { name = "before", query = "table.get", params = { cells = false } }
+[[step]]
+menu = "Table › Table Options › Table Setup…"
+[[step]]
+dialog_set = { field = "border", value = { weight = 3 } }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/border/weight", equals = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/borders/0/weight", equals = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/borders/1/weight", equals = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/borders/2/weight", equals = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/borders/3/weight", equals = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/border/color", same = "before" }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/options/border/tint", same = "before" }
+[[step]]
+screenshot = "3 pt outer border"

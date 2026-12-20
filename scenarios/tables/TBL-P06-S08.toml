@@ -1,0 +1,6 @@
+id = "TBL-P06-S08"
+title = "An HTML table with a merged heading pastes as a formatted table with the merge"
+features = ["TBL-008", "TBL-007"]
+observed_by = ["document"]
+setup = "p06-3x3"
+not_scriptable = "needs ui.paste html (the clipboard's text/html flavour; `ui.paste` takes only text or image): follow-up to designcraft#4657"

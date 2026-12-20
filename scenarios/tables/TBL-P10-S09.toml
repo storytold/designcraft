@@ -1,0 +1,36 @@
+id = "TBL-P10-S09"
+title = "Break Link to Style on a cell keeps its look; later edits of the region's cell style miss it"
+features = ["TBL-124"]
+observed_by = ["document", "ui"]
+setup = "p10-applied"
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Body" }
+[[step]]
+click_label = "Cell Styles Menu"
+[[step]]
+click_label = "Break Link to Style"
+note = "panel menu item; unique name when the Cell Styles menu is open"
+# The cell shows [None]: its style name is empty.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "" }
+# Edit the body region's cell style.
+[[step]]
+cmd = "style.cell.edit"
+params = { name = "Body", fill = "[Paper]", tint = 0.5 }
+# The unlinked cell keeps its look.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fillTint", equals = 0.25 }
+# The other body cells change.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [3, 3], cols = [1, 1] }, path = "/fill", equals = "[Paper]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fillTint", equals = 0.5 }
+[[step]]
+person = "Cell Styles panel caption for the unlinked cell reads [None]"

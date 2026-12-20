@@ -1,0 +1,52 @@
+id = "TBL-P09-S03"
+title = "Double-click a table style outside any table: it becomes the default (marked), its options open, Insert Table starts on it"
+features = ["TBL-109"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p09-tables"
+
+# The caret goes in the story's text, outside the table.
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+expect = { query = "style.list", path = "/defaultTable", not_equals = "Grid" }
+[[step]]
+click_label = { role = "Button", name = "Grid" }
+count = 2
+[[step]]
+expect = { query = "style.list", path = "/defaultTable", equals = "Grid" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/name", equals = "Grid" }
+[[step]]
+dialog_cancel = true
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Grid" }, path = "/description", contains = "Default style for new tables" }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Ledger" }, path = "/description", not_contains = "Default style for new tables" }
+note = "a11y reads the panel after the dialog closes: the panel is hidden behind the open dialog"
+[[step]]
+expect = { query = "style.list", path = "/defaultTable", equals = "Grid" }
+note = "Cancel leaves the default in place"
+# Insert Table starts on the default style, and the new table has it.
+[[step]]
+menu = "Table › Insert Table…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertTable" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/tableStyle", equals = "Grid" }
+[[step]]
+dialog_confirm = true
+note = "the dialog's default rows and columns are kept; the new table is inserted at the caret in the story's text"
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/style", equals = "Grid" }
+note = "verify: table.get without ids targets the selection, which should be the new table. If it names the first table, read the new table's ids from the insert"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/style", not_equals = "Grid" }
+[[step]]
+screenshot = "Table Styles: Grid carries the default mark (small square) after its name"
+[[step]]
+person = "the default mark is a small square outline at the end of the Grid row, and only there"

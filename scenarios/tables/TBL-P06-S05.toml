@@ -1,0 +1,53 @@
+id = "TBL-P06-S05"
+title = "Cut empties the selected cells, keeps rows and columns, undoes in one step, and copies one value per cell"
+features = ["TBL-032", "TBL-034"]
+observed_by = ["document"]
+setup = "p06-3x3"
+differs_live = "the copied text is the cut command's result, not read from the OS clipboard; pasting into a real spreadsheet is not exercised"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "p" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "q" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "r" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, text = "s" }
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+# The cut runs as a query so that its result (the text a spreadsheet would receive: one value per
+# cell, TAB between columns, LF between rows) can be read; control-driven commands do not write the
+# test clipboard, so the `clipboard` observer stays empty.
+[[step]]
+expect = { query = "edit.cut", path = "/text", contains = "p\tq\nr\ts" }
+# Cut cells are empty.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/text", equals = "" }
+# Rows and columns stay; the other cells are untouched.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", length = 9 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/5/text", equals = "old" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "old" }
+# One Undo brings all four back.
+[[step]]
+menu = "Edit › Undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "p" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/text", equals = "q" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/text", equals = "r" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/text", equals = "s" }

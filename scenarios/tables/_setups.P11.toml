@@ -1,0 +1,317 @@
+# Setups for the TBL-P11 scenarios (table frames and flow across frames). Same format as
+# _setups.toml. Saved values: $f1 / $f2 / $f3 / $f4 (frame.create results: id, story), $th (the last
+# text.thread result: story) and $t (table.insert result: story, table). Row i of a table holds the
+# text "R<i+1>". Rows are exactly 20 pt high unless a setup says otherwise, so every position the
+# scenarios read follows from the frame sizes below, not from font metrics.
+
+# Two threaded text frames on page 1, a 6-row 1-column table alone at the start of their story.
+# Frame 1 (200 x 228 pt) holds all six rows (120 pt); frame 2 (200 x 228 pt) is below it. The Type
+# tool is active and the caret is at the start of the story (the scenarios place it in a row).
+[[p11-frames]]
+cmd = "file.new"
+params = { pages = 1 }
+[[p11-frames]]
+cmd = "frame.create"
+params = { rect = [72, 72, 272, 300], content = "text" }
+save = "f1"
+[[p11-frames]]
+cmd = "frame.create"
+params = { rect = [72, 400, 272, 628], content = "text" }
+save = "f2"
+[[p11-frames]]
+cmd = "text.thread"
+params = { from = "$f1/id", to = "$f2/id" }
+save = "th"
+[[p11-frames]]
+tool = "type"
+[[p11-frames]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p11-frames]]
+cmd = "table.insert"
+params = { rows = 6, cols = 1 }
+save = "t"
+[[p11-frames]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 5], height = 20, mode = "exactly" }
+[[p11-frames]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "R1" }
+[[p11-frames]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "R2" }
+[[p11-frames]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "R3" }
+[[p11-frames]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 0, text = "R4" }
+[[p11-frames]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, text = "R5" }
+[[p11-frames]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 5, col = 0, text = "R6" }
+
+# p11-frames with row 3 (the fourth row, "R4") already starting in the next frame: rows 3-5 are in
+# frame 2.
+[[p11-frames-next]]
+use = "p11-frames"
+[[p11-frames-next]]
+cmd = "table.setKeepOptions"
+params = { story = "$t/story", table = "$t/table", row = 3, start = "nextFrame" }
+
+# One text frame of two columns (300 x 128 pt, so each column is about 144 x 128 pt) holding a
+# 1-column table of five rows: row 0 is a header row ("Head"), rows 1-4 are body rows ("B1" .. "B4").
+# All five rows (100 pt) fit the first column.
+[[p11-columns]]
+cmd = "file.new"
+params = { pages = 1 }
+[[p11-columns]]
+cmd = "frame.create"
+params = { rect = [72, 72, 372, 200], content = "text" }
+save = "f"
+[[p11-columns]]
+cmd = "object.textFrameOptions"
+params = { ids = ["$f/id"], columns = 2 }
+[[p11-columns]]
+tool = "type"
+[[p11-columns]]
+cmd = "text.select"
+params = { story = "$f/story", anchor = 0, focus = 0 }
+[[p11-columns]]
+cmd = "table.insert"
+params = { rows = 4, cols = 1, headerRows = 1 }
+save = "t"
+[[p11-columns]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 4], height = 20, mode = "exactly" }
+[[p11-columns]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "Head" }
+[[p11-columns]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "B1" }
+[[p11-columns]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "B2" }
+[[p11-columns]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 0, text = "B3" }
+[[p11-columns]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, text = "B4" }
+
+# Three one-page spreads (facing pages off, so page n is spread n - 1) with a frame on each, threaded
+# in order, and the 6-row table of p11-frames at the start of their story. Row i holds "R<i+1>".
+[[p11-pages]]
+cmd = "file.new"
+params = { pages = 3, facingPages = false }
+[[p11-pages]]
+cmd = "frame.create"
+params = { spread = 0, rect = [72, 72, 272, 300], content = "text" }
+save = "f1"
+[[p11-pages]]
+cmd = "frame.create"
+params = { spread = 1, rect = [72, 72, 272, 300], content = "text" }
+save = "f2"
+[[p11-pages]]
+cmd = "frame.create"
+params = { spread = 2, rect = [72, 72, 272, 300], content = "text" }
+save = "f3"
+[[p11-pages]]
+cmd = "text.thread"
+params = { from = "$f1/id", to = "$f2/id" }
+[[p11-pages]]
+cmd = "text.thread"
+params = { from = "$f2/id", to = "$f3/id" }
+save = "th"
+[[p11-pages]]
+tool = "type"
+[[p11-pages]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p11-pages]]
+cmd = "table.insert"
+params = { rows = 6, cols = 1 }
+save = "t"
+[[p11-pages]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 5], height = 20, mode = "exactly" }
+[[p11-pages]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "R1" }
+[[p11-pages]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "R2" }
+[[p11-pages]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, text = "R3" }
+[[p11-pages]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 0, text = "R4" }
+[[p11-pages]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 0, text = "R5" }
+[[p11-pages]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 5, col = 0, text = "R6" }
+
+# A heading with Keep with Next before a table that splits. The story is "Intro", "Heading" and a
+# 6-row table whose rows are exactly 40 pt high. Frame 1 (200 x 60) holds the two lines but not
+# a 40 pt row below them (two lines of text take more than 20 pt); frame 2 (200 x 160) holds the
+# heading and three rows; frame 3 (200 x 140) holds the rest. Without the keep, the heading
+# stays in frame 1 and the table starts in frame 2. Saved: $f1, $f2, $f3, $th, $t. "Intro" is
+# bytes 0-5 and "Heading" bytes 6-12 of the story.
+[[p11-keep]]
+cmd = "file.new"
+params = { pages = 1 }
+[[p11-keep]]
+cmd = "frame.create"
+params = { rect = [72, 72, 272, 132], content = "text" }
+save = "f1"
+[[p11-keep]]
+cmd = "frame.create"
+params = { rect = [72, 200, 272, 360], content = "text" }
+save = "f2"
+[[p11-keep]]
+cmd = "frame.create"
+params = { rect = [72, 420, 272, 560], content = "text" }
+save = "f3"
+[[p11-keep]]
+cmd = "text.thread"
+params = { from = "$f1/id", to = "$f2/id" }
+[[p11-keep]]
+cmd = "text.thread"
+params = { from = "$f2/id", to = "$f3/id" }
+save = "th"
+[[p11-keep]]
+tool = "type"
+[[p11-keep]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p11-keep]]
+cmd = "text.insert"
+params = { text = "Intro\nHeading\n" }
+[[p11-keep]]
+cmd = "table.insert"
+params = { rows = 6, cols = 1 }
+save = "t"
+[[p11-keep]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 5], height = 40, mode = "exactly" }
+[[p11-keep]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 6, focus = 6 }
+[[p11-keep]]
+cmd = "type.para"
+params = { attrs = { keepWithNext = 1 } }
+
+# p11-keep with a second frame too short for the heading and a row together: frame 2 is 50 pt
+# high (a 40 pt row fits alone; the heading and the row do not), frame 3 holds three rows and a
+# fourth frame the last two. The first row fits frame 2 alone, so the table is not overset
+# without the keep.
+[[p11-keep-tight]]
+cmd = "file.new"
+params = { pages = 1 }
+[[p11-keep-tight]]
+cmd = "frame.create"
+params = { rect = [72, 72, 272, 132], content = "text" }
+save = "f1"
+[[p11-keep-tight]]
+cmd = "frame.create"
+params = { rect = [72, 200, 272, 250], content = "text" }
+save = "f2"
+[[p11-keep-tight]]
+cmd = "frame.create"
+params = { rect = [72, 300, 272, 440], content = "text" }
+save = "f3"
+[[p11-keep-tight]]
+cmd = "frame.create"
+params = { rect = [72, 500, 272, 640], content = "text" }
+save = "f4"
+[[p11-keep-tight]]
+cmd = "text.thread"
+params = { from = "$f1/id", to = "$f2/id" }
+[[p11-keep-tight]]
+cmd = "text.thread"
+params = { from = "$f2/id", to = "$f3/id" }
+[[p11-keep-tight]]
+cmd = "text.thread"
+params = { from = "$f3/id", to = "$f4/id" }
+save = "th"
+[[p11-keep-tight]]
+tool = "type"
+[[p11-keep-tight]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p11-keep-tight]]
+cmd = "text.insert"
+params = { text = "Intro\nHeading\n" }
+[[p11-keep-tight]]
+cmd = "table.insert"
+params = { rows = 6, cols = 1 }
+save = "t"
+[[p11-keep-tight]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 5], height = 40, mode = "exactly" }
+[[p11-keep-tight]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 6, focus = 6 }
+[[p11-keep-tight]]
+cmd = "type.para"
+params = { attrs = { keepWithNext = 1 } }
+
+# Text on a path alone: a line from (72, 520) to (420, 520) with a short text on it. The text
+# cursor is in it. $pf is the path's frame (id), $ps its story.
+[[p11-path]]
+cmd = "file.new"
+params = { pages = 1 }
+[[p11-path]]
+cmd = "line.create"
+params = { a = [72, 520], b = [420, 520] }
+save = "pf"
+[[p11-path]]
+cmd = "type.onPath"
+params = { id = "$pf/id", text = "Along the line" }
+save = "ps"
+
+# A normal text frame whose story holds only a 2 x 2 table (Alpha Beta / Gamma Delta), and text on a
+# path. $nf (frame: id, story), $t (table: story, table), $pf (path frame id), $ps (path story).
+# The text cursor is in the path text.
+[[p11-path-and-table]]
+cmd = "file.new"
+params = { pages = 1 }
+[[p11-path-and-table]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 300], content = "text" }
+save = "nf"
+[[p11-path-and-table]]
+tool = "type"
+[[p11-path-and-table]]
+cmd = "text.select"
+params = { story = "$nf/story", anchor = 0, focus = 0 }
+[[p11-path-and-table]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2 }
+save = "t"
+[[p11-path-and-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "Alpha" }
+[[p11-path-and-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 1, text = "Beta" }
+[[p11-path-and-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "Gamma" }
+[[p11-path-and-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "Delta" }
+[[p11-path-and-table]]
+cmd = "line.create"
+params = { a = [72, 520], b = [420, 520] }
+save = "pf"
+[[p11-path-and-table]]
+cmd = "type.onPath"
+params = { id = "$pf/id", text = "Along the line" }
+save = "ps"

@@ -1,0 +1,34 @@
+id = "TBL-P04-S12"
+title = "Editing a gradient stop colour changes the gradient of the selected cells"
+features = ["TBL-081"]
+observed_by = ["document"]
+setup = "p04-table"
+note = "The Color panel's stop edit has no control method of its own. Its effect on cells is object.gradient {cells: true, stops: [...]}, the same command the Gradient panel sends, which is what this scenario runs."
+
+[[step]]
+cmd = "swatch.create"
+params = { name = "Sky", gradient = { kind = "linear", stops = [ { location = 0, swatch = "[Black]" }, { location = 100, swatch = "[Paper]" } ] } }
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+[[step]]
+cmd = "app.formattingAffectsText"
+params = { on = false }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [1, 2], cols = [0, 1], fill = "Sky" }
+[[step]]
+snapshot = { name = "gradient_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/fill", equals = "Sky" }
+[[step]]
+cmd = "object.gradient"
+params = { cells = true, stops = [ { location = 0, color = "#00aeef" }, { location = 100, color = "#ffffff" } ] }
+note = "the first stop becomes cyan"
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fill", changed = "gradient_before" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fill", changed = "gradient_before", note = "every selected cell takes the edited gradient" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [2, 2] }, path = "/fill", not_equals = "Sky" }
+[[step]]
+screenshot = "the cells with the edited gradient"

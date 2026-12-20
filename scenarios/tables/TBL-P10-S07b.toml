@@ -1,0 +1,16 @@
+id = "TBL-P10-S07b"
+title = "Table Styles row reads Data+ while the table has its own table option"
+features = ["TBL-118"]
+observed_by = ["a11y"]
+setup = "p10-note"
+note = "Split from S07 so the apply variants run even when the indicator is missing. Spec TBL-118: the Table Styles panel shows {name}+ when the target table has table overrides."
+
+[[step]]
+caret = { row = 3, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", spaceBefore = 20 }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Data+" }, exists = true }

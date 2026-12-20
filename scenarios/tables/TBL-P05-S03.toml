@@ -1,0 +1,17 @@
+id = "TBL-P05-S03"
+title = "Shift+Tab in the first cell selects the last cell's text"
+features = ["TBL-130", "TBL-097"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+caret = { row = 0, col = 0, at = "start" }
+[[step]]
+key = "Shift+Tab"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 4, col = 2 } }
+# Its whole text ("end") is selected.
+[[step]]
+expect = { query = "selection", path = "/text/anchor", equals = 0 }
+[[step]]
+expect = { query = "selection", path = "/text/focus", equals = 3 }

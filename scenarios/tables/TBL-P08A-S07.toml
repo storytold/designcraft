@@ -1,0 +1,29 @@
+id = "TBL-P08A-S07"
+title = "A click on the clipped part of the inner table puts the caret in the outer neighbour cell, not the hidden cell"
+features = ["TBL-015"]
+observed_by = ["document"]
+setup = "p08a-nested"
+note = "The click points come from table.layout: the hidden part is where the inner cell (0, 1) is drawn inside outer cell (0, 1). Nested tables in table.layout need the rollup (43b13bc73): on a head without it the layout steps fail, which is not a product bug."
+
+[[step]]
+cmd = "table.setColumnWidth"
+params = { story = "$i/story", table = "$i/table", cols = [1, 1], width = 400 }
+[[step]]
+tool = "type"
+# Premise: the inner cell (0, 1) is drawn past the container cell, over outer cell (0, 1).
+[[step]]
+snapshot = { name = "container", query = "cell_rect", params = { story = "$o/story", table = "$o/table", row = 0, col = 0 } }
+[[step]]
+expect = { query = "cell_rect", params = { story = "$i/story", table = "$i/table", row = 0, col = 1 }, path = "/x1", greater = "container" }
+# A click 10 pt inside outer cell (0, 1), at the height of the inner table's first row: over the hidden part.
+[[step]]
+click_cell = { story = "$i/story", table = "$i/table", row = 0, col = 1, fy = 0.5, x_of = { story = "$o/story", table = "$o/table", row = 0, col = 1, fx = 0, dx = 10 } }
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$o/table", row = 0, col = 1 } }
+[[step]]
+expect = { query = "selection", path = "/text/cell/table", not_equals = "$i/table" }
+# A click in the visible part, over the inner table's first column, lands in the inner cell.
+[[step]]
+click_cell = { story = "$i/story", table = "$i/table", row = 0, col = 0 }
+[[step]]
+expect = { query = "selection", path = "/text/cell/table", equals = "$i/table" }

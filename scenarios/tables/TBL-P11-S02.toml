@@ -1,0 +1,20 @@
+id = "TBL-P11-S02"
+title = "Start Row › Anywhere clears the option: the row comes back to the frame it fit"
+features = ["TBL-145", "TBL-144"]
+observed_by = ["document", "ui"]
+setup = "p11-frames-next"
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 3, frame = "$f2/id" }, note = "before: the setup left row 3 in frame 2" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 3, col = 0, at = "end" }
+[[step]]
+menu = "Table › Start Row › Anywhere"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 3, frame = "$f1/id" } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 5, frame = "$f1/id" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/3/start", not_equals = "nextFrame" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Row starts anywhere" }, exists = true }
