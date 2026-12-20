@@ -6237,7 +6237,22 @@ fn path_text_on_closed_path_wraps_span_and_maps_across_the_seam() {
     let back = map.to_line(on_tail);
     assert!((back.x - 123.0).abs() < 0.05, "hit-testing unwraps across the seam: {back:?}");
 
-    // Closed-path start past the perimeter normalizes modulo the perimeter so hit-testing matches placement.
+    // Flipped closed-path seam point maps to line x = 0 for both start = 0 and start = len
+    // (PathWarp::nearest returns `total` at the seam when flipped).
+    let seam = Point::new(120.0, 30.0);
+    for seam_start in [0.0, 300.0] {
+        let seam_map = PathTextMap::on_path(
+            &it.path.to_bezpath(),
+            &designcraft_doc::PathType { start: seam_start, end: None, flip: true, align: designcraft_doc::PathAlign::Baseline },
+            ft,
+        );
+        assert!(seam_map.to_line(seam).x.abs() < 1e-6, "flipped seam at start={seam_start} maps to x=0");
+    }
+    // Wrapped flipped path at the seam still unwraps to `len - start`.
+    assert!((map.to_line(seam).x - 122.0).abs() < 0.05, "wrapped flipped seam unwraps to 300 - 178");
+
+    // Closed-path start past the perimeter normalizes modulo the perimeter in both layout width
+    // (`warp.span`) and `PathTextMap`, while exact `start == len, end == None` stays empty.
     let unnorm = PathTextMap::on_path(
         &it.path.to_bezpath(),
         &designcraft_doc::PathType { start: 5000.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline },
@@ -6245,6 +6260,16 @@ fn path_text_on_closed_path_wraps_span_and_maps_across_the_seam() {
     );
     let p = unnorm.to_path(Point::new(10.0, ft.lines[0].baseline));
     assert!((unnorm.to_line(p).x - 10.0).abs() < 0.05, "normalized closed-path start round-trips");
+
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 5000.0, end: Some(2.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let cs_wrapped = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs_wrapped.overset_at.is_none(), "start=5000 mod 300 = 200, end=2 gives a 102 pt span that fits 'en veille'");
+
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let cs_empty = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs_empty.overset_at.is_some(), "exact terminal empty span (start=len, end=None) stays empty and oversets");
 }
 
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {

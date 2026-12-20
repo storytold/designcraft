@@ -8923,7 +8923,12 @@ impl PathTextMap {
         let warp = designcraft_geom::warp::PathWarp::new(path, pt.flip);
         let len = warp.length();
         let closed_finite = warp.is_closed() && len.is_finite() && len > 0.0 && pt.start.is_finite();
-        let start = if closed_finite { pt.start.rem_euclid(len) } else { pt.start };
+        let start = if closed_finite {
+            let r = pt.start.rem_euclid(len);
+            if r >= len { 0.0 } else { r }
+        } else {
+            pt.start
+        };
         let wrap_split = if closed_finite {
             pt.end.filter(|e| e.is_finite()).map(|e| e.max(0.0).min(len)).filter(|&e| e < start).map(|e| (e + start) / 2.0)
         } else {
@@ -8967,10 +8972,14 @@ impl PathTextMap {
     /// is, at the baseline (for hit testing).
     pub fn to_line(&self, p: Point) -> Point {
         let mut u = self.warp.nearest(p);
+        let len = self.warp.length();
+        if self.warp.is_closed() && len.is_finite() && len > 0.0 && u >= len {
+            u -= len;
+        }
         if let Some(split) = self.wrap_split
             && u <= split
         {
-            u += self.warp.length();
+            u += len;
         }
         Point::new(u - self.start, self.baseline)
     }

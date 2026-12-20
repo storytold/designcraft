@@ -50,7 +50,14 @@ impl PathWarp {
         if !self.total.is_finite() || self.total <= 0.0 {
             return 0.0;
         }
-        let start = if start.is_finite() { start.max(0.0).min(self.total) } else { 0.0 };
+        let start = if !start.is_finite() {
+            0.0
+        } else if self.closed && (start < 0.0 || start > self.total) {
+            let r = start.rem_euclid(self.total);
+            if r >= self.total { 0.0 } else { r }
+        } else {
+            start.max(0.0).min(self.total)
+        };
         match end {
             None => (self.total - start).max(0.0),
             Some(e) => {
@@ -202,6 +209,15 @@ mod tests {
         let (q, a) = rev.at(243.0).unwrap();
         assert!((q - Point::new(100.0, 17.0)).hypot() < 1e-6, "flipped wrap lands on right edge: {q:?}");
         assert!((a - (-std::f64::consts::FRAC_PI_2)).abs() < 1e-6 || (a - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+
+        // Out-of-range closed-path starts wrap modulo the perimeter to match `at`, while an exact
+        // `start == len` keeps its zero terminal span when `end` is None or 0.
+        assert!((fwd.span(5000.0, Some(2.0)) - 42.0).abs() < 1e-6, "5000 mod 240 = 200 -> 240 - 200 + 2 = 42");
+        assert!((fwd.span(5000.0, None) - 40.0).abs() < 1e-6);
+        assert!((fwd.span(-10.0, Some(2.0)) - 12.0).abs() < 1e-6);
+        assert_eq!(fwd.span(240.0, None), 0.0);
+        assert_eq!(fwd.span(240.0, Some(0.0)), 0.0);
+        assert!((fwd.span(240.0, Some(2.0)) - 2.0).abs() < 1e-6);
 
         // An open path does not wrap `end < start`.
         let mut open = BezPath::new();

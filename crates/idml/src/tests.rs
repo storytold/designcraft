@@ -5630,14 +5630,20 @@ fn flipped_closed_path_seam_spans_round_trip() {
     let warp = designcraft_geom::warp::PathWarp::new(&bp, true);
     let len = warp.length();
 
-    for (start, end, expected_span) in [
-        (0.0, None, len),
-        (0.0, Some(0.0), 0.0),
-        (0.0, Some(0.005), 0.005),
-        (len, None, 0.0),
-        (len, Some(0.0), 0.0),
-        (len - 0.005, None, 0.005),
-        (len - 0.005, Some(0.0), 0.005),
+    for (start, end, expected_span, must_be_positive) in [
+        (0.0, None, len, true),
+        (0.0, Some(0.0), 0.0, false),
+        (0.0, Some(0.005), 0.005, true),
+        (len, None, 0.0, false),
+        (len, Some(0.0), 0.0, false),
+        (len, Some(5e-7), 5e-7, true),
+        (len - 0.005, None, 0.005, true),
+        (len - 0.005, Some(0.0), 0.005, true),
+        (len - 1e-8, None, 1e-8, true),
+        (len - 1e-9, None, 1e-9, true),
+        // Below IDML's 1e-9 number serialization rounding: must stay ~0, never expand to full loop.
+        (len - 1e-10, None, 0.0, false),
+        (len - 0.001, Some(len - 0.005), len - 0.004, true),
     ] {
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
@@ -5656,8 +5662,41 @@ fn flipped_closed_path_seam_spans_round_trip() {
         let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
         assert!(pt.flip);
         let got_span = warp.span(pt.start, pt.end);
-        assert!((got_span - expected_span).abs() < 1e-3, "start={start}, end={end:?}: expected span {expected_span}, got {got_span} ({pt:?})");
+        let tol = if expected_span < 1e-3 { 1e-10 } else { 1e-3 };
+        assert!((got_span - expected_span).abs() < tol, "start={start}, end={end:?}: expected span {expected_span}, got {got_span} ({pt:?})");
+        if must_be_positive {
+            assert!(got_span > 0.0, "start={start}, end={end:?}: positive span must not collapse to zero ({pt:?})");
+        }
     }
+
+    // Explicit IDML `0, len` seam brackets on a flipped closed path remain a full loop.
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="full_0_len">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="100 20"/><PathPointType Anchor="0 20"/><PathPointType Anchor="0 0"/><PathPointType Anchor="100 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp1" ParentStory="s1" FlipPathEffect="Flipped" StartBracket="0" EndBracket="240"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Loop</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let full = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_s1.xml", story)])).unwrap();
+    let pt = full.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+    assert_eq!(pt.start, 0.0);
+    assert_eq!(pt.end, None);
 }
 
 /// A `.indd` whose text-on-path the converter writes as a `TextFrame` item (its own

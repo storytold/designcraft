@@ -8,13 +8,16 @@ fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, 
     let u_start = if pt.start.is_finite() { pt.start.max(0.0).min(len) } else { 0.0 };
     let u_end = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
     if pt.flip && len.is_finite() && len > 0.0 {
-        // On a closed path `0, 0` and `0, len` are IDML's full-loop seam markers, so encode an
-        // exact terminal empty span (`u_start == len`, `span == 0`) as `len, len` to keep its zero
-        // span on re-import without collapsing nearby positive intervals.
-        if warp.is_closed() && (len - u_start).abs() <= 1e-9 && warp.span(u_start, pt.end) <= 1e-9 {
+        let s_idml = (len - u_start).max(0.0);
+        let e_idml = (len - u_end).max(0.0);
+        // IDML numbers serialize rounded to 1e-9 (`craft_idml::value::num`), and on a closed path
+        // `0, 0` and `0, len` are full-loop seam markers. Encode any terminal empty (or sub-rounding)
+        // span that would serialize to `0, 0` or `0, len` as `len, len` so re-import keeps its
+        // zero span instead of expanding to the full perimeter.
+        if warp.is_closed() && s_idml < 5e-10 && (e_idml < 5e-10 || u_end <= 5e-10) && warp.span(u_start, pt.end) < 1e-9 {
             (len, len)
         } else {
-            ((len - u_start).max(0.0), (len - u_end).max(0.0))
+            (s_idml, e_idml)
         }
     } else {
         (u_start, u_end)

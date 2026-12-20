@@ -51,12 +51,13 @@ fn idml_path_type(tp: &craft_idml::model::TextPath, path: &PathData) -> designcr
     let warp = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false);
     let len = warp.length();
     let flip = tp.flipped();
+    let end_limit = if warp.is_closed() { len } else { len - 0.01 };
     let (start, end) = if flip && len.is_finite() && len > 0.0 {
         let raw_start = tp.start_bracket().filter(|s| s.is_finite());
         let mut start = raw_start.map_or(0.0, |s| (len - s.max(0.0).min(len)).max(0.0));
         // On a closed path, StartBracket="0" is the seam (0 ≡ len): start at 0 so the flipped run
         // goes backwards around the loop instead of collapsing to zero.
-        let seam_start = warp.is_closed() && raw_start.is_some_and(|s| s <= 1e-6);
+        let seam_start = warp.is_closed() && raw_start.is_some_and(|s| s <= 0.0);
         if seam_start {
             start = 0.0;
         }
@@ -64,12 +65,12 @@ fn idml_path_type(tp: &craft_idml::model::TextPath, path: &PathData) -> designcr
             .end_bracket()
             .filter(|e| e.is_finite() && *e >= 0.0)
             .map(|e| (len - e.min(len)).max(0.0))
-            .filter(|e| *e < len - 0.01 && !(seam_start && *e <= 1e-6));
+            .filter(|e| *e < end_limit && !(seam_start && *e <= 0.0));
         (start, end)
     } else {
         let start = tp.start_bracket().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
         // At (or past) the path's length it is the path's end: no end bracket.
-        let end = tp.end_bracket().filter(|e| e.is_finite() && *e >= 0.0).filter(|e| *e < len - 0.01);
+        let end = tp.end_bracket().filter(|e| e.is_finite() && *e >= 0.0).filter(|e| *e < end_limit);
         (start, end)
     };
     designcraft_doc::PathType { start, end, flip, align: names::path_align_in(tp.alignment().unwrap_or("")) }

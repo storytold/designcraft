@@ -104,7 +104,8 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Value::Null) => pt.end = None,
             Some(v) => {
                 let e = v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad("type.pathOptions", "end: a distance or null"))?;
-                pt.end = (e < len - 0.01).then_some(e.max(0.0));
+                let end_limit = if warp.is_closed() { len } else { len - 0.01 };
+                pt.end = (e < end_limit).then_some(e.max(0.0));
             }
             None => {}
         }
@@ -223,6 +224,11 @@ mod tests {
         assert_eq!((r["start"].as_f64(), r["end"].as_f64()), (Some(135.0), Some(5.0)));
         let r = s.execute("type.pathOptions", &json!({"id": rect, "align": "center"})).unwrap();
         assert_eq!((r["start"].as_f64(), r["end"].as_f64()), (Some(135.0), Some(5.0)));
+        // Finite end brackets close to the perimeter stay finite on a closed path; >= len becomes null.
+        let r = s.execute("type.pathOptions", &json!({"id": rect, "start": 239.999, "end": 239.995})).unwrap();
+        assert_eq!((r["start"].as_f64(), r["end"].as_f64()), (Some(239.999), Some(239.995)));
+        let r = s.execute("type.pathOptions", &json!({"id": rect, "end": 240.0})).unwrap();
+        assert!(r["end"].is_null());
     }
 
     #[test]
