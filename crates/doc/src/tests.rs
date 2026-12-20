@@ -1002,3 +1002,26 @@ fn repaginating_only_when_pages_are_on_the_wrong_side_keeps_the_spreads_otherwis
     assert!(!d.repaginate_if_needed());
     assert_eq!((d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d)), (ids, sides_now));
 }
+
+/// Table to text keeps what the cells' marks carry: a footnote's text, an index reference's topic,
+/// an anchor and the cross-reference that names it.
+#[test]
+fn a_table_turned_to_text_keeps_what_its_cells_marks_carry() {
+    let mut st = Story::new(StoryId(1));
+    let mut t = crate::table::Table::new(1, 1, 2, 0, 0, 80.0);
+    let left = &mut t.cell_mut(0, 0).unwrap().text;
+    left.insert(0, "Left");
+    left.insert_note(4, "Cell note", ParaFormat::default());
+    left.insert_index_ref(0, crate::index::IndexRef { topics: vec!["Cell topic".into()], ..Default::default() });
+    let right = &mut t.cell_mut(0, 1).unwrap().text;
+    right.insert(0, "Right");
+    let anchor = right.insert_anchor(0, "Cell anchor");
+    right.insert_xref(right.len(), crate::xref::CrossRef { target: anchor, ..Default::default() });
+    st.insert_table(0, t);
+    st.tables_to_text();
+    assert!(st.tables.is_empty(), "{:?}", st.text);
+    assert!(st.notes.iter().any(|n| n.text.text.contains("Cell note")), "{:?}", st.notes);
+    assert!(st.index_refs.iter().any(|r| r.topics == ["Cell topic"]), "{:?}", st.index_refs);
+    assert!(st.anchors.iter().any(|a| a.id == anchor && a.name == "Cell anchor"), "{:?}", st.anchors);
+    assert!(st.xrefs.iter().any(|x| x.target == anchor), "{:?}", st.xrefs);
+}
