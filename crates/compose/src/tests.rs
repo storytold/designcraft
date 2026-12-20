@@ -17514,6 +17514,29 @@ fn footer_rows_follow_where_the_table_continues() {
     assert_eq!(frags.len(), 2, "one fragment per column");
     assert!(frags[0].cell(3, 0).is_none(), "the first column ends with no footer");
     assert!(frags[1].cell(0, 0).is_none() && frags[1].cell(3, 0).is_some(), "the second column: no header, the footer");
+
+    // The same with a 30 pt footer and a second frame: the second column can't hold the 80 pt
+    // row with the last footer under it, so the table goes on in frame 2 and frame 1's one
+    // fragment ends with the footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([30.0, 30.0, 80.0, 30.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.header_break = Break::OncePerFrame;
+    t.options.footer_break = Break::OncePerFrame;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the 80 pt row goes on in frame 2");
+    assert!(frags[0].1.cell(3, 0).is_some(), "frame 1 ends with the footer");
 }
 
 #[test]
