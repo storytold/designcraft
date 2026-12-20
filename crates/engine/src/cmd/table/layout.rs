@@ -1,9 +1,11 @@
 //! `table.layout`: where the composed table is drawn, read from the story's composition (the
 //! same fragments the renderer paints).
 
-use designcraft_compose::{PlacedCell, StrokeSeg, TableFrag};
+use std::collections::HashMap;
+
+use designcraft_compose::{PlacedCell, TableFrag};
 use designcraft_doc::{CellStroke, Document, SpreadRef};
-use designcraft_geom::{Affine, Point, Rect, Vec2};
+use designcraft_geom::{Affine, Rect, Vec2};
 
 use super::selection::frame_on_spread;
 use super::target::target;
@@ -48,6 +50,7 @@ pub(super) fn layout(s: &mut Session, p: &Value) -> Result<Value> {
                     json!({"row": r, "kind": kind(r), "repeated": repeated, "frame": ft.frame.0, "page": page, "column": frag.column, "rect": rect}),
                 );
             }
+            let strokes = StrokeIndex::new(frag);
             for c in &frag.cells {
                 let (row_span, col_span) = t
                     .cell(c.row, c.col)
@@ -58,10 +61,10 @@ pub(super) fn layout(s: &mut Session, p: &Value) -> Result<Value> {
                     "frame": ft.frame.0, "page": page, "rect": rect, "overset": c.overset, "clipped": graphic_clipped(c),
                     "fill": c.fill.as_ref().map(|(color, tint)| json!({"color": color, "tint": tint})),
                     "edges": {
-                        "top": side(frag, c.rect.y0, (c.rect.x0, c.rect.x1), true, &at),
-                        "left": side(frag, c.rect.x0, (c.rect.y0, c.rect.y1), false, &at),
-                        "bottom": side(frag, c.rect.y1, (c.rect.x0, c.rect.x1), true, &at),
-                        "right": side(frag, c.rect.x1, (c.rect.y0, c.rect.y1), false, &at),
+                        "top": strokes.side(c.rect.y0, (c.rect.x0, c.rect.x1), true, &at),
+                        "left": strokes.side(c.rect.x0, (c.rect.y0, c.rect.y1), false, &at),
+                        "bottom": strokes.side(c.rect.y1, (c.rect.x0, c.rect.x1), true, &at),
+                        "right": strokes.side(c.rect.x1, (c.rect.y0, c.rect.y1), false, &at),
                     },
                 }));
             }
@@ -103,37 +106,69 @@ fn graphic_clipped(c: &PlacedCell) -> bool {
     })
 }
 
-/// The strokes the fragment draws along one cell side: the side lies on `at` (y for a horizontal
-/// side, x for a vertical one) and spans `span`. Null when none is drawn; one stroke when a single
-/// stroke covers what is drawn there; else each stroke with the stretch it covers on the page
-/// (`rect`, placed by `place`).
-fn side(frag: &TableFrag, at: f64, span: (f64, f64), horizontal: bool, place: &dyn Fn(Rect) -> (Option<usize>, Value)) -> Value {
-    let along = |p: Point| if horizontal { (p.y, p.x) } else { (p.x, p.y) };
-    let mut hits: Vec<(f64, f64, &CellStroke)> = frag
-        .strokes
-        .iter()
-        .filter_map(|s: &StrokeSeg| {
-            let ((a_at, a), (b_at, b)) = (along(s.a), along(s.b));
-            if (a_at - at).abs() > EPS || (b_at - at).abs() > EPS {
-                return None;
-            }
-            let (from, to) = (a.min(b).max(span.0), a.max(b).min(span.1));
-            (to - from > EPS).then_some((from, to, &s.stroke))
-        })
-        .collect();
-    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-    match hits.as_slice() {
-        [] => Value::Null,
-        [(.., first), rest @ ..] if rest.iter().all(|(.., s)| s == first) => stroke_json(first),
-        _ => hits
+/// A fragment's stroke segments by the grid line they lie on, each line's segments sorted along it
+/// (segments on one line don't overlap), so each cell side looks up only its own stretch.
+#[derive(Default)]
+struct StrokeIndex<'a> {
+    horizontal: HashMap<i64, Vec<(f64, f64, &'a CellStroke)>>,
+    vertical: HashMap<i64, Vec<(f64, f64, &'a CellStroke)>>,
+}
+
+/// Grid lines come from the same row tops and column offsets as the cell rects, so they match
+/// to far better than this.
+fn line_key(v: f64) -> i64 {
+    (v * 1e4).round() as i64
+}
+
+impl<'a> StrokeIndex<'a> {
+    fn new(frag: &'a TableFrag) -> Self {
+        let mut ix = Self::default();
+        for s in &frag.strokes {
+            let (map, at, a, b) = if (s.a.y - s.b.y).abs() <= EPS {
+                (&mut ix.horizontal, s.a.y, s.a.x, s.b.x)
+            } else if (s.a.x - s.b.x).abs() <= EPS {
+                (&mut ix.vertical, s.a.x, s.a.y, s.b.y)
+            } else {
+                continue;
+            };
+            map.entry(line_key(at)).or_default().push((a.min(b), a.max(b), &s.stroke));
+        }
+        for v in ix.horizontal.values_mut().chain(ix.vertical.values_mut()) {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        ix
+    }
+
+    /// The strokes drawn along one cell side: the side lies on `at` (y for a horizontal side, x
+    /// for a vertical one) and spans `span`. Null when none is drawn; one stroke when a single
+    /// stroke covers the whole side; else each drawn stretch with its stroke and its `rect` on
+    /// the page (placed by `place`).
+    fn side(&self, at: f64, span: (f64, f64), horizontal: bool, place: &dyn Fn(Rect) -> (Option<usize>, Value)) -> Value {
+        let map = if horizontal { &self.horizontal } else { &self.vertical };
+        let Some(line) = map.get(&line_key(at)) else { return Value::Null };
+        let start = line.partition_point(|s| s.1 <= span.0 + EPS);
+        let hits: Vec<(f64, f64, &CellStroke)> = line[start..]
             .iter()
-            .map(|(from, to, s)| {
-                let mut v = stroke_json(s);
-                let line = if horizontal { Rect::new(*from, at, *to, at) } else { Rect::new(at, *from, at, *to) };
-                v["rect"] = place(line).1;
-                v
-            })
-            .collect(),
+            .take_while(|s| s.0 < span.1 - EPS)
+            .map(|&(a, b, st)| (a.max(span.0), b.min(span.1), st))
+            .filter(|(a, b, _)| b - a > EPS)
+            .collect();
+        let covers = hits.first().is_some_and(|h| h.0 <= span.0 + EPS)
+            && hits.last().is_some_and(|h| h.1 >= span.1 - EPS)
+            && hits.windows(2).all(|w| w[1].0 <= w[0].1 + EPS);
+        match hits.as_slice() {
+            [] => Value::Null,
+            [(.., first), rest @ ..] if covers && rest.iter().all(|(.., s)| s == first) => stroke_json(first),
+            _ => hits
+                .iter()
+                .map(|&(from, to, s)| {
+                    let mut v = stroke_json(s);
+                    let line = if horizontal { Rect::new(from, at, to, at) } else { Rect::new(at, from, at, to) };
+                    v["rect"] = place(line).1;
+                    v
+                })
+                .collect(),
+        }
     }
 }
 
