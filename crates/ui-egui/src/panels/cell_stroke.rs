@@ -172,8 +172,16 @@ fn builtin(kind: &str) -> StrokeType {
     }
 }
 
+/// The built-in type `type` names, as `{"kind": …}` or as the bare name (`"dashed"` asks for weight-scaled dashes).
+fn builtin_name(v: &Value) -> Option<&str> {
+    v["kind"].as_str().or_else(|| v.as_str()).filter(|kind| TYPES.contains(kind))
+}
+
 /// The type's menu label (named styles by name).
 fn type_label(lang: &str, v: &Value) -> String {
+    if let Some(kind) = v.as_str().filter(|kind| TYPES.contains(kind)) {
+        return tr(lang, builtin(kind).label()).to_string();
+    }
     match serde_json::from_value::<StrokeType>(v.clone()) {
         Ok(StrokeType::Style { name }) => name,
         Ok(k) => tr(lang, k.label()).to_string(),
@@ -184,14 +192,22 @@ fn type_label(lang: &str, v: &Value) -> String {
 // CELL_STROKE_TYPE_APPLICATION_BEGIN
 fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str) -> Option<Value> {
     let (rect, _) = ui.allocate_exact_size(vec2(140.0, 20.0), Sense::hover());
-    type_select(app, ui, id, v, lang, Some(rect), None)
+    type_select(app, ui, id, v, lang, Some(rect), StrokeOwner::Cells(None))
 }
 // CELL_STROKE_TYPE_APPLICATION_END
 
+/// What a stroke field edits: the selected cells' edges (else the whole of the given story's table, when there is
+/// one), or a stroke the table keeps (a Table Options pattern), which needs no cell selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StrokeOwner {
+    Cells(Option<(StoryId, u64)>),
+    Table,
+}
+
 /// The framework's Type select over the stroke attributes `v`: at `at` in a native parent, else in the
-/// flow of a framework form. It edits the selected cells, else the whole of `whole` (story, table) when
-/// given. Returns the `type` payload of a committed pick.
-fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, whole: Option<(StoryId, u64)>) -> Option<Value> {
+/// flow of a framework form. A cell stroke edits the selected cells, else the whole table `owner_kind` names when
+/// given. Returns the `type` payload of a committed pick. Named stroke styles come from the active document.
+fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, owner_kind: StrokeOwner) -> Option<Value> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
     let custom = &stroke_style_names(app);
     // Values are serialized type identities, never translated captions or row ordinals.
@@ -209,7 +225,8 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at
         entries.push(Entry::separator());
         entries.extend(choices[TYPES.len()..].iter().map(|(key, label, _)| Entry::new(key.clone(), label.clone())));
     }
-    let target = app.session.active().and_then(|st| {
+    // A table's own stroke needs no cell: the select is enabled whenever a document is open.
+    let target = app.session.active().filter(|_| matches!(owner_kind, StrokeOwner::Cells(_))).and_then(|st| {
         let (story, table, range) = if let Some(cells) = st.selection.cells {
             (cells.story, cells.table, cells.range)
         } else {
@@ -222,7 +239,9 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at
             .then_some((story.0, table, range.r0, range.r1, range.c0, range.c1))
     });
     let target = target.or_else(|| {
-        let (story, table) = whole?;
+        let StrokeOwner::Cells(Some((story, table))) = owner_kind else {
+            return None;
+        };
         let grid = app.session.active()?.doc.story(story)?.tables.get(&table)?;
         Some((story.0, table, 0, grid.rows.len().checked_sub(1)?, 0, grid.columns.len().checked_sub(1)?))
     });
@@ -231,17 +250,19 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at
     } else {
         edges_from(&v["edges"])
     };
-    let valid = target.is_some() && edges.iter().any(|on| *on);
+    let valid = match owner_kind {
+        StrokeOwner::Cells(_) => target.is_some() && edges.iter().any(|on| *on),
+        StrokeOwner::Table => app.session.active().is_some(),
+    };
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision));
     // Native Type selects by builtin kind even when a dashed value carries an explicit
     // pattern. Activating that same popup row still commits the original scalar payload,
     // so the native command can restore its weight-scaled dash pattern.
-    let current =
-        v["type"]["kind"].as_str().filter(|kind| TYPES.contains(kind)).map_or_else(|| v["type"].to_string(), |kind| json!(builtin(kind)).to_string());
+    let current = builtin_name(&v["type"]).map_or_else(|| v["type"].to_string(), |kind| json!(builtin(kind)).to_string());
     // The parent's enabled state is part of the identity: the framework keeps an open popup when only the parent
     // Ui turns disabled, so the owner changes there and its popup retires with it.
     let enabled = ui.is_enabled();
-    let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, target, edges, custom, &current, lang, enabled));
+    let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, owner_kind, target, edges, custom, &current, lang, enabled));
     let binding = if v["type"].is_null() { craft_behavior::Mixed::Mixed } else { craft_behavior::Mixed::Same(current) };
     let select = craft_ui_widgets::pickers::Select::new(crate::i18n::tr_context(lang, "Type", "kind").to_owned(), Bind::given(binding), &entries)
         .id(identity)
@@ -332,7 +353,7 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
 /// Cell strokes on the craft framework, for the framework dialog forms (Cell Options › Strokes and Fills and
 /// Diagonal Lines): the edge proxy as a framework component, the stroke fields and the swatch select.
 pub(crate) mod framework {
-    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, WEIGHTS, lines_in, proxy_click};
+    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, StrokeOwner, WEIGHTS, lines_in, proxy_click};
     use crate::DesignApp;
     use crate::i18n::tr;
     use craft_behavior::{HitShape, Metrics, Mixed, NavShape, NumberCodec, PartKey, PartRef, PressPhase, Roving, Sense};
@@ -613,6 +634,16 @@ pub(crate) mod framework {
         enabled: bool,
         whole: Option<(StoryId, u64)>,
     ) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Cells(whole))
+    }
+
+    /// [`stroke_fields`] for a stroke the table keeps (a Table Options pattern): the Type select needs no cell
+    /// selection.
+    pub(crate) fn table_stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Table)
+    }
+
+    fn stroke_fields_for(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool, owner: StrokeOwner) -> Option<(&'static str, Value)> {
         let lang = app.ui.language.clone();
         let mut out = None;
         FieldGroup::new(tr(&lang, "Stroke").to_owned()).id_salt((id, "stroke_fields")).enabled(enabled).show(ui, |ui, _| {
@@ -622,7 +653,7 @@ pub(crate) mod framework {
                 }
             });
             Field::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
-                if let Some(value) = super::type_select(app, ui, id, v, &lang, None, whole) {
+                if let Some(value) = super::type_select(app, ui, id, v, &lang, None, owner) {
                     out = Some(("type", value));
                 }
             });

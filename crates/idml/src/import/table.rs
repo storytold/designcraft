@@ -266,6 +266,9 @@ impl<'r> Importer<'r> {
         if let Some(on) = values.boolean("OverprintFill") {
             cell.fill_overprint = on;
         }
+        if let Some(a) = values.num("GradientFillAngle").filter(|a| a.is_finite() && *a != 0.0) {
+            cell.gradient_angle = Some(a);
+        }
         for (i, inset) in options.insets.iter().enumerate() {
             if let Some(v) = inset {
                 cell.insets[i] = v.max(0.0);

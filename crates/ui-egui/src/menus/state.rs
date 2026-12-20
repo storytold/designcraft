@@ -277,7 +277,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.createTableDialog" {
         return crate::dialogs::table_forms::create_table_enabled(app) || app.ui.table_cursor.is_some();
     }
-    if matches!(id, "app.alternatingFillsDialog" | "app.tableOptionsDialog") {
+    if matches!(
+        id,
+        "app.alternatingFillsDialog" | "app.alternatingRowStrokesDialog" | "app.alternatingColumnStrokesDialog" | "app.tableOptionsDialog"
+    ) {
         return enabled(app, "table.options");
     }
     if id == "app.graphicCell" {

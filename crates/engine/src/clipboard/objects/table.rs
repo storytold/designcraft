@@ -95,7 +95,7 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
                 || (cell.vj == VerticalJustification::Justify && spread.contains(&(r, c)));
             let mut format = co::CellFormat::default();
             if let Some((swatch, tint)) = table.drawn_fill(r, c) {
-                let fill = Fill { swatch: swatch.to_string(), tint, ..Fill::none() };
+                let fill = Fill { swatch: swatch.to_string(), tint, gradient_angle: cell.gradient_angle.filter(|_| cell.has_fill()), ..Fill::none() };
                 format.fills.extend(w.fill_paint(&fill, table_box));
             }
             let mut side = |s: usize, lost: &mut bool| {
@@ -179,7 +179,7 @@ pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Nod
     let table_box = xf.transform_rect_bbox(frag.rect);
     for c in &frag.cells {
         let Some((swatch, tint)) = &c.fill else { continue };
-        let fill = Fill { swatch: swatch.clone(), tint: *tint, ..Fill::none() };
+        let fill = Fill { swatch: swatch.clone(), tint: *tint, gradient_angle: c.fill_angle, ..Fill::none() };
         if let Some(paint) = w.fill_paint(&fill, table_box) {
             nodes.push(w.path(rect_subpaths(c.rect, xf), vec![paint], Vec::new()));
         }
@@ -396,14 +396,22 @@ pub(super) fn table_in(r: &mut Reader, t: &co::Table, id: u64) -> Option<Table> 
         if f.fills.len() > 1 {
             r.drop(Feature::MultipleFills);
         }
-        if let Some((fill, opacity)) = f.fills.iter().rev().find_map(|p| r.paint(p, table_box)) {
+        if let Some((mut fill, opacity)) = f.fills.iter().rev().find_map(|p| r.paint(p, table_box)) {
             if opacity < 1.0 {
                 r.drop(Feature::Opacity);
+            }
+            // A cell keeps only an angle: the inverse of `Fill::linear_axis`, whose axis runs
+            // along (cos a, -sin a). `drawn_gradient` then checks the vector is the one it draws.
+            if let Some([x0, y0, x1, y1]) = fill.gradient_vector
+                && !radial(r, &fill.swatch)
+            {
+                let angle = (-(y1 - y0)).atan2(x1 - x0).to_degrees();
+                fill.gradient_angle = Some(angle).filter(|a| a.abs() > 1e-9);
             }
             if !drawn_gradient(r, &fill, table_box) {
                 r.drop(Feature::Gradient);
             }
-            (cell.fill, cell.fill_tint) = (fill.swatch, fill.tint);
+            (cell.fill, cell.fill_tint, cell.gradient_angle) = (fill.swatch, fill.tint, fill.gradient_angle);
         }
         // The edges craft-objects draws along a side: the neighbours' where there are some, as
         // the cell below or to the right wins; none where they differ.
@@ -507,7 +515,7 @@ fn border_in(r: &mut Reader, s: Option<&co::Stroke>, bounds: Rect) -> CellStroke
 }
 
 /// Whether DesignCraft draws `fill` (read with its gradient geometry) as the paint gave it: a
-/// table's cells share one gradient across the table's box, along the swatch's own axis.
+/// table's cells share one gradient across the table's box, along the cell's angle.
 fn drawn_gradient(r: &Reader, fill: &Fill, table_box: Rect) -> bool {
     if fill.gradient_vector.is_none() {
         return true;
@@ -515,17 +523,20 @@ fn drawn_gradient(r: &Reader, fill: &Fill, table_box: Rect) -> bool {
     let drawn = Fill { gradient_vector: None, ..fill.clone() };
     let tolerance = 1e-3 * (1.0 + table_box.width().max(table_box.height()));
     let near = |a: Point, b: Point| (a - b).hypot() <= tolerance;
-    let radial = r
-        .doc
-        .swatches
-        .iter()
-        .find(|s| s.name == fill.swatch)
-        .is_some_and(|s| matches!(&s.value, SwatchValue::Gradient { gradient } if gradient.kind == GradientKind::Radial));
-    if radial {
+    if radial(r, &fill.swatch) {
         let ((c, rx, _), (dc, drx, _)) = (fill.radial_ellipse(table_box), drawn.radial_ellipse(table_box));
         near(c, dc) && (rx - drx).abs() <= tolerance
     } else {
         let ((a, b), (da, db)) = (fill.linear_axis(table_box), drawn.linear_axis(table_box));
         near(a, da) && near(b, db)
     }
+}
+
+/// Whether the document swatch `name` is a radial gradient.
+fn radial(r: &Reader, name: &str) -> bool {
+    r.doc
+        .swatches
+        .iter()
+        .find(|s| s.name == name)
+        .is_some_and(|s| matches!(&s.value, SwatchValue::Gradient { gradient } if gradient.kind == GradientKind::Radial))
 }

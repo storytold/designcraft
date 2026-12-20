@@ -95,19 +95,18 @@ impl Table {
     }
 
     /// The swatch and tint the cell at (r, c) is filled with: its own fill, else, in a body row,
-    /// the table's alternating row fill, else its alternating column fill.
+    /// the table's alternating row fill, else, in any row (header and footer rows included), its
+    /// alternating column fill. A merged cell is asked for at its owner's (r, c).
     pub fn drawn_fill(&self, r: usize, c: usize) -> Option<(&str, f32)> {
         let cell = self.cell(r, c)?;
         if cell.has_fill() {
             return Some((&cell.fill, cell.fill_tint));
         }
         let body = self.body_rows();
-        if !body.contains(&r) {
-            return None;
-        }
         let o = &self.options;
         o.alt_rows
             .as_ref()
+            .filter(|_| body.contains(&r))
             .and_then(|a| a.fill_for(r - body.start, body.len()))
             .or_else(|| o.alt_cols.as_ref().and_then(|a| a.fill_for(c, self.ncols())))
     }

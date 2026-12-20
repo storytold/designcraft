@@ -195,21 +195,18 @@ impl Default for AltStrokes {
 }
 
 impl AltStrokes {
-    /// A phase-independent stroke for unskipped, visually uniform patterns. Unequal
-    /// patterns and skip settings are preserved for round trips until their boundary
-    /// phase is supported; they must not be rendered with a guessed phase.
-    pub fn uniform_stroke(&self) -> Option<&CellStroke> {
-        if self.skip_first > 0 || self.skip_last > 0 {
+    /// The stroke this pattern gives grid line `i` of the `n` lines it can govern (body row `i`'s
+    /// bottom line, or logical column `i`'s end line: one line fewer than body rows or columns, so
+    /// the skips count from both ends alike), as [`AltFills::fill_for`] picks a fill.
+    /// `None` leaves the line to the cells; an invisible stroke still governs it (drawn as nothing).
+    pub fn stroke_for(&self, i: usize, n: usize) -> Option<&CellStroke> {
+        let (sf, sl) = (self.skip_first as usize, self.skip_last as usize);
+        let period = u64::from(self.first) + u64::from(self.next);
+        if period == 0 || i < sf || i >= n.saturating_sub(sl) {
             return None;
         }
-        match (self.first > 0, self.next > 0) {
-            (true, false) => Some(&self.first_stroke),
-            (false, true) => Some(&self.next_stroke),
-            (true, true) if self.first_stroke == self.next_stroke || (!self.first_stroke.is_visible() && !self.next_stroke.is_visible()) => {
-                Some(&self.first_stroke)
-            }
-            _ => None,
-        }
+        let k = (i - sf) as u64 % period;
+        Some(if k < u64::from(self.first) { &self.first_stroke } else { &self.next_stroke })
     }
 }
 
@@ -273,6 +270,9 @@ pub struct Cell {
     /// Cell Options › Strokes and Fills › Overprint Fill.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fill_overprint: bool,
+    /// Gradient angle in degrees when `fill` is a gradient swatch; `None` draws at 0°.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_angle: Option<f64>,
     /// Top, left, bottom, right.
     #[serde(default = "default_insets")]
     pub insets: [f64; 4],
@@ -338,6 +338,7 @@ impl Default for Cell {
             fill: no_fill(),
             fill_tint: 1.0,
             fill_overprint: false,
+            gradient_angle: None,
             insets: default_insets(),
             vj: VerticalJustification::Top,
             paragraph_spacing_limit: 0.0,

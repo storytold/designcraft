@@ -1658,7 +1658,13 @@ mod framework {
         if let Some(c) = new {
             let mut stops = stops_json(g);
             set_stop_color(&mut stops, i, color_json(&c));
-            let _ = app.run("object.gradient", json!({"stops": stops, "target": target}));
+            // Cells have no gradient strokes: a cell gradient is always the fill's.
+            let params = if crate::panels::colors_affect_cells(app) {
+                json!({"stops": stops, "target": "fill", "cells": true})
+            } else {
+                json!({"stops": stops, "target": target})
+            };
+            let _ = app.run("object.gradient", params);
         }
     }
 
@@ -2042,13 +2048,30 @@ mod framework {
     /// the ramp shows the default White → Black, and using it gives the fill a gradient.
     pub(super) fn gradient_panel(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
+        let cells = crate::panels::colors_affect_cells(app);
         let Some(st) = app.session.active() else { return };
         let identity = (st.uid, st.identity_epoch);
-        let item = st.selection.items.first().and_then(|i| st.doc.item(*i));
-        let has_item = item.is_some();
-        // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
         let stroke_front = app.ui.stroke_front;
-        let fill = item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default();
+        // Cells (Formatting Affects Container): the first selected cell's fill. Cells have no gradient strokes, so
+        // with the Stroke box in front the panel shows the fill and is disabled.
+        let cell = st.selection.cells.filter(|_| cells).and_then(|c| {
+            let t = st.doc.story(c.story)?.tables.get(&c.table)?;
+            let &(r, col) = t.selected_owners(c.range).first()?;
+            t.cell(r, col)
+        });
+        let item = st.selection.items.first().and_then(|i| st.doc.item(*i)).filter(|_| !cells);
+        let cell_stroke = cells && stroke_front;
+        let has_item = if cells { cell.is_some() && !cell_stroke } else { item.is_some() };
+        // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
+        let fill = match cell {
+            Some(c) => {
+                designcraft_doc::Fill { swatch: c.fill.clone(), tint: c.fill_tint, gradient_angle: c.gradient_angle, ..designcraft_doc::Fill::none() }
+            }
+            None => item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default(),
+        };
+        // Each control's accessible name says why it is disabled for a cell stroke.
+        let unavailable = tr(&lang, "unavailable for cells").to_owned();
+        let name = |label: &str| if cell_stroke { format!("{label}, {unavailable}") } else { label.to_owned() };
         let cur = designcraft_color::swatch::resolve_gradient(&st.doc.swatches, &fill.swatch).cloned();
         let is_gradient = cur.is_some();
         let g = cur.unwrap_or_default();
@@ -2067,7 +2090,7 @@ mod framework {
         // nothing selected, their labels dim with their controls, as the native panel's.
         let shown = Row::new().id_salt("gradient-panel-top").fill_width().enabled(has_item).show(ui, |ui, _| {
             let mut send: Option<Value> = None;
-            let thumb = GradientThumb::new(tr(&lang, "Gradient").to_owned(), g.clone(), is_gradient.then(|| fill.swatch.clone()))
+            let thumb = GradientThumb::new(name(tr(&lang, "Gradient")), g.clone(), is_gradient.then(|| fill.swatch.clone()))
                 .id_salt(("gradient-thumb", identity))
                 .enabled(has_item)
                 .show(ui);
@@ -2087,7 +2110,7 @@ mod framework {
                     } else {
                         "linear"
                     };
-                    if let Some(kind) = Select::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned(), Bind::given(kind), &entries)
+                    if let Some(kind) = Select::new(name(crate::i18n::tr_context(&lang, "Type", "kind")), Bind::given(kind), &entries)
                         .id_salt("grad_type")
                         .enabled(has_item)
                         .show(ui)
@@ -2106,7 +2129,7 @@ mod framework {
                     };
                     let units = Env::of(ui).units();
                     let codec = NumberCodec::new(units.reader(Some(UnitKind::Percent)), 3);
-                    let typed = NumberField::new(tr(&lang, "Location").to_owned(), Bind::given(loc.filter(|_| is_gradient)))
+                    let typed = NumberField::new(name(tr(&lang, "Location")), Bind::given(loc.filter(|_| is_gradient)))
                         .id_salt("grad_loc")
                         .unit_kind(UnitKind::Percent)
                         .codec(codec)
@@ -2128,7 +2151,7 @@ mod framework {
                     Text::new(tr(&lang, "Angle:").to_owned()).show(ui);
                     let angle =
                         fill.gradient_vector.map(|[x0, y0, x1, y1]| (-(y1 - y0)).atan2(x1 - x0).to_degrees()).or(fill.gradient_angle).unwrap_or(0.0);
-                    let angled = NumberField::new(tr(&lang, "Angle").to_owned(), Bind::given(is_gradient.then_some(angle)))
+                    let angled = NumberField::new(name(tr(&lang, "Angle")), Bind::given(is_gradient.then_some(angle)))
                         .id_salt("grad_angle")
                         .unit_kind(UnitKind::Degrees)
                         .enabled(has_item && is_gradient && !radial)
@@ -2147,7 +2170,7 @@ mod framework {
                     let tip = tr(&lang, "Reverse the gradient").to_owned();
                     if IconButton::new(IconSpec::svg(crate::icons::id("swap")))
                         .id_salt("grad_reverse")
-                        .label(tip.clone())
+                        .label(name(&tip))
                         .tooltip(tip)
                         .enabled(has_item)
                         .show(ui)
@@ -2164,7 +2187,7 @@ mod framework {
             send = Some(v);
         }
         ui.add_space(6.0);
-        let ramp = GradientRampEditor::new(tr(&lang, "Gradient ramp").to_owned(), g.clone(), sel)
+        let ramp = GradientRampEditor::new(name(tr(&lang, "Gradient ramp")), g.clone(), sel)
             .id_salt(("gradient-ramp", identity))
             .enabled(has_item)
             .sizing(Sizing::FillWidth)
@@ -2244,7 +2267,10 @@ mod framework {
         });
         if let Some(mut p) = send.filter(|_| has_item) {
             if let Some(o) = p.as_object_mut() {
-                o.insert("target".to_string(), json!(if stroke_front { "stroke" } else { "fill" }));
+                o.insert("target".to_string(), json!(if stroke_front && !cells { "stroke" } else { "fill" }));
+                if cells {
+                    o.insert("cells".to_string(), json!(true));
+                }
             }
             let _ = app.run("object.gradient", p);
         }

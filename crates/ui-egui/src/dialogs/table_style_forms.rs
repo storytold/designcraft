@@ -697,24 +697,6 @@ fn compose_pattern(under: &Value, own: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Whether tables draw stroke pattern `v` (as the form holds it): one stroke on every edge it turns on, with no rows or
-/// columns skipped. Table composition draws no other alternating strokes yet.
-fn stroke_pattern_drawn(v: &Value) -> bool {
-    let mut v = v.clone();
-    // The form names a stroke's type `type`; the style model names it `kind`.
-    for run in ["firstStroke", "nextStroke"] {
-        if let Some(s) = v.get_mut(run).and_then(Value::as_object_mut)
-            && let Some(kind) = s.remove("type")
-        {
-            s.insert("kind".into(), kind);
-        }
-    }
-    let Ok(attrs) = serde_json::from_value::<AltStrokesAttrs>(v) else { return true };
-    let mut strokes = None;
-    attrs.apply_to(&mut strokes);
-    strokes.is_none_or(|s| (s.first == 0 && s.next == 0) || s.uniform_stroke().is_some())
-}
-
 /// One alternating pattern under an "(Ignore)" check box. An edit stores the whole pattern in the draft (`null` for
 /// "(Ignore)"); a pattern the style leaves to Based On shows the inherited one, and an edit of it makes it the style's.
 /// A pattern the style sets part of shows and stores it composed with the inherited one.
@@ -768,10 +750,6 @@ fn pattern_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, p: &Pattern, own: 
     }
     count(ui, &mut pattern, "skipFirst", p.skip_first);
     count(ui, &mut pattern, "skipLast", p.skip_last);
-    if p.strokes && !stroke_pattern_drawn(&Value::Object(pattern.clone())) {
-        let note = "Not drawn yet: tables draw these strokes only when the first and next strokes match and no rows or columns are skipped.";
-        message(ui, &tr(app, note), false);
-    }
     if pattern != before {
         d.fields.insert(p.key.into(), Value::Object(pattern));
     }

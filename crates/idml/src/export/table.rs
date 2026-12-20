@@ -144,6 +144,9 @@ impl<'a> Ex<'a> {
                     .attr("FirstBaselineOffset", names::first_baseline_out(cell.first_baseline))
                     .attr("MinimumFirstBaselineOffset", num(cell.first_baseline_min))
                     .attr("RotationAngle", num(cell.rotation));
+                if let Some(a) = cell.gradient_angle {
+                    ce.set("GradientFillAngle", num(a));
+                }
                 cell_option_attrs(&mut ce, cell);
                 for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
                     // Do not turn absent native defaults into explicit shared-edge candidates.

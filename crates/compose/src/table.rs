@@ -27,6 +27,9 @@ pub struct PlacedCell {
     pub fill: Option<(String, f32)>,
     /// Overprint Fill, for the cell's own fill only (an alternating fill doesn't overprint).
     pub fill_overprint: bool,
+    /// Gradient angle (degrees) of the cell's own fill; the gradient spans the table fragment's
+    /// rect, turned about its centre. `None` is 0°.
+    pub fill_angle: Option<f64>,
     /// Where the cell's composed text (its frame 0, in content space) sits in the frame: the
     /// point its top left maps to (see [`PlacedCell::text_xf`]).
     pub origin: Point,
@@ -1309,6 +1312,7 @@ fn emit(
                 rect,
                 fill,
                 fill_overprint: cell.has_fill() && cell.fill_overprint,
+                fill_angle: cell.gradient_angle.filter(|_| cell.has_fill()),
                 origin: text_origin(clip, rotation, dy),
                 rotation,
                 text,
@@ -1431,14 +1435,27 @@ fn boundary_stroke<'a>(
     }
 }
 
-/// The table's alternating row and column strokes, as drawn on body edges no cell supplies.
-/// Uniform active groups do not depend on which shared edge starts the pattern. Nonuniform
-/// and skipped patterns stay intact in the model until their phase is verified.
-fn table_patterns(table: &Table) -> (Option<&CellStroke>, Option<&CellStroke>) {
-    fn uniform(p: &Option<designcraft_doc::AltStrokes>) -> Option<&CellStroke> {
-        p.as_ref().filter(|p| p.skip_first == 0 && p.skip_last == 0).and_then(|p| p.uniform_stroke())
+/// The table's alternating row stroke for the line between source rows `above` and `below`:
+/// only a line between two consecutive body rows is governed, body row `i` (0 = first body
+/// row) governing the line below it, counted table-wide so a split table keeps alternating.
+/// There is one governable line fewer than body rows, so Skip Last 1 frees the line above the
+/// last body row as Skip First 1 frees the line below the first.
+fn row_pattern_stroke(table: &Table, above: usize, below: usize) -> Option<&CellStroke> {
+    let body = table.body_rows();
+    if above.checked_add(1) != Some(below) || !body.contains(&above) || !body.contains(&below) {
+        return None;
     }
-    (uniform(&table.options.row_strokes), uniform(&table.options.column_strokes))
+    table.options.row_strokes.as_ref()?.stroke_for(above - body.start, body.len().saturating_sub(1))
+}
+
+/// The table's alternating column stroke for logical column boundary `boundary` (0 = start),
+/// in every row: logical column `j` governs its end line. The perimeter is never governed.
+fn column_pattern_stroke(table: &Table, boundary: usize) -> Option<&CellStroke> {
+    let n = table.ncols();
+    if boundary == 0 || boundary >= n {
+        return None;
+    }
+    table.options.column_strokes.as_ref()?.stroke_for(boundary - 1, n - 1)
 }
 
 /// One stretch of a cell side, against one neighbouring cell or the outside of the table.
@@ -1471,14 +1488,12 @@ pub fn cell_side_strokes<'a>(table: &'a Table, owners: &[(usize, usize)], (r, c)
         Some(((orr, occ), table.cell(orr, occ)?))
     };
     let me = Some(((r, c), cell));
-    let (row_pattern, column_pattern) = table_patterns(table);
-    let body = table.body_rows();
     let mut out = Vec::new();
     match side {
         0 | 2 => {
             let boundary = if side == 0 { r } else { end_row };
             let above = boundary.checked_sub(1);
-            let pattern = if above.is_some_and(|a| body.contains(&a)) && body.contains(&boundary) { row_pattern } else { None };
+            let pattern = above.and_then(|a| row_pattern_stroke(table, a, boundary));
             for cc in c..end_col {
                 let other = if side == 0 { above.and_then(|a| owner(a, cc)) } else { owner(boundary, cc) };
                 let (a, b) = if side == 0 { (other, me) } else { (me, other) };
@@ -1491,10 +1506,10 @@ pub fn cell_side_strokes<'a>(table: &'a Table, owners: &[(usize, usize)], (r, c)
             // Physical left is the logical start in left-to-right tables.
             let start = (side == 1) != rtl;
             let (boundary, other_col) = if start { (c, c.checked_sub(1)) } else { (end_col, Some(end_col)) };
+            let pattern = column_pattern_stroke(table, boundary);
             for rr in r..end_row {
                 let other = other_col.and_then(|oc| owner(rr, oc));
                 let (left, right) = if side == 1 { (other, me) } else { (me, other) };
-                let pattern = if body.contains(&rr) { column_pattern } else { None };
                 if let Some((stroke, _, _)) = boundary_stroke(table, left, right, 3, 1, pattern) {
                     out.push(SideStroke { neighbor: other.map(|o| o.0), boundary, stroke });
                 }
@@ -1550,15 +1565,12 @@ fn fragment_strokes(
         Some(((r, c), table.cell(r, c)?))
     };
     let x = |c: usize| colx.get(c).map(|&offset| if rtl { right - offset } else { x0 + offset });
-    let (row_stroke, column_stroke) = table_patterns(table);
-    let body = table.body_rows();
     let mut strokes = Vec::new();
     for boundary in 0..=rows.len() {
         let before = boundary.checked_sub(1).and_then(|r| rows.get(r));
         let after = rows.get(boundary);
         let y = after.map_or(bottom, |row| row.1);
-        let pattern =
-            if before.is_some_and(|row| body.contains(&row.0)) && after.is_some_and(|row| body.contains(&row.0)) { row_stroke } else { None };
+        let pattern = before.zip(after).and_then(|(above, below)| row_pattern_stroke(table, above.0, below.0));
         let mut previous = None;
         for physical_col in 0..nc {
             let c = if rtl { nc - physical_col - 1 } else { physical_col };
@@ -1577,6 +1589,7 @@ fn fragment_strokes(
     let row_segments = strokes.len();
     for boundary in 0..=nc {
         let Some(x) = x(boundary) else { continue };
+        let pattern = column_pattern_stroke(table, boundary);
         let mut previous = None;
         for &(r, y, _) in rows {
             let before = boundary.checked_sub(1).and_then(|c| owner(r, c));
@@ -1588,7 +1601,7 @@ fn fragment_strokes(
                 continue;
             }
             let Some(&height) = heights.get(r) else { continue };
-            let edge = boundary_stroke(table, left, right, 3, 1, if body.contains(&r) { column_stroke } else { None });
+            let edge = boundary_stroke(table, left, right, 3, 1, pattern);
             push_boundary_stroke(&mut strokes, &mut previous, Point::new(x, y), Point::new(x, y + height), edge);
         }
     }

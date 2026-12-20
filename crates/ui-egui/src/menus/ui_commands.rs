@@ -204,16 +204,28 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.convertTableToTextDialog", "Convert Table to Text…", None, "{} — Convert Table to Text dialog (column and row separators)"),
     (
+        "app.alternatingRowStrokesDialog",
+        "Alternating Row Strokes…",
+        None,
+        "{} — Table Options of the table at the selection on its Row Strokes page: pattern preset, first and next runs (count and stroke), skip first/last, Preserve Local Formatting (table.options {rowStrokes, preserveLocal})",
+    ),
+    (
+        "app.alternatingColumnStrokesDialog",
+        "Alternating Column Strokes…",
+        None,
+        "{} — Table Options of the table at the selection on its Column Strokes page: pattern preset, first and next runs (count and stroke), skip first/last, Preserve Local Formatting (table.options {columnStrokes, preserveLocal})",
+    ),
+    (
         "app.tableOptionsDialog",
         "Table Options…",
         Some("Cmd+Alt+Shift+B"),
-        "{section?: setup|headers|fills|caption (default setup)} — Table Options of the table at the selection: Table Setup (body, header and footer rows, columns, border, spacing, stroke drawing order), Headers and Footers (repeat, skip first/last, header columns), Alternating Fills, Caption (paragraphs, position, style); OK runs one table.options with the changed values",
+        "{section?: setup|rowStrokes|columnStrokes|fills|headers|caption (default setup)} — Table Options of the table at the selection: Table Setup (body, header and footer rows, columns, border, spacing, stroke drawing order), Row Strokes and Column Strokes (alternating stroke patterns), Fills (alternating fills), each pattern page with Preserve Local Formatting, Headers and Footers (repeat, skip first/last, header columns), Caption (paragraphs, position, style); OK runs one table.options with the changed values, its preserveLocal false for the patterns of each shown page with Preserve Local Formatting unchecked",
     ),
     (
         "app.alternatingFillsDialog",
         "Alternating Fills…",
         None,
-        "{} — Table Options › Alternating Fills of the table at the selection: for rows and for columns, the first run's count, colour and tint, the next run's, and how many to skip at the start and end (table.options {altRows, altCols})",
+        "{} — Table Options of the table at the selection on its Fills page: for rows and for columns, a pattern preset, the first run's count, colour and tint, the next run's, and how many to skip at the start and end; Preserve Local Formatting (table.options {altRows, altCols, preserveLocal})",
     ),
     (
         "app.cellOptionsTextDialog",

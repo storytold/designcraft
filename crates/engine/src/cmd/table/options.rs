@@ -1,8 +1,12 @@
+use designcraft_doc::{AltStrokes, CellStroke, TextDirection};
+
 use super::cell::StrokeEdit;
 use super::structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOTER_ROWS};
 use super::target::{Tgt, clamp_selection, color_param, target};
-use super::{AltFills, CellRange, Result, Selection, Session, StoryId, Table, Value, bad, compose, f64_or, json};
-use designcraft_doc::{Break, CaptionPosition, CellStroke, HeaderSide, StrokeOrder};
+use super::{AltFills, CellRange, Document, Result, Selection, Session, StoryId, Table, Value, bad, compose, f64_or, json};
+use designcraft_doc::{Break, CaptionPosition, HeaderSide, StrokeOrder};
+
+const CMD: &str = "table.options";
 
 fn parse_alt(v: &Value) -> Option<AltFills> {
     if v.is_null() {
@@ -21,7 +25,199 @@ fn parse_alt(v: &Value) -> Option<AltFills> {
     })
 }
 
-const CMD: &str = "table.options";
+/// A stroke pattern's run or skip count, as the Alternating Strokes dialogs allow it.
+fn count_in(v: &Value, key: &str) -> Result<Option<u32>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x
+            .as_u64()
+            .filter(|n| *n <= 9999)
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| bad(CMD, "first, next, skipFirst and skipLast must be whole numbers from 0 to 9999")),
+    }
+}
+
+/// A `rowStrokes` / `columnStrokes` edit: the fields it names, laid over the table's current
+/// pattern (or the default one when it has none).
+struct StrokesEdit {
+    first: Option<u32>,
+    next: Option<u32>,
+    skip_first: Option<u32>,
+    skip_last: Option<u32>,
+    first_stroke: Option<StrokeEdit>,
+    next_stroke: Option<StrokeEdit>,
+}
+
+impl StrokesEdit {
+    /// `None` when `key` is absent; `Some(None)` when it is null (the pattern is turned off).
+    fn parse(doc: &Document, p: &Value, key: &str) -> Result<Option<Option<StrokesEdit>>> {
+        let v = match p.get(key) {
+            None => return Ok(None),
+            Some(Value::Null) => return Ok(Some(None)),
+            Some(v) if v.is_object() => v,
+            Some(_) => return Err(bad(CMD, format!("{key} must be an object or null"))),
+        };
+        let stroke = |k: &str| -> Result<Option<StrokeEdit>> {
+            match v.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(s) => StrokeEdit::parse(doc, s, CMD).map(Some),
+            }
+        };
+        Ok(Some(Some(StrokesEdit {
+            first: count_in(v, "first")?,
+            next: count_in(v, "next")?,
+            skip_first: count_in(v, "skipFirst")?,
+            skip_last: count_in(v, "skipLast")?,
+            first_stroke: stroke("firstStroke")?,
+            next_stroke: stroke("nextStroke")?,
+        })))
+    }
+
+    fn apply(&self, current: Option<&AltStrokes>) -> AltStrokes {
+        let mut a = current.cloned().unwrap_or(AltStrokes { first: 1, next: 1, ..AltStrokes::default() });
+        let set = |field: &mut u32, v: Option<u32>| {
+            if let Some(v) = v {
+                *field = v;
+            }
+        };
+        set(&mut a.first, self.first);
+        set(&mut a.next, self.next);
+        set(&mut a.skip_first, self.skip_first);
+        set(&mut a.skip_last, self.skip_last);
+        if let Some(e) = &self.first_stroke {
+            a.first_stroke = e.apply(a.first_stroke.clone());
+        }
+        if let Some(e) = &self.next_stroke {
+            a.next_stroke = e.apply(a.next_stroke.clone());
+        }
+        a
+    }
+}
+
+/// Whether row, column or line `i` of `n` lies outside a pattern's skips.
+fn unskipped(i: usize, n: usize, skip_first: u32, skip_last: u32) -> bool {
+    i >= skip_first as usize && i < n.saturating_sub(skip_last as usize)
+}
+
+/// The owner cells of `t`, each once, with their last row and last logical column.
+fn owner_cells(t: &Table) -> Vec<(usize, usize, usize, usize)> {
+    let (nr, nc) = (t.nrows(), t.ncols());
+    let owners = t.owners();
+    (0..nr)
+        .flat_map(|r| (0..nc).map(move |c| (r, c)))
+        .filter(|&(r, c)| owners.get(r * nc + c) == Some(&(r, c)))
+        .filter_map(|(r, c)| {
+            let cell = t.cell(r, c)?;
+            let last_row = (r + cell.row_span.max(1) as usize).min(nr) - 1;
+            let last_col = (c + cell.col_span.max(1) as usize).min(nc) - 1;
+            Some((r, c, last_row, last_col))
+        })
+        .collect()
+}
+
+/// Edge `side` (top, left, bottom, right) of the cell at (r, c) no longer supplies its stroke, so
+/// the table's pattern or border draws there. The stroke resets too: IDML export writes any
+/// non-default edge and import defines it again, and the edge would return once the pattern is off.
+fn release_edge(t: &mut Table, r: usize, c: usize, side: usize) {
+    if let Some(cell) = t.cell_mut(r, c) {
+        cell.strokes[side] = CellStroke::default();
+        cell.stroke_defined[side] = false;
+        cell.border_overrides[side] = false;
+        cell.stroke_priorities[side] = 0;
+    }
+}
+
+fn clear_fill(t: &mut Table, r: usize, c: usize) {
+    if let Some(cell) = t.cell_mut(r, c) {
+        cell.fill = designcraft_color::swatch::NONE.into();
+        cell.fill_tint = 1.0;
+        cell.gradient_angle = None;
+    }
+}
+
+/// Which keys of a `preserveLocal: false` call clear the cells' own formatting.
+#[derive(Default)]
+struct Release {
+    row_fills: bool,
+    column_fills: bool,
+    row_strokes: bool,
+    column_strokes: bool,
+    border: bool,
+}
+
+/// The patterns `preserveLocal` names, in the order [`preserve_local`] returns them.
+const PRESERVE_KEYS: [&str; 5] = ["altRows", "altCols", "rowStrokes", "columnStrokes", "border"];
+
+/// `preserveLocal`, per pattern of [`PRESERVE_KEYS`]: a bool for every pattern, or an object with a bool per pattern, a
+/// missing key keeping that pattern's local formatting.
+fn preserve_local(p: &Value) -> Result<[bool; 5]> {
+    const MSG: &str = "preserveLocal must be true, false or {altRows?, altCols?, rowStrokes?, columnStrokes?, border?: bool}";
+    match p.get("preserveLocal") {
+        None | Some(Value::Null) => Ok([true; 5]),
+        Some(Value::Bool(b)) => Ok([*b; 5]),
+        Some(Value::Object(o)) => {
+            if o.keys().any(|k| !PRESERVE_KEYS.contains(&k.as_str())) {
+                return Err(bad(CMD, MSG));
+            }
+            let mut out = [true; 5];
+            for (keep, key) in out.iter_mut().zip(PRESERVE_KEYS) {
+                if let Some(v) = o.get(key) {
+                    *keep = v.as_bool().ok_or_else(|| bad(CMD, MSG))?;
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad(CMD, MSG)),
+    }
+}
+
+/// Preserve Local Formatting off: the cells' own fills and edges give way where the table's new
+/// patterns and border (already in `t.options`) govern.
+fn release_local(t: &mut Table, what: &Release) {
+    let body = t.body_rows();
+    let (nb, nc) = (body.len(), t.ncols());
+    // Physical side indices of a logical column's start and end edges.
+    let (start, end) = if t.options.direction == TextDirection::RightToLeft { (3, 1) } else { (1, 3) };
+    let cells = owner_cells(t);
+    let o = t.options.clone();
+    for &(r, c, last_row, last_col) in &cells {
+        let row_fill =
+            what.row_fills && o.alt_rows.as_ref().is_some_and(|a| body.contains(&r) && unskipped(r - body.start, nb, a.skip_first, a.skip_last));
+        let column_fill = what.column_fills && o.alt_cols.as_ref().is_some_and(|a| unskipped(c, nc, a.skip_first, a.skip_last));
+        if row_fill || column_fill {
+            clear_fill(t, r, c);
+        }
+        if let Some(a) = o.row_strokes.as_ref().filter(|_| what.row_strokes) {
+            // Body row i governs the line below it, for every body row but the last.
+            let governs = |row: usize| body.contains(&row) && row + 1 < body.end && a.stroke_for(row - body.start, nb.saturating_sub(1)).is_some();
+            if governs(last_row) {
+                release_edge(t, r, c, 2);
+            }
+            if r > 0 && governs(r - 1) {
+                release_edge(t, r, c, 0);
+            }
+        }
+        if let Some(a) = o.column_strokes.as_ref().filter(|_| what.column_strokes) {
+            // Logical column j governs the line on its end side, for every column but the last.
+            let governs = |col: usize| col + 1 < nc && a.stroke_for(col, nc.saturating_sub(1)).is_some();
+            if governs(last_col) {
+                release_edge(t, r, c, end);
+            }
+            if c > 0 && governs(c - 1) {
+                release_edge(t, r, c, start);
+            }
+        }
+        if what.border {
+            let perimeter = [(0, r == 0), (start, c == 0), (2, last_row + 1 == t.nrows()), (end, last_col + 1 == nc)];
+            for (side, on) in perimeter {
+                if on && let Some(cell) = t.cell_mut(r, c) {
+                    cell.border_overrides[side] = false;
+                }
+            }
+        }
+    }
+}
 
 /// An enum parameter by its serde name; an unknown value errors with the accepted names.
 fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, key: &str, accepted: &str) -> Result<Option<T>> {
@@ -76,10 +272,24 @@ pub(super) const MAX_CAPTION_PARAGRAPHS: u64 = 20;
 
 pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, CMD)?;
+    let doc = &s.doc()?.doc;
     let border = match p.get("border").filter(|v| !v.is_null()) {
-        Some(b) => Some(StrokeEdit::parse(&s.doc()?.doc, b, CMD)?),
+        Some(b) => Some(StrokeEdit::parse(doc, b, CMD)?),
         None => None,
     };
+    let row_strokes = StrokesEdit::parse(doc, p, "rowStrokes")?;
+    let column_strokes = StrokesEdit::parse(doc, p, "columnStrokes")?;
+    let [keep_rows, keep_cols, keep_row_strokes, keep_column_strokes, keep_border] = preserve_local(p)?;
+    let set = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    let what = Release {
+        row_fills: set("altRows") && !keep_rows,
+        column_fills: set("altCols") && !keep_cols,
+        row_strokes: set("rowStrokes") && !keep_row_strokes,
+        column_strokes: set("columnStrokes") && !keep_column_strokes,
+        border: border.is_some() && !keep_border,
+    };
+    let release = (what.row_fills || what.column_fills || what.row_strokes || what.column_strokes || what.border).then_some(what);
+    let current = doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let stroke_order: Option<StrokeOrder> = enum_param(p, "strokeOrder", "bestJoins, rowsInFront, columnsInFront or legacy")?;
@@ -90,8 +300,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let header_rows = count_param(p, "headerRows", 0, MAX_HEADER_FOOTER_ROWS)?;
     let footer_rows = count_param(p, "footerRows", 0, MAX_HEADER_FOOTER_ROWS)?;
     let caption = parse_caption(s, p)?;
-    let p = p.clone();
-    let mut out = edit_table_following(s, &g, |t, moves| {
+    let apply = |t: &mut Table, moves: &mut Moves| -> Result<Value> {
         // Header and footer counts first: lowering one turns rows into body rows, which the body
         // count then settles.
         if header_rows.is_some() || footer_rows.is_some() {
@@ -121,8 +330,8 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             o.border = b.apply(o.border.clone());
             o.borders = sides;
         }
-        o.space_before = f64_or(&p, "spaceBefore", o.space_before).clamp(-MAX_TABLE_SPACE, MAX_TABLE_SPACE);
-        o.space_after = f64_or(&p, "spaceAfter", o.space_after).clamp(-MAX_TABLE_SPACE, MAX_TABLE_SPACE);
+        o.space_before = f64_or(p, "spaceBefore", o.space_before).clamp(-MAX_TABLE_SPACE, MAX_TABLE_SPACE);
+        o.space_after = f64_or(p, "spaceAfter", o.space_after).clamp(-MAX_TABLE_SPACE, MAX_TABLE_SPACE);
         if let Some(b) = p.get("repeatHeader").and_then(Value::as_bool) {
             o.repeat_header = b;
         }
@@ -157,8 +366,24 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(v) = p.get("altCols") {
             o.alt_cols = parse_alt(v);
         }
+        if let Some(e) = &row_strokes {
+            o.row_strokes = e.as_ref().map(|e| e.apply(o.row_strokes.as_ref()));
+        }
+        if let Some(e) = &column_strokes {
+            o.column_strokes = e.as_ref().map(|e| e.apply(o.column_strokes.as_ref()));
+        }
+        // After the header and footer rows are set: they decide which rows are body rows.
+        if let Some(r) = &release {
+            release_local(t, r);
+        }
         Ok(json!({"options": t.options}))
-    })?;
+    };
+    // A call that changes nothing (a repeat) leaves the table, and the undo history, alone.
+    let mut trial = (*current).clone();
+    let mut out = apply(&mut trial, &mut Moves::default())?;
+    if trial != *current {
+        out = edit_table_following(s, &g, apply)?;
+    }
     if let Some(c) = &caption {
         super::caption::apply(s, &g, c)?;
     }
@@ -300,9 +525,13 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|(r, c)| {
                 let cell = t.cell(r, c)?;
                 let tables: Vec<u64> = cell.text.paras.iter().filter_map(|p| p.table).filter(|id| cell.text.tables.contains_key(id)).collect();
-                Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
+                let mut v = json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
                     "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style, "diagonal": cell.diagonal,
-                    "tables": tables}))
+                    "tables": tables});
+                if let Some(a) = cell.gradient_angle {
+                    v["gradientAngle"] = json!(a);
+                }
+                Some(v)
             })
             .collect();
         out["cells"] = json!(cells);

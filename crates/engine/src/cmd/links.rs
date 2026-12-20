@@ -238,6 +238,7 @@ impl serde::Serialize for HashCell<'_> {
             fill,
             fill_tint,
             fill_overprint,
+            gradient_angle,
             insets,
             vj,
             paragraph_spacing_limit,
@@ -262,11 +263,13 @@ impl serde::Serialize for HashCell<'_> {
         // `unlinked` existed, so files saved earlier keep their fingerprints.
         let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
         let defaults = (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
-        match (defaults, *unlinked) {
-            (true, false) => (head, tail).serialize(s),
-            (true, true) => (head, tail, true).serialize(s),
-            (false, false) => (head, tail, options).serialize(s),
-            (false, true) => (head, tail, options, true).serialize(s),
+        match (gradient_angle, defaults, *unlinked) {
+            (Some(angle), _, false) => (head, tail, options, angle).serialize(s),
+            (Some(angle), _, true) => (head, tail, options, angle, true).serialize(s),
+            (None, true, false) => (head, tail).serialize(s),
+            (None, true, true) => (head, tail, true).serialize(s),
+            (None, false, false) => (head, tail, options).serialize(s),
+            (None, false, true) => (head, tail, options, true).serialize(s),
         }
     }
 }

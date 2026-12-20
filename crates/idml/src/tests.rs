@@ -1568,6 +1568,32 @@ fn cell_options_round_trip() {
     assert_eq!(got.rows.iter().map(|r| r.max_height).collect::<Vec<_>>(), sent.rows.iter().map(|r| r.max_height).collect::<Vec<_>>());
 }
 
+/// A cell's gradient angle survives export and import; a cell without one gets none.
+#[test]
+fn a_cell_gradient_angle_round_trips() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch {
+        name: "Ramp".into(),
+        value: SwatchValue::Gradient { gradient: designcraft_color::Gradient::default() },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 200.0);
+    for c in &mut t.cells {
+        c.fill = "Ramp".into();
+    }
+    t.cell_mut(0, 0).unwrap().gradient_angle = Some(90.0);
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let angles = |doc: &Document| {
+        let t = doc.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+        [t.cell(0, 0).unwrap().gradient_angle, t.cell(0, 1).unwrap().gradient_angle]
+    };
+    assert_eq!(angles(&back), angles(&d));
+}
+
 /// Hostile values for the Cell Options attributes come in as the defaults or inside their ranges.
 #[test]
 fn cell_option_attributes_clamp_or_default() {
@@ -3865,11 +3891,11 @@ fn alternating_table_strokes_inherit_and_roundtrip_without_flattening_cell_edges
     assert_eq!(row.first_stroke.tint, 0.25);
     assert_eq!(row.first_stroke.color, designcraft_color::swatch::PAPER);
     assert_eq!(row.next_stroke.color, designcraft_color::swatch::NONE);
-    assert!(!row.uniform_stroke().unwrap().is_visible(), "zero patterns are uniform even when their colors differ");
+    assert!(!row.stroke_for(0, 2).unwrap().is_visible() && !row.stroke_for(1, 2).unwrap().is_visible(), "both runs import as invisible strokes");
     let column = before.options.column_strokes.as_ref().unwrap();
     assert_eq!((column.first, column.next, column.skip_first), (2, 1, 1));
     assert_eq!(column.next_stroke.kind, designcraft_doc::StrokeType::Dotted);
-    assert!(column.uniform_stroke().is_none(), "nonuniform/skipped patterns are preserved without guessing their phase");
+    assert!(column.stroke_for(0, 4).is_none() && column.stroke_for(3, 4).is_some(), "the skipped first column line is left to the cells");
     assert_eq!(before.cell(0, 0).unwrap().strokes[2].weight, 6.0, "cell styles remain higher-precedence edges");
     let back = import_idml(&export_idml(&document)).unwrap();
     let after = back.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
@@ -3896,8 +3922,7 @@ fn alternating_table_strokes_local_off_overrides_named_style_on_roundtrip() {
         let row = table.options.row_strokes.as_ref().unwrap();
         let column = table.options.column_strokes.as_ref().unwrap();
         assert_eq!((row.first, row.next, column.first, column.next), (0, 0, 0, 0));
-        assert!(row.uniform_stroke().is_none());
-        assert!(column.uniform_stroke().is_none());
+        assert!(row.stroke_for(0, 4).is_none() && column.stroke_for(3, 4).is_none(), "zero-count patterns govern no line");
         assert_eq!(row.first_stroke.weight, 4.0);
         assert_eq!(row.next_stroke.color, "Brand");
         assert_eq!(column.skip_first, 3);

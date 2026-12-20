@@ -775,6 +775,41 @@ fn table_gradient_fill_is_continuous_across_cells() {
 }
 
 #[test]
+fn a_cell_gradient_follows_its_angle() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
+    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
+    d.swatches.push(designcraft_color::Swatch {
+        name: "Cell gradient".into(),
+        value: designcraft_color::SwatchValue::Gradient { gradient },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    t.rows[0].height = 120.0;
+    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    for cell in &mut t.cells {
+        cell.fill = "Cell gradient".into();
+        cell.gradient_angle = Some(90.0);
+    }
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cache = Cache::new();
+    let rect = cache.get(&d, sid, None).frames[0].tables[0].rect;
+    let mut renderer = Renderer::new();
+    renderer.threads = 0;
+    let img = renderer.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let px = |x: f64, y: f64| img.pixel(x as u32, y as u32);
+    let change = |a: [u8; 4], b: [u8; 4]| (0..3).map(|i| (i16::from(a[i]) - i16::from(b[i])).abs()).sum::<i16>();
+    let c = rect.center();
+    let vertical = change(px(c.x, rect.y0 + 10.0), px(c.x, rect.y1 - 10.0));
+    let horizontal = change(px(rect.x0 + 10.0, c.y), px(rect.x1 - 10.0, c.y));
+    assert!(vertical > horizontal, "at 90° the colour runs top to bottom: vertical {vertical}, horizontal {horizontal}");
+}
+
+#[test]
 fn renders_tables() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
