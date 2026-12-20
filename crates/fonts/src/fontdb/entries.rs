@@ -170,6 +170,8 @@ struct Face<'a> {
 /// A face's format, read when the entry needs it.
 enum Format<'a> {
     Loaded(&'a FontFace),
+    /// An installed face's, from the catalog (the web has none).
+    #[cfg(not(target_arch = "wasm32"))]
     Known(FontFormat),
 }
 
@@ -177,6 +179,7 @@ impl Format<'_> {
     fn get(&self) -> FontFormat {
         match self {
             Format::Loaded(f) => f.kind().format,
+            #[cfg(not(target_arch = "wasm32"))]
             Format::Known(format) => *format,
         }
     }
