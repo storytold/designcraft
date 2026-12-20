@@ -6199,6 +6199,45 @@ fn path_text_with_a_nan_length_composes() {
     let _ = compose_story(&d, sid, &ComposeOptions::default());
 }
 
+#[test]
+fn path_text_on_closed_path_wraps_span_and_maps_across_the_seam() {
+    // 120x30 closed rectangle (perimeter 300) starting at bottom-right (120, 30):
+    // seg 0 (0..120) runs right->left along y=30; seg 1 (120..150) runs up x=0;
+    // seg 2 (150..270) runs left->right along y=0; seg 3 (270..300) runs down x=120.
+    let path = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[Point::new(120.0, 30.0), Point::new(0.0, 30.0), Point::new(0.0, 0.0), Point::new(120.0, 0.0)],
+        true,
+    ));
+    let (mut d, sid, fid) =
+        doc_with("en veille", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs { align: Some(designcraft_doc::Align::Center), ..Default::default() });
+    let it = d.item_mut(fid).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = path;
+    // Flipped span starting at u = 178 (s_fwd = 122, just up the left edge) and wrapping past
+    // u = 300 (anchor 0) to u = 2 (s_fwd = 298, just up the right edge): span = 124 pt centered on seg 0.
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 178.0, end: Some(2.0), flip: true, align: designcraft_doc::PathAlign::Baseline });
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.overset_at.is_none(), "wrapped span of 124 pt fits 'en veille'");
+    assert_eq!(cs.line_count(), 1);
+    let it = d.item(fid).unwrap();
+    let ft = &cs.frames[0];
+    let pt = it.text_frame().unwrap().options.path.as_ref().unwrap();
+    let glyphs = path_glyphs(&cs, ft, &it.path.to_bezpath(), pt);
+    let bounds = glyphs.iter().map(|(_, bp)| designcraft_geom::kurbo::Shape::bounding_box(bp)).reduce(|a, b| a.union(b)).unwrap();
+    // Centered along the bottom edge (x in 0..120, above y=30): stays well clear of the left corner.
+    assert!(bounds.x0 > 15.0 && bounds.x1 < 105.0, "centered on bottom edge: {bounds:?}");
+    assert!(bounds.y1 <= 35.0, "sits along the bottom edge: {bounds:?}");
+
+    // PathTextMap round-trips a point on the wrapped tail past the seam (x = 123 -> u = 301 -> 1).
+    let map = PathTextMap::new(it, ft).unwrap();
+    let on_tail = map.to_path(Point::new(123.0, ft.lines[0].baseline));
+    assert!((on_tail - Point::new(120.0, 29.0)).hypot() < 1e-3, "wrapped tail lands on right edge: {on_tail:?}");
+    let back = map.to_line(on_tail);
+    assert!((back.x - 123.0).abs() < 0.05, "hit-testing unwraps across the seam: {back:?}");
+}
+
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {
     let (mut d, sid, first) = baseline_fit_doc(text, 48.0);
     d.item_mut(first).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 75.0, 48.0));

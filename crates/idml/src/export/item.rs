@@ -1,6 +1,14 @@
 use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
+/// Convert `PathType` brackets into IDML's forward arc-length coordinates (`0` = first anchor).
+fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, f64) {
+    let len = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false).length();
+    let u_start = if pt.start.is_finite() { pt.start.max(0.0).min(len) } else { 0.0 };
+    let u_end = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
+    if pt.flip && len.is_finite() && len > 0.0 { ((len - u_start).max(0.0), (len - u_end).max(0.0)) } else { (u_start, u_end) }
+}
+
 impl<'a> Ex<'a> {
     pub(super) fn item_el(&mut self, it: &Item, xf: Affine) -> El {
         let d = self.d;
@@ -27,14 +35,14 @@ impl<'a> Ex<'a> {
             && let Some(pt) = &t.options.path
         {
             // Type on a path: a TextPath child holds the story.
-            let len = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length();
+            let (start_bracket, end_bracket) = idml_path_brackets(pt, &it.path);
             el.push(crate::xml::from_craft(craft_idml::model::TextPath::to_el(
                 &uid(it.id.0),
                 &uid(t.story.0),
                 names::path_align_out(pt.align),
                 pt.flip,
-                pt.start,
-                pt.end.map_or(len, |end| end.min(len)),
+                start_bracket,
+                end_bracket,
             )));
         } else if let Content::Text(t) = &it.content {
             let (prev, next) = self.threads.get(&it.id.0).copied().unwrap_or((None, None));
