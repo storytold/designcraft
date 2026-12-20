@@ -269,6 +269,11 @@ pub struct TextFileLink {
     /// on the stack of recursive importers, and the options would make every one larger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<Box<SheetImport>>,
+    /// The id of the story's table a spreadsheet became, which Update Link of a table placed
+    /// Formatted on First Import writes into. Absent for other files and for links made before
+    /// it was kept, which refresh the story's first table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<u64>,
 }
 
 /// Spreadsheet Import Options: which cells of a workbook File › Place brings in and how. The

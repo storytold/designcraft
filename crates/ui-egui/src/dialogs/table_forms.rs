@@ -164,17 +164,25 @@ pub(super) fn draft_document(app: &DesignApp, d: &Dialog) -> Result<Option<usize
     Ok(Some(i))
 }
 
+/// Makes the document a table dialog's draft was opened in active for its OK. A draft whose document has closed,
+/// was reverted or was edited since is refused, with the reason on the status line: the dialog closes, so it can't
+/// show it.
+pub(super) fn activate_draft_document(app: &mut DesignApp, d: &Dialog, feature: &str) -> Result<(), String> {
+    let r = draft_document(app, d).and_then(|i| match i {
+        Some(i) if app.session.active_index() != Some(i) => app.run("file.activate", json!({"index": i})).map(drop),
+        None if d.fields.get("uid").and_then(Value::as_u64).is_some() => Err("the document the dialog opened in was closed".into()),
+        _ => Ok(()),
+    });
+    if let Err(e) = &r {
+        app.status_error(feature, e);
+    }
+    r
+}
+
 /// Insert Rows' or Insert Columns' OK: `table.insertRow` or `table.insertColumn` beside the tracks the dialog opened on,
 /// in the document it opened in. A refusal keeps the dialog open with the reason as its status line, announced.
 pub(crate) fn confirm_insert_tracks(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    let has_uid = d.fields.get("uid").and_then(Value::as_u64).is_some();
-    match draft_document(app, &d)? {
-        Some(i) if app.session.active_index() != Some(i) => {
-            app.run("file.activate", json!({"index": i}))?;
-        }
-        None if has_uid => return Err("the document the dialog opened in was closed".into()),
-        _ => {}
-    }
+    activate_draft_document(app, &d, if d.id == INSERT_ROWS_ID { "Insert Rows" } else { "Insert Columns" })?;
     let (cmd, tracks) = if d.id == INSERT_ROWS_ID { ("table.insertRow", "rows") } else { ("table.insertColumn", "cols") };
     let mut p = json!({"story": d.fields.get("story"), "table": d.fields.get("table"), "where": d.s("where")});
     p[tracks] = d.fields.get("tracks").cloned().unwrap_or(Value::Null);

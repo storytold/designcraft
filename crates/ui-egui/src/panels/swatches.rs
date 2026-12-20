@@ -1567,6 +1567,13 @@ mod framework {
         let target = if stroke { "stroke" } else { "fill" };
         // A gradient: the stop selected in the Gradient panel, as InDesign's Color panel shows it.
         if !text && let Some(g) = designcraft_color::swatch::resolve_gradient(&doc.swatches, &name).cloned() {
+            // Cells have no gradient strokes: a gradient swatch on a cell stroke has no stops to edit here, and its
+            // stop edits must not reach the cells' fill.
+            if stroke && crate::panels::colors_affect_cells(app) {
+                let msg = tr(&lang, "Cell strokes can't be gradients: choose a color swatch for the stroke.");
+                Text::new(msg.to_owned()).shade(Shade::Muted).show(ui);
+                return;
+            }
             gradient_stop(app, ui, &g, target, mode);
             return;
         }
@@ -1720,7 +1727,7 @@ mod framework {
         if let Some(c) = new {
             let mut stops = stops_json(g);
             set_stop_color(&mut stops, i, color_json(&c));
-            // Cells have no gradient strokes: a cell gradient is always the fill's.
+            // `color_panel` shows no stops for a cell stroke, so a cell gradient here is the fill's.
             let params = if crate::panels::colors_affect_cells(app) {
                 json!({"stops": stops, "target": "fill", "cells": true})
             } else {
@@ -2528,6 +2535,30 @@ mod color_panel_tests {
         h.run_steps(2);
         let designcraft_color::Color::Cmyk { c, m, y, k } = fill(h.state(), id) else { panic!("not CMYK") };
         assert!(c == 0.0 && (m - 0.01).abs() < 1e-6 && (y - 1.0).abs() < 1e-6 && k == 0.0, "{c} {m} {y} {k}");
+    }
+
+    /// A gradient swatch on a cell stroke shows no stops: cells have no gradient strokes, and a stop edit would go to
+    /// the cells' fill.
+    #[test]
+    fn a_gradient_cell_stroke_offers_no_stop_to_edit() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let stops = json!([{"location": 0, "color": "#ff0000"}, {"location": 100, "color": "#0000ff"}]);
+        let g = app.run("object.gradient", json!({"stops": stops, "target": "fill", "cells": true})).unwrap()["swatch"].clone();
+        app.run("table.setCell", json!({"fill": "C=0 M=100 Y=0 K=0", "stroke": {"color": g}})).unwrap();
+        app.ui.stroke_front = true;
+        let spin_buttons = |h: &egui_kittest::Harness<'_, DesignApp>| h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton).count();
+        let mut h =
+            crate::test_window::builder().with_size(vec2(320.0, 560.0)).build_ui_state(|ui, app: &mut DesignApp| super::color_panel(app, ui), app);
+        h.run_steps(3);
+        assert_eq!(spin_buttons(&h), 0, "no stop channels for the stroke");
+        assert!(h.query_by_label_contains("Cell strokes can't be gradients").is_some());
+        h.state_mut().ui.stroke_front = false;
+        h.run_steps(3);
+        assert!(spin_buttons(&h) > 0, "the fill's channels show");
     }
 }
 

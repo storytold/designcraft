@@ -812,10 +812,11 @@ fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> des
 /// the nested tables it sits in, which clip those tables' text.
 fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>, Vec<BezPath>)> {
     let mut out = Vec::new();
-    // Each frame with its transform, whether it is `ft` itself, the clips of its objects, and the
-    // clip it adds to its tables' cells (the outline of its own cell).
+    // Each frame carries the outline of the cell it is the text of (`container`): the tables
+    // nested in it, with what is anchored in their cells, show only inside that cell, as the
+    // screen draws them.
     let mut pending: Vec<(&designcraft_compose::FrameText, Affine, bool, Vec<BezPath>, Option<BezPath>)> = vec![(ft, xf, true, Vec::new(), None)];
-    while let Some((frame, transform, own, clips, bound)) = pending.pop() {
+    while let Some((frame, transform, own, clips, container)) = pending.pop() {
         for object in &frame.objects {
             out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index), clips.clone()));
         }
@@ -824,14 +825,14 @@ fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&It
                 pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false, clips.clone(), None));
             }
         }
+        let mut table_clips = clips.clone();
+        table_clips.extend(container);
         for cell in frame.tables.iter().flat_map(|t| &t.cells) {
             if let Some(frame) = cell.text.frames.first() {
                 // Clip Contents to Cell clips the cell's anchored objects as it clips its text,
-                // inside the clips of the cells around it; a nested table's container cell clips
-                // the objects in its cells.
-                let mut clips = clips.clone();
-                clips.extend(bound.clone());
+                // inside the clips of the cells around it.
                 let outline = transform * cell.rect.to_path(0.1);
+                let mut clips = table_clips.clone();
                 if cell.clip_contents {
                     clips.push(outline.clone());
                 }

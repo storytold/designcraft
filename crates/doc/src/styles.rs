@@ -1227,4 +1227,20 @@ mod tests {
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Body"), "Body 3");
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Head"), "Head");
     }
+
+    #[test]
+    fn clearing_overrides_under_a_style_that_sets_only_a_fill_colour_keeps_the_tables_own_counts() {
+        let own = crate::table::AltFills { first: 2, first_color: "[Paper]".into(), next: 2, next_color: "[Black]".into(), ..Default::default() };
+        let mut t = crate::table::Table::new(1, 4, 4, 0, 0, 100.0);
+        t.options.alt_rows = Some(own.clone());
+        t.options.alt_cols = Some(own.clone());
+        let colour = AltFillsAttrs { first_color: Some("[Black]".into()), ..Default::default() };
+        let ts = TableStyle { name: "Tinted".into(), row_fills: colour.clone(), column_fills: colour, ..Default::default() };
+        restyle_table(&mut t, &ts, &ts, false);
+        for fills in [&t.options.alt_rows, &t.options.alt_cols] {
+            let fills = fills.as_ref().expect("the pattern stays");
+            assert_eq!((fills.first, fills.next), (own.first, own.next), "the style sets no counts");
+            assert_ne!(fills.first_color, own.first_color, "the style's colour replaces the table's own");
+        }
+    }
 }

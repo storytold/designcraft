@@ -266,6 +266,31 @@ fn delete_without_preserve_formatting_strips_every_region_style_a_cell_got() {
 }
 
 #[test]
+fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "stroke": {"weight": 2, "color": "[Black]"}})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Grid", "header": "Head"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
+    // Hand edits that change the edges and set them back to the style's stroke leave them a drawing priority.
+    for color in ["[Paper]", "[Black]"] {
+        s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 2, "color": color, "edges": ["all"]}})).unwrap();
+    }
+    let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    let blank = Cell::default();
+    assert_ne!(header(&s).stroke_priorities, blank.stroke_priorities);
+
+    s.execute("style.table.delete", &json!({"name": "Grid", "preserveFormatting": false})).unwrap();
+    let stripped = header(&s);
+    assert_eq!(stripped.strokes, blank.strokes);
+    assert_eq!(stripped.stroke_priorities, blank.stroke_priorities, "a stripped edge must not outrank the table's stroke pattern");
+}
+
+#[test]
 fn delete_without_preserve_formatting_keeps_a_hand_set_fill_whose_colour_matches_the_style() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();

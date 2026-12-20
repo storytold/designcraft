@@ -3,20 +3,29 @@
 use designcraft_doc::{Story, Table};
 
 /// The id of the story's first table, in paragraph order.
-fn first_table(story: &Story) -> Option<u64> {
+pub(super) fn first_table(story: &Story) -> Option<u64> {
     story.paras.iter().filter_map(|p| p.table).find(|id| story.tables.contains_key(id))
 }
 
-/// Writes the cell texts of `from`'s first table into `story`'s first table, matched cell by cell
+/// The table of `story` a link refreshes: the one it `recorded`, while the story still holds it,
+/// or the story's first table for a link that recorded none (made before links kept it). A table
+/// the user added to the story is never the linked one.
+pub(super) fn linked_table(story: &Story, recorded: Option<u64>) -> Option<u64> {
+    match recorded {
+        Some(id) => story.paras.iter().any(|p| p.table == Some(id) && story.tables.contains_key(&id)).then_some(id),
+        None => first_table(story),
+    }
+}
+
+/// Writes the cell texts of `from`'s first table into `story`'s table `id`, matched cell by cell
 /// from the top left; each cell keeps its formatting. Rows and columns are added or deleted at the
 /// end so the shapes match (added ones copy the last row's or column's formatting, not its
 /// picture). Merges stay; a value that lands on a covered cell is left out and counted. Returns
 /// the warnings and whether a text the table held was replaced or a row or column deleted, or
-/// `None`, with `story` untouched, when either story has no table: the caller rebuilds the story
-/// then.
-pub(super) fn refresh(story: &mut Story, from: &Story) -> Option<(Vec<String>, bool)> {
+/// `None`, with `story` untouched, when `from` has no table or `story` no table `id`: the caller
+/// rebuilds the story then.
+pub(super) fn refresh(story: &mut Story, id: u64, from: &Story) -> Option<(Vec<String>, bool)> {
     let source: &Table = from.tables.get(&first_table(from)?)?;
-    let id = first_table(story)?;
     let table = story.table_mut(id)?;
     let (rows, cols) = (source.nrows(), source.ncols());
     let (nr, nc) = (table.nrows(), table.ncols());

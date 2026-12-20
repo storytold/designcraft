@@ -223,6 +223,19 @@ pub(crate) fn used_range(cells: impl IntoIterator<Item = CellRef>, merges: &[Ran
     out
 }
 
+/// A whole-column or whole-row range (`A:C`, `1:3`) runs to the sheet's last row or column: it
+/// ends with the content in `used` instead. `None` when no content is left in it.
+fn end_at_content(w: Range, used: Option<Range>) -> Option<Range> {
+    let mut last = w.last;
+    if last.row == craft_xlsx::MAX_ROWS - 1 {
+        last.row = used?.last.row;
+    }
+    if last.col == craft_xlsx::MAX_COLS - 1 {
+        last.col = used?.last.col;
+    }
+    (last.row >= w.first.row && last.col >= w.first.col).then_some(Range { first: w.first, last })
+}
+
 /// `Sheet1!A1:G15` for [`crate::RangeName`].
 pub(crate) fn sheet_range(sheet: &str, range: Range) -> String {
     format!("{}!{}", craft_xlsx::quote_sheet(sheet), range.a1())
@@ -280,7 +293,19 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
     // Pictures count toward the used range: a cell holding one is not empty.
     let filled = data.cells.iter().filter(|(_, c)| c.kind != Kind::Empty).map(|(at, _)| *at);
     let pictures = data.pictures.iter().filter(|_| opts.pictures).map(|p| p.at);
-    let window = window.or_else(|| used_range(filled.chain(pictures), &data.merges));
+    let used = used_range(filled.chain(pictures), &data.merges);
+    let window = match window {
+        None => used,
+        Some(w) => {
+            // A formatted table also shows cells that hold only a fill or border.
+            let painted = data
+                .cells
+                .iter()
+                .filter(|(_, c)| opts.table.formatted() && c.look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints))
+                .map(|(at, _)| *at);
+            end_at_content(w, used_range(painted.chain(used.into_iter().flat_map(|u| [u.first, u.last])), &[]))
+        }
+    };
     let Some(window) = window else { return empty(opts, &data, warnings) };
     let skip_hidden = !opts.hidden && data.formatting;
 
@@ -496,6 +521,11 @@ fn format_table(table: &mut Table, data: &SheetData, grid: &[GridCell], rows: &[
     let nc = cols.len();
     for (i, g) in grid.iter().enumerate() {
         let Some(cell) = table.cell_mut(i / nc, i % nc) else { continue };
+        // The worksheet's borders are the table's only strokes: an edge without one has none,
+        // on the table's perimeter too.
+        cell.strokes = std::array::from_fn(|_| CellStroke::none());
+        cell.border_overrides = [true; 4];
+        cell.stroke_defined = [true; 4];
         let Some(look) = g.look.and_then(|l| data.looks.get(l)) else {
             align_paras(cell, general_align(g.kind));
             cell.vj = VerticalJustification::Bottom;
@@ -550,8 +580,6 @@ fn format_table(table: &mut Table, data: &SheetData, grid: &[GridCell], rows: &[
                 kind,
                 ..CellStroke::default()
             };
-            cell.border_overrides[edge] = true;
-            cell.stroke_defined[edge] = true;
         }
     }
 }
@@ -803,6 +831,24 @@ mod tests {
         assert!(!bold(t));
     }
 
+    /// A formatted table strokes only the edges the worksheet borders; an unformatted one keeps
+    /// the table's default strokes.
+    #[test]
+    fn a_formatted_import_strokes_only_the_worksheet_s_borders() {
+        let styles = r#"<borders count="2"><border/><border><left/><right/><top/><bottom style="thin"><color rgb="FF000000"/></bottom><diagonal/></border></borders><cellXfs count="2"><xf numFmtId="0" borderId="0"/><xf numFmtId="0" borderId="1" applyBorder="1"/></cellXfs>"#;
+        let body = r#"<sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>ruled</t></is></c><c r="B1" t="inlineStr"><is><t>plain</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>below</t></is></c></row></sheetData>"#;
+        let book = xlsx(&[("S", body)], "", styles);
+        let visible = |t: &Table, r: usize, c: usize, edge: usize| t.cell(r, c).unwrap().strokes[edge].is_visible();
+        let formatted = crate::import_with("b.xlsx", &book, &with(|o| o.table = SheetTable::Formatted)).unwrap();
+        let t = table(&formatted);
+        assert!(visible(t, 0, 0, 2), "the bordered edge is stroked");
+        assert!((0..4).all(|e| !visible(t, 0, 1, e)), "a cell without borders has no strokes");
+        assert!((0..4).all(|e| t.cell(0, 1).unwrap().border_overrides[e]), "not even the table's perimeter border");
+        assert!(!visible(t, 0, 0, 0), "nor does the bordered cell's unbordered edge");
+        let plain = crate::import_with("b.xlsx", &book, &with(|o| o.table = SheetTable::Unformatted)).unwrap();
+        assert!(visible(table(&plain), 0, 1, 0), "an unformatted table keeps its default strokes");
+    }
+
     /// A range of cells that hold only a fill is a table when placed formatted, and empty when
     /// the fills aren't placed.
     #[test]
@@ -830,6 +876,22 @@ mod tests {
         assert!(empty(&plain), "without its fills the range is empty: {:?}", plain.warnings);
     }
 
+    /// A whole-column or whole-row range ends with the sheet's content, not at the sheet's last
+    /// row or column.
+    #[test]
+    fn a_whole_column_or_row_range_ends_with_the_content() {
+        let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1" t="inlineStr"><is><t>b</t></is></c></row><row r="3"><c r="B3" t="inlineStr"><is><t>c</t></is></c></row></sheetData>"#;
+        let book = xlsx(&[("S", body)], "", "");
+        let place = |range: &str| crate::import_with("b.xlsx", &book, &with(|o| o.range = Some(range.into()))).unwrap();
+        for range in ["A:C", "B:B", "1:3", "1:1"] {
+            let imp = place(range);
+            assert!(!imp.warnings.iter().any(|w| w.contains("only the first")), "{range}: {:?}", imp.warnings);
+            let t = table(&imp);
+            assert!(t.nrows() <= 3 && t.ncols() <= 3, "{range} is cut to the content: {}x{}", t.nrows(), t.ncols());
+        }
+        assert!(table(&place("A:C")).nrows() > table(&place("1:1")).nrows(), "the columns keep every filled row");
+    }
+
     /// A range that starts inside a merge shows the merged cell's text, whose top left cell lies
     /// outside the range: in the part of the merge it keeps, or in the one cell left of it.
     #[test]
@@ -853,9 +915,13 @@ mod tests {
         let names = r#"<definedNames><definedName name="Total">SUM(A1:A3)</definedName><definedName name="Two">S!$A$1,S!$B$2</definedName><definedName name="Away">[1]S!$A$1</definedName><definedName name="Gone">#REF!</definedName></definedNames>"#;
         let x = data(&[&[("A1", "x")]]);
         let book = xlsx(&[("S", x.as_str())], names, "");
-        let huge = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some("A1:XFD1048576".into()))).unwrap();
-        let t = table(&huge);
-        assert!(t.nrows() * t.ncols() <= MAX_CELLS, "{}x{}", t.nrows(), t.ncols());
+        // The whole sheet ends with its content; one row and column short of it stays that size.
+        for range in ["A1:XFD1048576", "A1:XFC1048575"] {
+            let huge = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some(range.into()))).unwrap();
+            let t = table(&huge);
+            assert!(t.nrows() * t.ncols() <= MAX_CELLS, "{range}: {}x{}", t.nrows(), t.ncols());
+        }
+        let huge = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some("A1:XFC1048575".into()))).unwrap();
         assert!(huge.warnings.iter().any(|w| w.contains("only the first")), "{:?}", huge.warnings);
         for junk in ["Total", "A1:", "Two", "Away", "Gone", ":", "$$", "A0", "XFE1", "1:0", "Nowhere"] {
             let placed = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some(junk.into())));

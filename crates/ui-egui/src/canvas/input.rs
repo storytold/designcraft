@@ -520,12 +520,13 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     });
     for e in events {
         // A committed table gesture says what it changed.
-        use designcraft_engine::cmd::table::{TableGesture, duplicated_tracks, selected_table_size, table_gesture_change};
+        use designcraft_engine::cmd::table::{TableGesture, duplicated_tracks, selected_table_size};
         let up = e.kind == PointerKind::Up;
-        let gesture = if up { table_gesture_change(&app.session) } else { None };
-        let size_before = if up && gesture.is_none() { selected_table_size(&app.session) } else { None };
+        let size_before = if up { selected_table_size(&app.session) } else { None };
+        app.session.committed_table_gesture = None;
         let result = app.session.pointer(&e, vi);
-        let gesture = gesture.or_else(|| duplicated_tracks(size_before, selected_table_size(&app.session)));
+        let committed = app.session.committed_table_gesture.take().filter(|_| up);
+        let gesture = committed.or_else(|| if up { duplicated_tracks(size_before, selected_table_size(&app.session)) } else { None });
         if let Err(err) = result {
             app.status(err.to_string());
         } else if let Some(g) = gesture

@@ -40,6 +40,23 @@ fn clear_undefined_resets_only_attributes_the_style_leaves_open() {
 }
 
 #[test]
+fn clear_undefined_drops_an_edge_conflict_priority_with_the_edge() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let at = new_table(&mut s);
+    let (sid, id) = at;
+    s.edit(|d, _| {
+        let story = d.story_mut(sid).unwrap();
+        let t = std::sync::Arc::make_mut(story.tables.get_mut(&id).unwrap());
+        t.cell_mut(0, 0).unwrap().stroke_priorities = [5; 4];
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.cell.clearUndefined", &json!({"table": id, "row": 0, "col": 0})).unwrap();
+    assert_eq!(table(&s, at).cell(0, 0).unwrap().stroke_priorities, Cell::default().stroke_priorities, "a reset edge holds no imported priority");
+}
+
+#[test]
 fn a_broken_link_stops_style_edits_reaching_the_cell_or_table() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
@@ -71,4 +88,23 @@ fn a_broken_link_stops_style_edits_reaching_the_cell_or_table() {
     s.execute("style.table.edit", &json!({"name": "Data", "spaceBefore": 24})).unwrap();
     assert_eq!(table(&s, at).options, broken_before, "the table whose link broke keeps its options");
     assert_ne!(table(&s, linked).options, linked_before, "a table on Data follows the edit");
+}
+
+#[test]
+fn body_rows_added_by_table_options_follow_the_region_style_after_a_broken_link() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let at = new_table(&mut s);
+    let id = at.1;
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": id})).unwrap();
+    // The last body row, which the added rows copy, is unlinked.
+    s.execute("style.cell.breakLink", &json!({"table": id, "row": 1, "cols": [0, 1]})).unwrap();
+    s.execute("table.options", &json!({"table": id, "bodyRows": 3})).unwrap();
+
+    s.execute("style.cell.edit", &json!({"name": "Body", "insets": 9})).unwrap();
+    let t = table(&s, at);
+    assert_eq!(t.nrows(), 3);
+    assert_ne!(t.cell(2, 0).unwrap().insets, t.cell(1, 0).unwrap().insets, "the added row follows the edit, the unlinked row it copied does not");
 }

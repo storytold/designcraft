@@ -264,6 +264,22 @@ mod tests {
     }
 
     #[test]
+    fn columns_added_before_end_header_columns_are_formatted_like_body_columns() {
+        let mut t = Table::new(1, 2, 3, 0, 0, 300.0);
+        t.options.header_cols = 1;
+        t.options.header_cols_side = HeaderSide::Right;
+        for r in 0..2 {
+            t.cell_mut(r, 2).unwrap().fill = "Header".into();
+        }
+        t.set_column_count(5).unwrap();
+        t.check().unwrap();
+        assert_eq!(t.header_col_block(), (4, 5), "the header column stays at the end");
+        for c in 2..4 {
+            assert_ne!(t.cell(0, c).unwrap().fill, "Header", "column {c} is a body column");
+        }
+    }
+
+    #[test]
     fn rows_columns_and_merges() {
         let mut t = Table::new(1, 3, 3, 1, 0, 300.0);
         t.cell_mut(1, 1).unwrap().text.insert(0, "a");
@@ -455,5 +471,28 @@ mod tests {
         ] {
             assert_eq!(CellDiagonal { lines, ..Default::default() }.segments(r), want, "{lines:?}");
         }
+    }
+
+    /// Cells of added rows take their neighbour's formatting, not its picture: a pasted row shorter than the table
+    /// leaves its padding cell empty.
+    #[test]
+    fn padding_cells_of_pasted_rows_hold_no_picture() {
+        let mut t = Table::new(1, 1, 3, 0, 0, 20.0);
+        t.cells[2].graphic = Some(crate::Graphic {
+            layer_options: None,
+            asset: crate::AssetId(9),
+            size: (10.0, 10.0),
+            xf: designcraft_geom::Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        let copied = Table::new(2, 1, 2, 0, 0, 20.0);
+        assert_eq!(t.insert_track_table(false, 1, 0, &copied, false), Ok(1));
+        assert!(t.cell(0, 2).unwrap().graphic.is_some(), "the neighbour keeps its picture");
+        assert!(t.cell(1, 2).unwrap().graphic.is_none(), "the padding cell is empty");
     }
 }

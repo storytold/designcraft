@@ -6,7 +6,7 @@
 //! A table resolves: its own options (overrides), then its table style.
 
 use super::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
-use crate::table::{Cell, Table, TableOptions};
+use crate::table::{AltFills, Cell, Table, TableOptions};
 
 /// The resolved cell styles that format one cell, lowest precedence first: the region styles its
 /// table style gives it, then its direct style.
@@ -124,7 +124,11 @@ fn cell_base(old: &CellStyle, new: &CellStyle, blank: &Cell) -> CellStyle {
 
 /// [`cell_base`] for table options.
 fn table_base(old: &TableStyle, new: &TableStyle, blank: &TableOptions) -> TableStyle {
-    let t = Table { id: 0, rows: Vec::new(), columns: Vec::new(), cells: Vec::new(), options: blank.clone(), style: String::new() };
+    let mut t = Table { id: 0, rows: Vec::new(), columns: Vec::new(), cells: Vec::new(), options: blank.clone(), style: String::new() };
+    // No fills reads as a zero-count pattern, so only the parts of a fill pattern `new` sets are taken.
+    for fills in [&mut t.options.alt_rows, &mut t.options.alt_cols] {
+        fills.get_or_insert(AltFills { first: 0, next: 0, ..AltFills::default() });
+    }
     let mut base = TableStyle::default();
     base.redefine_from(new, &t, &TableAttr::ALL);
     base.layer(old);

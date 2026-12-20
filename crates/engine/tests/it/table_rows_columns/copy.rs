@@ -142,3 +142,29 @@ fn paste_before_pads_a_short_copy_and_refuses_a_long_one() {
     assert!(s.execute("table.pasteBefore", &json!({})).is_err(), "a row wider than the table is refused");
     assert_eq!(table(&s, narrow_sid, narrow), narrow_before, "and changes nothing");
 }
+
+/// A drag from text in one cell into the next selects cells but keeps the first cell's text range. When the cells are
+/// a whole row, Copy still keeps it for Table › Paste After.
+#[test]
+fn a_whole_row_selected_by_a_drag_from_cell_text_pastes_after() {
+    let mut s = new_doc();
+    let (sid, tid, fid) = with_table(&mut s, "t ", 36.0, 0, 2, 2);
+    let doc = s.doc().unwrap().doc.clone();
+    let cs = s.cache.get(&doc, StoryId(sid), None);
+    let point = |row: usize, col: usize, fx: f64| {
+        let cell = cs.frames[0].tables[0].cells.iter().find(|c| c.row == row && c.col == col).unwrap();
+        let r = cell.rect;
+        let p = doc.text_xf(doc.item(ItemId(fid)).unwrap()) * designcraft_geom::Point::new(r.x0 + (r.x1 - r.x0) * fx, r.center().y);
+        json!([p.x, p.y])
+    };
+    s.execute("text.placeCaret", &json!({"frame": fid, "point": point(0, 0, 0.9)})).unwrap();
+    s.execute("text.extendTo", &json!({"frame": fid, "point": point(0, 0, 0.02)})).unwrap();
+    s.execute("text.extendTo", &json!({"frame": fid, "point": point(0, 1, 0.5)})).unwrap();
+    let sel = s.doc().unwrap().selection.clone();
+    assert!(sel.cells.is_some() && sel.text.is_some_and(|t| !t.is_caret()), "cells beside a text range: {sel:?}");
+    s.execute("edit.copy", &json!({})).unwrap();
+    select(&mut s, sid, tid, "row", 1);
+    let before = table(&s, sid, tid).nrows();
+    s.execute("table.pasteAfter", &json!({})).unwrap();
+    assert_eq!(table(&s, sid, tid).nrows(), before + 1);
+}

@@ -32,9 +32,10 @@ enum Change {
 /// `e.paragraphs` long.
 pub(super) fn apply(s: &mut Session, g: &Tgt, e: &CaptionEdit) -> Result<()> {
     // An edit that changes nothing leaves the document as it is: no undo step, no unsaved mark.
-    let unchanged = s.doc()?.doc.story(g.story).and_then(|st| {
-        let position = st.tables.get(&g.table)?.options.caption_position;
-        let n = st.caption_paras(g.table).len();
+    // The table may be nested in a cell: its caption sits in the host story.
+    let unchanged = s.doc()?.doc.story(g.story).and_then(|root| {
+        let position = root.find_table(g.table)?.options.caption_position;
+        let n = root.table_host(g.table)?.caption_paras(g.table).len();
         Some(e.position.is_none_or(|p| p == position) && e.paragraphs.is_none_or(|k| k == n))
     });
     if unchanged == Some(true) {
@@ -211,8 +212,13 @@ fn insert_empty(st: &mut Story, at: usize, n: usize, mark: CharFormat) -> usize 
 fn delete_empty(st: &mut Story, i: usize) -> Range<usize> {
     let start = st.para_ranges()[i].start;
     if start > 0 {
-        // The return before it: the paragraph before absorbs it and keeps its own format.
+        // The return before it: the paragraph before absorbs it and keeps its own format. Deleting
+        // it would hand an empty paragraph before the dropped paragraph's caption flag.
+        let keep = st.paras.get(i - 1).cloned();
         st.delete(start - 1..start);
+        if let (Some(f), Some(p)) = (keep, st.paras.get_mut(i - 1)) {
+            *p = f;
+        }
         return start - 1..start;
     }
     // The first paragraph: its own return, after which the next paragraph keeps its format.

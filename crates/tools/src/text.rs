@@ -785,11 +785,13 @@ impl TypeTool {
     fn pointer_up(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         self.guides.clear();
         let start = self.start.take();
-        if let Some(c) = self.corner.take() {
-            return if c.begun { vec![Action::Commit] } else { vec![] };
+        // A modifier pressed or released since the last drag event changes what the release commits: preview again with
+        // the release's modifiers first.
+        if let Some(mut c) = self.corner.take() {
+            return if c.begun { c.drag(ev.pos, ev.mods.shift).into_iter().chain([Action::Commit]).collect() } else { vec![] };
         }
-        if let Some(b) = self.border.take() {
-            return if b.begun { vec![Action::Commit] } else { vec![] };
+        if let Some(mut b) = self.border.take() {
+            return if b.begun { b.drag(ev.pos, ev.mods.shift, ev.mods.alt).into_iter().chain([Action::Commit]).collect() } else { vec![] };
         }
         if self.edge.take().is_some() {
             return vec![Action::Commit];

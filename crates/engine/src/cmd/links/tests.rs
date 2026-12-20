@@ -1490,6 +1490,34 @@ fn a_link_update_follows_the_formatting_mode() {
     }
 }
 
+/// Update Link of a table placed Formatted on First Import writes into that table, not into a
+/// table the user inserted before it in the story.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_link_update_refreshes_the_linked_table_not_an_earlier_one() {
+    let dir = TempDir::new("sheet-linked-table");
+    let path = dir.0.join("once.xlsx");
+    let cell = |v: &str| format!(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{v}</t></is></c></row>"#);
+    std::fs::write(&path, workbook(&cell("Tea"), &[])).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let sid = placed_sheet(&mut s, &path, json!({"table": "formattedOnce"}));
+    let linked = first_table(&s, sid).id;
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let added = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    let table = |s: &Session, id: u64| (*s.doc().unwrap().doc.story(sid).unwrap().tables[&id]).clone();
+    assert_eq!(first_table(&s, sid).id, added, "the inserted table comes first");
+    let shape = |t: &designcraft_doc::Table| (t.nrows(), t.ncols(), t.plain_text());
+    let untouched = shape(&table(&s, added));
+
+    std::fs::write(&path, workbook(&cell("Coffee"), &[])).unwrap();
+    set_age(&path, 30);
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    assert_eq!(shape(&table(&s, added)), untouched, "the inserted table keeps its shape and texts");
+    assert!(table(&s, linked).plain_text().contains("Coffee"), "the linked table takes the file's new text");
+}
+
 /// A spreadsheet link saved before links kept their import options (no `sheet`) updates to the
 /// table it was placed as: the hidden row and the number's full precision stay, as when it was
 /// placed.

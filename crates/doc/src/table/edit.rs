@@ -35,7 +35,7 @@ impl Table {
         if at == 0 && row.kind == RowKind::Footer {
             row.kind = RowKind::Body;
         }
-        let template: Vec<Cell> = (0..nc).map(|c| self.cell(src, c).map(Cell::new_like).unwrap_or_default()).collect();
+        let template: Vec<Cell> = (0..nc).map(|c| self.cell(src, c).map(new_track_cell).unwrap_or_default()).collect();
         let regions: Vec<_> = self
             .regions()
             .into_iter()
@@ -157,13 +157,13 @@ impl Table {
         for r in 0..self.nrows() {
             for c in 0..nc {
                 if c == at {
-                    let t = self.cells[r * nc + src].new_like();
+                    let t = new_track_cell(&self.cells[r * nc + src]);
                     cells.extend(std::iter::repeat_n(t, n));
                 }
                 cells.push(self.cells[r * nc + c].clone());
             }
             if at == nc {
-                let t = self.cells[r * nc + src].new_like();
+                let t = new_track_cell(&self.cells[r * nc + src]);
                 cells.extend(std::iter::repeat_n(t, n));
             }
         }
@@ -236,56 +236,61 @@ impl Table {
 
     /// Make the body `n` rows long. New rows go after the last body row and are formatted like
     /// it; removed rows come off the bottom of the body. Header and footer rows stay.
-    pub fn set_body_row_count(&mut self, n: usize) {
+    /// Refused when the added rows would take the table past its size limits.
+    pub fn set_body_row_count(&mut self, n: usize) -> Result<(), String> {
         let body = self.body_rows();
         let have = body.len();
         if n < have {
             self.delete_rows(body.start + n, have - n);
-            return;
+            return Ok(());
         }
         let add = n - have;
         if add == 0 {
-            return;
+            return Ok(());
         }
+        self.check_growth(add, 0)?;
         let Some(last) = body.end.checked_sub(1).filter(|&r| r >= body.start) else {
             // No body row to copy: `insert_rows` makes rows between headers and footers body rows.
             self.insert_rows(body.start, add);
             self.clear_graphics(body.start..body.start + add, 0..self.ncols());
-            return;
+            return Ok(());
         };
         self.insert_rows(body.end, add);
         // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
         let nc = self.ncols();
-        // The added rows don't repeat its Start Row option.
+        // The added rows don't repeat its Start Row option and are linked to the region styles.
         let row = Row { start: StartParagraph::Anywhere, ..self.rows[last].clone() };
         for r in body.end..body.end + add {
             self.rows[r] = row.clone();
             for c in 0..nc {
-                self.cells[r * nc + c] = self.cells[last * nc + c].blank_like();
+                self.cells[r * nc + c] = self.cells[last * nc + c].new_like();
             }
         }
         self.clear_graphics(body.end..body.end + add, 0..nc);
+        Ok(())
     }
 
     /// Make the table `n` columns wide, adding or removing columns at the logical end. New
     /// columns take the last column's width. Returns the logical column where columns were added
-    /// or from which they were removed.
-    pub fn set_column_count(&mut self, n: usize) -> usize {
+    /// or from which they were removed. Refused when the added columns would take the table past
+    /// its size limits.
+    pub fn set_column_count(&mut self, n: usize) -> Result<usize, String> {
         let have = self.ncols();
         // Header columns at the logical end stay there: columns come and go on their body side.
         let (b0, b1) = self.header_col_block();
         let end = if b0 < b1 && b1 == have { b0 } else { have };
-        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return end };
+        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return Ok(end) };
         if n > have {
-            self.insert_cols_beside(end, n - have, width, end - 1);
+            self.check_growth(0, n - have)?;
+            self.insert_cols_from(end, n - have, width, end - 1);
             self.clear_graphics(0..self.nrows(), end..end + (n - have));
-            end
+            Ok(end)
         } else {
             let at = end.saturating_sub(have - n);
             if n < have {
                 self.delete_cols(at, have - n);
             }
-            at
+            Ok(at)
         }
     }
 
@@ -361,6 +366,7 @@ impl Table {
         if (header < h && self.straddles_row(header)) || (footer < f && self.straddles_row(n - footer)) {
             return Err(STRADDLED.into());
         }
+        self.check_growth(header.saturating_sub(h) + footer.saturating_sub(f), 0)?;
         if header > h {
             self.insert_rows(0, header - h);
             self.clear_graphics(0..header - h, 0..self.ncols());
@@ -608,4 +614,10 @@ impl Table {
         }
         Ok((n, new_side))
     }
+}
+
+/// A cell of an added row or column, formatted like `like` but empty: no text and no picture,
+/// and linked to its table style's region styles.
+fn new_track_cell(like: &Cell) -> Cell {
+    Cell { graphic: None, ..like.new_like() }
 }

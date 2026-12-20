@@ -309,15 +309,20 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             t.set_header_footer_counts(header, footer_rows.unwrap_or(t.footer_rows())).map_err(|e| bad(CMD, e))?;
             moves.rows.push(Shift::Insert(0, header.saturating_sub(h)));
         }
-        if let Some(n) = body_rows {
-            let (body, before) = (t.body_rows(), t.nrows());
-            t.set_body_row_count(n);
-            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
-        }
-        if let Some(n) = columns {
-            let before = t.ncols();
-            let at = t.set_column_count(n);
-            moves.cols.push(Shift::of(before, t.ncols(), at, at));
+        // Columns first when they shrink, so the row count's cell limit sees the final width. The
+        // two counts shift different axes, so their order changes nothing else.
+        let columns_first = columns.is_some_and(|n| n < t.ncols());
+        for step in if columns_first { [false, true] } else { [true, false] } {
+            if let (true, Some(n)) = (step, body_rows) {
+                let (body, before) = (t.body_rows(), t.nrows());
+                t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
+                moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+            }
+            if let (false, Some(n)) = (step, columns) {
+                let before = t.ncols();
+                let at = t.set_column_count(n).map_err(|e| bad(CMD, e))?;
+                moves.cols.push(Shift::of(before, t.ncols(), at, at));
+            }
         }
         let ncols = t.ncols();
         let o = &mut t.options;

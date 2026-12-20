@@ -686,13 +686,16 @@ fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::o
 
 /// Whether a table fragment in the cursor's column that does not end the body shows the footer
 /// rows. Its neighbour is where the table continues: the next column, or where the Start Row
-/// option `to` of the row after the fragment moves it (with the document, for page parity).
+/// option `to` of the row after the fragment moves it (with the document, for page parity), past
+/// columns too short for the next fragment: `body` high, plus `header` where the header rows
+/// show there.
 fn footer_shows(
     o: &designcraft_doc::TableOptions,
     frames: &[FrameSpec],
     cols: &[Vec<Rect>],
     cur: &Cursor,
     to: Option<(StartParagraph, &Document)>,
+    (header, body): (f64, f64),
 ) -> bool {
     o.repeat_footer
         && (o.footer_break == Break::EveryColumn || {
@@ -701,7 +704,14 @@ fn footer_shows(
                 Some((start, doc)) => next.start(start, cols, frames, doc),
                 None => next.next_column(cols),
             }
-            skip_path_frames(&mut next, frames);
+            // A column too short for the next rows takes no fragment: the table goes on past it.
+            let short = |c: &Cursor| {
+                let need = body + if header_shows(o, frames, false, c.fi, Some(cur.fi)) { header } else { 0.0 };
+                cols[c.fi].get(c.col.min(cols[c.fi].len().saturating_sub(1))).is_none_or(|&r| c.clip(r).height() + 0.01 < need)
+            };
+            while skip_path_frames(&mut next, frames) && !parted(frames, o.footer_break, cur.fi, Some(next.fi)) && short(&next) {
+                next.next_column(cols);
+            }
             parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
         })
 }
@@ -941,14 +951,19 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None);
+    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, (0.0, 0.0));
     // The fragment that ends the body shows the footer rows unless Skip Last hides them.
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
-    // The footer rows of a fragment that ends before row `next`, whose Start Row option moves the
-    // table on (else the column's own prediction, `here`).
-    let footer_before = |cur: &Cursor, next: usize, here: bool| match table.rows.get(next).map(|row| row.start) {
-        Some(start) if next < body_end && start != StartParagraph::Anywhere => footer_shows(o, frames, cols, cur, Some((start, doc))),
-        _ => here,
+    // The footer rows of a fragment that ends before body row `next` (else the column's own
+    // prediction, `here`). The next fragment holds at least row `next`'s group, below the header
+    // rows where they repeat there. (No `if` or `match` here: `place_table` is at its complexity
+    // limit.)
+    let need = |next: usize| (sum(0, header), sum(next, group_end[next].min(body_end)));
+    let footer_before = |cur: &Cursor, next: usize, here: bool| {
+        table.rows.get(next).filter(|_| next < body_end).map_or(here, |row| {
+            let to = (row.start != StartParagraph::Anywhere).then_some((row.start, doc));
+            footer_shows(o, frames, cols, cur, to, need(next))
+        })
     };
     // The footer depth a fragment ending before row `end` keeps room for.
     let footer_room = |cur: &Cursor, end: usize, here: bool| {
@@ -993,7 +1008,7 @@ pub(crate) fn place_table(
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
             met_here = met;
-            let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
+            let room = bottom - (col.y0 + if header_here { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.
             let at_top = body_placed == 0 && at_col_top && forced.is_none();
@@ -1045,7 +1060,7 @@ pub(crate) fn place_table(
         if move_on(cur, forced.take(), met_here.then(|| table.rows[r].start), (cols, frames, doc)) {
             started = Some(r);
         }
-        if !skip_path_frames(cur, frames) {
+        if !land(cur, started.filter(|&s| s == r).map(|_| table.rows[r].start), frames, doc) {
             // Overset: the last footer rows shown are the ones to edit.
             unrepeat_at(out, last_footer, body_end..nr);
             return false;
@@ -1103,6 +1118,22 @@ fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
         cur.next_frame();
     }
     cur.fi < frames.len()
+}
+
+/// [`skip_path_frames`] for a row whose start was met (`met`, that option): past a path frame it
+/// still has to start on a page of the asked parity, so the two moves repeat until both hold.
+fn land(cur: &mut Cursor, met: Option<StartParagraph>, frames: &[FrameSpec], doc: &Document) -> bool {
+    loop {
+        if !skip_path_frames(cur, frames) {
+            return false;
+        }
+        let Some(start) = met else { return true };
+        let at = cur.fi;
+        cur.start_at_top(start, frames, doc);
+        if cur.fi == at {
+            return true;
+        }
+    }
 }
 
 /// Moves on from a column the next row didn't fit: as its start option asks (`forced`), else to

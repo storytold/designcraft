@@ -91,3 +91,42 @@ fn alt_drag_inward_removes_only_trailing_tracks_and_keeps_one() {
     drag(&mut s, &at, "column", 0, -20.0);
     assert_eq!(s.doc().unwrap().doc, before);
 }
+
+/// The previews a border gesture sends: `resizeBorder` by `delta`, or `dragTracks` with Alt.
+fn border_preview(at: &Value, cmd: &str, index: usize, delta: f64) -> designcraft_engine::tools::Action {
+    let mut p = at.clone();
+    p["axis"] = json!("column");
+    p["index"] = json!(index);
+    p["delta"] = json!(delta);
+    designcraft_engine::tools::Action::Preview(cmd.into(), p)
+}
+
+/// A release previews again with its own modifiers before it commits. When that preview fails, the gesture still
+/// ends, and the failure is reported.
+#[test]
+fn a_release_whose_last_preview_fails_ends_the_gesture() {
+    use designcraft_engine::tools::Action;
+    let (mut s, at) = table_fixture(json!({"rows": 2, "cols": 3}));
+    s.run_actions(vec![Action::Begin("Resize Column".into()), border_preview(&at, "table.resizeBorder", 0, 10.0)]).unwrap();
+    let release = s.run_actions(vec![border_preview(&at, "table.dragTracks", 99, 40.0), Action::Commit]);
+    assert!(release.is_err(), "the failed preview is reported");
+    assert!(s.doc().unwrap().interaction.is_none(), "the gesture ended");
+}
+
+/// Alt released at the end of an Alt-drag: the release resizes, and the canvas announces no added column.
+#[test]
+fn the_announced_table_gesture_is_the_one_the_release_commits() {
+    use designcraft_engine::tools::Action;
+    let (mut s, at) = table_fixture(json!({"rows": 2, "cols": 3}));
+    let cols = table(&s, &at).ncols();
+    s.run_actions(vec![Action::Begin("Resize Column".into()), border_preview(&at, "table.dragTracks", 0, 40.0)]).unwrap();
+    assert!(table(&s, &at).ncols() > cols, "the Alt preview adds a column");
+    s.run_actions(vec![border_preview(&at, "table.resizeBorder", 0, 40.0), Action::Commit]).unwrap();
+    assert_eq!(table(&s, &at).ncols(), cols, "the release resizes");
+    assert_eq!(s.committed_table_gesture, None, "nothing added to announce");
+    // And the other way: Alt pressed only at the release adds the column it announces.
+    s.run_actions(vec![Action::Begin("Resize Column".into()), border_preview(&at, "table.resizeBorder", 0, 40.0)]).unwrap();
+    s.run_actions(vec![border_preview(&at, "table.dragTracks", 0, 40.0), Action::Commit]).unwrap();
+    assert_eq!(table(&s, &at).ncols(), cols + 1);
+    assert_eq!(s.committed_table_gesture, Some(designcraft_engine::cmd::table::TableGesture::Tracks { column: true, change: 1 }));
+}

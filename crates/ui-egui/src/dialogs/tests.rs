@@ -4251,4 +4251,5 @@ fn insert_rows_and_sort_dialogs_are_refused_after_their_document_is_edited() {
     crate::dialogs::table_sort_form::open(&mut app);
     app.run("table.setCell", json!({"row": 1, "col": 0, "text": "edited"})).unwrap();
     assert!(confirm(&mut app).is_err());
+    assert!(app.ui.dialog.is_none() && app.ui.status.contains("changed"), "the closed dialog's reason is on the status line: {}", app.ui.status);
 }

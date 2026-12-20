@@ -1702,6 +1702,21 @@ fn header_rows_take_no_start_option() {
     assert!(s.execute("table.setKeepOptions", &json!({"row": 0, "start": "nextFrame"})).is_err());
 }
 
+/// A row inside cells merged across rows takes Keep with Next but no Start Row, and the result
+/// says no Start Row was set (the window announces one only when it was).
+#[test]
+fn a_row_inside_a_row_merge_takes_keep_with_next_but_no_start_row() {
+    let (mut s, sid, tid, _) = selected_merged_table(false);
+    let r = s.execute("table.setKeepOptions", &json!({"row": 1, "start": "nextPage", "keepWithNext": true})).unwrap();
+    assert!(r["changed"].as_u64().unwrap() > 0, "{r}");
+    assert!(r.get("start").is_none(), "{r}");
+    let t = table_for(&s, sid, tid);
+    assert!(t.rows[1].keep_with_next);
+    assert_eq!(t.rows[1].start, doc::StartParagraph::Anywhere);
+    let r = s.execute("table.setKeepOptions", &json!({"row": 0, "start": "nextPage"})).unwrap();
+    assert_eq!(r["start"], "nextPage", "{r}");
+}
+
 #[test]
 fn keep_options_refuse_junk() {
     let (mut s, sid, _) = session_with_frame();
@@ -2541,6 +2556,18 @@ fn caption_paragraphs_follow_count_and_position() {
     let a = anchor_para(&st);
     assert_eq!(flagged(&st), [a + 1]);
     assert_eq!(para_text(&st, a + 1), "Inner", "the caption's text moves with it");
+    check(&s);
+}
+
+#[test]
+fn an_empty_after_caption_keeps_its_flag_when_shortened() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let caption = |s: &mut Session, c: Value| s.execute("table.options", &json!({"story": sid, "table": tid, "caption": c})).unwrap();
+    caption(&mut s, json!({"paragraphs": 2, "position": "after"}));
+    caption(&mut s, json!({"paragraphs": 1}));
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert_eq!(st.caption_paras(tid).len(), 1, "{:?}", st.paras.iter().map(|p| p.caption_of).collect::<Vec<_>>());
     check(&s);
 }
 
@@ -3435,4 +3462,89 @@ fn an_image_keeps_its_caption_object_when_the_table_caption_moves() {
     let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
     let img = st.objects.iter().find(|o| o.item.id == image).expect("the image is still anchored");
     assert_eq!(img.caption_id, Some(caption), "the image keeps its caption object");
+}
+
+/// The footnote command refuses table cells, but an opened file can put a note there.
+#[test]
+fn convert_table_to_text_keeps_what_a_cells_footnote_holds() {
+    let (mut s, sid, _) = session_with_frame();
+    let t = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Cell"})).unwrap();
+    s.edit(|d, _| {
+        let cell = d.text_story_mut(doc::StoryId(sid), Some(doc::CellAddr { table: t, row: 0, col: 0 })).unwrap();
+        cell.insert_note(4, "Held in the cell", doc::ParaFormat::default()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.convertToText", &json!({"table": t})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert!(st.tables.is_empty() && st.text.contains("Cell"), "{:?}", st.text);
+    assert!(st.notes.iter().any(|n| n.text.text.contains("Held in the cell")), "the note keeps its text");
+}
+
+#[test]
+fn table_options_refuses_growth_past_the_cell_limit_and_leaves_the_table_alone() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // Within the row limit and the column cap of Table Options, but 200 columns would pass the cell limit.
+    let rows = designcraft_doc::MAX_TABLE_CELLS / crate::cmd::table::MAX_COLUMNS as usize + 100;
+    s.edit(|d, _| {
+        d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap().insert_rows(0, rows);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    let err = s.execute("table.options", &json!({"table": tid, "columns": crate::cmd::table::MAX_COLUMNS})).unwrap_err();
+    assert!(err.to_string().contains("cells"), "{err}");
+    assert!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap() == &before);
+}
+
+#[test]
+fn a_combined_resize_that_ends_within_the_cell_limit_is_not_refused_for_its_order() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // A wide imported table: 300 rows of 800 columns is within the cell limit, and 500 rows at that
+    // width is not. At the final 200 columns, 500 rows fit.
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 297);
+        t.insert_cols(0, 797, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.options", &json!({"table": tid, "bodyRows": 500, "columns": 200})).unwrap();
+    check(&s);
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!((t.nrows(), t.ncols()), (500, 200));
+}
+
+#[test]
+fn an_unchanged_caption_edit_on_a_nested_table_adds_no_undo_step() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let caption = json!({"table": inner, "caption": {"paragraphs": 1, "position": "before"}});
+    s.execute("table.options", &caption).unwrap();
+    let undo = s.doc().unwrap().history.undo.len();
+    s.execute("table.options", &caption).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+}
+
+#[test]
+fn replace_range_refuses_a_graphic_cell_and_leaves_it_unchanged() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let cell = json!({"table": tid, "row": 0, "col": 0});
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell, "start": 0, "end": 0, "text": "kept"})).unwrap();
+    let png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }.to_png();
+    let image = crate::cmd::base64_encode(&png);
+    s.execute("table.placeGraphic", &json!({"row": 0, "col": 0, "base64": image, "name": "cell.png"})).unwrap();
+    assert!(table_for(&s, sid, tid).cell(0, 0).unwrap().graphic.is_some());
+    let before = table_for(&s, sid, tid).clone();
+    let revision = s.doc().unwrap().revision;
+    let err = s.execute("story.replaceRange", &json!({"story": sid, "cell": cell, "start": 0, "end": 0, "text": "x"})).unwrap_err();
+    assert!(err.to_string().contains("graphic cell"), "{err}");
+    assert_eq!(s.doc().unwrap().revision, revision);
+    assert!(table_for(&s, sid, tid) == &before);
 }

@@ -58,7 +58,7 @@ pub(super) fn copy_cells(s: &mut Session) -> Result<Option<(String, TableSel)>> 
 /// paragraph and line breaks become LF and its markers (U+E000-U+E1FF) are dropped; a field that
 /// holds a TAB, LF or `"` is put in double quotes with each inner `"` doubled, as spreadsheets
 /// write it. A cell covered by a merged cell gives an empty field.
-fn tabbed_text(t: &Table) -> String {
+pub(super) fn tabbed_text(t: &Table) -> String {
     let owners = t.owners();
     // One cell with no TAB or line break pastes as it is, quotes included; quoting it would leave
     // the quotes in (a paste reads TSV only when the text has a TAB or a line break).
@@ -91,6 +91,11 @@ fn tabbed_text(t: &Table) -> String {
                 out.push_str(&field);
             }
         }
+    }
+    // One column whose last cell is empty would end on an LF, which readers take as the end of
+    // the row before it: a quoted empty field keeps that row.
+    if t.ncols() == 1 && t.nrows() > 1 && out.ends_with('\n') {
+        out.push_str("\"\"");
     }
     out
 }

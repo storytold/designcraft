@@ -187,6 +187,7 @@ impl<'r> Importer<'r> {
             cs.first_baseline = values.first_baseline.as_deref().map(names::first_baseline_in);
             cs.first_baseline_min = values.first_baseline_min;
             cs.strokes = values.edge_strokes.map(|stroke| self.map_stroke_values(stroke));
+            read_side_overprints(&mut cs.strokes, e, "Edge");
             if let Some(stroke) = uniform_cell_stroke(&cs.strokes) {
                 cs.stroke = Some(stroke);
                 cs.strokes = Default::default();
@@ -216,6 +217,7 @@ impl<'r> Importer<'r> {
             ts.left_column_same_as_body = values.left_column_same_as_body;
             ts.right_column_same_as_body = values.right_column_same_as_body;
             ts.borders = values.border_strokes.map(|stroke| self.map_stroke_values(stroke));
+            read_side_overprints(&mut ts.borders, e, "Border");
             if let Some(border) = uniform_cell_stroke(&ts.borders) {
                 ts.border = Some(border);
                 ts.borders = Default::default();
@@ -224,6 +226,7 @@ impl<'r> Importer<'r> {
             ts.column_fills = self.map_alt_fill_values(values.column_fills);
             ts.row_strokes = self.map_alt_stroke_values(values.row_strokes);
             ts.column_strokes = self.map_alt_stroke_values(values.column_strokes);
+            read_alt_overprints(&mut ts, e);
             ts.space_before = values.space_before;
             ts.space_after = values.space_after;
             match self.styles.table.iter_mut().find(|c| c.name == name) {
@@ -595,4 +598,28 @@ fn based_on_levels<'e>(e: &'e El, objects_by_self: &HashMap<&str, &'e El>) -> Ve
         next = s.prop("BasedOn").map(id);
     }
     levels
+}
+
+/// The overprint flags of a style element's four `Top{kind}`, `Left{kind}`, `Bottom{kind}` and `Right{kind}` strokes.
+fn read_side_overprints(strokes: &mut [designcraft_doc::CellStrokeAttrs; 4], e: &El, kind: &str) {
+    let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+    for (attrs, side) in strokes.iter_mut().zip(["Top", "Left", "Bottom", "Right"]) {
+        read_stroke_overprints(attrs, &raw, &format!("{side}{kind}"));
+    }
+}
+
+/// The overprint flags of a table style element's alternating row and column strokes.
+fn read_alt_overprints(ts: &mut designcraft_doc::TableStyle, e: &El) {
+    let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+    for (strokes, kind) in [(&mut ts.row_strokes, "Row"), (&mut ts.column_strokes, "Column")] {
+        read_stroke_overprints(&mut strokes.first_stroke, &raw, &format!("Start{kind}"));
+        read_stroke_overprints(&mut strokes.next_stroke, &raw, &format!("End{kind}"));
+    }
+}
+
+/// `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint` of a style element, into `attrs`; an attribute left out
+/// keeps the value the style inherits.
+fn read_stroke_overprints(attrs: &mut designcraft_doc::CellStrokeAttrs, raw: &craft_idml::model::Values, prefix: &str) {
+    attrs.overprint = raw.boolean(&format!("{prefix}StrokeOverprint"));
+    attrs.gap_overprint = raw.boolean(&format!("{prefix}StrokeGapOverprint"));
 }
