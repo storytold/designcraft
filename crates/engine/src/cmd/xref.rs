@@ -168,7 +168,11 @@ fn list_anchors(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("anchor.list", "`path` must be a relative path or a local absolute path"));
             }
             let bytes = crate::io::read_file(path).map_err(crate::EngineError::Other)?;
-            let d = std::sync::Arc::new(super::from_bytes(&bytes)?);
+            let mut d = super::from_bytes(&bytes)?;
+            // Composed as an open document is, with the session's user dictionaries: their
+            // hyphenation exceptions move text, and with it the pages anchors land on.
+            d.dictionaries = s.user_dictionaries().clone();
+            let d = std::sync::Arc::new(d);
             let index = designcraft_compose::Cache::new().xref_index(&d);
             (d, index)
         }

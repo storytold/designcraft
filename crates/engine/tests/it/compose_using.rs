@@ -61,3 +61,44 @@ fn compose_using_picks_the_exceptions_that_break_a_word() {
     let opened = reader.execute("file.open", &json!({"path": path})).unwrap();
     assert!(opened["wordListConflicts"].as_u64().is_some_and(|n| n > 0), "{opened}");
 }
+
+#[test]
+fn new_document_defaults_name_compose_using_as_a_new_document_has_it() {
+    let mut s = Session::new();
+    let defaults = s.execute("prefs.documentDefaults", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let opened = s.execute("document.preferences", &json!({})).unwrap();
+    for (k, v) in opened.as_object().unwrap() {
+        assert!(defaults.get(k).is_some(), "the new-document defaults name {k}: {defaults}");
+        if k == "composeUsing" {
+            assert_eq!(defaults.get(k), Some(v), "a new document starts with the Compose Using the defaults name");
+        }
+    }
+}
+
+#[test]
+fn anchors_listed_from_another_file_land_where_the_session_dictionaries_put_them() {
+    // A user dictionary entry with a tilde before the word: it is never hyphenated.
+    let never = || UserDictionaries {
+        dictionaries: vec![DictionaryWords { language: "*".into(), exceptions: vec![format!("~{WORD}")], ..Default::default() }],
+        ..Default::default()
+    };
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    // Two lines fit the frame: hyphenated, the word ends the first line and starts the second;
+    // whole, it takes a line of its own and the anchor after the last word is overset.
+    let text = format!("aaaaaa {WORD} bbbbbbbb");
+    let story = s.execute("frame.create", &json!({"rect": [72, 72, 272, 104], "content": "text", "text": text})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": story, "anchor": text.len(), "focus": text.len()})).unwrap();
+    s.execute("anchor.create", &json!({"name": "End"})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Anchors.designcraft");
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+
+    let page = |s: &mut Session, p: serde_json::Value| s.execute("anchor.list", &p).unwrap()[0]["page"].clone();
+    let hyphenated = page(&mut s, json!({}));
+    s.set_user_dictionaries(never());
+    let whole = page(&mut s, json!({}));
+    assert_ne!(hyphenated, whole, "the user dictionary moves the anchor in the open document");
+    assert_eq!(page(&mut s, json!({"path": path})), whole, "the file read from its path is composed with the same dictionaries");
+}

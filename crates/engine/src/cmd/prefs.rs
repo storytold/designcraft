@@ -108,13 +108,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut st = DocSettings { horizontal_units: s.prefs.default_units.horizontal_units, ..Default::default() };
                 s.prefs.apply_new_document(&mut st, false);
                 let all = serde_json::to_value(&st).map_err(|e| bad("prefs.documentDefaults", e.to_string()))?;
-                let out: Map<String, Value> = all
+                let mut out: Map<String, Value> = all
                     .as_object()
                     .into_iter()
                     .flatten()
                     .filter(|(k, _)| DOC_KEYS.contains(&k.as_str()))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
+                // The save leaves out the default, `both`; as in `document.preferences`, the
+                // response always names it. Compose Using is chosen per document, so it is not
+                // among the `DOCUMENT_DEFAULT_KEYS` and every new document starts with `both`.
+                out.insert("composeUsing".into(), serde_json::to_value(st.compose_using).unwrap_or_default());
                 Ok(Value::Object(out))
             }
         ),
