@@ -4151,7 +4151,7 @@ How to read an entry:
 **Insert Column** · shortcut: `Cmd+Alt+9`
 
 ```text
-{where?: left|right, count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{where?: left|right, count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertColumnLeft`
@@ -4159,7 +4159,7 @@ How to read an entry:
 **Insert Column Left** · menu: Table › Insert
 
 ```text
-{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertColumnRight`
@@ -4167,7 +4167,7 @@ How to read an entry:
 **Insert Column Right** · menu: Table › Insert
 
 ```text
-{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRow`
@@ -4175,7 +4175,7 @@ How to read an entry:
 **Insert Row** · shortcut: `Cmd+9`
 
 ```text
-{where?: above|below, count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{where?: above|below, count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRowAbove`
@@ -4183,7 +4183,7 @@ How to read an entry:
 **Insert Row Above** · menu: Table › Insert
 
 ```text
-{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRowBelow`
@@ -4191,7 +4191,7 @@ How to read an entry:
 **Insert Row Below** · menu: Table › Insert
 
 ```text
-{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.layout`
