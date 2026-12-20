@@ -741,4 +741,36 @@ mod vertical {
             assert!(l.baseline + l.descent <= limit + 0.01, "{extent} pt: the line reaches {} past {limit}", l.baseline + l.descent);
         }
     }
+
+    /// An upright character lies across its line by its width, so text in the grid's own format
+    /// takes one row a line whatever its scales, with its box on the row (found in a read of the
+    /// code: it was measured by its height, and took two rows at 80 % by 120 %).
+    #[test]
+    fn upright_text_scaled_as_the_grid_takes_one_row_a_line() {
+        for (h, v) in [(0.8, 1.2), (1.2, 0.8)] {
+            for (r, at) in [(R::EmTop, 0.0), (R::EmCenter, 0.5), (R::EmBottom, 1.0)] {
+                let (mut d, sid, fid) = doc_with("漢字\n漢字\n漢字", Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: h, v_scale: v, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(h);
+                    f.over.v_scale = Some(v);
+                });
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                let centres: Vec<f64> = all_lines(&cs).iter().map(|l| em_centre_of(l)).collect();
+                assert_eq!(centres.len(), 3);
+                for (k, c) in centres.iter().enumerate() {
+                    // The character is a cell wide across the line, about its em box's centre.
+                    let edge = c - rows.cell / 2.0 + at * rows.cell;
+                    let want = rows.top + k as f64 * rows.pitch + at * rows.cell;
+                    assert!(close(edge, want), "{h} by {v}, {r:?}, line {k}: {edge} not {want}");
+                }
+            }
+        }
+    }
 }

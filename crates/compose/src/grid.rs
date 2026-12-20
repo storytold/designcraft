@@ -33,6 +33,21 @@ fn anchor(r: Reference) -> Anchor {
     }
 }
 
+/// The em box a grid measures `g` by, relative to its baseline, and its ICF box. An upright
+/// character in vertical text lies across its line by its width, about the middle of its em box
+/// (see [`crate::PlacedGlyph::vertical_xf`]): scaled wider or narrower than it is tall, its box
+/// across the line is as wide as its horizontal scale makes it.
+fn boxes(g: &Glyph) -> ((f64, f64), (f64, f64)) {
+    let (top, bottom) = crate::cjk_em_box(g);
+    if !g.upright || g.sx.abs() == g.sy.abs() {
+        return ((top, bottom), crate::cjk_icf_box(g));
+    }
+    let half = g.face.units_per_em() * g.sx.abs() / 2.0;
+    let (top, bottom) = ((top + bottom) / 2.0 - half, (top + bottom) / 2.0 + half);
+    let (inset_top, inset_bottom) = crate::icf_insets(&g.face);
+    ((top, bottom), (top + inset_top * 2.0 * half, bottom - inset_bottom * 2.0 * half))
+}
+
 /// The line's grid reference point below its baseline (negative = above), from its largest
 /// character's em box ([`crate::cjk_em_box`], as the leading model measures it) or ICF box
 /// ([`crate::cjk_icf_box`]).
@@ -41,8 +56,7 @@ pub(crate) fn reference_offset(line: &[Glyph], r: Reference) -> f64 {
         return 0.0;
     }
     let Some(g) = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.size.total_cmp(&b.size)) else { return 0.0 };
-    let (top, bottom) = crate::cjk_em_box(g);
-    let (icf_top, icf_bottom) = crate::cjk_icf_box(g);
+    let ((top, bottom), (icf_top, icf_bottom)) = boxes(g);
     match r {
         Reference::Baseline => 0.0,
         Reference::EmTop => top,
@@ -74,8 +88,7 @@ impl crate::FrameRows {
     /// the empty line was.
     pub(crate) fn grid_for(&self, line: &[Glyph], r: Reference, empty: Option<(f64, f64, f64)>) -> (f64, f64) {
         let face = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.size.total_cmp(&b.size)).map(|g| {
-            let (top, bottom) = crate::cjk_em_box(g);
-            let (icf_top, icf_bottom) = crate::cjk_icf_box(g);
+            let ((top, bottom), (icf_top, icf_bottom)) = boxes(g);
             let em = (bottom - top).max(1e-9);
             ((0.0 - top) / em, (icf_top - top) / em, (icf_bottom - top) / em)
         });
