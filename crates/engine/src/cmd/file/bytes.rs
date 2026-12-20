@@ -96,7 +96,7 @@ pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Resul
 /// The bytes a save to `path` writes: an IDML package (images embedded) for a `.idml` name, else
 /// DesignCraft's own format with its first-page picture (Preferences › File Handling › Save
 /// documents as). An IDML save that would lose content IDML can't hold (editorial notes,
-/// endnotes, hyphenation exceptions, the document's colour profiles, stored output settings, settings of inks without a swatch) is refused unless `allow_loss`: the save marks the document saved and drops its
+/// endnotes, hyphenation exceptions, the document's colour profiles, stored output settings, settings of inks without a swatch, removed words, Compose Using) is refused unless `allow_loss`: the save marks the document saved and drops its
 /// recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
 /// gives (images written as links past the embedded-image limit, Bounding Box crops of PDFs that
 /// can't be read, and hyphenation exceptions that are not written).
@@ -110,9 +110,13 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
                     format!("{} hyphenation exception(s)", lost.hyphenation_exceptions),
                     format!("{} kind(s) of stored output settings", lost.output_settings),
                     format!("{} ink setting(s) of inks without a swatch", lost.ink_settings),
+                    format!("{} removed word(s)", lost.removed_words),
                 ];
                 if lost.color_profiles {
                     kinds.push("the colour profiles and intents (the document's, and images set to Use Document Default)".into());
+                }
+                if lost.compose_using {
+                    kinds.push("the Compose Using setting".into());
                 }
                 let kept = match kinds.split_last() {
                     Some((last, rest)) => format!("{} or {last}", rest.join(", ")),

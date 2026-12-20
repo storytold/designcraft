@@ -154,7 +154,7 @@ pub(crate) enum LossyAnswer {
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
-/// endnotes, hyphenation exceptions, stored output settings: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// endnotes, hyphenation exceptions, stored output settings, removed words, Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -167,8 +167,11 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let profiles = lost.get("colorProfiles").and_then(Value::as_bool).unwrap_or(false);
-        if ["editorialNotes", "endnotes", "hyphenationExceptions", "outputSettings", "inkSettings"].into_iter().any(|k| count(k) > 0) || profiles {
+        let flag = |k: &str| lost.get(k).and_then(Value::as_bool).unwrap_or(false);
+        if ["editorialNotes", "endnotes", "hyphenationExceptions", "outputSettings", "inkSettings", "removedWords"].into_iter().any(|k| count(k) > 0)
+            || flag("colorProfiles")
+            || flag("composeUsing")
+        {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -955,6 +958,14 @@ pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<Stri
         app.session.execute("prefs.documentDefaults", &json!({})).unwrap_or_default()
     };
     document_preference_fields(&mut f, &doc);
+    if has_doc {
+        // Compose Using: the open document's word lists; its factory value is both.
+        let using = doc.get("composeUsing").filter(|v| v.is_string()).cloned().unwrap_or_else(|| json!("both"));
+        f["composeUsing"] = using.clone();
+        if !factory {
+            f["composeUsing.initial"] = using;
+        }
+    }
     if !has_doc {
         f["defaults"] = json!(true);
         // OK saves only the fields that differ from the ones these values show.

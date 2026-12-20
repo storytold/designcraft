@@ -125,12 +125,12 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     document_with(&mut s, "Has a note");
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0})
+        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
     );
     s.execute("note.new", &json!({"text": "Check this"})).unwrap();
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0})
+        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
     );
 
     let path = dir.join("Notes.idml");
@@ -151,7 +151,7 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0})
+        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
     );
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());

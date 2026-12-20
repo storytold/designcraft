@@ -17,6 +17,8 @@ mod color_policies;
 mod color_profiles;
 mod combined_close_glyph;
 #[cfg(not(target_arch = "wasm32"))]
+mod compose_using;
+#[cfg(not(target_arch = "wasm32"))]
 mod distribute_locks;
 mod export_page_input;
 mod find_codes;
@@ -42,6 +44,7 @@ mod pdf_flatten_print_regressions;
 mod preflight_resolution;
 mod presets;
 mod primary_frame_columns;
+mod removed_words;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_readability;
 #[cfg(not(target_arch = "wasm32"))]

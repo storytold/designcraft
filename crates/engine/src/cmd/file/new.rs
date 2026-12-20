@@ -136,6 +136,7 @@ impl Session {
         nd.title = str_param(p, "title").map(str::to_string).unwrap_or_else(|| self.next_untitled_title());
         let mut d = new_document(&nd);
         self.prefs.apply_new_document(&mut d.settings, own_units);
+        d.dictionaries = self.user_dictionaries.clone();
         let st = DocState::new(d, None);
         let uid = st.uid;
         match replace.and_then(|i| self.docs.get_mut(i).map(|d| (i, d))) {

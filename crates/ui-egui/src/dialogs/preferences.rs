@@ -239,7 +239,13 @@ pub(crate) const SECTIONS: &[Section] = &[
         &["marginColor", "columnColor", "bleedColor", "slugColor", "pasteboard.", "snap."],
     ),
     // The user words belong to the document and aren't reset.
-    page("dictionary", "Dictionary", &["User Dictionary (this document)", "Words, one per line:"], dictionary_page, &[]),
+    page(
+        "dictionary",
+        "Dictionary",
+        &["User Dictionary (this document)", "Words, one per line:", "Hyphenation Exceptions", "Compose Using:"],
+        dictionary_page,
+        &["composeUsing"],
+    ),
     page("spelling", "Spelling", &["Dynamic Spelling", "Enable Dynamic Spelling (underline misspelled words)"], spelling, &["dynamicSpelling"]),
     page(
         "autocorrect",
@@ -991,6 +997,32 @@ fn dictionary(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Text::new(tr("Words, one per line:")).show(ui);
         multiline(ui, d, "userWords", &tr("Words, one per line:"), 8);
     });
+    group(ui, &tr("Hyphenation Exceptions"), |ui| compose_using(ui, d, lang));
+}
+
+/// Compose Using: which hyphenation exception lists compose the document, applied on OK through
+/// `document.preferences`. The draft holds the document's choice; with no document open there is
+/// nothing to choose for.
+///
+/// This build loads no user dictionaries, so User Dictionary alone would compose with no
+/// exceptions: it is offered only to a document that already uses it (set through automation),
+/// so OK keeps its value.
+fn compose_using(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    const CHOICES: &[(&str, &str)] = &[("document", "Document"), ("both", "User Dictionary and Document")];
+    const WITH_USER: &[(&str, &str)] = &[("userDictionary", "User Dictionary"), ("document", "Document"), ("both", "User Dictionary and Document")];
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let label = tr("Compose Using:");
+    if d.fields.contains_key("composeUsing") {
+        let held = d.s("composeUsing");
+        let choices = if held == "userDictionary" || d.s("composeUsing.initial") == "userDictionary" { WITH_USER } else { CHOICES };
+        choose_text(ui, d, "composeUsing", &label, &held, choices, lang);
+        return;
+    }
+    let entries: Vec<Entry<&'static str>> = CHOICES.iter().map(|&(v, l)| Entry::new(v, tr(l))).collect();
+    Field::new(label.clone()).id_salt("preferences_compose_using_field").show(ui, |ui, _| {
+        Select::new(label.clone(), Bind::given("both"), &entries).id_salt("preferences_compose_using").enabled(false).show(ui);
+    });
+    Text::new(tr("Open a document to choose its word list")).shade(Shade::Muted).show(ui);
 }
 
 fn autocorrect(ui: &mut Ui, d: &mut Dialog, lang: &str) {
