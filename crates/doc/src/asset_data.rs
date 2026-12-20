@@ -194,13 +194,13 @@ impl AssetData {
                     }
                     Ok((kept, false))
                 }
-                Err(Unavailable::Modified) => loader.load_current(&l.source).map(|b| (Arc::new(b), true)),
+                Err(Unavailable::Modified | Unavailable::Denied) => loader.load_current(&l.source).map(|b| (Arc::new(b), true)),
                 Err(e) => Err(e),
             };
         }
         match self.load() {
             Ok(b) => Ok((b, false)),
-            Err(Unavailable::Modified) => {
+            Err(Unavailable::Modified | Unavailable::Denied) => {
                 let (Some(source), Some(loader)) = (self.linked_source(), store::installed()) else { return Err(Unavailable::Modified) };
                 loader.load_current(source).map(|b| (Arc::new(b), true))
             }

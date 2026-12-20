@@ -255,6 +255,26 @@ mod tests {
     }
 
     #[test]
+    fn output_uses_an_allowed_relative_file_when_the_absolute_one_is_denied() {
+        crate::asset_io::install();
+        let dir = Dir::new("mixed-output");
+        let allowed = dir.0.join("allowed");
+        let denied = dir.0.join("denied");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        let original = denied.join("a.png");
+        std::fs::write(&original, b"original").unwrap();
+        let mut source = source_of(&original);
+        source.relative = Some("a.png".into());
+        source.document = Some(allowed.join("doc.designcraft"));
+        std::fs::write(allowed.join("a.png"), b"changed and longer").unwrap();
+        let roots = crate::file_access::AutomationRoots::new(&[allowed.as_path()], &[]).unwrap().unwrap();
+        let data = AssetData::linked(source);
+        let (bytes, modified) = crate::file_access::confine(Some(&roots), || data.load_for_output()).unwrap();
+        assert_eq!((bytes.as_slice(), modified), (b"changed and longer".as_slice(), true));
+    }
+
+    #[test]
     fn content_hashes_are_sha256_hex() {
         assert_eq!(content_hash(b"abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
