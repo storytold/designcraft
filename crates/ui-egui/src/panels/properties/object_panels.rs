@@ -1047,7 +1047,8 @@ mod framework {
         text(ui, Some(sub(b, 138.0, 0.0, 50.0, FIELD_H)), &tr("Opacity"));
         let id = cid(ui, "opacity");
         let opacity = values.as_ref().map_or(Some(1.0), |v| v.opacity).map(|o| (f64::from(o) * 100.0).round());
-        let typed = NumberField::new(tr("Opacity"), Bind::given(opacity))
+        let shown = opacity.map_or(craft_behavior::Mixed::Mixed, |o| craft_behavior::Mixed::Same(Some(o)));
+        let typed = NumberField::new(tr("Opacity"), Bind::given(shown))
             .id(id)
             .unit_kind(UnitKind::Percent)
             .range(0.0..=100.0)
@@ -2645,6 +2646,11 @@ mod framework_panel_tests {
         let rows = level_rows(&h);
         assert!(rows.first().is_some_and(|r| r.starts_with("Object:") && r.contains("Mixed")), "the object level reads Mixed: {rows:?}");
         assert!(rows.iter().skip(1).all(|r| !r.contains("Mixed")), "levels that agree show their value: {rows:?}");
+        // The field reads as mixed rather than as an empty value, so it paints the Mixed placeholder.
+        let field = h.get_by(|n| n.role() == Role::SpinButton && n.label().as_deref() == Some("Opacity"));
+        let node = field.accesskit_node();
+        assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::Mixed), "the Opacity field reports a mixed state");
+        assert!(node.value().as_deref().is_none_or(str::is_empty), "a mixed Opacity field holds no value");
     }
 
     #[test]
