@@ -239,17 +239,20 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     let Some(copy) = super::lone_table(slice) else { return Ok(None) };
     let (rows, cols) = (copy.nrows(), copy.ncols());
     let (mut slice, source) = ((**slice).clone(), source.clone());
+    let story = target.story;
     paste_over_with(
         s,
         &target,
         rows,
         cols,
         // The swatches, styles and graphics the copied cells name, and fresh ids for the objects
-        // anchored in their text, as a text paste brings them; the copy may come from another
-        // document.
+        // anchored in their text and the tables nested in them, as a text paste brings them; the
+        // copy may come from another document.
         move |d| {
             super::adopt_text(d, &mut slice, &source);
-            super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))
+            let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
+            d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
+            Ok(copy)
         },
         |pasted: &Arc<Table>, cell, i, j| write_copied(cell, pasted.cell(i, j)),
     )

@@ -47,7 +47,8 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let (story, table) = (g.story, g.table);
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
     s.edit(|d, sel| {
-        let src = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
+        let mut src = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
+        d.fresh_cell_table_ids(story, &mut src);
         let t = d.story_mut(story).and_then(|st| st.find_table_mut(table)).ok_or_else(|| bad(id, "no table"))?;
         let n = t.insert_track_table(cols, at, nb, &src, turned).map_err(|e| bad(id, e))?;
         let range = t.track_range(cols, at, n);

@@ -3152,6 +3152,39 @@ fn table_layout_places_a_nested_table_inside_its_container_cell() {
     }
 }
 
+/// Every table in `st`'s tree, with whether its caption paragraphs are linked to it.
+fn tables_in_tree(st: &doc::Story) -> Vec<(u64, bool)> {
+    let mut out = Vec::new();
+    for (id, t) in &st.tables {
+        out.push((*id, !st.caption_paras(*id).is_empty()));
+        for c in &t.cells {
+            out.extend(tables_in_tree(&c.text));
+        }
+    }
+    out
+}
+
+#[test]
+fn pasted_rows_and_cells_give_their_nested_tables_ids_and_captions_of_their_own() {
+    let (mut s, sid, outer, inner) = nested_tables((3, 2), (1, 1));
+    s.execute("table.options", &json!({"story": sid, "table": inner, "caption": {"paragraphs": 1}})).unwrap();
+    s.execute("table.selectRow", &json!({"table": outer, "row": 0})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.pasteAfter", &json!({})).unwrap();
+    s.execute("table.select", &json!({"table": outer, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.select", &json!({"table": outer, "row": 3, "col": 1, "what": "cell"})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let tables = tables_in_tree(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap());
+    let mut ids: Vec<u64> = tables.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), tables.len(), "every table in the tree has an id of its own: {tables:?}");
+    let captioned = tables.iter().filter(|(_, c)| *c).count();
+    assert_eq!(captioned, 3, "the nested table and both pasted copies keep their captions: {tables:?}");
+}
+
 #[test]
 fn a_gradient_on_nested_cells_fills_those_cells() {
     let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));

@@ -67,7 +67,7 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `table.dropCells {copy}`: copies of whole tracks `lo..=hi` (rows when `rows`) go before track
 /// `target` when it comes before them, else after it, and become the selection. Their cells are
-/// adopted as pasted text is, so anchored objects and graphics get fresh ids.
+/// adopted as pasted text is, so anchored objects, graphics and nested tables get fresh ids.
 fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, target: usize) -> Result<Value> {
     const ID: &str = "table.dropCells";
     let doc = s.doc()?.doc.clone();
@@ -80,7 +80,8 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
     let at = if target < lo { target } else { target + 1 };
     let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
     s.edit(|d, selm| {
-        let part = crate::cmd::edit::adopt_tracks(d, part, &source);
+        let mut part = crate::cmd::edit::adopt_tracks(d, part, &source);
+        d.fresh_cell_table_ids(ts.story, &mut part);
         let t = d.story_mut(ts.story).and_then(|st| st.find_table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
         let n = t.insert_track_table(!rows, at, target, &part, false).map_err(|e| bad(ID, e))?;
         // The copies become the selection, with the caret in their first cell: rows inserted

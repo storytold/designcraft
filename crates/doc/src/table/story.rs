@@ -54,6 +54,21 @@ impl crate::Document {
         }
     }
 
+    /// Give every table nested in `table`'s cells an id from [`crate::Document::alloc`] that is
+    /// free in story `story`'s tree, with their caption paragraphs: copied cells pasted into that
+    /// tree must not share ids with the tables they were copied from.
+    pub fn fresh_cell_table_ids(&mut self, story: StoryId, table: &mut Table) {
+        let mut alloc = || loop {
+            let id = self.alloc();
+            if self.story(story).is_none_or(|st| st.find_table(id).is_none()) {
+                break id;
+            }
+        };
+        for c in &mut table.cells {
+            c.text.fresh_table_ids(&mut alloc);
+        }
+    }
+
     /// Mutable [`Document::text_story`] (a cell edit bumps the revision of every story on the
     /// way to the cell).
     pub fn text_story_mut(&mut self, story: StoryId, cell: Option<CellAddr>) -> Option<&mut Story> {
@@ -207,6 +222,8 @@ fn fresh_ids(st: &mut Story, alloc: &mut impl FnMut() -> u64, depth: usize) {
     }
     for p in &mut st.paras {
         p.table = p.table.map(|id| ids.get(&id).copied().unwrap_or(id));
+        // Caption paragraphs follow their table to its new id.
+        p.caption_of = p.caption_of.map(|id| ids.get(&id).copied().unwrap_or(id));
     }
     st.rev = st.rev.wrapping_add(1);
 }
@@ -358,6 +375,12 @@ impl Story {
             Arc::make_mut(&mut t).id = new;
             st.tables.insert(new, t);
             st.paras[*pi].table = Some(new);
+            // The table's caption paragraphs are in the story that anchors it.
+            for p in &mut st.paras {
+                if p.caption_of == Some(old) {
+                    p.caption_of = Some(new);
+                }
+            }
         }
         dups.len()
     }
