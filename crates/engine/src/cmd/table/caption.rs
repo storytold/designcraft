@@ -62,7 +62,7 @@ fn anchor_para(st: &Story, table: u64) -> Result<usize> {
 }
 
 fn position_of(st: &Story, table: u64) -> Result<CaptionPosition> {
-    st.tables.get(&table).map(|t| t.options.caption_position).ok_or_else(|| bad(CMD, "no table"))
+    st.find_table(table).map(|t| t.options.caption_position).ok_or_else(|| bad(CMD, "no table"))
 }
 
 /// Move the caption paragraphs, with their text and formats, to the `position` side of the anchor

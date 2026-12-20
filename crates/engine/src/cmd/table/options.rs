@@ -289,7 +289,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         border: border.is_some() && !keep_border,
     };
     let release = (what.row_fills || what.column_fills || what.row_strokes || what.column_strokes || what.border).then_some(what);
-    let current = doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
+    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let stroke_order: Option<StrokeOrder> = enum_param(p, "strokeOrder", "bestJoins, rowsInFront, columnsInFront or legacy")?;
@@ -379,9 +379,9 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(json!({"options": t.options}))
     };
     // A call that changes nothing (a repeat) leaves the table, and the undo history, alone.
-    let mut trial = (*current).clone();
+    let mut trial = current.clone();
     let mut out = apply(&mut trial, &mut Moves::default())?;
-    if trial != *current {
+    if trial != current {
         out = edit_table_following(s, &g, apply)?;
     }
     if let Some(c) = &caption {
