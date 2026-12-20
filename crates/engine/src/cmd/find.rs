@@ -763,7 +763,7 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
     let copy = s.text_clipboard.as_ref();
     let mut out = ChangeClip::default();
     if formatted && let Some((slice, _, source)) = copy.filter(|(_, plain, _)| given.is_none_or(|g| g.replace("\r\n", "\n") == *plain)) {
-        let mut sl = super::edit::strip_objects(slice);
+        let mut sl = super::edit::strip_objects(slice, false);
         while let Some(i) = sl.text.find([designcraft_doc::OBJECT_MARK, designcraft_doc::ANCHOR_MARK]) {
             let n = sl.text[i..].chars().next().map_or(1, char::len_utf8);
             sl.delete(i..i + n);
