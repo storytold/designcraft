@@ -303,3 +303,30 @@ fn rows_pasted_after_into_another_document_bring_their_cell_style() {
         assert!(s.doc().unwrap().doc.styles.cell.iter().any(|c| &c.name == name), "{name:?} is defined in the second document");
     }
 }
+
+/// Text copied with an anchored text frame whose story holds a table brings the cell style that
+/// table's cells name into the other document.
+#[test]
+fn a_table_in_an_anchored_frame_pasted_into_another_document_brings_its_cell_style() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [36, 36, 336, 300], "content": "text", "text": "Host  end"})).unwrap();
+    let host = host["story"].as_u64().unwrap();
+    let note = s.execute("frame.create", &json!({"rect": [36, 320, 336, 500], "content": "text", "text": "Note"})).unwrap();
+    let (note_id, note_story) = (note["id"].as_u64().unwrap(), note["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": note_story, "anchor": 4, "focus": 4})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Shaded", "story": note_story, "table": tid, "row": 0, "col": 0})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [note_id], "story": host, "pos": 5})).unwrap();
+    let len = s.doc().unwrap().doc.story(StoryId(host)).unwrap().len();
+    s.execute("text.select", &json!({"story": host, "anchor": 0, "focus": len})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let named: Vec<String> = d.stories.values().flat_map(|st| st.tables.values().flat_map(|t| t.cells.iter().map(|c| c.style.clone()))).collect();
+    assert!(named.contains(&"Shaded".to_string()), "the anchored frame's table came over: {named:?}");
+    assert!(d.styles.cell.iter().any(|c| c.name == "Shaded"), "\"Shaded\" is defined in the second document");
+}

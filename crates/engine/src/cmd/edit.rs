@@ -243,12 +243,17 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
         }
     }
     designcraft_doc::remap_story_assets(slice, &map);
+    // The cell styles its tables' cells name, and those of the tables in its anchored text
+    // frames' stories, read in `src` before those stories take ids of this document.
+    let mut cell = std::collections::BTreeSet::new();
+    cell_style_names(slice, 0, &mut cell);
+    for st in src.anchored_stories(slice).values() {
+        cell_style_names(st, 0, &mut cell);
+    }
     d.adopt_anchored_from(slice, src);
     let adopted = d.adopt_text_styles_and_swatches(src, slice);
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
-    // The cell styles its tables' cells name, with what those name.
-    let mut cell = std::collections::BTreeSet::new();
-    cell_style_names(slice, 0, &mut cell);
+    // Those cell styles come with what they name.
     if !cell.is_empty() {
         let cell: Vec<String> = cell.into_iter().collect();
         // The one refusal is a style based on itself in `src`: the cells then keep their style
