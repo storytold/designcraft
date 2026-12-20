@@ -60,6 +60,12 @@ pub(crate) fn is_cmyk(bytes: &[u8]) -> bool {
     bytes.starts_with(b"8BPS") && bytes.get(24..26) == Some(&[0, 4])
 }
 
+/// Whether the file is a Photoshop document (or PSB) in Duotone mode, read from its header. Its
+/// pixels decode as grey.
+pub(crate) fn is_duotone(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"8BPS") && bytes.get(24..26) == Some(&[0, 8])
+}
+
 /// The parsed file and its pixel count, `None` when it is damaged, has no pixels or is past the
 /// RGBA budget.
 fn open(bytes: &[u8]) -> Option<(craft_psd::PsdFile, usize)> {

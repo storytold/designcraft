@@ -229,6 +229,10 @@ pub fn image_kind(bytes: &[u8]) -> Option<ImageKind> {
     if crate::is_pdf(bytes) || crate::is_svg(bytes) || crate::is_eps(bytes) {
         return None;
     }
+    // The codec reports a duotone PSD as `Other`, but its pixels decode as grey.
+    if crate::psd::is_duotone(bytes) {
+        return Some(ImageKind::Gray);
+    }
     match craft_image_codecs::inspect_raster(bytes).ok().flatten() {
         Some(info) => Some(match info.color_type {
             C::Bitmap if info.channels == 1 => ImageKind::Bitmap,
