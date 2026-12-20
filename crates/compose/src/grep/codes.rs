@@ -207,7 +207,7 @@ mod tests {
 
     const O: GrepOptions = GrepOptions { case_insensitive: false, multi_line: false, whole_word: false };
 
-    fn hits<'a>(g: Grep, text: &'a str) -> Vec<&'a str> {
+    fn hits(g: Grep, text: &str) -> Vec<&str> {
         g.find_all(text, usize::MAX).unwrap().into_iter().map(|r| &text[r]).collect()
     }
 
