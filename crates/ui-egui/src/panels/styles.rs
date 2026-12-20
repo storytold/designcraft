@@ -61,7 +61,7 @@ pub(crate) mod framework {
 
     use crate::DesignApp;
     use crate::dialogs::framework::style_forms;
-    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, SELECT_ONE_TO_APPLY, applies, multi};
+    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, applies, multi};
     use crate::theme::Tokens;
 
     /// Open state of the style groups, by kind and path.
@@ -706,7 +706,7 @@ pub(crate) mod framework {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
                             } else if out.activation_clicks == 0 && several {
-                                acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
+                                acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
                             }
@@ -944,7 +944,7 @@ pub(crate) mod framework {
                                     acts.push(Act::ObjectOptions(n.clone()));
                                 }
                             } else if out.activation_clicks == 0 && several {
-                                acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
+                                acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else if selected {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }
@@ -1419,7 +1419,7 @@ mod tests {
     fn picked_paragraph_styles(h: &Harness<'_, DesignApp>) -> Vec<String> {
         let app = h.state();
         let st = app.session.active().unwrap();
-        let report = app.ui.lists.report(Some((st.uid, st.identity_epoch)));
+        let report = app.ui.lists.report(Some(((st.uid, st.identity_epoch), &*st.doc)));
         report["paragraphStyles"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     }
 

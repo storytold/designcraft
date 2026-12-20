@@ -729,7 +729,13 @@ mod framework {
         let remaining: Vec<&Line> = lines.rows.iter().filter(|r| !mv.keys.contains(&r.key)).collect();
         let to = mv.to.min(remaining.len());
         let id = match mv.grabbed {
-            LayerKey::Layer(src) => return layer_landing(&panel.doc, src, &remaining, to),
+            // Only the grabbed layer moves, so the gap is placed among every row but its own.
+            LayerKey::Layer(src) => {
+                let next = remaining.get(to).map(|r| r.key);
+                let others: Vec<&Line> = lines.rows.iter().filter(|r| r.key != mv.grabbed).collect();
+                let at = next.and_then(|key| others.iter().position(|r| r.key == key)).unwrap_or(others.len());
+                return layer_landing(&panel.doc, src, &others, at);
+            }
             LayerKey::Object(id) => id,
         };
         let grabbed = lines.line(&mv.grabbed)?;
@@ -867,7 +873,8 @@ mod framework {
                 CollectionEvent::LeadMoved { key, .. } => memory.lead = Some(key),
                 // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
                 CollectionEvent::Activate(LayerKey::Layer(id)) if list_select::applies(ctx) => {
-                    if picks.after.items.len() > 1 {
+                    if picks.after.items.iter().filter(|key| is_layer(key)).count() > 1 {
+                        list_select::select_one_to_apply(ctx, &panel.language);
                         reported.status = Some(list_select::SELECT_ONE_TO_APPLY);
                     } else {
                         reported.commands.push(("app.layerOptionsDialog", json!({"id": id.0})));
@@ -1121,7 +1128,10 @@ mod framework {
         let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
         let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
         let actions = [
-            FooterAction::new(IconSpec::svg(crate::icons::id("trash")), tr("Delete Layer")),
+            FooterAction::new(
+                IconSpec::svg(crate::icons::id("trash")),
+                if picked.len() > 1 { tr("Delete {n} Layers").replace("{n}", &picked.len().to_string()) } else { tr("Delete Layer") },
+            ),
             FooterAction::new(IconSpec::svg(crate::icons::id("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
         ];
         let (bar, _) = FooterBar::actions(actions).id_salt("layers_footer").show_footer_leading(ui, |ui, _| {
@@ -1151,10 +1161,13 @@ mod framework {
         let mut memory: Memory = ui.data(|d| d.get_temp(memory_id)).unwrap_or_default();
         let reveal = reveal_selection(&panel, &mut memory);
         let lines = Lines::build(&panel.doc, &panel.spread, &memory, panel.active);
-        // Picked layer rows stay shown until the object selection they were picked over changes.
+        // Picked layer rows stay shown until the object selection they were picked over or the active layer changes (a
+        // new layer, Undo), so Delete Layer never takes rows the user no longer sees as the target.
         let over = panel.selected_ids();
-        let picked = app.ui.lists.layers.of(panel.identity);
-        if !picked.is_empty() && app.ui.lists.layers_over != over {
+        let lists = &mut app.ui.lists;
+        let picked = lists.layers.of(panel.identity);
+        let base = lists.layer_picks.entry(panel.identity).or_default();
+        if !picked.is_empty() && (base.over != over || base.active.is_some_and(|active| active != panel.active)) {
             picked.clear();
         }
         picked.settle(|id| panel.doc.layer(*id).is_some());
@@ -1187,7 +1200,9 @@ mod framework {
                 };
                 *picked.bound() =
                     Selection::new(kept.items.iter().filter_map(id).collect(), kept.lead.as_ref().and_then(id), kept.anchor.as_ref().and_then(id));
-                app.ui.lists.layers_over = over;
+                // The pick's own `layer.activate` makes its lead the active layer.
+                let active = picked.lead().copied();
+                app.ui.lists.layer_picks.insert(panel.identity, crate::list_select::LayerPick { over, active });
             } else {
                 picked.clear();
             }
@@ -1730,7 +1745,7 @@ mod framework_tests {
     /// The layer rows `ui.inspect` reports selected in the Layers list.
     fn picked_layers(h: &Window) -> Vec<LayerId> {
         let st = h.state().session.active().unwrap();
-        let report = h.state().ui.lists.report(Some((st.uid, st.identity_epoch)));
+        let report = h.state().ui.lists.report(Some(((st.uid, st.identity_epoch), &*st.doc)));
         report["layers"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).map(LayerId).collect()
     }
 
@@ -1769,12 +1784,23 @@ mod framework_tests {
 
         pick_both(&mut h);
         let before = doc(&h).layers.len();
-        let at = center(&h, "Delete Layer");
+        let at = center(&h, "Delete 2 Layers");
         click_at(&mut h, at);
         assert!(doc(&h).layer(art).is_none() && doc(&h).layer(ink).is_none(), "both picked layers go");
         assert!(doc(&h).item(a).is_some(), "the layer that was not picked stays with its object");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(doc(&h).layers.len(), before, "one undo step brings both back");
+
+        // A new layer becomes the active one without touching the objects: the picked rows give way to it.
+        steps(&mut h, 3);
+        pick_both(&mut h);
+        let fresh = LayerId(h.state_mut().run("layer.new", json!({"name": "Fresh"})).unwrap()["id"].as_u64().unwrap());
+        steps(&mut h, 3);
+        assert!(picked_layers(&h).is_empty(), "a change of the active layer drops the picked rows");
+        let at = center(&h, "Delete Layer");
+        click_at(&mut h, at);
+        assert!(doc(&h).layer(fresh).is_none(), "Delete Layer takes the new active layer");
+        assert!(doc(&h).layer(art).is_some() && doc(&h).layer(ink).is_some(), "and leaves the rows picked before it");
     }
 
     /// Layers Art (active) and Layer 1 with `A`, and `X` on Art; both layers are open for the drags.

@@ -1003,12 +1003,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     if d.layers.len() <= ids.len() {
                         return Err(bad("layer.delete", "a document needs at least one layer"));
                     }
-                    let doomed: Vec<_> = d
-                        .spreads
-                        .iter()
-                        .chain(d.parents.iter())
-                        .flat_map(|sp| sp.items.iter().filter(|i| ids.contains(&i.layer)).map(|i| i.id))
-                        .collect();
+                    // Group members on a deleted layer go too; one inside a group that already went is gone with it.
+                    let mut doomed = Vec::new();
+                    for sp in d.spreads.iter().chain(d.parents.iter()) {
+                        for it in &sp.items {
+                            it.walk(&mut |i| {
+                                if ids.contains(&i.layer) {
+                                    doomed.push(i.id);
+                                }
+                            });
+                        }
+                    }
                     for i in doomed {
                         let _ = d.remove_item(i);
                     }
