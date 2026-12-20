@@ -1297,8 +1297,17 @@ mod parent_base_tests {
             assert!(pg.margin_rect().width() > 0.0, "new parent margin box must have positive width");
             assert!(pg.margin_rect().height() > 0.0, "new parent margin box must have positive height");
         }
-        // Narrow custom parents (such as book spines) remain allowed.
+        // Narrow custom parents (such as book spines) remain allowed and do not block height-only adjust.
         assert!(s.execute("layout.parents.new", &json!({"prefix": "S", "pages": 1, "width": 24.0, "height": 150.0})).is_ok());
+        assert!(s.execute("layout.adjust", &json!({"height": 200.0})).is_ok());
+
+        // Document Setup resizing below stored document defaults also reconciles them to fit.
+        let mut s_setup = crate::Session::new();
+        s_setup.execute("file.new", &json!({"width": 500.0, "height": 700.0, "pages": 1, "margins": 100.0})).unwrap();
+        s_setup.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 10.0})).unwrap();
+        s_setup.execute("layout.documentSetup", &json!({"width": 150.0, "height": 150.0})).unwrap();
+        let setup_dm = s_setup.doc().unwrap().doc.default_margins();
+        assert!(setup_dm.inside + setup_dm.outside < 150.0 && setup_dm.top + setup_dm.bottom < 150.0);
 
         // Legacy left-first-page dragged columns normalize so a new facing parent keeps Left orientation
         // on its Left page and mirrors onto its Right page.
@@ -1327,5 +1336,40 @@ mod parent_base_tests {
             right_pg.columns.positions,
             designcraft_doc::Columns { count: 2, gutter: 12.0, positions: Some(left_positions) }.mirrored(mw).positions
         );
+    }
+
+    #[test]
+    fn default_dragged_columns_scale_on_document_setup_and_adjust_layout() {
+        let mut s = crate::Session::new();
+        s.execute(
+            "file.new",
+            &json!({"width": 500.0, "height": 700.0, "pages": 1, "facingPages": true, "margins": 50.0, "columns": 2, "gutter": 12.0}),
+        )
+        .unwrap();
+        // Margin width is 400 pt; give document defaults asymmetric dragged positions.
+        let initial_positions = vec![0.0, 100.0, 112.0, 400.0];
+        s.edit(|d, _| {
+            if let Some(c) = d.settings.columns.as_mut() {
+                c.positions = Some(initial_positions.clone());
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // Doubling the margin box width via layout.documentSetup scales default positions proportionally.
+        s.execute("layout.documentSetup", &json!({"width": 900.0})).unwrap();
+        let expected_after_setup = vec![0.0, 200.0, 224.0, 800.0];
+        let b_id = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap()["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let b_right = d.parents[d.parent_index(b_id).unwrap()].pages.iter().find(|p| p.side == designcraft_doc::PageSide::Right).unwrap();
+        assert_eq!(b_right.columns.positions.as_deref(), Some(expected_after_setup.as_slice()));
+
+        // Resizing again via layout.adjust scales default positions to the new margin box width (600 pt).
+        s.execute("layout.adjust", &json!({"width": 700.0, "margins": 50.0})).unwrap();
+        let expected_after_adjust = vec![0.0, 150.0, 168.0, 600.0];
+        let c_id = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "C"})).unwrap()["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let c_right = d.parents[d.parent_index(c_id).unwrap()].pages.iter().find(|p| p.side == designcraft_doc::PageSide::Right).unwrap();
+        assert_eq!(c_right.columns.positions.as_deref(), Some(expected_after_adjust.as_slice()));
     }
 }

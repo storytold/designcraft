@@ -3404,7 +3404,7 @@ fn setup_measure(d: &Dialog, key: &str) -> Option<f64> {
 }
 
 /// Document Setup's OK: `layout.documentSetup` with what was typed; a value that can't be read is
-/// refused before anything changes. The margins (the first page's, shown) go to every page only
+/// refused before anything changes. The margins (the document's default margins, shown) go to every page only
 /// when they were edited, and so does the size, so pages keep their own margins and sizes otherwise.
 fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let measure = |key: &str| setup_measure(d, key).ok_or_else(|| format!("{key}: not a measure"));

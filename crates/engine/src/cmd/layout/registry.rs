@@ -5,7 +5,7 @@ use designcraft_doc::{Item, Story};
 use super::layers::{duplicate_layer, set_layer};
 use super::margins::{
     AdjustOptions, adjust_layout, adjust_layout_assigned, adjust_layout_repaginated, assign_items, column_guides_unlocked, margin_boxes,
-    move_column_guide, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
+    move_column_guide, scale_column_positions, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
 };
 use super::pages::{document_setup, page_options, page_size};
 use super::parents::{new_parent, parent_options, parent_page_size, parent_page_target, parent_ref, parent_spread_index};
@@ -552,6 +552,11 @@ pub fn specs() -> Vec<CommandSpec> {
                             })
                             .collect()
                     };
+                    let (old_w, old_h) = (d.settings.page_width, d.settings.page_height);
+                    let default_mw_before = {
+                        let dm = d.default_margins();
+                        (old_w - dm.inside - dm.outside).max(0.0)
+                    };
                     if w.is_some() || h.is_some() {
                         d.settings.page_width = w.unwrap_or(d.settings.page_width);
                         d.settings.page_height = h.unwrap_or(d.settings.page_height);
@@ -579,14 +584,14 @@ pub fn specs() -> Vec<CommandSpec> {
                         // columns stay local.
                         d.unmark_matching_local_margins();
                         d.sync_parent_margins();
+                    } else if w.is_some() || h.is_some() {
+                        reconcile_default_margins(d, old_w, old_h, w.is_some(), h.is_some(), false);
                     }
                     if w.is_some() || margins.is_some() {
                         let dm = d.default_margins();
                         let mw = (d.settings.page_width - dm.inside - dm.outside).max(0.0);
-                        if let Some(c) = d.settings.columns.as_mut()
-                            && c.valid_positions(mw).is_none()
-                        {
-                            c.positions = None;
+                        if let Some(c) = d.settings.columns.as_mut() {
+                            scale_column_positions(c, default_mw_before, mw);
                         }
                     }
                     if let (Some((guide_before, assigned)), Some(item_before)) = (before_state, item_before) {
@@ -657,18 +662,20 @@ pub fn specs() -> Vec<CommandSpec> {
                             outside: (cur.outside * sx).max(0.0),
                         }
                     };
-                    let margins_fit = |m: Margins, pw: f64, ph: f64| {
+                    let margins_fit = |m: Margins, pw: f64, ph: f64, check_w: bool, check_h: bool| {
                         m.top.is_finite()
                             && m.bottom.is_finite()
                             && m.inside.is_finite()
                             && m.outside.is_finite()
-                            && m.top + m.bottom < ph - 1e-6
-                            && m.inside + m.outside < pw - 1e-6
+                            && (!check_h || m.top + m.bottom < ph - 1e-6)
+                            && (!check_w || m.inside + m.outside < pw - 1e-6)
                     };
                     // Validate every affected page's resulting margin box before mutating the document.
                     if size_changed || margins.is_some() {
+                        let check_w = margins.is_some() || width_changed;
+                        let check_h = margins.is_some() || height_changed;
                         if let Some(m) = margins
-                            && !margins_fit(m, new_w, new_h)
+                            && !margins_fit(m, new_w, new_h, true, true)
                         {
                             return Err(bad(ID, "margins must fit within the page size"));
                         }
@@ -682,11 +689,15 @@ pub fn specs() -> Vec<CommandSpec> {
                             } else {
                                 pg.margins
                             };
-                            if !margins_fit(m, pw, ph) {
+                            if !margins_fit(m, pw, ph, check_w, check_h) {
                                 return Err(bad(ID, "margins must fit within the page size"));
                             }
                         }
                     }
+                    let default_mw_before = {
+                        let dm = d.default_margins();
+                        (old_w - dm.inside - dm.outside).max(0.0)
+                    };
                     if let Some(b) = bleed {
                         d.settings.bleed = b;
                     }
@@ -699,42 +710,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(m) = margins {
                         d.settings.margins = Some(m);
                     } else if size_changed {
-                        let current_dm = d.default_margins();
-                        let mut dm = if scale_margins { scaled_margins(current_dm, old_w, old_h, new_w, new_h) } else { current_dm };
-                        let fit_axis = |a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64| {
-                            let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
-                            let (ca, cb) = (clean(*a), clean(*b));
-                            let sum = ca + cb;
-                            if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
-                                let ratio = if old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
-                                let factor = if sum <= 1e-6 {
-                                    0.0
-                                } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
-                                    ratio
-                                } else {
-                                    (new_dim * 0.5) / sum
-                                };
-                                *a = ca * factor;
-                                *b = cb * factor;
-                            }
-                        };
-                        if width_changed {
-                            fit_axis(&mut dm.inside, &mut dm.outside, old_w, new_w);
-                        }
-                        if height_changed {
-                            fit_axis(&mut dm.top, &mut dm.bottom, old_h, new_h);
-                        }
-                        if scale_margins || dm != current_dm {
-                            d.settings.margins = Some(dm);
-                        }
+                        reconcile_default_margins(d, old_w, old_h, width_changed, height_changed, scale_margins);
                     }
                     if size_changed || scale_margins || margins.is_some() {
                         let dm = d.default_margins();
                         let mw = (d.settings.page_width - dm.inside - dm.outside).max(0.0);
-                        if let Some(c) = d.settings.columns.as_mut()
-                            && c.valid_positions(mw).is_none()
-                        {
-                            c.positions = None;
+                        if let Some(c) = d.settings.columns.as_mut() {
+                            scale_column_positions(c, default_mw_before, mw);
                         }
                         for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
                             let sp = std::sync::Arc::make_mut(sp);
@@ -1282,6 +1264,58 @@ fn parse_margins_param(id: &str, p: &Value) -> Result<Option<Margins>> {
         return Err(bad(id, "margins: a number or {top, bottom, inside, outside}"));
     }
     Ok(margins)
+}
+
+/// Scales or reconciles `d.settings.margins` after a document dimension change so document defaults
+/// never exceed the resized document dimensions.
+fn reconcile_default_margins(
+    d: &mut designcraft_doc::Document,
+    old_w: f64,
+    old_h: f64,
+    width_changed: bool,
+    height_changed: bool,
+    scale_margins: bool,
+) {
+    let (new_w, new_h) = (d.settings.page_width, d.settings.page_height);
+    let current_dm = d.default_margins();
+    let mut dm = if scale_margins {
+        let sx = if width_changed && old_w > 1e-6 { new_w / old_w } else { 1.0 };
+        let sy = if height_changed && old_h > 1e-6 { new_h / old_h } else { 1.0 };
+        Margins {
+            top: (current_dm.top * sy).max(0.0),
+            bottom: (current_dm.bottom * sy).max(0.0),
+            inside: (current_dm.inside * sx).max(0.0),
+            outside: (current_dm.outside * sx).max(0.0),
+        }
+    } else {
+        current_dm
+    };
+    let fit_axis = |a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64| {
+        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let (ca, cb) = (clean(*a), clean(*b));
+        let sum = ca + cb;
+        if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
+            let ratio = if old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
+            let factor = if sum <= 1e-6 {
+                0.0
+            } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
+                ratio
+            } else {
+                ((new_dim - 1e-6).max(0.0) * 0.5) / sum
+            };
+            *a = ca * factor;
+            *b = cb * factor;
+        }
+    };
+    if width_changed {
+        fit_axis(&mut dm.inside, &mut dm.outside, old_w, new_w);
+    }
+    if height_changed {
+        fit_axis(&mut dm.top, &mut dm.bottom, old_h, new_h);
+    }
+    if scale_margins || dm != current_dm {
+        d.settings.margins = Some(dm);
+    }
 }
 
 /// Parses and validates a font-size limit parameter in points.

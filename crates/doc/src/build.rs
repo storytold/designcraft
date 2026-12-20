@@ -776,15 +776,20 @@ impl Document {
             }
         }
         let template = self.page(at.saturating_sub(1).min(n.saturating_sub(1))).cloned();
-        let inherited_from_parent = parent.is_none() && template.as_ref().is_some_and(|t| t.parent.is_some() && !t.local_margins);
-        let (cols, gutter, margins, default_positions) = if inherited_from_parent {
+        let margins_fit = |m: Margins, w: f64, h: f64| m.top + m.bottom < h - 1e-6 && m.inside + m.outside < w - 1e-6;
+        let dm = self.default_margins();
+        let use_doc_defaults = parent.is_none()
+            && template
+                .as_ref()
+                .is_some_and(|t| !t.local_margins && (margins_fit(dm, t.width, t.height) || !margins_fit(t.margins, t.width, t.height)));
+        let (cols, gutter, margins, default_positions) = if use_doc_defaults {
             let c = self.default_columns();
-            (c.count, c.gutter, self.default_margins(), c.positions)
+            (c.count, c.gutter, dm, c.positions)
         } else if let Some(t) = &template {
             (t.columns.count, t.columns.gutter, t.margins, None)
         } else {
             let c = self.default_columns();
-            (c.count, c.gutter, self.default_margins(), c.positions)
+            (c.count, c.gutter, dm, c.positions)
         };
         let mut ids = Vec::new();
         let new_pages: Vec<Page> = (0..count)
@@ -793,7 +798,7 @@ impl Document {
                 if let Some(t) = &template {
                     p.width = t.width;
                     p.height = t.height;
-                    if inherited_from_parent {
+                    if use_doc_defaults {
                         if let Some(pos) = &default_positions {
                             let c = Columns { count: cols, gutter, positions: Some(pos.clone()) };
                             if c.valid_positions(p.margin_rect().width()).is_some() {
@@ -2324,6 +2329,32 @@ mod tests {
         assert_eq!(none_page.parent, None);
         assert_eq!(none_page.margins, initial_margins);
         assert_eq!(none_page.columns, Columns { count: 2, gutter: 18.0, positions: None });
+
+        // Clearing page 0's parent preserves its inherited layout on page 0, while a newly inserted
+        // [None] page after it still receives the document's defaults.
+        d.apply_parent(&[0], None).unwrap();
+        d.insert_pages(Some(0), 1, None).unwrap();
+        let after_cleared = d.page(1).unwrap();
+        assert_eq!(after_cleared.parent, None);
+        assert_eq!(after_cleared.margins, initial_margins);
+        assert_eq!(after_cleared.columns, Columns { count: 2, gutter: 18.0, positions: None });
+
+        // Inserting a [None] page after a smaller custom-size page whose own margins fit while
+        // document defaults do not keeps the template's usable margin pair instead of collapsing.
+        let mut small = Document::new(&NewDocument { pages: 1, width: 500.0, height: 700.0, margins: Margins::uniform(100.0), ..Default::default() });
+        for pg in &mut Arc::make_mut(&mut small.parents[0]).pages {
+            pg.margins = Margins::uniform(10.0);
+        }
+        small.sync_parent_margins();
+        {
+            let pg0 = &mut Arc::make_mut(&mut small.spreads[0]).pages[0];
+            pg0.width = 100.0;
+            pg0.height = 100.0;
+        }
+        small.insert_pages(Some(0), 1, None).unwrap();
+        let small_none = small.page(1).unwrap();
+        assert_eq!(small_none.margins, Margins::uniform(10.0));
+        assert!(small_none.margin_rect().width() > 0.0 && small_none.margin_rect().height() > 0.0);
 
         // Legacy documents without settings.margins/columns capture them once on init_default_margins().
         let mut legacy = Document::new(&NewDocument { pages: 1, margins: Margins::uniform(24.0), columns: 3, gutter: 10.0, ..Default::default() });
