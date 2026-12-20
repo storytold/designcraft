@@ -200,7 +200,7 @@ mod framework {
                     .enumerate()
             {
                 let x = k as f32 * COUNT_STEP;
-                let field = Number::new(label, Some(n as f64), Quantity::Plain { decimals: 0 });
+                let field = Number::new(label, Some(n as f64), Quantity::Plain { decimals: 0 }).revert_refused();
                 let Some(Some(v)) = icon_number(ui, icon_rect(b, x, 0.0), sub(b, x + ICON_W, 0.0, COUNT_W, FIELD_H), fid(key), icon, field) else {
                     continue;
                 };
@@ -225,14 +225,16 @@ mod framework {
             if let Some(mode) = place(ui, sub(b, ICON_W, 0.0, RULE_W, FIELD_H), |ui| table_committed_choice(app, ui, &info, &choice)) {
                 run("table.setRowHeight", json!({"mode": mode}), false);
             }
-            let field = Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0);
+            let field = Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused();
             if let Some(Some(h)) = number_field(ui, Some(sub(b, VALUE_X, 0.0, VALUE_W, FIELD_H)), fid("row-height"), field) {
                 run("table.setRowHeight", json!({"height": h}), false);
             }
             ui.add_space(ROW_GAP);
             let b = block(ui, FIELD_H);
             let width_label = tr("Column Width");
-            let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit)).range(0.0, 15552.0);
+            let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit))
+                .range(0.0, 15552.0)
+                .revert_refused();
             if let Some(Some(w)) =
                 icon_number(ui, icon_rect(b, 0.0, 0.0), sub(b, ICON_W, 0.0, VALUE_W, FIELD_H), fid("column-width"), "column-width", field)
             {
@@ -263,7 +265,7 @@ mod framework {
             let linked = ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
             for (i, side, icon, tip, x, y) in INSET_FIELDS {
                 let label = tr(tip);
-                let field = Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0);
+                let field = Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0).revert_refused();
                 if let Some(Some(v)) = icon_number(ui, icon_rect(b, x, y), sub(b, x + ICON_W, y, INSET_W, FIELD_H), fid(icon), icon, field) {
                     // Linked, all four sides take the value; else only this side changes, so the target cells keep
                     // their other sides where they differ.

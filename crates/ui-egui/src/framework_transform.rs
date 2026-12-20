@@ -291,8 +291,8 @@ impl<'a> Number<'a> {
         self
     }
 
-    /// Enter over text that is no number puts the value back instead of keeping the text. Only the framework's number
-    /// field has this; a length in a unit it has no kind for (picas, ciceros) keeps the text until focus leaves.
+    /// Enter over text that is no number puts the value back instead of keeping the text, and the field keeps the
+    /// keyboard, in every unit.
     pub(crate) fn revert_refused(mut self) -> Self {
         self.revert_refused = true;
         self
@@ -313,6 +313,7 @@ fn measure_text(
     unit: Unit,
     enabled: bool,
     derived: bool,
+    revert_refused: bool,
 ) -> Option<Option<f64>> {
     let mut stepped = if enabled { measure_step(ui, id, unit) } else { None };
     // A placed field has the up and down step halves at its start, as the app's spinners had; the framework's text
@@ -326,10 +327,27 @@ fn measure_text(
     });
     let codec = MeasureCodec { unit, derived };
     let field = TextField::with_codec(label.to_owned(), Bind::given(value), codec).id(id).enabled(enabled);
+    // Read before the field takes the key: a refused Enter is no submit, and the field consumes it.
+    let enter = revert_refused && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let out = match at {
         Some(at) => field.show_at(ui, at),
         None => field.show(ui),
     };
+    // The framework's text field has no way to drop refused text on Enter, only when focus leaves it: Enter over text
+    // that is no length (the field holds unparsed text, which only the focused field can) gives the focus up for one
+    // pass, so the field puts its value back, then takes it again.
+    let refocus = id.with("refocus-after-refused");
+    if let Some(part) = ui.data(|d| d.get_temp::<egui::Id>(refocus)) {
+        ui.data_mut(|d| d.remove::<egui::Id>(refocus));
+        ui.memory_mut(|m| m.request_focus(part));
+    } else if enter
+        && out.unparsed
+        && let Some(part) = ui.memory(|m| m.focused())
+    {
+        ui.memory_mut(|m| m.surrender_focus(part));
+        ui.data_mut(|d| d.insert_temp(refocus, part));
+        ui.ctx().request_repaint();
+    }
     if let Some(by) = stepped {
         return Some(Some(value.unwrap_or(0.0) + by));
     }
@@ -429,7 +447,7 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         _ => None,
     };
     if let Some(unit) = spelled {
-        return match measure_text(ui, at, edit_target.map_or(id, |owner| id.with(owner)), label, value, unit, enabled, derived)? {
+        return match measure_text(ui, at, edit_target.map_or(id, |owner| id.with(owner)), label, value, unit, enabled, derived, revert_refused)? {
             Some(v) => Some(Some(clamp(v))),
             None => ignore.map(|_| None),
         };
@@ -829,7 +847,7 @@ pub(crate) fn length_field_for_target(
             field.show_at(ui, at).edit.events.committed().copied().flatten()
         }
         // TextField has no edit-target property in this pin. Give the text field and its step buttons a target-scoped ID.
-        None => measure_text(ui, Some(at), target.map_or(id, |target| id.with(target)), label, value, unit, enabled, false)
+        None => measure_text(ui, Some(at), target.map_or(id, |target| id.with(target)), label, value, unit, enabled, false, false)
             .flatten()
             .map(|v| range.as_ref().map_or(v, |range| v.clamp(*range.start(), *range.end()))),
     });
