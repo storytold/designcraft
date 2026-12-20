@@ -143,6 +143,13 @@ impl Sheet {
         self.plates.inks.lookup(name).or_else(|| process_in_any_case(name).map(InkId::process))
     }
 
+    /// The ink a stored plate name names: the plate of that exact name (after
+    /// [`craft_prepress::normalize_name`]), with no any-case process fallback, so a hidden spot
+    /// `cyan` names nothing on a spread without it rather than process Cyan.
+    pub fn named(&self, name: &str) -> Option<InkId> {
+        self.plates.inks.lookup(name)
+    }
+
     /// Whether plate names `a` and `b` denote the same ink, as [`Sheet::ink`] reads them. Two
     /// names this sheet doesn't print compare as [`same_ink`] does.
     pub fn same_ink(&self, a: &str, b: &str) -> bool {
@@ -159,8 +166,9 @@ impl Sheet {
     }
 
     /// Which plates a view shows, indexed by [`InkId::index`] with one entry per ink of the sheet:
-    /// with `plate`, that ink alone; otherwise every ink not in `hidden`. Names compare as
-    /// [`Sheet::ink`] reads them, and a name the sheet doesn't print is ignored. A `plate` the
+    /// with `plate`, that ink alone; otherwise every ink not in `hidden`. `plate` reads as
+    /// [`Sheet::ink`] reads it; `hidden` holds stored names, read as [`Sheet::named`] reads them,
+    /// and a name the sheet doesn't print is ignored. A `plate` the
     /// sheet doesn't print shows every ink, as the composite, whatever `hidden` holds.
     pub fn shown(&self, plate: Option<&str>, hidden: &[String]) -> Vec<bool> {
         let n = self.plates.inks.len();
@@ -171,7 +179,7 @@ impl Sheet {
             };
         }
         let mut shown = vec![true; n];
-        for id in hidden.iter().filter_map(|name| self.ink(name)) {
+        for id in hidden.iter().filter_map(|name| self.named(name)) {
             if let Some(s) = shown.get_mut(id.index()) {
                 *s = false;
             }
@@ -360,7 +368,7 @@ mod tests {
         s.execute("object.fill", &json!({"swatch": "Gold", "ids": [id]})).unwrap();
         s.execute("object.attributes", &json!({"overprintFill": true, "ids": [id]})).unwrap();
         let sheet = sheet(&s);
-        let two = sheet.shown(None, &["cyan".to_string(), "Magenta".to_string(), "Yellow".to_string()]);
+        let two = sheet.shown(None, &["Cyan".to_string(), "Magenta".to_string(), "Yellow".to_string()]);
         assert_eq!(two.iter().filter(|s| **s).count(), 2, "Black and Gold: {two:?}");
         let k = f64::from(sheet.plates.dpi) / 72.0;
         let at = |img: &[u8]| {

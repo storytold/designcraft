@@ -58,16 +58,23 @@ impl Separations {
     /// for the spreads that do. Either way the pick ends. Hiding every plate leaves none shown.
     pub fn toggle(&mut self, name: &str, sheet: &Sheet) {
         if let Some(p) = self.plate.take() {
-            self.hidden.retain(|h| sheet.ink(h).is_none());
+            self.hidden.retain(|h| sheet.named(h).is_none());
             if sheet.ink(&p).is_some() {
                 self.hidden.extend(sheet.inks().into_iter().map(|(n, _)| n).filter(|n| !sheet.same_ink(n, &p)));
             }
         }
-        if self.hidden.iter().any(|h| sheet.same_ink(h, name)) {
-            self.hidden.retain(|h| !sheet.same_ink(h, name));
+        // The sheet's own name for the ink, so another spread's hidden spot `cyan` isn't taken for process Cyan.
+        let target = sheet.ink(name).and_then(|id| sheet.inks().into_iter().map(|(n, _)| n).find(|n| sheet.named(n) == Some(id)));
+        let target = target.unwrap_or_else(|| name.to_string());
+        let id = sheet.named(&target);
+        let same = |h: &String| match id {
+            Some(id) => sheet.named(h) == Some(id),
+            None => *h == target,
+        };
+        if self.hidden.iter().any(same) {
+            self.hidden.retain(|h| !same(h));
         } else {
-            let known = sheet.inks().into_iter().map(|(n, _)| n).find(|n| sheet.same_ink(n, name));
-            self.hidden.push(known.unwrap_or_else(|| name.to_string()));
+            self.hidden.push(target);
         }
     }
 }
@@ -525,15 +532,23 @@ mod tests {
         assert!(shown.iter().any(|n| n == "Cyan") && !shown.iter().any(|n| n == "cyan" || n == "Gold"), "{r}");
         assert_eq!(names(&r["hidden"]).len(), 2, "each ink hidden once: {r}");
 
-        // Cyan picked, then toggled on a spread that prints no Gold: Gold stays hidden.
+        // Cyan picked, then toggled on a spread that prints neither spot: both stay hidden, and process Cyan is
+        // hidden there in its own right.
         app.run("view.separations", json!({"plate": "Cyan"})).unwrap();
         crate::canvas::go_to_page(&mut app, 1);
         let r = app.run("view.separations", json!({"toggle": "Cyan"})).unwrap();
         assert!(!r["inks"].as_array().unwrap().iter().any(|i| i["name"] == "Gold"), "{r}");
-        assert!(names(&r["hidden"]).iter().any(|n| n == "Gold"), "{r}");
+        let hidden = names(&r["hidden"]);
+        assert!(["Gold", "cyan", "Cyan"].iter().all(|n| hidden.iter().any(|h| h == n)), "{r}");
+        // Shown again there, process Cyan comes back while the other spread's spot `cyan` stays hidden.
+        let r = app.run("view.separations", json!({"toggle": "Cyan"})).unwrap();
+        assert!(names(&r["shown"]).iter().any(|n| n == "Cyan") && names(&r["hidden"]).iter().any(|n| n == "cyan"), "{r}");
+        crate::canvas::go_to_page(&mut app, 0);
+        let back = super::inspect(&app);
+        assert!(!names(&back["shown"]).iter().any(|n| n == "cyan"), "{back}");
 
         // The first document's spot plate is never reported as another document's.
-        crate::canvas::go_to_page(&mut app, 0);
+        app.run("view.separations", json!({"plate": "all"})).unwrap();
         let first = super::inspect(&app);
         assert!(names(&first["shown"]).iter().any(|n| n == "cyan"), "{first}");
         app.run("file.new", json!({"pages": 2, "facing": false})).unwrap();
