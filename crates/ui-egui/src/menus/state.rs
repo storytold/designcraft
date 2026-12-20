@@ -39,6 +39,7 @@ fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
     if id == "app.storyEditorTable" {
         return Some(crate::story_editor::visible(app));
     }
+    // Find Missing Links and Relink File Extension open only where they can act, in the menus as in the palette.
     if id == "links.findMissingDialog" {
         return Some(crate::dialogs::find_missing::enabled(app));
     }
@@ -305,9 +306,6 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
     }
-    if id == "app.inkManager" {
-        return enabled(app, id);
-    }
     // With no insertion point it opens Create Table, so its shortcut works (a disabled macOS menu
     // item would swallow the key).
     if id == "app.insertTableDialog" {
@@ -427,6 +425,16 @@ mod tests {
         let placed = app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "x": 0, "y": 0}));
         app.run("selection.set", json!({"ids": [placed.unwrap()["id"]]})).unwrap();
         assert!(menu_enabled(&app, "app.imageColorSettings"));
+    }
+
+    /// The in-window menus grey Find Missing Links as the command palette does: with a document but no missing
+    /// graphic there is nothing to find.
+    #[test]
+    fn find_missing_links_row_needs_a_missing_graphic() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        assert_eq!(menu_enabled(&app, "links.findMissingDialog"), enabled(&app, "links.findMissingDialog"));
+        assert!(!menu_enabled(&app, "links.findMissingDialog"), "no missing graphic");
     }
 
     #[test]
