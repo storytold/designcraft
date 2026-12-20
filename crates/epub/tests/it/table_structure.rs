@@ -30,7 +30,8 @@ fn header_columns_and_captions_export_as_table_structure() {
     assert!(inside[..region].rfind("<td>") > inside[..region].rfind("<th"), "a body column stays a data cell:\n{html}");
     let at = html.find("Table 1").unwrap();
     assert!(open < at && at < close, "the caption is inside the table:\n{html}");
-    assert!(inside.find("<caption>") < inside.find("Table 1"), "inside its caption element:\n{html}");
+    let caption_open = inside.find("<caption>").unwrap_or_else(|| panic!("no <caption> element in the table:\n{html}"));
+    assert!(Some(caption_open) < inside.find("Table 1"), "inside its caption element:\n{html}");
     assert_eq!(html.matches("Table 1").count(), 1, "and not also at its story place:\n{html}");
     assert!(html.find("After") > Some(close), "the paragraph after the table stays where it is:\n{html}");
 }

@@ -29,6 +29,15 @@ enum Change {
 /// The caption part of `table.options`: move the caption to `e.position`, then make it
 /// `e.paragraphs` long.
 pub(super) fn apply(s: &mut Session, g: &Tgt, e: &CaptionEdit) -> Result<()> {
+    // An edit that changes nothing leaves the document as it is: no undo step, no unsaved mark.
+    let unchanged = s.doc()?.doc.story(g.story).and_then(|st| {
+        let position = st.tables.get(&g.table)?.options.caption_position;
+        let n = st.caption_paras(g.table).len();
+        Some(e.position.is_none_or(|p| p == position) && e.paragraphs.is_none_or(|k| k == n))
+    });
+    if unchanged == Some(true) {
+        return Ok(());
+    }
     s.edit(|d, sel| {
         let style = e.style.as_ref().map(|name| ParaFormat { style: name.clone(), ..ParaFormat::default() });
         let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
