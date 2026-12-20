@@ -170,8 +170,8 @@ fn grep_in_the_documents_dialect() {
     let m = s.execute("find.find", &json!({"find": r"\u\l+", "grep": true, "caseSensitive": true})).unwrap();
     let words: Vec<&str> = m.as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
     assert_eq!(words, ["Москва", "Paris"]);
-    // `~=` en dash, `\h` space, `\r` paragraph end; the change uses groups, `~S` and `\r`.
-    let r = s.execute("find.change", &json!({"find": r"(\d)~=(\d)\h(\l+)\.\r", "change": r"$1~=$2~S$3!\r", "grep": true})).unwrap();
+    // `~=` en dash, `\h` space, `\r` paragraph end; the change uses groups, `~s` and `\r`.
+    let r = s.execute("find.change", &json!({"find": r"(\d)~=(\d)\h(\l+)\.\r", "change": r"$1~=$2~s$3!\r", "grep": true})).unwrap();
     assert_eq!(r["count"], 1);
     let sid = s.execute("document.inspect", &json!({})).unwrap()["stories"][0]["id"].as_u64().unwrap();
     let text = s.execute("story.get", &json!({"story": sid})).unwrap()["text"].as_str().unwrap().to_string();
