@@ -100,8 +100,8 @@ impl State {
     fn marks(self) -> Option<(IconSpec<'static>, &'static str, &'static str)> {
         match self {
             State::Ok => None,
-            State::Missing => Some((IconSpec::svg(crate::icons::id("link-broken")), "Missing", "missing")),
-            State::Unreadable => Some((IconSpec::svg(crate::icons::id("info")), "Can't be read", "can't be read")),
+            State::Missing => Some((IconSpec::glyph(&MarkGlyph("?")), "Missing", "missing")),
+            State::Unreadable => Some((IconSpec::glyph(&MarkGlyph("!")), "Can't be read", "can't be read")),
             State::ReadOnly => Some((IconSpec::svg(crate::icons::id("lock")), "Read-only", "read-only")),
             State::Locked => Some((IconSpec::svg(crate::icons::id("lock")), "Locked", "locked")),
         }
@@ -762,6 +762,16 @@ fn missing_dictionaries(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opt
     };
     Notice::new(Tone::Warn, text).layout(NoticeLayout::Inline).show(ui);
     None
+}
+
+/// A state mark drawn as one character ("?" missing, "!" can't be read), always beside its word.
+#[derive(craft_ui::contract::MemoProps)]
+struct MarkGlyph(&'static str);
+
+impl craft_ui_widgets::primitives::Glyph for MarkGlyph {
+    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, self.0, egui::FontId::proportional(rect.height().max(10.0)), color);
+    }
 }
 
 /// Whether this session showed the missing-dictionary notice: it shows once per session.
