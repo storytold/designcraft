@@ -251,9 +251,9 @@ impl<'r> Importer<'r> {
         let object = self.transparency_in(t, it.transparency(Level::Object).unwrap_or_default());
         it.set_transparency(Level::Object, object);
         if group {
-            let (isolate, knockout) = crate::xml::blending_group(t);
-            it.isolate = isolate.unwrap_or(false);
-            it.knockout = knockout.unwrap_or(false);
+            let flags = craft_idml::model::BlendingGroup::from_el(&crate::xml::to_craft(t));
+            it.isolate = flags.isolate_blending.unwrap_or(false);
+            it.knockout = flags.knockout_group.unwrap_or(false);
         }
     }
 

@@ -255,58 +255,6 @@ fn from_craft_with_cdata(el: craft_xml::El, preserve_cdata: bool) -> El {
     }
 }
 
-// Transparency settings the pinned craft-idml can't write or read yet. storytold/craft-libs#10112
-// adds them as `TransparencySetting::to_el_named`, `GradientFeatherValues::to_el_in` and
-// `BlendingGroup`; the craft-idml rev move replaces these three functions with those calls.
-
-/// `setting`, written by `TransparencySetting::to_el(id_prefix)`, as the element `name`
-/// (`FillTransparencySetting`, ...). Its gradient feather stops' ids name that element, so the
-/// stops of several levels of one item stay unique.
-pub(crate) fn transparency_named(mut setting: El, name: &str, id_prefix: &str) -> El {
-    if setting.name == name {
-        return setting;
-    }
-    let written = format!("{id_prefix}{}1", setting.name);
-    let renamed = format!("{id_prefix}{name}1");
-    setting.name = name.into();
-    if let Some(feather) = setting.find_mut("GradientFeatherSetting") {
-        for node in &mut feather.children {
-            if let Node::El(stop) = node
-                && let Some(rest) = stop.get("Self").and_then(|id| id.strip_prefix(written.as_str()))
-            {
-                let id = format!("{renamed}{rest}");
-                stop.set("Self", id);
-            }
-        }
-    }
-    setting
-}
-
-/// A group's Isolate Blending and Knockout Group: the `IsolateBlending` and `KnockoutGroup`
-/// attributes of the `BlendingSetting` in the `TransparencySetting` `setting`.
-pub(crate) fn blending_group(setting: &El) -> (Option<bool>, Option<bool>) {
-    let blending = setting.find("BlendingSetting");
-    (blending.and_then(|b| b.boolean("IsolateBlending")), blending.and_then(|b| b.boolean("KnockoutGroup")))
-}
-
-/// Writes the flags that are set onto the `BlendingSetting` of `setting`, adding that element as
-/// its first child when it has none.
-pub(crate) fn set_blending_group(setting: &mut El, isolate: Option<bool>, knockout: Option<bool>) {
-    if isolate.is_none() && knockout.is_none() {
-        return;
-    }
-    if setting.find("BlendingSetting").is_none() {
-        setting.children.insert(0, Node::El(El::new("BlendingSetting")));
-    }
-    if let Some(blending) = setting.find_mut("BlendingSetting") {
-        for (key, value) in [("IsolateBlending", isolate), ("KnockoutGroup", knockout)] {
-            if let Some(value) = value {
-                blending.set(key, if value { "true" } else { "false" });
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -202,7 +202,9 @@ impl<'a> Ex<'a> {
         if object.any() || styled || group_flags {
             let mut t = self.transparency_el("TransparencySetting", &object, styled, &id);
             if group_flags {
-                crate::xml::set_blending_group(&mut t, it.isolate.then_some(true), it.knockout.then_some(true));
+                let mut c = crate::xml::to_craft(&t);
+                craft_idml::model::BlendingGroup { isolate_blending: it.isolate.then_some(true), knockout_group: it.knockout.then_some(true) }.write(&mut c);
+                t = crate::xml::from_craft(c);
             }
             el.push(t);
         }
@@ -346,7 +348,7 @@ impl<'a> Ex<'a> {
                 }
             }),
         };
-        crate::xml::transparency_named(crate::xml::from_craft(transparency.to_el(id_prefix)), element, id_prefix)
+        crate::xml::from_craft(transparency.to_el_named(element, id_prefix))
     }
 
     /// The `TransparencySetting` children for `e`'s drop shadow and feather; `all` also writes the
