@@ -539,7 +539,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("idml").and_then(Value::as_bool).unwrap_or(true) {
         let path = package_output_path(&dir, &title, "idml")?;
         // The images are in Links/ beside it: link them there, without embedded copies.
-        let opts = designcraft_idml::ExportOptions { embed_images: false };
+        let opts = designcraft_idml::ExportOptions { embed_images: false, ink_densities: super::interchange::idml_ink_densities(&packed) };
         // Bounding Box crops get the box they are drawn with, as Export IDML writes them.
         let (boxed, unread) = super::interchange::with_recorded_boxes(&packed);
         root.write(&path, &designcraft_idml::export_idml_with(&boxed, &opts))?;

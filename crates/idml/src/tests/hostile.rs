@@ -128,3 +128,26 @@ fn ordinary_nesting_imports_whole() {
     assert!(!imported.warnings.iter().any(|w| w.contains("nested too deeply")), "{:?}", imported.warnings);
     assert_eq!(imported.document.spreads[0].items.iter().map(|i| group_depth(i)).max(), Some(20));
 }
+
+/// The fixture with `inks` among its graphic resources.
+fn with_inks(inks: &str) -> Vec<u8> {
+    let graphic = GRAPHIC.replace("</idPkg:Graphic>", &format!("{inks}</idPkg:Graphic>"));
+    zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", &graphic),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ])
+}
+
+#[test]
+fn malformed_ink_neutral_densities_are_ignored() {
+    for bad in ["NaN", "-1", "1e9", "", "inf", "abc", "0", "11"] {
+        let inks = format!(r#"<Ink Self="Ink/Brand" Name="Brand" NeutralDensity="{bad}"/><Ink Self="Ink/$ID/Process Cyan" Name="$ID/Process Cyan" NeutralDensity="{bad}"/>"#);
+        let imported = import_on_a_small_stack(with_inks(&inks)).unwrap();
+        assert!(imported.document.inks.is_empty(), "NeutralDensity {bad:?} was kept: {:?}", imported.document.inks);
+    }
+}
