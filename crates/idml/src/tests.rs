@@ -3964,6 +3964,27 @@ fn complete_uniform_native_style_fields_keep_legacy_identity_on_idml_roundtrip()
     assert!(table.borders.iter().all(designcraft_doc::CellStrokeAttrs::is_empty));
 }
 
+/// Cell style edges, table style borders and table style alternating strokes keep their overprint flags.
+#[test]
+fn style_stroke_overprints_round_trip() {
+    use designcraft_doc::CellStrokeAttrs;
+    let mut document = import_idml(&fixture()).unwrap();
+    let mut cell = designcraft_doc::CellStyle { name: "EdgeOverprint".into(), ..Default::default() };
+    cell.strokes[0] = CellStrokeAttrs { weight: Some(2.0), overprint: Some(true), ..Default::default() };
+    document.styles_mut().cell.push(cell);
+    let mut table = designcraft_doc::TableStyle { name: "BorderOverprint".into(), ..Default::default() };
+    table.borders[3] = CellStrokeAttrs { weight: Some(1.0), gap_overprint: Some(true), ..Default::default() };
+    table.row_strokes.first = Some(1);
+    table.row_strokes.first_stroke = CellStrokeAttrs { weight: Some(1.0), overprint: Some(true), ..Default::default() };
+    document.styles_mut().table.push(table);
+    let back = import_idml(&export_idml(&document)).unwrap();
+    let cell = back.styles.cell.iter().find(|s| s.name == "EdgeOverprint").unwrap();
+    assert_eq!((cell.strokes[0].overprint, cell.strokes[1].overprint), (Some(true), None));
+    let table = back.styles.table.iter().find(|s| s.name == "BorderOverprint").unwrap();
+    assert_eq!((table.borders[3].gap_overprint, table.borders[0].gap_overprint), (Some(true), None));
+    assert_eq!((table.row_strokes.first_stroke.overprint, table.column_strokes.first_stroke.overprint), (Some(true), None));
+}
+
 #[test]
 fn table_style_row_fills_overlay_legacy_alt_rows_on_idml_roundtrip() {
     let mut document = import_idml(&fixture()).unwrap();
