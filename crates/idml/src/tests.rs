@@ -7369,3 +7369,33 @@ fn table_options_round_trip() {
     let back = import_idml(&export_idml(&d)).unwrap();
     assert_eq!(read(&back), (options, position, captions), "export then import keeps the options and the caption");
 }
+
+#[test]
+fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
+    // Editing a caption's text can make it longer than `table.options` makes one.
+    let paras: String = (0..25).map(|i| format!("<Content>P{i}</Content><Br/>")).collect();
+    for count in ["22", "1e9"] {
+        let story = format!(
+            r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange>{paras}</CharacterStyleRange></ParagraphStyleRange>
+<ParagraphStyleRange><CharacterStyleRange>
+<Table HeaderRowCount="0" FooterRowCount="0" CaptionParagraphCount="{count}" CaptionPosition="BeforeTable">
+  <Row Name="0" MinimumHeight="24"/>
+  <Column Name="0" SingleColumnWidth="60"/>
+  <Cell Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>A</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#
+        );
+        let d = import_idml(&fixture_with_story(&story)).unwrap();
+        d.check().unwrap();
+        let s = d.stories.values().find(|s| !s.tables.is_empty()).unwrap();
+        let id = *s.tables.keys().next().unwrap();
+        let anchor = s.paras.iter().position(|p| p.table == Some(id)).unwrap();
+        let caption = s.caption_paras(id);
+        if count == "22" {
+            assert!(anchor > 22, "the story has more paragraphs before the table than the caption");
+            assert_eq!(caption.len(), 22, "every caption paragraph the file names");
+        } else {
+            assert_eq!(caption, (0..anchor).collect::<Vec<_>>(), "a count past the story's edge claims the paragraphs there are");
+        }
+    }
+}
