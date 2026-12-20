@@ -379,3 +379,107 @@ fn a_note_reference_cut_on_its_own_pastes_back_with_its_note() {
         assert_eq!(notes(&s), vec!["The note.".to_string()], "{insert}: with its note's text");
     }
 }
+
+/// Formatted text copied from another document brings the text variables it names: a name this
+/// document lacks comes in as a copy of the source's definition, a name it has keeps its own
+/// definition, and the pasted instance markers follow.
+#[test]
+fn pasted_text_adopts_text_variables_from_another_document() {
+    use designcraft_doc::vars::var_char;
+    for into_frame in [true, false] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &json!({"name": "Greeting", "type": "custom", "text": "Hello"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Shared", "type": "custom", "text": "Source Shared"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let (g, sh) = (d.variable("Greeting").unwrap(), d.variable("Shared").unwrap());
+        let source = frame(&mut s, &format!("A{}B{}C", var_char(g).unwrap(), var_char(sh).unwrap()));
+        let len = s.doc().unwrap().doc.story(source).unwrap().len();
+        s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+        let copied = s.execute("edit.copy", &json!({})).unwrap();
+        assert_eq!(copied["text"], "ABC");
+
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &json!({"name": "Other", "type": "custom", "text": "Wrong"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Another", "type": "custom", "text": "Wrong too"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Shared", "type": "custom", "text": "Target Shared"})).unwrap();
+        let before = s.doc().unwrap().doc.text_variables.clone();
+        let target = if into_frame {
+            s.execute("selection.set", &json!({"ids": []})).unwrap();
+            let r = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+            s.doc().unwrap().doc.item(ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story
+        } else {
+            let sid = frame(&mut s, "X");
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 1})).unwrap();
+            s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+            sid
+        };
+        let d = &s.doc().unwrap().doc;
+        let names: Vec<&str> = d.text_variables.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names.iter().filter(|n| **n == "Greeting").count(), 1, "into a new frame: {into_frame}");
+        assert_eq!(names.iter().filter(|n| **n == "Shared").count(), 1);
+        let g = d.variable("Greeting").unwrap();
+        let sh = d.variable("Shared").unwrap();
+        assert_eq!(d.variable_value(g, Some(0)).as_deref(), Some("Hello"));
+        assert_eq!(d.variable_value(sh, Some(0)).as_deref(), Some("Target Shared"), "a name this document has keeps its definition");
+        assert_eq!(d.variable_value(d.variable("Other").unwrap(), Some(0)).as_deref(), Some("Wrong"));
+        let want = format!("A{}B{}C", var_char(g).unwrap(), var_char(sh).unwrap());
+        assert_eq!(d.story(target).unwrap().text, want, "into a new frame: {into_frame}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.text_variables, before, "undo takes the adopted variables away");
+    }
+}
+
+/// Variables in a pasted footnote are remapped like the story text.
+#[test]
+fn pasted_text_variables_in_a_note_are_remapped() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Note Var", "type": "custom", "text": "Note value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("Note Var").unwrap();
+    let source = frame(&mut s, "ab");
+    s.execute("text.select", &json!({"story": source.0, "anchor": 1, "focus": 1})).unwrap();
+    s.execute("footnote.insert", &json!({"text": format!("note {}", var_char(i).unwrap())})).unwrap();
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Other", "type": "custom", "text": "Wrong"})).unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let ni = d.variable("Note Var").expect("the note's variable came along");
+    let st = d.story(target).unwrap();
+    assert_eq!(st.notes.len(), 1);
+    assert_eq!(st.notes[0].text.text, format!("note {}", var_char(ni).unwrap()));
+    assert_eq!(d.variable_value(ni, Some(0)).as_deref(), Some("Note value"));
+}
+
+/// When the target document has no free variable index, a pasted instance becomes plain text
+/// instead of naming an unrelated variable at the source index.
+#[test]
+fn pasted_text_variable_with_no_free_index_becomes_plain_text() {
+    use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Overflow", "type": "custom", "text": "plain value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("Overflow").unwrap();
+    let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.text_variables = (0..VAR_MAX).map(|k| TextVariable::new(&format!("V{k}"), VarKind::Custom { text: format!("value {k}") })).collect();
+        Ok(())
+    })
+    .unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables.len(), VAR_MAX);
+    assert_eq!(d.story(target).unwrap().text, "[plain value]");
+}

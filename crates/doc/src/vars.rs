@@ -1,9 +1,11 @@
 //! Text variables (Type → Text Variables): named values inserted into stories as a single
 //! character (`U+E100 + index`) and resolved at composition, per page where it matters.
 
+use std::collections::{BTreeSet, HashMap};
+
 use serde::{Deserialize, Serialize};
 
-use crate::Document;
+use crate::{Document, Story, StoryId};
 
 /// First character of the variable-instance range; instance `i` refers to `doc.text_variables[i]`.
 pub const VAR_BASE: u32 = 0xE100;
@@ -294,6 +296,143 @@ impl Document {
 
     pub fn variable(&self, name: &str) -> Option<usize> {
         self.text_variables.iter().position(|v| v.name == name)
+    }
+
+    /// Adopt the text variables that pasted text `slice` names, from `src`: the variables in the
+    /// slice's text, its table cells and notes, and the stories of its anchored text frames. A
+    /// variable whose name this document already has keeps this document's definition; another
+    /// comes in as a copy of `src`'s. The instance markers in the pasted text follow. When no
+    /// variable index is free ([`VAR_MAX`]), an instance becomes plain text of the value `src`
+    /// gives it.
+    pub fn adopt_text_variables(&mut self, src: &Document, slice: &mut Story) {
+        let mut refs = BTreeSet::new();
+        collect_var_refs(slice, 0, &mut refs);
+        let ids: Vec<StoryId> = self.anchored_stories(slice).keys().copied().collect();
+        for id in &ids {
+            if let Some(st) = self.story(*id) {
+                collect_var_refs(st, 0, &mut refs);
+            }
+        }
+        if refs.is_empty() {
+            return;
+        }
+        let mut targets = HashMap::new();
+        for i in refs {
+            let Some(v) = src.text_variables.get(i) else {
+                targets.insert(i, VarTarget::Text(String::new()));
+                continue;
+            };
+            if let Some(here) = self.variable(&v.name) {
+                targets.insert(i, VarTarget::Index(here));
+            } else if self.text_variables.len() < VAR_MAX {
+                self.text_variables.push(v.clone());
+                targets.insert(i, VarTarget::Index(self.text_variables.len() - 1));
+            } else {
+                let text = src.variable_value(i, Some(0)).unwrap_or_default().chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+                targets.insert(i, VarTarget::Text(text));
+            }
+        }
+        remap_vars(slice, &targets, 0);
+        for id in ids {
+            if let Some(st) = self.stories.get_mut(&id)
+                && story_has_target(st, &targets, 0)
+            {
+                remap_vars(std::sync::Arc::make_mut(st), &targets, 0);
+            }
+        }
+    }
+}
+
+/// Where a pasted instance marker goes: another variable index here, or plain text when the
+/// document has no free variable index.
+enum VarTarget {
+    Index(usize),
+    Text(String),
+}
+
+/// Nesting limit for tables and notes in pasted text (hostile documents).
+const MAX_PASTED_DEPTH: usize = 32;
+
+fn collect_var_refs(st: &Story, depth: usize, out: &mut BTreeSet<usize>) {
+    if depth > MAX_PASTED_DEPTH {
+        return;
+    }
+    out.extend(st.text.chars().filter_map(var_index));
+    for t in st.tables.values() {
+        for c in &t.cells {
+            collect_var_refs(&c.text, depth + 1, out);
+        }
+    }
+    for n in st.notes.iter().chain(st.endnotes.iter()) {
+        collect_var_refs(&n.text, depth + 1, out);
+    }
+}
+
+fn text_has_target(text: &str, targets: &HashMap<usize, VarTarget>) -> bool {
+    text.chars().filter_map(var_index).any(|i| targets.contains_key(&i))
+}
+
+fn story_has_target(st: &Story, targets: &HashMap<usize, VarTarget>, depth: usize) -> bool {
+    if depth > MAX_PASTED_DEPTH {
+        return false;
+    }
+    text_has_target(&st.text, targets)
+        || st.tables.values().any(|t| t.cells.iter().any(|c| story_has_target(&c.text, targets, depth + 1)))
+        || st.notes.iter().chain(st.endnotes.iter()).any(|n| story_has_target(&n.text, targets, depth + 1))
+}
+
+/// Remap the variable instance markers in `st`'s text, its table cells and notes. An index target
+/// keeps the text's length; a plain text target replaces the marker with that text.
+fn remap_vars(st: &mut Story, targets: &HashMap<usize, VarTarget>, depth: usize) {
+    if depth > MAX_PASTED_DEPTH {
+        return;
+    }
+    if text_has_target(&st.text, targets) {
+        let flatten = st.text.chars().filter_map(var_index).any(|i| matches!(targets.get(&i), Some(VarTarget::Text(_))));
+        if flatten {
+            let mut edits: Vec<(usize, usize, String)> = Vec::new();
+            for (pos, c) in st.text.char_indices() {
+                let Some(i) = var_index(c) else { continue };
+                let Some(target) = targets.get(&i) else { continue };
+                let replacement = match target {
+                    VarTarget::Index(j) => var_char(*j).map_or_else(String::new, |c| c.to_string()),
+                    VarTarget::Text(t) => t.clone(),
+                };
+                edits.push((pos, pos + c.len_utf8(), replacement));
+            }
+            for (a, b, text) in edits.into_iter().rev() {
+                st.replace(a..b, &text);
+            }
+        } else {
+            let text: String = st
+                .text
+                .chars()
+                .map(|c| match var_index(c) {
+                    Some(i) => match targets.get(&i) {
+                        Some(VarTarget::Index(j)) => var_char(*j).unwrap_or(c),
+                        _ => c,
+                    },
+                    None => c,
+                })
+                .collect();
+            if text != st.text {
+                st.text = text;
+                st.rev = st.rev.wrapping_add(1);
+            }
+        }
+    }
+    for t in st.tables.values_mut() {
+        let any = t.cells.iter().any(|c| story_has_target(&c.text, targets, depth + 1));
+        if any {
+            for c in &mut std::sync::Arc::make_mut(t).cells {
+                remap_vars(&mut c.text, targets, depth + 1);
+            }
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        if story_has_target(&n.text, targets, depth + 1) {
+            remap_vars(&mut std::sync::Arc::make_mut(n).text, targets, depth + 1);
+        }
     }
 }
 
