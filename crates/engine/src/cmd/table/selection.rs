@@ -103,6 +103,14 @@ pub(super) fn has_header_columns(s: &Session) -> std::result::Result<(), String>
 }
 
 /// Table › Go to Row…: select row `row` (from 1) of the header, body or footer rows.
+/// Whether `r` (a nested table's own coordinates, placed by `place`) shows inside `clip`, the part
+/// of the frame its container cells show (none: all of it).
+pub(super) fn shown_in_clip(place: designcraft_geom::Affine, clip: Option<designcraft_geom::Rect>, r: designcraft_geom::Rect) -> bool {
+    let r = place.transform_rect_bbox(r);
+    let v = clip.map_or(r, |k| k.intersect(r));
+    v.width() > 0.0 && v.height() > 0.0
+}
+
 pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.goToRow";
     // Only the table comes from `p`: `row` here counts within a section, not from the table's top.
@@ -141,14 +149,10 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     // the frame its containers show. A cell its containers hide entirely is left out.
     let placed = cs.frames.iter().find_map(|ft| {
         super::compose::placed_table_frags(ft, g.table).into_iter().find_map(|(t, place, clip)| {
-            let shows = |r: designcraft_geom::Rect| {
-                let v = clip.map_or(r, |k| k.intersect(r));
-                v.width() > 0.0 && v.height() > 0.0
-            };
             let covering: Vec<designcraft_geom::Rect> = t
                 .cells
                 .iter()
-                .filter(|c| !c.repeated && cells.contains(&(c.row, c.col)) && shows(place.transform_rect_bbox(c.rect)))
+                .filter(|c| !c.repeated && cells.contains(&(c.row, c.col)) && shown_in_clip(place, clip, c.rect))
                 .map(|c| c.rect)
                 .collect();
             (!covering.is_empty()).then_some((ft.frame, t, place, clip, covering))
