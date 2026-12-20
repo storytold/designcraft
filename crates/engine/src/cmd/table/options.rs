@@ -163,7 +163,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         super::caption::apply(s, &g, c)?;
     }
     let st = s.doc()?;
-    let table = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table));
+    let table = st.doc.story(g.story).and_then(|x| x.find_table(g.table));
     let position = table.map(|t| t.options.caption_position);
     // The options as the caption edit left them.
     if let Some(t) = table {
@@ -239,7 +239,7 @@ impl Moves {
 fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, &mut Moves) -> Result<T>) -> Result<T> {
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
-        let t = st.table_mut(g.table).ok_or_else(|| bad(CMD, "no table"))?;
+        let t = st.find_table_mut(g.table).ok_or_else(|| bad(CMD, "no table"))?;
         let mut moves = Moves::default();
         let r = f(t, &mut moves)?;
         moves.follow(sel, g.story, g.table);
@@ -282,7 +282,7 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
         "options": t.options, "range": g.range, "style": t.style,
         "oversetCells": overset_owners(&s.cache.get(&st.doc, g.story, None), t),
     });
-    let host = st.doc.story(g.story);
+    let host = story.table_host(g.table);
     let ranges = host.map(designcraft_doc::Story::para_ranges).unwrap_or_default();
     let caption: Vec<Value> = super::caption::paragraphs(&st.doc, g.story, g.table)
         .into_iter()

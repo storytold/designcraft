@@ -22,7 +22,7 @@ fn style_name(t: &Table) -> &str {
 fn cell_plan(s: &Session, p: &Value) -> Result<(CellStyle, Vec<CellAttr>)> {
     let g = target(s, p, CELL)?;
     let d = &s.doc()?.doc;
-    let t = d.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(CELL, "no table"))?;
+    let t = d.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(CELL, "no table"))?;
     let (r, c) = t.selected_owners(g.range).into_iter().next().ok_or_else(|| bad(CELL, "no cell"))?;
     let cell = t.cell(r, c).ok_or_else(|| bad(CELL, "no cell"))?;
     // An imported cell can follow its region style with an empty `style`, so the chain names it.
@@ -50,7 +50,7 @@ fn cell_plan(s: &Session, p: &Value) -> Result<(CellStyle, Vec<CellAttr>)> {
 fn table_plan(s: &Session, p: &Value) -> Result<(TableStyle, Vec<TableAttr>)> {
     let g = target(s, p, TABLE)?;
     let d = &s.doc()?.doc;
-    let t = d.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(TABLE, "no table"))?;
+    let t = d.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(TABLE, "no table"))?;
     let name = style_name(t);
     let Some(own) = d.styles.table.iter().find(|ts| name != NO_TABLE_STYLE && ts.name == name) else {
         return Err(bad(TABLE, "the table has no table style to redefine"));

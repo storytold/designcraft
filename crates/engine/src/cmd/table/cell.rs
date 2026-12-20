@@ -716,7 +716,7 @@ pub(super) fn get_cell_options(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.getCellOptions";
     let g = target(s, p, ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let rg = g.range;
     let owners = t.selected_owners(rg);
     let mut m = Merged::default();

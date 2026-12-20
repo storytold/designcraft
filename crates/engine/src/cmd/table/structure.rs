@@ -407,7 +407,7 @@ pub(super) fn edit_table_inserting<T>(
 ) -> Result<T> {
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(cmd, "no story"))?;
-        let t = st.table_mut(g.table).ok_or_else(|| bad(cmd, "no table"))?;
+        let t = st.find_table_mut(g.table).ok_or_else(|| bad(cmd, "no table"))?;
         let r = f(t)?;
         shift_selection(sel, g.table, at, n, rows);
         clamp_selection(d, sel);
@@ -551,7 +551,7 @@ pub(super) fn can_convert_cols(s: &Session) -> std::result::Result<(), String> {
         in_cell(s)?;
     }
     let g = target(s, &Value::Null, "table.convertColumnsToHeader").map_err(|e| e.to_string())?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or("no table")?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or("no table")?;
     t.convert_cols_counts(g.range.c0, g.range.c1).map(|_| ())
 }
 

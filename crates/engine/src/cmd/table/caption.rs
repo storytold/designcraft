@@ -1,9 +1,11 @@
 //! Table captions: the host-story paragraphs flagged with `ParaFormat::caption_of` that sit
-//! directly before or after a table's anchor paragraph (`TableOptions::caption_position`).
+//! directly before or after a table's anchor paragraph (`TableOptions::caption_position`). The
+//! host story is the one whose text anchors the table: the story itself, or the parent cell's text
+//! for a nested table.
 
 use std::ops::Range;
 
-use designcraft_doc::{CaptionPosition, CharFormat, ParaFormat, Story};
+use designcraft_doc::{CaptionPosition, CellAddr, CharFormat, ParaFormat, Story};
 
 use super::options::CaptionEdit;
 use super::target::Tgt;
@@ -13,7 +15,7 @@ const CMD: &str = "table.options";
 
 /// Host-story paragraph indices, ascending, of table `table`'s caption.
 pub(super) fn paragraphs(doc: &Document, story: StoryId, table: u64) -> Vec<usize> {
-    doc.story(story).map(|st| st.caption_paras(table)).unwrap_or_default()
+    doc.story(story).and_then(|st| st.table_host(table)).map(|st| st.caption_paras(table)).unwrap_or_default()
 }
 
 /// A change to the host story's text, for the text ranges and the selection that point into it.
@@ -31,7 +33,8 @@ enum Change {
 pub(super) fn apply(s: &mut Session, g: &Tgt, e: &CaptionEdit) -> Result<()> {
     s.edit(|d, sel| {
         let style = e.style.as_ref().map(|name| ParaFormat { style: name.clone(), ..ParaFormat::default() });
-        let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
+        let parent = d.story(g.story).and_then(|st| st.table_parent(g.table)).ok_or_else(|| bad(CMD, "no table"))?;
+        let st = d.text_story_mut(g.story, parent).ok_or_else(|| bad(CMD, "no story"))?;
         let mut changes = Vec::new();
         if let Some(position) = e.position {
             move_to(st, g.table, position, &mut changes)?;
@@ -40,12 +43,15 @@ pub(super) fn apply(s: &mut Session, g: &Tgt, e: &CaptionEdit) -> Result<()> {
             set_count(st, g.table, n, style, &mut changes)?;
         }
         for c in &changes {
-            match c {
-                Change::Replace(r, len) => d.adjust_text_ranges(g.story, r.clone(), *len),
-                Change::Move(r, to) => d.move_text_ranges(g.story, r.clone(), *to),
-                Change::Return(at) => d.adjust_text_ranges(g.story, *at..*at, 1),
+            // Only the story's own text indexes the document's text ranges.
+            if parent.is_none() {
+                match c {
+                    Change::Replace(r, len) => d.adjust_text_ranges(g.story, r.clone(), *len),
+                    Change::Move(r, to) => d.move_text_ranges(g.story, r.clone(), *to),
+                    Change::Return(at) => d.adjust_text_ranges(g.story, *at..*at, 1),
+                }
             }
-            shift_selection(sel, g.story, c);
+            shift_selection(sel, g.story, parent, c);
         }
         Ok(())
     })
@@ -210,9 +216,10 @@ pub(super) fn remove(st: &mut Story, table: u64) -> Option<Range<usize>> {
     Some(r)
 }
 
-/// Keep a caret or text selection in the host story on the same text after `c`.
-fn shift_selection(sel: &mut Selection, story: StoryId, c: &Change) {
-    let Some(t) = sel.text.as_mut().filter(|t| t.story == story && t.cell.is_none()) else { return };
+/// Keep a caret or text selection in the host story (`story`'s own text, or cell `host`'s) on the
+/// same text after `c`.
+fn shift_selection(sel: &mut Selection, story: StoryId, host: Option<CellAddr>, c: &Change) {
+    let Some(t) = sel.text.as_mut().filter(|t| t.story == story && t.cell == host) else { return };
     let shift = |p: usize| match c {
         Change::Replace(r, len) if p >= r.end => p - r.len() + len,
         Change::Replace(r, _) => p.min(r.start),

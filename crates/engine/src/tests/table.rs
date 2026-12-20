@@ -2885,3 +2885,86 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
     assert_eq!((caret.anchor, caret.focus), (cap.end, cap.end), "the caret stays at the end of the caption's text");
     check(&s);
 }
+
+/// A frame whose story holds an `outer` table with an `inner` table nested in its first cell.
+fn nested_tables(outer: (usize, usize), inner: (usize, usize)) -> (Session, u64, u64, u64) {
+    let (mut s, sid, _) = session_with_frame();
+    let o = s.execute("table.insert", &json!({"rows": outer.0, "cols": outer.1})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let i = s.execute("table.insert", &json!({"rows": inner.0, "cols": inner.1})).unwrap()["table"].as_u64().unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_parent(i).flatten().map(|c| c.table), Some(o));
+    (s, sid, o, i)
+}
+
+fn nested_table(s: &Session, sid: u64, id: u64) -> doc::Table {
+    s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(id).unwrap().clone()
+}
+
+#[test]
+fn a_row_inserted_in_a_nested_table_goes_into_that_table() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let (outer_rows, inner_rows) = (nested_table(&s, sid, outer).nrows(), nested_table(&s, sid, inner).nrows());
+    s.execute("table.insertRow", &json!({"table": inner, "row": 0, "where": "below"})).unwrap();
+    check(&s);
+    assert!(nested_table(&s, sid, inner).nrows() > inner_rows, "the nested table gained a row");
+    assert_eq!(nested_table(&s, sid, outer).nrows(), outer_rows, "the outer table did not");
+}
+
+#[test]
+fn cell_options_of_a_nested_cell_read_and_write_that_cell() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let outer_fill = nested_table(&s, sid, outer).cell(1, 1).unwrap().fill.clone();
+    s.execute("table.setCell", &json!({"table": inner, "row": 1, "col": 1, "fill": "[Black]"})).unwrap();
+    let got = s.execute("table.getCellOptions", &json!({"table": inner, "rows": [1, 1], "cols": [1, 1]})).unwrap();
+    assert_eq!(got["fill"], "[Black]", "the nested cell reports the fill it took");
+    assert_ne!(nested_table(&s, sid, inner).cell(1, 1).unwrap().fill, outer_fill, "the nested cell changed");
+    assert_eq!(nested_table(&s, sid, outer).cell(1, 1).unwrap().fill, outer_fill, "the outer cell did not");
+}
+
+#[test]
+fn table_options_and_a_caption_apply_to_a_nested_table_in_its_cell() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (3, 2));
+    s.execute("table.options", &json!({"table": inner, "headerRows": 1, "caption": {"paragraphs": 1}})).unwrap();
+    check(&s);
+    assert!(nested_table(&s, sid, inner).header_rows() > 0, "the nested table took a header row");
+    assert_eq!(nested_table(&s, sid, outer).header_rows(), 0, "the outer table did not");
+    let story = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert_eq!(story.table_host(inner).unwrap().caption_paras(inner).len(), 1, "the caption is in the parent cell's text");
+    assert!(story.caption_paras(outer).is_empty(), "the outer table has no caption");
+    let got = s.execute("table.get", &json!({"table": inner, "cells": false})).unwrap();
+    assert_eq!(got["caption"]["paragraphs"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn a_table_style_from_a_nested_table_takes_its_options_and_applies_to_it() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    s.execute("table.options", &json!({"table": outer, "spaceBefore": 20})).unwrap();
+    let outer_style = nested_table(&s, sid, outer).style.clone();
+    s.execute("table.select", &json!({"table": inner, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    let name = s.execute("style.table.create", &json!({"name": "From Nested", "fromSelection": true})).unwrap()["name"].as_str().unwrap().to_string();
+    let space = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == name).unwrap().space_before;
+    assert_eq!(space, Some(nested_table(&s, sid, inner).options.space_before), "the style follows the nested table");
+    assert_ne!(space, Some(nested_table(&s, sid, outer).options.space_before), "not the outer one");
+    s.execute("style.table.apply", &json!({"table": inner, "name": name})).unwrap();
+    check(&s);
+    assert_eq!(nested_table(&s, sid, inner).style, name, "the nested table took the style");
+    assert_eq!(nested_table(&s, sid, outer).style, outer_style, "the outer table did not");
+}
+
+#[test]
+fn sorting_a_nested_table_sorts_its_rows_only() {
+    let (mut s, sid, outer, inner) = nested_tables((3, 1), (3, 1));
+    for (r, text) in ["z", "y"].into_iter().enumerate() {
+        s.execute("table.setCell", &json!({"table": outer, "row": r + 1, "col": 0, "text": text})).unwrap();
+    }
+    for (r, text) in ["c", "a", "b"].into_iter().enumerate() {
+        s.execute("table.setCell", &json!({"table": inner, "row": r, "col": 0, "text": text})).unwrap();
+    }
+    s.execute("table.sortRows", &json!({"table": inner, "column": 0})).unwrap();
+    check(&s);
+    let column = |t: &doc::Table| (0..t.nrows()).map(|r| t.cell(r, 0).unwrap().text.text.clone()).collect::<Vec<_>>();
+    let inner_texts = column(&nested_table(&s, sid, inner));
+    assert!(inner_texts.windows(2).all(|w| w[0] <= w[1]), "the nested rows are in order: {inner_texts:?}");
+    let outer_texts = column(&nested_table(&s, sid, outer));
+    assert_eq!(outer_texts[1..], ["z", "y"], "the outer rows kept their order");
+}

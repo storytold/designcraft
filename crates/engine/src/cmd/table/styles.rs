@@ -831,7 +831,7 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     let mut ts = designcraft_doc::TableStyle::default();
     if p.get("fromSelection").and_then(Value::as_bool).unwrap_or(false) {
         let g = target(s, p, ID)?;
-        let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let t = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
         ts = designcraft_doc::TableStyle::from_table(&t.options);
     }
     let strokes = TableStyleStrokes::parse(s, p, ID)?;

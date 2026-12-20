@@ -20,7 +20,7 @@ const TABLE_BREAK: &str = "style.table.breakLink";
 const QUERY: &str = "table.styleOverrides";
 
 fn table<'a>(d: &'a Document, g: &Tgt, cmd: &str) -> Result<&'a Table> {
-    d.story(g.story).and_then(|st| st.tables.get(&g.table)).map(|t| t.as_ref()).ok_or_else(|| bad(cmd, "no table"))
+    d.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))
 }
 
 /// A table's style name; tables on [Basic Table] store none.

@@ -201,7 +201,7 @@ pub(super) fn sort_rows(s: &mut Session, p: &Value) -> Result<Value> {
     let then = sort_column(p, "thenBy")?.map(|c| (c, p.get("thenDescending").and_then(Value::as_bool).unwrap_or(false)));
     let range = g.range;
     {
-        let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let t = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
         let (nr, nc) = (t.nrows(), t.ncols());
         if let Some(c) = std::iter::once(col).chain(then.map(|(c, _)| c)).find(|&c| c >= nc) {
             return Err(bad(ID, format!("no column {c}")));
