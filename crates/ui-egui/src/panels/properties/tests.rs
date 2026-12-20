@@ -288,7 +288,7 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
         *seen2.borrow_mut() = Some(dialog.kind);
         craft_dialogs::Answer::Paths(vec![dest.clone().into()])
     });
-    super::links::relink_to_folder(&mut app).unwrap();
+    super::links::relink_to_folder(&mut app, None).unwrap();
     app.settle_dialogs();
     assert_eq!(seen.borrow().clone(), Some(craft_dialogs::Kind::Folder), "Relink to Folder opens a folder picker");
     let rows = app.session.execute("links.list", &json!({})).unwrap();
