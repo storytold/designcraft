@@ -1486,6 +1486,159 @@ fn type_tool_click_on_empty_page_or_pasteboard_deselects() {
 }
 
 #[test]
+fn type_tool_cursor_switches_to_crosshair_outside_text_frames() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (tf, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 150.0, 120.0), lid, "Hi", ParaFormat::default()).unwrap();
+    let (locked_tf, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(200.0, 50.0, 300.0, 120.0), lid, "Locked", ParaFormat::default()).unwrap();
+    d.item_mut(locked_tf).unwrap().locked = true;
+    let empty_rect = add_rect(&mut d, Rect::new(50.0, 180.0, 150.0, 250.0));
+    let locked_empty = add_rect(&mut d, Rect::new(200.0, 180.0, 300.0, 250.0));
+    d.item_mut(locked_empty).unwrap().locked = true;
+    let gfx = graphic_frame(&mut d); // at [100, 100, 200, 200]; place outside other boxes
+    d.item_mut(gfx).unwrap().xf = designcraft_geom::Affine::translate(designcraft_geom::Vec2::new(260.0, 180.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let mut t = create("type");
+    assert_eq!(t.cursor(&cx, at(450.0, 500.0), Mods::default()), Cursor::Crosshair, "empty page");
+    assert_eq!(t.cursor(&cx, at(-40.0, 200.0), Mods::default()), Cursor::Crosshair, "pasteboard");
+    assert_eq!(t.cursor(&cx, at(400.0, 320.0), Mods::default()), Cursor::Crosshair, "graphic frame");
+    assert_eq!(t.cursor(&cx, at(250.0, 210.0), Mods::default()), Cursor::Crosshair, "locked empty frame");
+    assert_eq!(t.cursor(&cx, at(100.0, 80.0), Mods::default()), Cursor::Text, "text frame ({tf:?})");
+    assert_eq!(t.cursor(&cx, at(250.0, 80.0), Mods::default()), Cursor::Text, "locked text frame");
+    assert_eq!(t.cursor(&cx, at(100.0, 210.0), Mods::default()), Cursor::Text, "convertible empty frame ({empty_rect:?})");
+    // While actively drawing a new text frame, the crosshair stays even while dragging over text.
+    let start = at(450.0, 500.0);
+    let over_text = at(100.0, 80.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, start.x, start.y));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, over_text.x, over_text.y));
+    assert_eq!(t.cursor(&cx, over_text, Mods::default()), Cursor::Crosshair, "drawing keeps crosshair");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Up, over_text.x, over_text.y));
+}
+
+#[test]
+fn type_tool_click_on_margin_or_column_top_left_creates_text_frame() {
+    let rect_of = |actions: &[Action]| -> Option<Rect> {
+        actions.iter().find_map(|a| match a {
+            Action::Exec(cmd, p) if cmd == "frame.create" && p["content"] == "text" && p["caret"] == true => {
+                let r = p["rect"].as_array()?;
+                Some(Rect::new(r[0].as_f64()?, r[1].as_f64()?, r[2].as_f64()?, r[3].as_f64()?))
+            }
+            _ => None,
+        })
+    };
+    // 1-column page: clicking within the snap zone of the margin's top-left corner fills the margins.
+    let d1 = Document::new(&NewDocument::default());
+    let m1 = d1.spreads[0].pages[0].margin_rect();
+    let (s, c, l1) = (Selection::default(), Cache::new(), CanvasLayout::new(&d1, false));
+    let mut cx1 = ctx(&d1, &s, &c, &l1);
+    cx1.snap = SnapView::FACTORY;
+    let off1 = l1.xf(SpreadRef::Doc(0)).translation();
+    let at1 = |x: f64, y: f64| Point::new(x + off1.x, y + off1.y);
+    let mut t = create("type");
+    let got = rect_of(&click(&mut t, &cx1, at1(m1.x0 + 2.0, m1.y0 - 2.0), Mods::default())).expect("margin frame created");
+    assert_eq!(got, m1);
+
+    // Guides hidden or Snap to Guides off: clicking the corner does not auto-create a frame.
+    let mut cx_off = ctx(&d1, &s, &c, &l1);
+    cx_off.snap = SnapView { snap_to_guides: false, ..SnapView::FACTORY };
+    assert!(click(&mut t, &cx_off, at1(m1.x0, m1.y0), Mods::default()).is_empty());
+    cx_off.snap = SnapView { show_guides: false, ..SnapView::FACTORY };
+    assert!(click(&mut t, &cx_off, at1(m1.x0, m1.y0), Mods::default()).is_empty());
+
+    // Dragging from the margin corner draws a custom-sized frame and shows the size readout.
+    let start = at1(m1.x0 + 1.0, m1.y0 + 1.0);
+    let end = at1(m1.x0 + 160.0, m1.y0 + 90.0);
+    assert!(t.pointer(&cx1, &PointerEvent::new(PointerKind::Down, start.x, start.y)).is_empty());
+    let drag = t.pointer(&cx1, &PointerEvent::new(PointerKind::Drag, end.x, end.y));
+    let preview_rect = drag
+        .iter()
+        .find_map(|a| match a {
+            Action::Preview(cmd, p) if cmd == "frame.create" => p["rect"].as_array(),
+            _ => None,
+        })
+        .expect("drag preview");
+    assert!((preview_rect[0].as_f64().unwrap() - m1.x0).abs() < 1e-4, "start snapped to margin x0");
+    assert!((preview_rect[1].as_f64().unwrap() - m1.y0).abs() < 1e-4, "start snapped to margin y0");
+    assert!(preview_rect[2].as_f64().unwrap() < m1.x1 - 100.0, "drag keeps custom width");
+    assert!(t.overlays(&cx1).iter().any(|o| matches!(o, Overlay::Measure { text, .. } if text.contains("W:") && text.contains("H:"))));
+    assert_eq!(t.pointer(&cx1, &PointerEvent::new(PointerKind::Up, end.x, end.y)), vec![Action::Commit]);
+
+    // Multi-column page: clicking the top-left of each column creates a frame of that column's size.
+    let mut d2 = Document::new(&NewDocument { columns: 2, gutter: 18.0, ..NewDocument::default() });
+    let cols = d2.spreads[0].pages[0].column_rects();
+    assert_eq!(cols.len(), 2);
+    let l2 = CanvasLayout::new(&d2, false);
+    let off2 = l2.xf(SpreadRef::Doc(0)).translation();
+    let at2 = |x: f64, y: f64| Point::new(x + off2.x, y + off2.y);
+    let mut cx2 = ctx(&d2, &s, &c, &l2);
+    cx2.snap = SnapView::FACTORY;
+    assert_eq!(rect_of(&click(&mut t, &cx2, at2(cols[0].x0 + 1.5, cols[0].y0 + 1.5), Mods::default())), Some(cols[0]));
+    assert_eq!(rect_of(&click(&mut t, &cx2, at2(cols[1].x0 - 1.5, cols[1].y0 + 1.5), Mods::default())), Some(cols[1]));
+
+    // An existing text frame already sitting at the margin corner receives the caret instead.
+    let lid = d2.default_layer();
+    let (existing, _) = d2.add_text_frame(SpreadRef::Doc(0), cols[0], lid, "", ParaFormat::default()).unwrap();
+    let mut cx_existing = ctx(&d2, &s, &c, &l2);
+    cx_existing.snap = SnapView::FACTORY;
+    let a = click(&mut t, &cx_existing, at2(cols[0].x0, cols[0].y0), Mods::default());
+    assert!(matches!(a.first(), Some(Action::Exec(cmd, p)) if cmd == "text.placeCaret" && p["frame"] == existing.0), "{a:?}");
+    assert!(rect_of(&a).is_none(), "must not create a duplicate frame over an existing text frame");
+}
+
+#[test]
+fn type_tool_drag_snaps_to_guides_without_snapping_to_its_own_preview() {
+    let mut d = Document::new(&NewDocument::default());
+    d.settings.baseline_grid.increment = 0.0;
+    let guide = |orientation, position| Guide { orientation, position, spread: true, locked: false, layer: None, liquid: false };
+    {
+        let guides = &mut Arc::make_mut(&mut d.spreads[0]).pages[0].guides;
+        guides.push(guide(Orientation::Vertical, 120.0));
+        guides.push(guide(Orientation::Horizontal, 140.0));
+        guides.push(guide(Orientation::Vertical, 340.0));
+        guides.push(guide(Orientation::Horizontal, 280.0));
+    }
+    let snap = SnapView { snap_to_document_grid: false, ..SnapView::FACTORY };
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = ctx(&d, &s, &c, &l);
+    cx.snap = snap;
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let rect_of = |actions: &[Action]| -> Rect {
+        let r = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Preview(cmd, p) if cmd == "frame.create" => p["rect"].as_array(),
+                _ => None,
+            })
+            .expect("frame.create preview");
+        Rect::new(r[0].as_f64().unwrap(), r[1].as_f64().unwrap(), r[2].as_f64().unwrap(), r[3].as_f64().unwrap())
+    };
+    let mut t = create("type");
+    let down = at(122.0, 138.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, down.x, down.y));
+    let first = rect_of(&t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, at(220.0, 210.0).x, at(220.0, 210.0).y)));
+    assert!((first.x0 - 120.0).abs() < 1e-4 && (first.y0 - 140.0).abs() < 1e-4, "start snapped to guides: {first:?}");
+
+    // Simulate the engine having applied the preview text frame into `doc` and placed the caret in it.
+    let lid = d.default_layer();
+    let (preview_id, preview_story) = d.add_text_frame(SpreadRef::Doc(0), first, lid, "", ParaFormat::default()).unwrap();
+    let preview_sel = Selection::text(designcraft_doc::TextSel { story: preview_story, anchor: 0, focus: 0, frame: Some(preview_id), cell: None });
+    let mut cx2 = ctx(&d, &preview_sel, &c, &l);
+    cx2.snap = snap;
+    // Moving by 2 pt (< 4 pt snap zone) must advance instead of sticking to the preview frame's own edge.
+    let step = rect_of(&t.pointer(&cx2, &PointerEvent::new(PointerKind::Drag, at(222.0, 212.0).x, at(222.0, 212.0).y)));
+    assert!((step.x1 - 222.0).abs() < 1e-4 && (step.y1 - 212.0).abs() < 1e-4, "must not self-snap: {step:?}");
+    // Reaching the far guides snaps both moving edges to them while keeping the locked start anchor.
+    let final_r = rect_of(&t.pointer(&cx2, &PointerEvent::new(PointerKind::Drag, at(338.0, 282.0).x, at(338.0, 282.0).y)));
+    assert!((final_r.x0 - 120.0).abs() < 1e-4 && (final_r.y0 - 140.0).abs() < 1e-4, "anchor kept: {final_r:?}");
+    assert!((final_r.x1 - 340.0).abs() < 1e-4 && (final_r.y1 - 280.0).abs() < 1e-4, "end snapped to guides: {final_r:?}");
+    assert_eq!(t.pointer(&cx2, &PointerEvent::new(PointerKind::Up, at(338.0, 282.0).x, at(338.0, 282.0).y)), vec![Action::Commit]);
+}
+
+#[test]
 fn clicks_in_a_row_edit_and_select_text() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
