@@ -227,7 +227,7 @@ impl Session {
     /// Hand, Zoom and a loaded place cursor, where Cmd means something else or nothing.
     fn borrowed_selection_tool(&self) -> Option<&'static str> {
         match self.tool.id() {
-            "selection" | "directSelection" | "hand" | "zoom" | "freeTransform" | "placeGun" => None,
+            "selection" | "directSelection" | "hand" | "zoom" | "freeTransform" | "placeGun" | "exportArea" => None,
             _ => Some(self.last_selection_tool),
         }
     }

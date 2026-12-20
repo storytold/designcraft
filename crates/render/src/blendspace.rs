@@ -202,6 +202,21 @@ fn pipeline(doc: &Document, sr: SpreadRef, opts: &RenderOptions) -> Pipeline {
         }
         inspect_item(doc, item, opts, 0, &mut transparent)
     };
+    if opts.only.is_some() {
+        let mut proof = false;
+        crate::draw::each_top_item(doc, sr, opts, |item, _, _| {
+            if !proof && !inspect_item(doc, item, opts, 0, &mut transparent) {
+                proof = true;
+            }
+        });
+        return if proof {
+            Pipeline::Proof
+        } else if transparent {
+            Pipeline::Cmyk
+        } else {
+            Pipeline::Rgb
+        };
+    }
     for item in &sp.items {
         if !inspect(item) {
             return Pipeline::Proof;

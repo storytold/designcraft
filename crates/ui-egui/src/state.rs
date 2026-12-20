@@ -655,6 +655,9 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
+    /// Export Images dialog fields preserved while the user drags a custom area on the canvas.
+    #[serde(skip)]
+    pub image_export_draft: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
@@ -791,6 +794,7 @@ impl Default for UiState {
             pending_urls: Vec::new(),
             status: String::new(),
             dialog: None,
+            image_export_draft: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),

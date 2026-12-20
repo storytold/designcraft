@@ -2,7 +2,7 @@ use super::color::{HIDDEN_LAYERS, blend_mode, color_of, overprints, rect_overlap
 use super::stroke::image_want;
 use super::types::{DisplayQuality, Frame, RenderOptions};
 use super::{
-    Affine, Arc, BezPath, BlendMode, Compose, ComposedStory, Content, DcBlend, Document, Item, Mix, RenderContext, Renderer, Shape, ShownOn,
+    Affine, Arc, BezPath, BlendMode, Compose, ComposedStory, Content, DcBlend, Document, Item, Mix, Rect, RenderContext, Renderer, Shape, ShownOn,
     SpreadRef, StoryId, Vec2, blendspace, fx, grid, images, kurbo, peniko,
 };
 
@@ -32,10 +32,46 @@ fn skipped(f: &Frame, it: &Item) -> bool {
     it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting
 }
 
+/// Visits `it` if it is in `only`, otherwise recurses into its children with accumulated spread
+/// transforms. Hidden and (when `printing_only`) non-printing subtrees are skipped.
+fn visit_selected<'a>(
+    it: &'a Item,
+    parent: Affine,
+    opts: &RenderOptions,
+    only: &[designcraft_doc::ItemId],
+    depth: usize,
+    visit: &mut impl FnMut(&'a Item, Affine, ShownOn),
+) {
+    if depth >= 64 || it.hidden || opts.hidden.contains(&it.id) || (opts.printing_only && it.nonprinting) {
+        return;
+    }
+    if only.contains(&it.id) {
+        visit(it, parent, ShownOn::Own);
+        return;
+    }
+    let xf = parent * it.xf;
+    for c in it.shown_children() {
+        visit_selected(c, xf, opts, only, depth + 1, visit);
+    }
+}
+
 /// Each item spread `sr` draws at the top level, in drawing order (layers back to front; within
 /// each layer parent items first), with its transform to the spread and where it shows.
-fn each_top_item(doc: &Document, sr: SpreadRef, opts: &RenderOptions, mut visit: impl FnMut(&Item, Affine, ShownOn)) {
+pub(crate) fn each_top_item<'a>(doc: &'a Document, sr: SpreadRef, opts: &RenderOptions, mut visit: impl FnMut(&'a Item, Affine, ShownOn)) {
     let Some(sp) = doc.spread(sr) else { return };
+    if let Some(only) = &opts.only {
+        for layer in doc.layers.iter().rev() {
+            if !layer.visible || opts.printing_only && !layer.printable {
+                continue;
+            }
+            for it in &sp.items {
+                if it.layer == layer.id {
+                    visit_selected(it, Affine::IDENTITY, opts, only, 0, &mut visit);
+                }
+            }
+        }
+        return;
+    }
     // Document pages show their parent and its bases; a parent spread shows its bases.
     let shown: Vec<_> = (0..sp.pages.len()).map(|pi| doc.shown_parent_items(sr, pi)).collect();
     let first = match sr {
@@ -63,6 +99,49 @@ fn each_top_item(doc: &Document, sr: SpreadRef, opts: &RenderOptions, mut visit:
             }
         }
     }
+}
+
+/// Visual bounding box of `it` under `parent`, including visible strokes, arrowheads and soft
+/// effects.
+fn item_visual_bounds(it: &Item, parent: Affine, opts: &RenderOptions, depth: usize) -> Option<Rect> {
+    if depth >= 64 || it.hidden || opts.hidden.contains(&it.id) || (opts.printing_only && it.nonprinting) {
+        return None;
+    }
+    let xf = parent * it.xf;
+    let scale = fx::max_scale(xf).unwrap_or(1.0);
+    let fx_outset = if it.effects.any() && opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, scale) } else { 0.0 };
+    if !it.children().is_empty() && !it.has_nested_items() {
+        let mut acc: Option<Rect> = None;
+        for c in it.shown_children() {
+            if let Some(b) = item_visual_bounds(c, xf, opts, depth + 1) {
+                acc = Some(acc.map_or(b, |have| have.union(b)));
+            }
+        }
+        return acc.map(|b| b.inflate(fx_outset, fx_outset));
+    }
+    let base = it.path.transformed(xf).bounds()?;
+    let mut stroke = it.stroke_outset();
+    if !it.stroke.is_none()
+        && !it.path.is_closed()
+        && (it.stroke.start != designcraft_doc::Arrowhead::None || it.stroke.end != designcraft_doc::Arrowhead::None)
+    {
+        stroke = stroke.max(it.stroke.extent());
+    }
+    let pad = stroke * scale + fx_outset;
+    Some(base.inflate(pad, pad))
+}
+
+/// Visual bounding box (spread coordinates, in points) of the items in `only` that are visible and
+/// printable on spread `sr` under `opts`, including transforms, strokes and soft effects.
+pub fn items_visual_bounds(doc: &Document, sr: SpreadRef, only: &[designcraft_doc::ItemId], opts: &RenderOptions) -> Option<Rect> {
+    let filtered = RenderOptions { only: Some(only.to_vec()), ..opts.clone() };
+    let mut acc: Option<Rect> = None;
+    each_top_item(doc, sr, &filtered, |it, parent, _| {
+        if let Some(b) = item_visual_bounds(it, parent, &filtered, 0) {
+            acc = Some(acc.map_or(b, |have| have.union(b)));
+        }
+    });
+    acc.filter(|r| r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() && r.width() > 0.0 && r.height() > 0.0)
 }
 
 /// The placed images drawing spread `sr` in frame `f` takes from the image cache (see

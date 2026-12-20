@@ -891,3 +891,113 @@ impl Tool for ConveyorTool {
         Cursor::Crosshair
     }
 }
+
+/// Transient tool for dragging a custom rectangular area on a page/spread to export as an image.
+#[derive(Default)]
+pub struct ExportAreaTool {
+    start: Option<Point>,
+    cur: Point,
+    shift: bool,
+}
+
+impl ExportAreaTool {
+    fn end_point(start: Point, cur: Point, shift: bool) -> Point {
+        if !shift {
+            return cur;
+        }
+        let dx = cur.x - start.x;
+        let dy = cur.y - start.y;
+        let side = dx.abs().max(dy.abs());
+        let sx = if dx < 0.0 { -1.0 } else { 1.0 };
+        let sy = if dy < 0.0 { -1.0 } else { 1.0 };
+        Point::new(start.x + side * sx, start.y + side * sy)
+    }
+}
+
+impl Tool for ExportAreaTool {
+    fn id(&self) -> &'static str {
+        "exportArea"
+    }
+
+    fn pointer(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
+        match ev.kind {
+            PointerKind::Down => {
+                self.start = Some(ev.pos);
+                self.cur = ev.pos;
+                self.shift = ev.mods.shift;
+                vec![]
+            }
+            PointerKind::Drag => {
+                if self.start.is_some() {
+                    self.cur = ev.pos;
+                    self.shift = ev.mods.shift;
+                }
+                vec![]
+            }
+            PointerKind::Up => {
+                let Some(a) = self.start.take() else { return vec![] };
+                let end = Self::end_point(a, ev.pos, ev.mods.shift);
+                if (end - a).hypot() < cx.tol(3.0) {
+                    return vec![];
+                }
+                let Some((sr, sa)) = cx.layout.spread_at(a).or_else(|| cx.layout.spread_at(end)) else {
+                    return vec![];
+                };
+                let sb = cx.layout.to_spread(sr, end);
+                let r = Rect::from_points(sa, sb);
+                if r.width() <= 0.0 || r.height() <= 0.0 {
+                    return vec![];
+                }
+                vec![
+                    Action::SwitchTool("selection".into()),
+                    Action::Dialog(
+                        "exportImages".into(),
+                        json!({
+                            "scope": "area",
+                            "spread": crate::spread_json(sr),
+                            "area": crate::rect_json(r),
+                        }),
+                    ),
+                ]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn key(&mut self, _cx: &ToolContext, key: crate::ToolKey, _mods: Mods) -> Vec<Action> {
+        if key == crate::ToolKey::Escape {
+            self.start = None;
+            return vec![Action::SwitchTool("selection".into())];
+        }
+        vec![]
+    }
+
+    fn overlays(&self, cx: &ToolContext) -> Vec<Overlay> {
+        let Some(a) = self.start else { return vec![] };
+        let end = Self::end_point(a, self.cur, self.shift);
+        if (end - a).hypot() < cx.tol(3.0) {
+            return vec![];
+        }
+        let r = Rect::from_points(a, end);
+        let size = cx.layout.spread_at(a).map_or(r, |(sr, sa)| Rect::from_points(sa, cx.layout.to_spread(sr, end)));
+        let text = format!(
+            "W: {}\nH: {}",
+            designcraft_geom::format_measure(size.width(), cx.doc.settings.horizontal_units),
+            designcraft_geom::format_measure(size.height(), cx.doc.settings.vertical_units)
+        );
+        vec![Overlay::Marquee(r), Overlay::Measure { p: end, text }]
+    }
+
+    fn cursor(&self, _cx: &ToolContext, _p: Point, _m: Mods) -> Cursor {
+        Cursor::Crosshair
+    }
+
+    fn busy(&self) -> bool {
+        self.start.is_some()
+    }
+
+    fn clear_document_gesture(&mut self) -> bool {
+        self.start = None;
+        false
+    }
+}

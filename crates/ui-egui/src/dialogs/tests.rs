@@ -2314,6 +2314,70 @@ fn export_images_range_starts_as_the_selected_pages() {
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "2");
 }
 
+/// Export Images › Selection exports only the selected object cropped to its bounds, and Custom
+/// Area via `app.exportArea` drags a rectangle on the canvas, reopens Export Images with that
+/// area (preserving stashed format/transparent settings), and writes the cropped image.
+#[test]
+fn export_images_dialog_supports_selection_custom_area_and_custom_dimensions() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 200, "height": 100})).unwrap();
+    let box_id = app.session.execute("frame.create", &json!({"rect": [20, 10, 80, 50]})).unwrap()["id"].clone();
+    app.session.execute("object.fill", &json!({"ids": [box_id], "swatch": "[Black]"})).unwrap();
+    app.session.execute("selection.set", &json!({"ids": [box_id]})).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let sel_out = dir.path().join("sel.png").to_string_lossy().into_owned();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(sel_out.clone())));
+
+    // Selection export as transparent PNG at 72 ppi -> 60 x 40 px.
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("scope".into(), json!("selection"));
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("transparent".into(), json!(true));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert_eq!(designcraft_render::image_size(&std::fs::read(&sel_out).unwrap()), Some((60, 40)));
+
+    // Clicking Draw Area from inside the dialog stashes PNG + transparent, activates exportArea,
+    // and completing the drag reopens Export Images with those settings and the dragged area.
+    let area_out = dir.path().join("area.png").to_string_lossy().into_owned();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(area_out.clone())));
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("transparent".into(), json!(true));
+    d.fields.insert("width".into(), json!("120"));
+    let snapshot = d.clone();
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+    assert_eq!(app.session.tool_id(), "exportArea");
+
+    let layout = app.session.layout();
+    let p0 = layout.xf(designcraft_doc::SpreadRef::Doc(0)) * designcraft_geom::Point::new(20.0, 10.0);
+    let p1 = layout.xf(designcraft_doc::SpreadRef::Doc(0)) * designcraft_geom::Point::new(80.0, 50.0);
+    let view = app.view_info();
+    app.session.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Down, p0.x, p0.y), view).unwrap();
+    app.session.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Drag, p1.x, p1.y), view).unwrap();
+    app.session.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Up, p1.x, p1.y), view).unwrap();
+    app.after_engine();
+
+    assert_eq!(app.session.tool_id(), "selection");
+    let d = app.ui.dialog.as_ref().expect("exportImages reopened after area drag");
+    assert_eq!((d.id.as_str(), d.s("scope").as_str(), d.s("format").as_str()), ("exportImages", "area", "png"));
+    assert!(d.b("transparent"), "stashed transparent option survived Draw Area");
+    assert_eq!(d.s("width"), "120", "stashed custom width survived Draw Area");
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    // 60 x 40 pt area scaled proportionally to width 120 px -> 120 x 80 px.
+    assert_eq!(designcraft_render::image_size(&std::fs::read(&area_out).unwrap()), Some((120, 80)));
+
+    // File › Export Area as Image… switches directly to exportArea.
+    app.run("app.exportArea", json!({})).unwrap();
+    assert_eq!(app.session.tool_id(), "exportArea");
+}
+
 fn make_checker_png_b64(side: u32) -> String {
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {

@@ -70,8 +70,9 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "app.exportImages",
         "Export Images…",
         None,
-        "{path?, format?: png|jpeg, …file.exportPng / file.exportJpeg options} — the Export Images dialog (pages or spreads as image files); with a path, writes the files at once",
+        "{path?, format?: png|jpeg, …file.exportPng / file.exportJpeg options} — the Export Images dialog (pages, spreads, selection or custom area as image files); with a path, writes the files at once",
     ),
+    ("app.exportArea", "Export Area as Image…", None, "{} — drag a rectangle on a page to export that area as JPEG or PNG"),
     ("app.exportIdml", "Export IDML…", None, "{path?} — InDesign Markup (IDML) package"),
     (
         "app.exportEpub",

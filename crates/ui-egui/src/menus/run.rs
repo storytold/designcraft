@@ -416,6 +416,15 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             crate::dialogs::open_image_export(app);
             Ok(Value::Null)
         }
+        "app.exportArea" => match app.session.doc() {
+            Ok(_) => {
+                app.ui.image_export_draft = None;
+                app.select_tool("exportArea");
+                app.status(crate::i18n::tr(&app.ui.language, "Drag on a page to select the area to export (Esc to cancel)").to_string());
+                Ok(Value::Null)
+            }
+            Err(e) => Err(e.to_string()),
+        },
         "app.exportIdml" => export_idml(app, p),
         // From the menu, EPUB Export Options first; with a path, straight to the file.
         "app.exportEpub" if p.get("path").is_some() => export_epub(app, p),

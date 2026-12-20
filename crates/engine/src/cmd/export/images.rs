@@ -1,6 +1,8 @@
 //! `file.exportPng` and `file.exportJpeg`: pages or spreads as image files, one file each.
 
-use designcraft_render::ImageColor;
+use designcraft_doc::{ItemId, SpreadRef};
+use designcraft_geom::Rect;
+use designcraft_render::{ImageColor, MAX_PAGE_PIXELS, MAX_SIDE, Renderer};
 
 use super::formats::write_file;
 use super::pdf::pages_param;
@@ -24,23 +26,90 @@ enum Kind {
     Jpeg,
 }
 
-/// One image: a page, or all the pages of a spread.
+/// One image: a page, a spread, the selected objects on a spread, or a custom area on a spread.
 struct Target {
-    /// The pages it shows (0-based, document order).
+    /// The spread rendered.
+    spread: SpreadRef,
+    /// Spread-space rectangle to render (in points).
+    rect: Rect,
+    /// Validated output pixel dimensions `(width, height)`.
+    pixels: (u32, u32),
+    /// When `Some`, draw only these items (and their descendants).
+    only: Option<Vec<ItemId>>,
+    /// Whether to draw the page paper fill.
+    paper: bool,
+    /// The document pages it shows (0-based, document order; empty on a parent spread).
     pages: Vec<usize>,
-    /// The spread, for an image of the spread.
-    spread: Option<usize>,
+    /// Label used when numbering several files (`3`, `2-3`, `parent-1`).
+    label: String,
 }
 
-impl Target {
-    /// The page number, or the first and last of the pages of a spread (`2-3`).
-    fn label(&self) -> String {
-        match (self.pages.first(), self.pages.last()) {
-            (Some(a), Some(b)) if a != b => format!("{}-{}", a + 1, b + 1),
-            (Some(a), _) => (a + 1).to_string(),
-            _ => 1.to_string(),
-        }
+fn page_range_label(pages: &[usize]) -> Option<String> {
+    match (pages.first(), pages.last()) {
+        (Some(a), Some(b)) if a != b => Some(format!("{}-{}", a + 1, b + 1)),
+        (Some(a), _) => Some((a + 1).to_string()),
+        _ => None,
     }
+}
+
+fn spread_pages(doc: &designcraft_doc::Document, sr: SpreadRef) -> Vec<usize> {
+    match sr {
+        SpreadRef::Doc(si) => {
+            let first = doc.first_page_of_spread(si);
+            let n = doc.spreads.get(si).map_or(0, |sp| sp.pages.len());
+            (first..first + n).collect()
+        }
+        SpreadRef::Parent(_) => Vec::new(),
+    }
+}
+
+fn target_label(sr: SpreadRef, pages: &[usize], fallback: &str) -> String {
+    if let Some(label) = page_range_label(pages) {
+        return label;
+    }
+    match sr {
+        SpreadRef::Parent(i) => format!("parent-{}", i + 1),
+        SpreadRef::Doc(_) => fallback.to_string(),
+    }
+}
+
+/// Output pixel dimensions for `r` (points) from explicit `width`/`height` (proportional when only
+/// one is set) or `ppi`. Returns `None` when the resulting raster would be empty or exceed the
+/// renderer's pixel limits.
+fn target_pixels(r: Rect, ppi: f64, width: Option<u32>, height: Option<u32>) -> Option<(u32, u32)> {
+    if r.width() <= 0.0 || r.height() <= 0.0 || !r.width().is_finite() || !r.height().is_finite() {
+        return None;
+    }
+    let (w, h) = match (width, height) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => {
+            let hf = (f64::from(w) * r.height() / r.width()).round().max(1.0);
+            if !hf.is_finite() || hf > f64::from(MAX_SIDE) {
+                return None;
+            }
+            (w, hf as u32)
+        }
+        (None, Some(h)) => {
+            let wf = (f64::from(h) * r.width() / r.height()).round().max(1.0);
+            if !wf.is_finite() || wf > f64::from(MAX_SIDE) {
+                return None;
+            }
+            (wf as u32, h)
+        }
+        (None, None) => {
+            let scale = ppi / 72.0;
+            let wf = (r.width() * scale).round().max(1.0);
+            let hf = (r.height() * scale).round().max(1.0);
+            if !wf.is_finite() || !hf.is_finite() || wf > f64::from(MAX_SIDE) || hf > f64::from(MAX_SIDE) {
+                return None;
+            }
+            (wf as u32, hf as u32)
+        }
+    };
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PAGE_PIXELS {
+        return None;
+    }
+    Some((w, h))
 }
 
 /// `so_far` plus the base64 that `bytes` encode to, or an error when the images come to more than
@@ -60,8 +129,8 @@ fn inline_total(id: &str, so_far: usize, bytes: usize, limit: usize) -> Result<u
     Ok(total)
 }
 
-/// `file.exportPng`: each page (or spread) as its own PNG, optionally with a transparent
-/// background (#1581).
+/// `file.exportPng`: each page (or spread), the selected objects, or a custom area as PNG,
+/// optionally with a transparent background (#1581, #3332).
 ///
 /// Transparent means no canvas fill *and* no paper fill: paper is what makes a page opaque, so a
 /// transparent export leaves the alpha of whatever the artwork draws.
@@ -69,8 +138,8 @@ pub(super) fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
     export_images(s, p, "file.exportPng", Kind::Png)
 }
 
-/// `file.exportJpeg`: each page (or spread) as its own JPEG, at a quality and in a colour space
-/// (RGB, CMYK or grey) of the caller's choice.
+/// `file.exportJpeg`: each page (or spread), the selected objects, or a custom area as JPEG, at a
+/// quality and in a colour space (RGB, CMYK or grey) of the caller's choice.
 pub(super) fn export_jpeg(s: &mut Session, p: &Value) -> Result<Value> {
     export_images(s, p, "file.exportJpeg", Kind::Jpeg)
 }
@@ -83,6 +152,33 @@ fn flag(id: &str, p: &Value, k: &str) -> Result<bool> {
         Some(Value::Bool(b)) => Ok(*b),
         Some(v) => Err(bad(id, format!("{k} must be true or false, not {v}"))),
     }
+}
+
+fn pixel_dim_param(id: &str, p: &Value, k: &str) -> Result<Option<u32>> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|&n| (1..=u64::from(MAX_SIDE)).contains(&n))
+            .map(|n| Some(n as u32))
+            .ok_or_else(|| bad(id, format!("{k} must be a whole number from 1 to {MAX_SIDE}, not {v}"))),
+    }
+}
+
+fn area_param(id: &str, p: &Value) -> Result<Option<Rect>> {
+    let Some(v) = p.get("area").filter(|v| !v.is_null()) else { return Ok(None) };
+    let Some(a) = v.as_array().filter(|a| a.len() == 4) else {
+        return Err(bad(id, format!("area must be [x0, y0, x1, y1], not {v}")));
+    };
+    let coords: Option<[f64; 4]> =
+        (0..4).map(|i| a[i].as_f64().filter(|n| n.is_finite())).collect::<Option<Vec<_>>>().and_then(|c| c.try_into().ok());
+    let Some([x0, y0, x1, y1]) = coords else {
+        return Err(bad(id, format!("area must be four finite numbers [x0, y0, x1, y1], not {v}")));
+    };
+    if x1 <= x0 || y1 <= y0 {
+        return Err(bad(id, "area must have a positive width and height"));
+    }
+    Ok(Some(Rect::new(x0, y0, x1, y1)))
 }
 
 fn color_param(id: &str, p: &Value, kind: Kind) -> Result<ImageColor> {
@@ -109,17 +205,12 @@ struct Plan {
     quality: u8,
     color: ImageColor,
     transparent: bool,
-    bleed: bool,
     path: Option<String>,
 }
 
 fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
     let st = s.doc()?;
     let count = st.doc.page_count();
-    let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());
-    if pages.is_empty() {
-        return Err(bad(id, "no pages to export"));
-    }
     let ppi = match p.get("ppi") {
         None | Some(Value::Null) => DEFAULT_PPI,
         Some(v) => v
@@ -136,7 +227,13 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
             .ok_or_else(|| bad(id, format!("quality must be a whole number from 1 to 100, not {v}")))?,
     };
     let color = color_param(id, p, kind)?;
-    let (transparent, bleed, spreads) = (flag(id, p, "transparent")?, flag(id, p, "bleed")?, flag(id, p, "spreads")?);
+    let (transparent, bleed, spreads, selection) =
+        (flag(id, p, "transparent")?, flag(id, p, "bleed")?, flag(id, p, "spreads")?, flag(id, p, "selection")?);
+    let width = pixel_dim_param(id, p, "width")?;
+    let height = pixel_dim_param(id, p, "height")?;
+    let area = area_param(id, p)?;
+    let has_pages = p.get("pages").is_some_and(|v| !v.is_null());
+    let has_spread = p.get("spread").is_some_and(|v| !v.is_null());
     let path = match p.get("path") {
         None | Some(Value::Null) => None,
         // A path ending in a separator, `.` or `..` names a folder: `Path` ignores that part, so the files would land
@@ -145,25 +242,149 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
         Some(v) => return Err(bad(id, format!("path must be a file name, not {v}"))),
     };
 
-    let targets: Vec<Target> = if spreads {
-        let mut by_spread: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-        for &abs in &pages {
-            if let Some((si, _)) = st.doc.page_loc(abs) {
-                by_spread.entry(si).or_default();
+    if selection && area.is_some() {
+        return Err(bad(id, "choose either selection or area, not both"));
+    }
+    if selection {
+        if has_pages {
+            return Err(bad(id, "pages cannot be used with selection"));
+        }
+        if has_spread {
+            return Err(bad(id, "spread cannot be used with selection"));
+        }
+        if spreads {
+            return Err(bad(id, "spreads cannot be used with selection"));
+        }
+        if bleed {
+            return Err(bad(id, "bleed cannot be used with selection"));
+        }
+    }
+    if area.is_some() {
+        if spreads {
+            return Err(bad(id, "spreads cannot be used with area"));
+        }
+        if bleed {
+            return Err(bad(id, "bleed cannot be used with area"));
+        }
+        if has_spread && has_pages {
+            return Err(bad(id, "use either spread or pages with area, not both"));
+        }
+    } else if has_spread {
+        return Err(bad(id, "spread applies only with area"));
+    }
+
+    let targets: Vec<Target> = if selection {
+        let mut ids = st.selection.items.clone();
+        if ids.is_empty()
+            && let Some(t) = &st.selection.text
+            && let Some(frame) = t.frame.or_else(|| st.doc.story(t.story).and_then(|story| story.frames.first().copied()))
+        {
+            ids.push(frame);
+        }
+        if ids.is_empty() {
+            return Err(bad(id, "nothing is selected"));
+        }
+        let mut by_spread: Vec<(SpreadRef, Vec<ItemId>)> = Vec::new();
+        for item_id in ids {
+            let Some(loc) = st.doc.find(item_id) else { continue };
+            if let Some((_, list)) = by_spread.iter_mut().find(|(sr, _)| *sr == loc.spread) {
+                if !list.contains(&item_id) {
+                    list.push(item_id);
+                }
+            } else {
+                by_spread.push((loc.spread, vec![item_id]));
             }
         }
-        for abs in 0..count {
-            if let Some((si, _)) = st.doc.page_loc(abs)
-                && let Some(shown) = by_spread.get_mut(&si)
-            {
-                shown.push(abs);
-            }
+        by_spread.sort_by_key(|(sr, _)| match *sr {
+            SpreadRef::Doc(i) => (0u8, i),
+            SpreadRef::Parent(i) => (1u8, i),
+        });
+        let bounds_opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
+        let mut out = Vec::new();
+        for (sr, spread_ids) in by_spread {
+            let Some(rect) = designcraft_render::items_visual_bounds(&st.doc, sr, &spread_ids, &bounds_opts) else {
+                continue;
+            };
+            let pages = spread_pages(&st.doc, sr);
+            let label = target_label(sr, &pages, "selection");
+            let pixels = target_pixels(rect, ppi, width, height)
+                .ok_or_else(|| bad(id, format!("selection on {label} is too large to render at {ppi} ppi")))?;
+            out.push(Target { spread: sr, rect, pixels, only: Some(spread_ids), paper: false, pages, label });
         }
-        by_spread.into_iter().map(|(si, pages)| Target { pages, spread: Some(si) }).collect()
+        if out.is_empty() {
+            return Err(bad(id, "the selected objects have nothing printable to export"));
+        }
+        out
+    } else if let Some(area) = area {
+        let (sr, rect, pages) = if has_spread {
+            let sr = crate::cmd::spread_param(p, id)?;
+            if st.doc.spread(sr).is_none() {
+                return Err(bad(id, "no such spread"));
+            }
+            (sr, area, spread_pages(&st.doc, sr))
+        } else if has_pages {
+            let pages = pages_param(id, p, count)?.unwrap_or_default();
+            if pages.len() != 1 {
+                return Err(bad(id, "area applies to a single page or spread"));
+            }
+            let abs = pages[0];
+            let (si, pi) = st.doc.page_loc(abs).ok_or_else(|| bad(id, "no such page"))?;
+            let origin = st.doc.spreads[si].pages[pi].bounds().origin().to_vec2();
+            (SpreadRef::Doc(si), area + origin, vec![abs])
+        } else {
+            let sr = SpreadRef::Doc(0);
+            if st.doc.spread(sr).is_none() {
+                return Err(bad(id, "no pages to export"));
+            }
+            (sr, area, spread_pages(&st.doc, sr))
+        };
+        let label = target_label(sr, &pages, "area");
+        let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, format!("area is too large to render at {ppi} ppi")))?;
+        vec![Target { spread: sr, rect, pixels, only: None, paper: !transparent, pages, label }]
     } else {
-        pages.iter().map(|&abs| Target { pages: vec![abs], spread: None }).collect()
+        let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());
+        if pages.is_empty() {
+            return Err(bad(id, "no pages to export"));
+        }
+        if spreads {
+            let mut by_spread: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+            for &abs in &pages {
+                if let Some((si, _)) = st.doc.page_loc(abs) {
+                    by_spread.entry(si).or_default();
+                }
+            }
+            for abs in 0..count {
+                if let Some((si, _)) = st.doc.page_loc(abs)
+                    && let Some(shown) = by_spread.get_mut(&si)
+                {
+                    shown.push(abs);
+                }
+            }
+            let mut out = Vec::new();
+            for (si, shown) in by_spread {
+                let label = page_range_label(&shown).unwrap_or_else(|| "1".to_string());
+                let (sr, rect) = Renderer::spread_export_rect(&st.doc, si, bleed)
+                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                let pixels =
+                    target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                out.push(Target { spread: sr, rect, pixels, only: None, paper: !transparent, pages: shown, label });
+            }
+            out
+        } else {
+            let mut out = Vec::new();
+            for &abs in &pages {
+                let shown = vec![abs];
+                let label = (abs + 1).to_string();
+                let (sr, rect) = Renderer::page_export_rect(&st.doc, abs, bleed)
+                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                let pixels =
+                    target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                out.push(Target { spread: sr, rect, pixels, only: None, paper: !transparent, pages: shown, label });
+            }
+            out
+        }
     };
-    Ok(Plan { targets, ppi, quality, color, transparent, bleed, path })
+    Ok(Plan { targets, ppi, quality, color, transparent, path })
 }
 
 /// The labels (`3`, `2-3`) the images of an export of `p` are numbered by, once its options are
@@ -172,43 +393,42 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
 /// file's name.
 pub fn image_labels(s: &Session, png: bool, p: &Value) -> Result<Vec<String>> {
     let (id, kind) = if png { ("file.exportPng", Kind::Png) } else { ("file.exportJpeg", Kind::Jpeg) };
-    Ok(plan(s, p, id, kind)?.targets.iter().map(Target::label).collect())
+    Ok(plan(s, p, id, kind)?.targets.into_iter().map(|t| t.label).collect())
 }
 
 fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Value> {
     let st = s.doc()?;
-    let Plan { targets, ppi, quality, color, transparent, bleed, path } = plan(s, p, id, kind)?;
+    let Plan { targets, ppi, quality, color, transparent, path } = plan(s, p, id, kind)?;
 
-    let scale = ppi / 72.0;
-    // Paper is artwork: a transparent background means not drawing it either, or every page would
-    // be an opaque rectangle of paper colour.
-    let opts = designcraft_render::RenderOptions {
-        printing_only: true,
-        rich_black: s.prefs.rich_black_output,
-        paper: !transparent,
-        background: (!transparent).then_some([255, 255, 255, 255]),
-        ..Default::default()
-    };
     let shown: Vec<usize> = targets.iter().flat_map(|t| t.pages.iter().copied()).collect();
-    let mut warnings = crate::cmd::preflight::overset_warnings(s, Some(&shown));
-    warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, Some(&shown)));
+    let mut warnings = if shown.is_empty() { Vec::new() } else { crate::cmd::preflight::overset_warnings(s, Some(&shown)) };
+    if !shown.is_empty() {
+        warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, Some(&shown)));
+    }
 
-    let mut renderer = designcraft_render::Renderer::new();
+    let mut renderer = Renderer::new();
     let mut out = Vec::new();
     let mut inline = 0;
     let numbered = targets.len() > 1;
     for t in &targets {
         let made = (|| -> Result<Value> {
-            let first = t.pages.first().copied().unwrap_or_default();
-            let label = t.label();
+            let label = &t.label;
+            // Paper is artwork: a transparent background (or selection export) means not drawing
+            // it either, or every page would be an opaque rectangle of paper colour.
+            let opts = designcraft_render::RenderOptions {
+                printing_only: true,
+                rich_black: s.prefs.rich_black_output,
+                paper: t.paper,
+                background: (!transparent).then_some([255, 255, 255, 255]),
+                only: t.only.clone(),
+                ..Default::default()
+            };
             // The rendered pixels are let go once encoded, before the file is written or turned
             // into base64, so an image never holds both at once.
             let (width, height, bytes) = {
-                let img = match t.spread {
-                    Some(si) => renderer.render_spread_on(&st.doc, &s.cache, si, scale, bleed, &opts),
-                    None => renderer.render_page_on(&st.doc, &s.cache, first, scale, bleed, &opts),
-                }
-                .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                let img = renderer
+                    .render_spread_rect_size(&st.doc, &s.cache, t.spread, t.rect, t.pixels, &opts)
+                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
                 let bytes = match kind {
                     Kind::Png => img.to_png_as(color, Some(ppi)),
                     Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi)),
@@ -217,18 +437,19 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
                 (img.width, img.height, bytes)
             };
             let pages: Vec<usize> = t.pages.iter().map(|p| p + 1).collect();
+            let page = pages.first().copied().map(Value::from).unwrap_or(Value::Null);
             match &path {
                 Some(path) => {
-                    let file = file_name(path, &label, numbered);
+                    let file = file_name(path, label, numbered);
                     // Through the helper, which says there is no file system on the web.
                     write_file(&file, &bytes)?;
-                    Ok(json!({"path": file, "page": first + 1, "pages": pages, "bytes": bytes.len(), "width": width, "height": height}))
+                    Ok(json!({"path": file, "page": page, "pages": pages, "bytes": bytes.len(), "width": width, "height": height}))
                 }
                 None => {
                     // Before keeping it: an export with no path holds every image's base64 at once.
                     inline = inline_total(id, inline, bytes.len(), MAX_INLINE_BYTES)?;
                     Ok(json!({
-                        "page": first + 1, "pages": pages, "base64": crate::cmd::file::base64_encode(&bytes),
+                        "page": page, "pages": pages, "base64": crate::cmd::file::base64_encode(&bytes),
                         "bytes": bytes.len(), "width": width, "height": height
                     }))
                 }
@@ -588,5 +809,127 @@ mod tests {
         assert_eq!(file_name("dir/.png", "2", true), "dir/.png-2", "a name that is only an extension has no stem");
         #[cfg(unix)]
         assert_eq!(file_name("weird\\.png", "1", true), "weird\\-1.png", "a backslash is part of the name on Unix");
+    }
+
+    /// Selection export renders only the selected objects (single, multiple, grouped, or direct-
+    /// selected child) cropped tightly to their visual bounds, leaving unselected items out.
+    #[test]
+    fn selection_export_renders_only_selected_objects_cropped_to_bounds() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 200, "height": 200})).unwrap();
+        // Selected black box at [20, 30, 80, 70] (60 x 40 pt), and an unselected red box overlapping right next to it.
+        let black = s.execute("frame.create", &json!({"rect": [20, 30, 80, 70]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [black], "swatch": "[Black]"})).unwrap();
+        let other = s.execute("frame.create", &json!({"rect": [20, 30, 150, 150]})).unwrap()["id"].clone();
+        s.execute("swatch.create", &json!({"name": "Red", "color": [255, 0, 0]})).unwrap();
+        s.execute("object.fill", &json!({"ids": [other], "swatch": "Red"})).unwrap();
+
+        // Select only the black box: dimensions match its 60x40 bounds and red is absent.
+        s.execute("selection.set", &json!({"ids": [black]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(60), Some(40)));
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        let mid = img.get_pixel(30, 20).0;
+        assert!(mid[3] == 255 && mid[0] < 40 && mid[1] < 40 && mid[2] < 40, "only the black box is drawn: {mid:?}");
+
+        // Group two separated boxes: exporting the group includes both and leaves the gap transparent.
+        let second = s.execute("frame.create", &json!({"rect": [100, 30, 140, 70]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [second], "swatch": "[Black]"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [black, second]})).unwrap();
+        let group = s.execute("object.group", &json!({})).unwrap()["id"].clone();
+        s.execute("selection.set", &json!({"ids": [group]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(120), Some(40)));
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert_eq!(img.get_pixel(70, 20).0[3], 0, "the gap between the grouped boxes is transparent");
+        assert!(img.get_pixel(10, 20).0[3] == 255 && img.get_pixel(110, 20).0[3] == 255, "both members of the group draw");
+
+        // Direct-selecting a single child inside the group exports only that child.
+        s.execute("selection.set", &json!({"ids": [second]})).unwrap();
+        let r = s.execute("file.exportJpeg", &json!({"selection": true, "ppi": 72})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(40), Some(40)));
+        let jpeg = base64_decode(r["images"][0]["base64"].as_str().unwrap());
+        assert!(jpeg.starts_with(b"\xFF\xD8"));
+
+        // Stroke outset grows the exported bounds so outer strokes are not clipped.
+        let stroked = s.execute("frame.create", &json!({"rect": [10, 100, 50, 140]})).unwrap()["id"].clone();
+        s.execute("object.stroke", &json!({"ids": [stroked], "swatch": "[Black]", "weight": 6, "align": "outside"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [stroked]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(52), Some(52)));
+    }
+
+    /// Custom area export renders only the requested rectangle on the chosen page or spread.
+    #[test]
+    fn custom_area_export_crops_to_the_requested_rectangle() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 100, "height": 80})).unwrap();
+        // Put a black box on the left half of page 1, and another on page 3 (right page of spread 1: x in 100..200).
+        let p1_box = s.execute("frame.create", &json!({"spread": 0, "rect": [10, 10, 40, 40]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [p1_box], "swatch": "[Black]"})).unwrap();
+        let p3_box = s.execute("frame.create", &json!({"spread": 1, "rect": [120, 20, 180, 60]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [p3_box], "swatch": "[Black]"})).unwrap();
+
+        // Area covering only the black box on page 1 -> solid black 30x30 px at 72 ppi.
+        let r = s.execute("file.exportPng", &json!({"area": [10, 10, 40, 40], "ppi": 72})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(30), Some(30)));
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.get_pixel(15, 15).0[0] < 40, "cropped area contains the box");
+
+        // Area in the empty right half of page 1 with transparent PNG -> completely transparent.
+        let r = s.execute("file.exportPng", &json!({"area": [60, 10, 90, 40], "ppi": 72, "transparent": true})).unwrap();
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert_eq!(img.get_pixel(15, 15).0[3], 0, "empty area is transparent");
+
+        // Area on page 3 addressed via `pages: "3"` uses page-local coordinates (x=20..80 on page 3 -> spread x=120..180).
+        let r = s.execute("file.exportJpeg", &json!({"pages": "3", "area": [20, 20, 80, 60], "ppi": 72})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(60), Some(40)));
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.get_pixel(30, 20).0[0] < 40, "page-local area hits page 3's black box");
+
+        // Same area addressed in spread coordinates via `spread: 1`.
+        let r = s.execute("file.exportPng", &json!({"spread": 1, "area": [120, 20, 180, 60], "ppi": 144})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(120), Some(80)));
+    }
+
+    /// Custom pixel dimensions scale proportionally when one side is given, or match exact width and height.
+    #[test]
+    fn custom_dimensions_size_the_exported_image() {
+        let mut s = pages_with_a_box(1); // 100 x 50 pt (2:1 aspect ratio)
+        let r = s.execute("file.exportPng", &json!({"width": 300})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(300), Some(150)));
+        let r = s.execute("file.exportJpeg", &json!({"height": 80})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(160), Some(80)));
+        let r = s.execute("file.exportPng", &json!({"area": [10, 10, 90, 40], "width": 200, "height": 120})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(200), Some(120)));
+    }
+
+    /// Conflicting or invalid selection, area, spread, and dimension options are refused cleanly.
+    #[test]
+    fn invalid_selection_area_and_dimension_options_are_refused() {
+        let mut s = pages_with_a_box(2);
+        s.execute("selection.set", &json!({"ids": []})).unwrap();
+        let refused = |s: &mut Session, id: &str, p: serde_json::Value, needle: &str| {
+            let err = s.execute(id, &p).unwrap_err().to_string();
+            assert!(err.contains(needle), "{p}: {err}");
+        };
+        refused(&mut s, "file.exportPng", json!({"selection": true}), "nothing is selected");
+        refused(&mut s, "file.exportPng", json!({"selection": "yes"}), "selection must be true or false");
+        refused(&mut s, "file.exportPng", json!({"selection": true, "area": [0, 0, 10, 10]}), "not both");
+        refused(&mut s, "file.exportPng", json!({"selection": true, "pages": "1"}), "pages cannot be used with selection");
+        refused(&mut s, "file.exportPng", json!({"selection": true, "spreads": true}), "spreads cannot be used with selection");
+        refused(&mut s, "file.exportPng", json!({"selection": true, "bleed": true}), "bleed cannot be used with selection");
+        refused(&mut s, "file.exportPng", json!({"area": [10, 10, 10, 20]}), "positive width and height");
+        refused(&mut s, "file.exportPng", json!({"area": [20, 10, 10, 20]}), "positive width and height");
+        refused(&mut s, "file.exportPng", json!({"area": [0, 0, 10]}), "area must be");
+        refused(&mut s, "file.exportPng", json!({"area": [0, 0, 10, 10], "spreads": true}), "spreads cannot be used with area");
+        refused(&mut s, "file.exportPng", json!({"area": [0, 0, 10, 10], "bleed": true}), "bleed cannot be used with area");
+        refused(&mut s, "file.exportPng", json!({"area": [0, 0, 10, 10], "spread": 0, "pages": "1"}), "not both");
+        refused(&mut s, "file.exportPng", json!({"area": [0, 0, 10, 10], "pages": "1-2"}), "single page");
+        refused(&mut s, "file.exportPng", json!({"area": [0, 0, 10, 10], "spread": 99}), "no such spread");
+        refused(&mut s, "file.exportPng", json!({"spread": 0}), "spread applies only with area");
+        refused(&mut s, "file.exportJpeg", json!({"width": 0}), "width must be");
+        refused(&mut s, "file.exportJpeg", json!({"height": 70000}), "height must be");
+        refused(&mut s, "file.exportJpeg", json!({"width": 10.5}), "width must be");
     }
 }

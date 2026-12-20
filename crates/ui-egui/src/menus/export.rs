@@ -172,12 +172,12 @@ fn write_images(app: &mut DesignApp, cmd: &str, params: Value, path: &str) -> Re
     let images = r["images"].as_array().cloned().unwrap_or_default();
     let numbered = images.len() > 1;
     let mut files = Vec::new();
-    for image in &images {
+    for (i, image) in images.iter().enumerate() {
         let pages: Vec<u64> = image["pages"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
         let label = match (pages.first(), pages.last()) {
             (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
             (Some(a), _) => a.to_string(),
-            _ => String::new(),
+            _ => (i + 1).to_string(),
         };
         let name = designcraft_engine::cmd::image_file_name(path, &label, numbered);
         let bytes = designcraft_engine::cmd::base64_decode(image["base64"].as_str().unwrap_or_default());

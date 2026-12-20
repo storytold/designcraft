@@ -335,35 +335,108 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     } else {
         captioned(&lang, &[("rgb", "RGB"), ("cmyk", "CMYK"), ("gray", "Gray")])
     };
+    let has_selection = super::has_image_export_selection(app);
+    let mut scope = match d.s("scope").as_str() {
+        "selection" if has_selection => "selection".to_owned(),
+        "area" => "area".to_owned(),
+        _ => "pages".to_owned(),
+    };
+    if d.s("scope") != scope {
+        d.fields.insert("scope".into(), json!(scope));
+    }
     let before = d.fields.clone();
-    Stack::new().id_salt("image_export").fill_width().show(ui, |ui, _| {
+    let mut draw_area = false;
+    Stack::new().id_salt("image_export").fill_width().scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
         GroupBox::new(tr("General"), None).id_salt("image_export_general").show(ui, |ui, _| {
             FieldGroup::new(tr("General")).id_salt("image_export_general_fields").show(ui, |ui, _| {
                 field(ui, &tr("Format:"), "format", |ui| select(ui, d, "format", &tr("Format:"), &formats, true));
-                field(ui, &tr("Page Range:"), "pages", |ui| {
-                    text(ui, d, "pages", &tr("Page Range:"), true);
+            });
+            let shown = RadioGroup::new(tr("Export"), Bind::given(scope.clone())).id_salt("image_export_scope").show(ui, |ui, _| {
+                Stack::new().id_salt("image_export_scopes").show(ui, |ui, _| {
+                    Row::new().id_salt("image_export_scope_pages_row").show(ui, |ui, _| {
+                        Radio::new("pages".to_owned()).label(tr("Pages")).id_salt("image_export_scope_pages").show(ui);
+                        text_chars(ui, d, "pages", &tr("Page Range:"), scope == "pages", 12);
+                    });
+                    Radio::new("selection".to_owned()).label(tr("Selection")).id_salt("image_export_scope_selection").enabled(has_selection).show(ui);
+                    Row::new().id_salt("image_export_scope_area_row").show(ui, |ui, _| {
+                        Radio::new("area".to_owned()).label(tr("Custom Area")).id_salt("image_export_scope_area").show(ui);
+                        draw_area |= Button::new(tr("Draw Area\u{2026}")).id_salt("image_export_draw_area").show(ui).clicked();
+                    });
                 });
             });
-            check(ui, d, "spreads", &tr("Spreads"), true);
-            check(ui, d, "bleed", &tr("Include document bleed"), true);
+            if let Some(next) = shown.output.events.landed().filter(|next| **next != scope).cloned() {
+                scope = next;
+                d.fields.insert("scope".into(), json!(scope));
+            }
+            let is_pages = scope == "pages";
+            let is_area = scope == "area";
+            if is_area {
+                Row::new().id_salt("image_export_area_pos").show(ui, |ui, _| {
+                    FieldGroup::new(tr("Custom Area")).id_salt("image_export_area_x_group").show(ui, |ui, _| {
+                        field(ui, &tr("Left:"), "area_x", |ui| {
+                            text_chars(ui, d, "areaX", &tr("Left:"), true, MARK_CHARS);
+                        });
+                    });
+                    FieldGroup::new(tr("Custom Area")).id_salt("image_export_area_y_group").show(ui, |ui, _| {
+                        field(ui, &tr("Top:"), "area_y", |ui| {
+                            text_chars(ui, d, "areaY", &tr("Top:"), true, MARK_CHARS);
+                        });
+                    });
+                });
+                Row::new().id_salt("image_export_area_size").show(ui, |ui, _| {
+                    FieldGroup::new(tr("Custom Area")).id_salt("image_export_area_w_group").show(ui, |ui, _| {
+                        field(ui, &tr("Width:"), "area_w", |ui| {
+                            text_chars(ui, d, "areaW", &tr("Width:"), true, MARK_CHARS);
+                        });
+                    });
+                    FieldGroup::new(tr("Custom Area")).id_salt("image_export_area_h_group").show(ui, |ui, _| {
+                        field(ui, &tr("Height:"), "area_h", |ui| {
+                            text_chars(ui, d, "areaH", &tr("Height:"), true, MARK_CHARS);
+                        });
+                    });
+                });
+            } else {
+                check(ui, d, "spreads", &tr("Spreads"), is_pages);
+                check(ui, d, "bleed", &tr("Include document bleed"), is_pages);
+            }
         });
         GroupBox::new(tr("Image"), None).id_salt("image_export_image").show(ui, |ui, _| {
+            let custom_size = !d.s("width").trim().is_empty() || !d.s("height").trim().is_empty();
             FieldGroup::new(tr("Image")).id_salt("image_export_image_fields").show(ui, |ui, _| {
                 field(ui, &tr("Resolution (ppi):"), "ppi", |ui| {
-                    text_chars(ui, d, "ppi", &tr("Resolution (ppi):"), true, MARK_CHARS);
+                    text_chars(ui, d, "ppi", &tr("Resolution (ppi):"), !custom_size, MARK_CHARS);
                 });
                 field(ui, &tr("Color Space:"), "colorSpace", |ui| select(ui, d, "colorSpace", &tr("Color Space:"), &spaces, true));
                 field(ui, &tr("Quality (1-100):"), "quality", |ui| {
                     text_chars(ui, d, "quality", &tr("Quality (1-100):"), !png, MARK_CHARS);
                 });
             });
+            Row::new().id_salt("image_export_custom_dims").show(ui, |ui, _| {
+                FieldGroup::new(tr("Dimensions")).id_salt("image_export_width_group").show(ui, |ui, _| {
+                    field(ui, &tr("Width (px):"), "width_px", |ui| {
+                        text_chars(ui, d, "width", &tr("Width (px):"), true, MARK_CHARS);
+                    });
+                });
+                FieldGroup::new(tr("Dimensions")).id_salt("image_export_height_group").show(ui, |ui, _| {
+                    field(ui, &tr("Height (px):"), "height_px", |ui| {
+                        text_chars(ui, d, "height", &tr("Height (px):"), true, MARK_CHARS);
+                    });
+                });
+            });
+            note(ui, &tr("Leave Width and Height empty to size from resolution, or set one side to scale proportionally."));
             check(ui, d, "transparent", &tr("Transparent background"), png);
         });
-        note(ui, &tr("Several images are saved as numbered files beside the name you choose."));
+        if scope == "pages" {
+            note(ui, &tr("Several images are saved as numbered files beside the name you choose."));
+        }
         if let Some(st) = d.fields.get("status").and_then(Value::as_str) {
-            Text::new(tr(st)).show(ui);
+            Text::new(tr(st)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
         }
     });
+    if draw_area {
+        super::begin_export_area_from_dialog(app, d);
+        return Some(false);
+    }
     // A refusal stays until a field is changed.
     let edited = d.fields.iter().any(|(k, v)| k != "status" && before.get(k) != Some(v));
     if edited && d.fields.contains_key("status") {
@@ -1374,5 +1447,36 @@ mod tests {
 
         let noop_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
         assert!(noop_announced.is_empty(), "enabling Spreads when Sequence is already All must not announce a reset");
+    }
+
+    /// Export Images exposes Pages, Selection (disabled until something is selected) and Custom
+    /// Area radios, custom pixel dimensions dim Resolution, and Draw Area… closes the dialog and
+    /// switches to the exportArea tool while preserving the chosen format.
+    #[test]
+    fn image_export_scope_and_draw_area_controls() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_image_export(&mut app);
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 1200.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export Images");
+        assert!(kit::disabled(&h, RADIO, "Selection", 0), "Selection is disabled with nothing selected");
+        assert!(!kit::disabled(&h, kit::FIELD, "Resolution (ppi):", 0));
+
+        // Typing a custom width dims Resolution.
+        kit::type_and_commit(&mut h, "Width (px):", 0, "400");
+        assert!(kit::disabled(&h, kit::FIELD, "Resolution (ppi):", 0), "custom width dims resolution");
+
+        // Picking Custom Area shows the four area fields.
+        kit::click(&mut h, RADIO, "Custom Area", 0);
+        assert_eq!(kit::draft(&h).s("scope"), "area");
+        for label in ["Left:", "Top:", "Width:", "Height:"] {
+            assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
+        }
+
+        // Switching to PNG and clicking Draw Area… closes the dialog, stashes PNG, and activates exportArea.
+        kit::pick(&mut h, "Format:", "PNG");
+        kit::click(&mut h, BUTTON, "Draw Area\u{2026}", 0);
+        assert!(h.state().ui.dialog.is_none(), "dialog closes to let the user drag on the page");
+        assert_eq!(h.state().session.tool_id(), "exportArea");
+        assert_eq!(h.state().ui.image_export_draft.as_ref().and_then(|m| m.get("format")), Some(&json!("png")));
     }
 }

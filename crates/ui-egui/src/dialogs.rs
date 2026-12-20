@@ -135,7 +135,21 @@ impl Dialog {
             "goToPage" => json!({"page": "1"}),
             "applyParent" => json!({"parent": "", "pages": "1"}),
             "exportImages" => json!({
-                "format": "jpeg", "pages": "all", "spreads": false, "ppi": "300", "quality": "85", "colorSpace": "rgb", "bleed": false, "transparent": false
+                "format": "jpeg",
+                "scope": "pages",
+                "pages": "all",
+                "spreads": false,
+                "ppi": "300",
+                "width": "",
+                "height": "",
+                "quality": "85",
+                "colorSpace": "rgb",
+                "bleed": false,
+                "transparent": false,
+                "areaX": "",
+                "areaY": "",
+                "areaW": "",
+                "areaH": "",
             }),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "printBooklet" => {
@@ -2065,33 +2079,136 @@ pub fn open_epub_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
 }
 
+/// Whether the active document has an object selection (or text caret in a frame) that Export
+/// Images › Selection can export.
+pub(crate) fn has_image_export_selection(app: &DesignApp) -> bool {
+    app.session.active().is_some_and(|st| !st.selection.items.is_empty() || st.selection.text.is_some())
+}
+
 /// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
 /// (all pages when none is selected).
 pub fn open_image_export(app: &mut DesignApp) {
+    app.ui.image_export_draft = None;
+    open_image_export_with(app, json!({}));
+}
+
+/// Opens Export Images with pre-filled parameters (for example, after dragging a custom area on the
+/// canvas with the `exportArea` tool), preserving any format/image settings stashed when Draw Area
+/// was clicked inside the dialog.
+pub fn open_image_export_with(app: &mut DesignApp, params: Value) {
     let mut d = Dialog::new("exportImages", json!({}));
-    if let Some(st) = app.session.active() {
+    if let Some(stashed) = app.ui.image_export_draft.take() {
+        for key in ["format", "pages", "spreads", "ppi", "width", "height", "quality", "colorSpace", "bleed", "transparent"] {
+            if let Some(v) = stashed.get(key) {
+                d.fields.insert(key.into(), v.clone());
+            }
+        }
+    }
+    let (hu, vu) = app.session.active().map_or((designcraft_geom::Unit::Points, designcraft_geom::Unit::Points), |st| {
+        (st.doc.settings.horizontal_units, st.doc.settings.vertical_units)
+    });
+    d.unit = hu;
+    if let Some(obj) = params.as_object() {
+        if let Some(scope) = obj.get("scope").and_then(Value::as_str) {
+            d.fields.insert("scope".into(), json!(scope));
+        }
+        if let Some(spread) = obj.get("spread").filter(|v| !v.is_null()) {
+            d.fields.insert("spread".into(), spread.clone());
+        }
+        if let Some(area) = obj.get("area").and_then(Value::as_array).filter(|a| a.len() == 4)
+            && let (Some(x0), Some(y0), Some(x1), Some(y1)) = (area[0].as_f64(), area[1].as_f64(), area[2].as_f64(), area[3].as_f64())
+        {
+            d.set_measure_in("areaX", x0, hu);
+            d.set_measure_in("areaY", y0, vu);
+            d.set_measure_in("areaW", (x1 - x0).max(0.0), hu);
+            d.set_measure_in("areaH", (y1 - y0).max(0.0), vu);
+        }
+    }
+    if d.s("scope") == "pages"
+        && let Some(st) = app.session.active()
+    {
         let selected = crate::panels::pages::explicit_selection(app, &st.doc).unwrap_or_default();
         if !selected.is_empty() {
             d.fields.insert("pages".into(), json!(page_range_text(&selected)));
         }
     }
-    app.ui.dialog = Some(d);
+    replace_dialog(app, d);
+}
+
+/// Stashes the current Export Images fields and switches to the `exportArea` tool so the user can
+/// drag a rectangle on the page and return directly to the dialog.
+pub(crate) fn begin_export_area_from_dialog(app: &mut DesignApp, d: &Dialog) {
+    let mut draft = d.fields.clone();
+    draft.remove("status");
+    app.ui.image_export_draft = Some(draft);
+    app.select_tool("exportArea");
+    app.status(crate::i18n::tr(&app.ui.language, "Drag on a page to select the area to export (Esc to cancel)").to_string());
 }
 
 /// The options of an Export Images dialog as `file.exportPng` / `file.exportJpeg` parameters (plus `format`).
-fn image_export_params(d: &Dialog) -> Result<Value, String> {
+fn image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
     let png = d.s("format") == "png";
-    let ppi = d.n("ppi").filter(|v| v.is_finite()).ok_or_else(|| "Resolution must be a number from 72 to 1200 ppi".to_string())?;
-    let mut params = json!({"format": if png { "png" } else { "jpeg" }, "ppi": ppi, "spreads": d.b("spreads"), "bleed": d.b("bleed"), "colorSpace": d.s("colorSpace")});
+    let parse_px = |key: &str, label: &str| -> Result<Option<u64>, String> {
+        let raw = d.s(key);
+        let t = raw.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        let max = u64::from(designcraft_render::MAX_SIDE);
+        t.parse::<u64>().ok().filter(|&n| (1..=max).contains(&n)).map(Some).ok_or_else(|| format!("{label} must be a whole number from 1 to {max}"))
+    };
+    let width = parse_px("width", "Width")?;
+    let height = parse_px("height", "Height")?;
+    let has_custom_size = width.is_some() || height.is_some();
+    let ppi = if has_custom_size {
+        None
+    } else {
+        Some(d.n("ppi").filter(|v| v.is_finite()).ok_or_else(|| "Resolution must be a number from 72 to 1200 ppi".to_string())?)
+    };
+    let mut params = json!({"format": if png { "png" } else { "jpeg" }, "colorSpace": d.s("colorSpace")});
+    if let Some(ppi) = ppi {
+        params["ppi"] = json!(ppi);
+    }
+    if let Some(w) = width {
+        params["width"] = json!(w);
+    }
+    if let Some(h) = height {
+        params["height"] = json!(h);
+    }
     if png {
         params["transparent"] = json!(d.b("transparent"));
     } else {
         let quality = d.s("quality").trim().parse::<u64>().map_err(|_| "Quality must be a whole number from 1 to 100".to_string())?;
         params["quality"] = json!(quality);
     }
-    let pages = d.s("pages");
-    if !pages.trim().is_empty() && pages.trim() != "all" {
-        params["pages"] = json!(pages);
+    match d.s("scope").as_str() {
+        "selection" => {
+            params["selection"] = json!(true);
+        }
+        "area" => {
+            let (hu, vu) = app.session.active().map_or((designcraft_geom::Unit::Points, designcraft_geom::Unit::Points), |st| {
+                (st.doc.settings.horizontal_units, st.doc.settings.vertical_units)
+            });
+            let x = d.m_in("areaX", hu).filter(|v| v.is_finite());
+            let y = d.m_in("areaY", vu).filter(|v| v.is_finite());
+            let w = d.m_in("areaW", hu).filter(|v| v.is_finite() && *v > 0.0);
+            let h = d.m_in("areaH", vu).filter(|v| v.is_finite() && *v > 0.0);
+            let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h) else {
+                return Err("Enter the area's position and a positive width and height, or click Draw Area…".to_string());
+            };
+            params["area"] = json!([x, y, x + w, y + h]);
+            if let Some(spread) = d.fields.get("spread").filter(|v| !v.is_null()) {
+                params["spread"] = spread.clone();
+            }
+        }
+        _ => {
+            params["spreads"] = json!(d.b("spreads"));
+            params["bleed"] = json!(d.b("bleed"));
+            let pages = d.s("pages");
+            if !pages.trim().is_empty() && pages.trim() != "all" {
+                params["pages"] = json!(pages);
+            }
+        }
     }
     Ok(params)
 }
@@ -2099,7 +2216,7 @@ fn image_export_params(d: &Dialog) -> Result<Value, String> {
 /// The options of an Export Images dialog as parameters, once the export would take them: the
 /// resolution, quality and pages are in their ranges for this document. The message says what to fix.
 fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
-    let params = image_export_params(d)?;
+    let params = image_export_params(app, d)?;
     crate::menus::image_labels(app, &params)?;
     Ok(params)
 }

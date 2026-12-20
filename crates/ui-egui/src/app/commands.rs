@@ -130,6 +130,7 @@ impl DesignApp {
                     let d = dialogs::frame_size_dialog(self, params);
                     dialogs::replace_dialog(self, d);
                 }
+                UiRequest::Dialog { id, params } if id == "exportImages" => dialogs::open_image_export_with(self, params),
                 UiRequest::Dialog { id, params } => dialogs::replace_dialog(self, dialogs::Dialog::new(&id, params)),
                 UiRequest::View { params } => canvas::apply_view_request(self, &params),
                 UiRequest::Pick { purpose, params } => {
