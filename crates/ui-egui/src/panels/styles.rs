@@ -61,7 +61,7 @@ pub(crate) mod framework {
 
     use crate::DesignApp;
     use crate::dialogs::framework::style_forms;
-    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, applies, multi};
+    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, StyleGesture, applies, multi, style_gesture};
     use crate::theme::Tokens;
 
     /// Open state of the style groups, by kind and path.
@@ -695,19 +695,23 @@ pub(crate) mod framework {
                 let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
                 let mods = craft_ui_widgets::runtime::pointer::mods(&ctx);
                 let several = store.keys().iter().filter(|k| k.style().is_some()).count() > 1;
+                let gesture = style_gesture(&ctx);
                 let mut empty_asked = false;
                 for event in &events {
                     match event {
-                        CollectionEvent::Activate(StyleRow::Style(n)) if applies(&ctx) => {
+                        CollectionEvent::Activate(StyleRow::Style(n)) if applies(&ctx) || gesture.is_some() => {
                             let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
+                            if gesture.is_some() {
+                                store.set(vec![StyleRow::Style(n.clone())]);
+                            }
                             if out.activation_clicks >= 2 {
-                                // A double click: the options (its first click applied the style).
+                                // A double click: the options (its first click applied the style, except with Cmd+Shift+Alt).
                                 if editable {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
                             } else if out.activation_clicks == 0 && several {
                                 acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
-                            } else {
+                            } else if gesture != Some(StyleGesture::OptionsOnly) {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
                             }
                         }
@@ -1355,11 +1359,22 @@ mod tests {
     }
 
     /// `panel` of a size drawn each pass in a context that has the framework's runtime installed.
-    fn panel_harness(mut app: DesignApp, size: egui::Vec2, enabled: bool, panel: fn(&mut DesignApp, &mut egui::Ui)) -> Harness<'static, DesignApp> {
+    fn panel_harness(app: DesignApp, size: egui::Vec2, enabled: bool, panel: fn(&mut DesignApp, &mut egui::Ui)) -> Harness<'static, DesignApp> {
+        panel_harness_stepped(app, size, enabled, panel, 0.25)
+    }
+
+    /// [`panel_harness`] with frames `step_dt` seconds apart: 0.05 makes two clicks a frame apart a double click.
+    fn panel_harness_stepped(
+        mut app: DesignApp,
+        size: egui::Vec2,
+        enabled: bool,
+        panel: fn(&mut DesignApp, &mut egui::Ui),
+        step_dt: f32,
+    ) -> Harness<'static, DesignApp> {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(size).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(size).with_step_dt(step_dt).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
@@ -1398,6 +1413,20 @@ mod tests {
         }
         text_style_event(h, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         text_style_steps(h, 2);
+    }
+
+    /// Two clicks a frame apart on the style list's row `name` with `mods` held.
+    fn text_style_row_double(h: &mut Harness<'_, DesignApp>, name: &str, mods: egui::Modifiers) {
+        let at = style_row(h, name).center();
+        text_style_event(h, egui::Event::ModifiersChanged(mods));
+        text_style_event(h, egui::Event::PointerMoved(at));
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                text_style_event(h, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: mods });
+            }
+        }
+        text_style_event(h, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        text_style_steps(h, 10);
     }
 
     fn text_style_row_click(h: &mut Harness<'_, DesignApp>, name: &str) {
@@ -1771,8 +1800,8 @@ mod tests {
         paragraph(app, ui);
     }
 
-    /// Select-by-name: unarmed, a tool letter reaches the tools and leaves the list's selection; armed by an Alt+Cmd
-    /// press, typed letters select the style whose name starts with them, reach no tool and apply nothing, and Escape
+    /// Select-by-name: unarmed, a tool letter reaches the tools and leaves the list's selection; a Shift+Alt+Cmd press
+    /// doesn't arm it; armed by an Alt+Cmd press, typed letters select the style whose name starts with them, reach no tool and apply nothing, and Escape
     /// stops without changing the selection.
     #[test]
     fn paragraph_styles_select_by_name_takes_letters_only_while_armed() {
@@ -1798,6 +1827,11 @@ mod tests {
         assert_ne!(h.state().session.tool_id(), tool, "an unarmed list leaves tool letters to the tools");
         assert_eq!(picked_paragraph_styles(&h), picked, "and its selection as it was");
         assert!(h.query_by_label(caption).is_none());
+
+        let shifted = egui::Modifiers::ALT | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        text_style_row_press(&mut h, "Body", egui::PointerButton::Primary, shifted);
+        assert!(h.query_by_label(caption).is_none(), "a Shift+Alt+Cmd press leaves the list unarmed");
+        let picked = picked_paragraph_styles(&h);
 
         text_style_row_press(&mut h, "Body", egui::PointerButton::Primary, egui::Modifiers::ALT | egui::Modifiers::COMMAND);
         assert!(h.query_by_label(caption).is_some(), "an Alt+Cmd press arms the list");
@@ -1843,5 +1877,46 @@ mod tests {
         assert!(styles.para("One").is_none() && styles.para("Two").is_none());
         assert_eq!(groupings(&h), runs + 1, "one command moves them");
         assert_eq!(text_style_undo_len(&h), undo + 1);
+    }
+
+    /// A double click on a paragraph style row opens its options (its first click applies). Cmd+Shift+Alt opens them
+    /// and applies nothing; an Alt+Shift click applies and clears overrides. Both make the row the selection alone.
+    #[test]
+    fn paragraph_style_double_click_opens_options_and_shift_gestures_select_one_row() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["Body", "Heading", "Cedar"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Words"})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let mut h = panel_harness_stepped(app, vec2(380.0, 520.0), true, paragraph, 0.05);
+        let applied =
+            |h: &Harness<'_, DesignApp>| text_style_commands(h).into_iter().filter(|(id, _)| id == "style.paragraph.apply").collect::<Vec<_>>();
+        let options = |h: &Harness<'_, DesignApp>| {
+            h.state().ui.dialog.as_ref().filter(|d| d.id == "paragraphStyleOptions").and_then(|d| d.fields.get("name").cloned())
+        };
+
+        text_style_row_double(&mut h, "Cedar", egui::Modifiers::NONE);
+        assert_eq!(options(&h), Some(json!("Cedar")), "a double click opens the options");
+        assert_eq!(applied(&h).len(), 1, "its first click applied");
+        h.state_mut().ui.dialog = None;
+        text_style_steps(&mut h, 10);
+
+        text_style_row_press(&mut h, "Heading", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_steps(&mut h, 10);
+        let gesture = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT | egui::Modifiers::ALT;
+        text_style_row_double(&mut h, "Body", gesture);
+        assert_eq!(options(&h), Some(json!("Body")), "a Cmd+Shift+Alt double click opens the options");
+        assert_eq!(applied(&h).len(), 1, "and applies nothing");
+        assert_eq!(picked_paragraph_styles(&h), vec!["Body".to_owned()], "the row alone is selected");
+        h.state_mut().ui.dialog = None;
+        text_style_steps(&mut h, 10);
+
+        text_style_row_press(&mut h, "Heading", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_steps(&mut h, 10);
+        text_style_row_press(&mut h, "Cedar", egui::PointerButton::Primary, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
+        assert_eq!(applied(&h).last().map(|(_, p)| p.clone()), Some(json!({"name": "Cedar", "clearOverrides": true})), "Alt+Shift applies, clearing");
+        assert_eq!(picked_paragraph_styles(&h), vec!["Cedar".to_owned()], "and selects the row alone");
     }
 }
