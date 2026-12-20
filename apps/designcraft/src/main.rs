@@ -746,6 +746,8 @@ fn main() -> std::process::ExitCode {
                     app.status(format!("Recovered {n} unsaved document{} from the last session.", if n == 1 { "" } else { "s" }));
                 }
                 load_prefs(&mut app);
+                // Before the files below open, so their open follows the saved colour policies and Ask toggles.
+                app.apply_saved_color_settings();
                 // Named presets live in files beside the preferences; the legacy lists in prefs.json move there once.
                 // Without saved preferences or a config folder they stay in the session's in-memory place.
                 if !no_prefs()

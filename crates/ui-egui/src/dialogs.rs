@@ -4008,6 +4008,7 @@ pub fn cancel(app: &mut DesignApp) {
     app.cancel_pdf_import();
     // The open's profile alert keeps its defaults; what the open queued behind it shows now.
     if let Some(d) = d.as_ref().filter(|d| d.id == "profileAlert") {
+        app.asked_paste = None;
         colormgmt_forms::show_after_profile_alert(app, d);
     }
     if d.as_ref().is_some_and(|d| d.id == "idmlLoss")

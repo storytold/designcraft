@@ -115,6 +115,31 @@ fn keep_with_error(app: &mut DesignApp, mut d: Dialog, error: &str) {
     app.ui.dialog = Some(d);
 }
 
+/// The `doc` field: the document `[uid, identity_epoch]` a dialog asks about. A field rather than
+/// [`Dialog::document`], because an open's profile alert waits as JSON in a later alert's `after`.
+const DOC: &str = "doc";
+
+/// Binds `f` to the active document.
+fn bind(app: &DesignApp, f: &mut Map<String, Value>) {
+    if let Some(st) = app.session.active() {
+        f.insert(DOC.into(), json!([st.uid, st.identity_epoch]));
+    }
+}
+
+/// The index of the open document `d` is bound to; `None` when it was closed or replaced.
+fn bound_index(app: &DesignApp, d: &Dialog) -> Option<usize> {
+    let doc = d.fields.get(DOC)?;
+    app.session.documents().iter().position(|st| *doc == json!([st.uid, st.identity_epoch]))
+}
+
+/// Refuses the confirm of a dialog whose document is no longer the active one: its answers were about that document.
+fn check_bound(app: &DesignApp, d: &Dialog) -> Result<(), String> {
+    match bound_index(app, d) {
+        Some(i) if app.session.active_index() == Some(i) => Ok(()),
+        _ => Err("the document this dialog opened on is no longer active".into()),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Assign Profiles
 
@@ -142,6 +167,7 @@ pub(crate) fn open_assign_profiles(app: &mut DesignApp) -> Result<Value, String>
     f.insert("opened".into(), opened);
     f.insert("missing".into(), tags.get("missing").cloned().unwrap_or_else(|| json!([])));
     f.insert("profiles".into(), settings.get("profiles").cloned().unwrap_or_else(|| json!([])));
+    bind(app, &mut f);
     app.ui.dialog = Some(Dialog::new("assignProfiles", Value::Object(f)));
     Ok(Value::Null)
 }
@@ -217,7 +243,7 @@ fn assign_params(d: &Dialog) -> Map<String, Value> {
 
 /// Assign Profiles' OK: one `color.assignProfiles` (a call that changes nothing makes no undo step).
 pub(super) fn confirm_assign_profiles(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    let r = app.run("color.assignProfiles", Value::Object(assign_params(&d)));
+    let r = check_bound(app, &d).and_then(|()| app.run("color.assignProfiles", Value::Object(assign_params(&d))));
     if let Err(e) = &r {
         keep_with_error(app, d, e);
     }
@@ -256,13 +282,16 @@ pub(crate) fn open_image_color_settings(app: &mut DesignApp) -> Result<Value, St
     let graphics = read.get("graphics").and_then(Value::as_array).cloned().unwrap_or_default();
     let profile = common(&graphics, profile_of).unwrap_or_default();
     let intent = common(&graphics, intent_of).unwrap_or_default();
-    let fields = json!({
+    let mut fields = json!({
         "graphics": graphics,
         "skipped": read.get("skipped").cloned().unwrap_or_else(|| json!([])),
         "profiles": settings.get("profiles").cloned().unwrap_or_else(|| json!([])),
         "profile": profile, "openedProfile": profile,
         "intent": intent, "openedIntent": intent,
     });
+    if let Some(f) = fields.as_object_mut() {
+        bind(app, f);
+    }
     app.ui.dialog = Some(Dialog::new("imageColorSettings", fields));
     Ok(Value::Null)
 }
@@ -340,7 +369,8 @@ pub(super) fn confirm_image_color_settings(app: &mut DesignApp, d: Dialog) -> Re
     }
     let ids: Vec<Value> = d.fields.get("graphics").and_then(Value::as_array).into_iter().flatten().map(|g| g["id"].clone()).collect();
     p.insert("ids".into(), Value::Array(ids));
-    let r = app.run("object.imageColorSettings", Value::Object(p));
+    // The ids name graphics of the document the dialog read them from.
+    let r = check_bound(app, &d).and_then(|()| app.run("object.imageColorSettings", Value::Object(p)));
     if let Err(e) = &r {
         keep_with_error(app, d, e);
     }
@@ -361,9 +391,11 @@ fn profile_key(model: &str) -> String {
 }
 
 /// The alert over `questions` (`{model, kind: mismatch|missing|paste, document, working}` each), every choice at its
-/// default (nothing changes). `extra` adds the fields of an open (`file`, `after`) or a paste (`paste`, `pasteParams`).
-pub(crate) fn profile_alert_dialog(questions: Vec<Value>, extra: Map<String, Value>) -> Dialog {
+/// default (nothing changes), about the active document. `extra` adds the fields of an open (`file`, `after`) or a paste
+/// (`paste`, `pasteCommand`, `pasteParams`).
+pub(crate) fn profile_alert_dialog(app: &DesignApp, questions: Vec<Value>, extra: Map<String, Value>) -> Dialog {
     let mut f = extra;
+    bind(app, &mut f);
     for q in &questions {
         let model = q["model"].as_str().unwrap_or_default();
         let default = if q["kind"] == "missing" { "leave" } else { "keep" };
@@ -485,10 +517,14 @@ pub(super) fn show_after_profile_alert(app: &mut DesignApp, d: &Dialog) {
     }
 }
 
-/// The alert's OK. An open's answers run one `color.assignProfiles` (none when all are the defaults); a paste's run
-/// `edit.paste` again with them.
+/// The alert's OK. An open's answers run one `color.assignProfiles` (none when all are the defaults) on the document
+/// that asked, which comes forward for it; a paste's run the paste again with them, over the objects it asked about.
 pub(super) fn confirm_profile_alert(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     if asks_paste(&d) {
+        if let Err(e) = check_bound(app, &d) {
+            keep_with_error(app, d, &e);
+            return Err(e);
+        }
         let mut params = d.fields.get("pasteParams").and_then(Value::as_object).cloned().unwrap_or_default();
         let answers: Map<String, Value> = d
             .fields
@@ -500,10 +536,19 @@ pub(super) fn confirm_profile_alert(app: &mut DesignApp, d: Dialog) -> Result<Va
             .map(|model| (model.to_owned(), json!(if d.s(&choice_key(model)) == "convert" { "convert" } else { "keep" })))
             .collect();
         params.insert("profiles".into(), Value::Object(answers));
-        return app.run("edit.paste", Value::Object(params));
+        let command = d.fields.get("pasteCommand").and_then(Value::as_str).unwrap_or("edit.paste");
+        return app.resume_paste(command, Value::Object(params));
     }
     let p = open_answer_params(&d);
-    let r = if p.is_empty() { Ok(Value::Null) } else { app.run("color.assignProfiles", Value::Object(p)) };
+    let r = if p.is_empty() {
+        Ok(Value::Null)
+    } else {
+        match bound_index(app, &d) {
+            None => Err(format!("{} is no longer open", d.s("file"))),
+            Some(i) if app.session.active_index() == Some(i) => app.run("color.assignProfiles", Value::Object(p)),
+            Some(i) => app.run("file.activate", json!({"index": i})).and_then(|_| app.run("color.assignProfiles", Value::Object(p))),
+        }
+    };
     if let Err(e) = &r {
         keep_with_error(app, d, e);
         return r;
@@ -529,8 +574,66 @@ mod tests {
         let question = json!({"model": "cmyk", "kind": "mismatch", "document": "Generic CMYK", "working": "Coated FOGRA39"});
         let after = json!({"id": "alert", "fields": {"title": "Import Warnings", "file": "a.idml", "message": "one"}});
         let extra = json!({"file": "a.idml", "after": after}).as_object().cloned().unwrap_or_default();
-        app.ui.dialog = Some(profile_alert_dialog(vec![question], extra));
+        app.ui.dialog = Some(profile_alert_dialog(&app, vec![question], extra));
         app
+    }
+
+    /// Saves a document tagged with another CMYK profile than the working one as `name` in `dir` → its path.
+    fn save_tagged(dir: &std::path::Path, name: &str) -> String {
+        use designcraft_color::cms;
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let path = dir.join(name).to_string_lossy().into_owned();
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        path
+    }
+
+    /// Regression: two opens that ask at once each answer their own document. The later open's alert waits behind
+    /// the earlier one, and the earlier one's Convert converts its document, not the one shown.
+    #[test]
+    fn each_open_profile_alert_answers_the_document_that_asked() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (save_tagged(dir.path(), "a.designcraft"), save_tagged(dir.path(), "b.designcraft"));
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("color.settings", &json!({"askOpenMismatch": true})).unwrap();
+        app.open_file("file.open", json!({"path": a})).unwrap();
+        app.open_file("file.open", json!({"path": b})).unwrap();
+        let cmyk = |app: &DesignApp, i: usize| app.session.documents()[i].doc.color_profiles.cmyk.as_ref().map(|t| t.name.clone());
+        let file = |app: &DesignApp| app.ui.dialog.as_ref().map(|d| d.s("file"));
+        let tagged = cmyk(&app, 1);
+        assert_eq!(file(&app).as_deref(), Some("a.designcraft"), "the first question stays in front");
+        app.ui.dialog.as_mut().unwrap().fields.insert(choice_key("cmyk"), json!("convert"));
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert_ne!(cmyk(&app, 0), tagged, "a.designcraft is converted");
+        assert_eq!(cmyk(&app, 1), tagged, "b.designcraft waits for its own answer");
+        app.show_queued_open_dialog();
+        assert_eq!(file(&app).as_deref(), Some("b.designcraft"), "then b.designcraft asks");
+    }
+
+    /// Regression: Assign Profiles opened on one document refuses its OK once another document is active, and leaves
+    /// that document's profiles alone.
+    #[test]
+    fn assign_profiles_refuses_once_its_document_is_not_active() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = kit::app(1, false);
+        open_assign_profiles(&mut app).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        let tags = |app: &mut DesignApp| app.session.execute("color.documentProfiles", &json!({})).unwrap();
+        let before = tags(&mut app);
+        let other = if designcraft_color::cms::working().cmyk == designcraft_color::cms::GENERIC_CMYK {
+            designcraft_color::cms::COATED_FOGRA39
+        } else {
+            designcraft_color::cms::GENERIC_CMYK
+        };
+        let fields = &mut app.ui.dialog.as_mut().unwrap().fields;
+        fields.insert("cmykMode".into(), json!("profile"));
+        fields.insert("cmykProfile".into(), json!(other));
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert_eq!(tags(&mut app), before, "the active document keeps its profiles");
+        assert!(app.ui.dialog.as_ref().is_some_and(|d| !d.s("status").is_empty()), "the dialog stays with the reason");
     }
 
     /// Regression: the open alert's Convert choice converts the document's colours into the working space through one

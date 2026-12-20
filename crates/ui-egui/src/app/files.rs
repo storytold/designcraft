@@ -652,6 +652,37 @@ impl DesignApp {
         {
             o.entry("askProfiles").or_insert(json!(true));
         }
+        // A profile alert waiting for its answer stays in front: what this open shows waits behind it.
+        let queue = self.profile_alert_waits();
+        let held = if queue { self.ui.dialog.take() } else { None };
+        let r = self.show_open_result(cmd, params, file);
+        if queue {
+            if let Some(shown) = self.ui.dialog.take() {
+                self.queued_open_dialogs.push_back(shown);
+            }
+            self.ui.dialog = held;
+        }
+        r
+    }
+
+    /// Whether an open's profile alert is waiting for its answer, shown or with dialogs of later opens queued behind
+    /// it.
+    pub(crate) fn profile_alert_waits(&self) -> bool {
+        self.ui.dialog.as_ref().is_some_and(|d| d.id == "profileAlert") || !self.queued_open_dialogs.is_empty()
+    }
+
+    /// The next dialog an open queued behind a profile alert, once no dialog is open.
+    pub(crate) fn show_queued_open_dialog(&mut self) {
+        if self.ui.dialog.is_none()
+            && let Some(d) = self.queued_open_dialogs.pop_front()
+        {
+            self.ui.dialog = Some(d);
+        }
+    }
+
+    /// [`Self::open_named_file`]'s run and the dialogs it shows: an alert for a failure, else the warnings and the
+    /// profile questions.
+    fn show_open_result(&mut self, cmd: &str, params: Value, file: String) -> Result<Value, String> {
         let r = self.run(cmd, params);
         if let Err(e) = &r {
             let title = if cmd == "file.place" || cmd == "place.load" { "Can't Place the File" } else { "Can't Open the File" };
@@ -674,15 +705,16 @@ impl DesignApp {
         let profiles = self.session.execute("color.settings", &json!({})).map(|s| s["profiles"].clone()).unwrap_or_default();
         let extra = json!({"file": file, "after": after, "profiles": profiles});
         let extra = extra.as_object().cloned().unwrap_or_default();
-        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(questions.clone(), extra));
+        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(self, questions.clone(), extra));
     }
 
-    /// A Paste chosen in the window asks before taking pasted colours into this document's
-    /// profiles, when Color Settings say so: `askProfiles` goes with a Paste that has no answers
-    /// yet. Scripts and the control channel (`system_clipboard` false) don't ask.
+    /// A Paste, Paste in Place or Paste Into chosen in the window asks before taking pasted
+    /// colours into this document's profiles, when Color Settings say so: `askProfiles` goes with
+    /// a paste that has no answers yet. Scripts and the control channel (`system_clipboard` false)
+    /// don't ask.
     pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, system_clipboard: bool) {
         if system_clipboard
-            && id == "edit.paste"
+            && asks_paste_profiles(id)
             && let Some(o) = params.as_object_mut()
             && !o.contains_key("profiles")
         {
@@ -690,10 +722,12 @@ impl DesignApp {
         }
     }
 
-    /// A Paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
-    /// alert asks it, and its OK pastes again with the answers. Returns whether it asked.
-    pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Result<Value, String>) -> bool {
-        let Some(question) = result.as_ref().ok().and_then(|r| r.get("profileQuestion")).and_then(Value::as_object).filter(|_| id == "edit.paste")
+    /// A paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
+    /// alert asks it, and its OK runs the same paste again with the answers, over the objects
+    /// taken from the clipboard now (`dropped`: what they lose). Returns whether it asked.
+    pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Result<Value, String>, dropped: &[String]) -> bool {
+        let Some(question) =
+            result.as_ref().ok().and_then(|r| r.get("profileQuestion")).and_then(Value::as_object).filter(|_| asks_paste_profiles(id))
         else {
             return false;
         };
@@ -711,8 +745,9 @@ impl DesignApp {
         if let Some(o) = again.as_object_mut() {
             o.remove("askProfiles");
         }
-        let extra = json!({"paste": true, "pasteParams": again}).as_object().cloned().unwrap_or_default();
-        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(questions, extra));
+        self.asked_paste = self.session.clipboard.clone().map(|clip| (clip, dropped.to_vec()));
+        let extra = json!({"paste": true, "pasteCommand": id, "pasteParams": again}).as_object().cloned().unwrap_or_default();
+        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(self, questions, extra));
         true
     }
 
@@ -883,6 +918,11 @@ impl DesignApp {
             ctx.send_viewport_cmd(command);
         }
     }
+}
+
+/// The paste commands that ask the profile question Paste asks.
+fn asks_paste_profiles(id: &str) -> bool {
+    matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto")
 }
 
 /// The last component of a delivered file's name (either kind of separator).

@@ -138,6 +138,8 @@ impl DesignApp {
             other_pane: None,
             power_zoom: None,
             color_applied: false,
+            queued_open_dialogs: Default::default(),
+            asked_paste: None,
             perf: Perf::default(),
             synthetic: vec![],
             control_synthetic: vec![],
@@ -239,9 +241,9 @@ impl DesignApp {
         self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
     }
 
-    /// First frame only: load the saved colour profiles, make the saved Color Settings the working settings, and give
-    /// the shown document its colour context under them.
-    fn apply_saved_color_settings(&mut self) {
+    /// Once, before the first file opens (desktop startup) or else on the first frame: load the saved colour profiles,
+    /// make the saved Color Settings the working settings, and give the shown document its colour context under them.
+    pub fn apply_saved_color_settings(&mut self) {
         if self.color_applied {
             return;
         }

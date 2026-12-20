@@ -113,7 +113,12 @@ impl DesignApp {
                 Err(e) => {
                     let alert = json!({"title": "Can't Open the File", "file": o.name, "message": e});
                     self.status(e);
-                    self.ui.dialog = Some(crate::dialogs::Dialog::new("alert", alert));
+                    let alert = crate::dialogs::Dialog::new("alert", alert);
+                    if self.profile_alert_waits() {
+                        self.queued_open_dialogs.push_back(alert);
+                    } else {
+                        self.ui.dialog = Some(alert);
+                    }
                 }
             }
         }

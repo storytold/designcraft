@@ -259,6 +259,12 @@ pub struct DesignApp {
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
     /// The persisted colour settings have been applied this session.
     pub color_applied: bool,
+    /// Dialogs of opens that finished while an open's profile alert waited for its answer, shown in turn once no
+    /// dialog is open: a later open never replaces or answers an earlier one's question.
+    pub(crate) queued_open_dialogs: std::collections::VecDeque<dialogs::Dialog>,
+    /// What a Paste that asked its profile question took from the clipboard (and what that copy loses), so its answer
+    /// pastes those objects even when the clipboard holds another copy by then.
+    pub(crate) asked_paste: Option<(designcraft_engine::clipboard::ClipSnapshot, Vec<String>)>,
     pub perf: Perf,
     pub synthetic: Vec<egui::Event>,
     /// Control input stays separate from native-menu input until its frame is processed.
