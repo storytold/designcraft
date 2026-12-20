@@ -1045,6 +1045,24 @@ fn preset_heading_map_and_untagged_stories_in_tagged_pdf() {
     assert!(h2 < heading_at && heading_at < loose_at, "{tree}");
 }
 
+/// A plain group only gathers objects: a screen reader still reads the text of a frame in it.
+#[test]
+fn untagged_groups_keep_their_text_in_the_structure_tree() {
+    use designcraft_doc::{Content, Shape};
+    let mut d = doc_with_text("Grouped words");
+    let frame = d.spreads[0].items[0].id;
+    let frame = d.take_item(frame).unwrap();
+    let lid = d.default_layer();
+    let shape = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(36.0, 320.0, 200.0, 400.0)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![frame, std::sync::Arc::new(shape)] };
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    d.check().unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let tree = structure(&bytes);
+    assert!(tree.contains("P(") && tree.contains("Grouped"), "{tree}");
+}
+
 /// `/ListNumbering` values of every `/L` structure element in reading order.
 fn list_numberings(bytes: &[u8]) -> Vec<String> {
     use hayro_interpret::hayro_syntax::Pdf;

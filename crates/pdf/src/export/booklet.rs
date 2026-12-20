@@ -163,6 +163,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
+        tag_through: false,
         tag_anchor: None,
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,

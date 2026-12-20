@@ -128,6 +128,9 @@ pub(crate) struct Exporter<'a> {
     /// While drawing a story's frame for the structure tree: the story (text runs are tagged
     /// per paragraph, everything else in the frame is an artifact).
     pub(crate) tag_story: Option<designcraft_doc::StoryId>,
+    /// Tagged PDF: the group being drawn only gathers objects, so its children are tagged as if
+    /// they stood on the spread (stories, figures and artifacts of their own).
+    pub(crate) tag_through: bool,
     /// While drawing an object anchored in a story's text (not in a footnote or a cell): that
     /// story and the byte of the object's mark.
     tag_anchor: Option<(designcraft_doc::StoryId, usize)>,

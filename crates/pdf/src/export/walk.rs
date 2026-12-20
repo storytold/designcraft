@@ -44,7 +44,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// A spread or parent item, inside its structure tag when tagging.
+    /// A spread or parent item, or a child of a plain group, inside its structure tag when tagging.
     fn top_item(&mut self, s: &mut Surface, it: &Item, parent: Affine, page: Option<usize>, on_parent: bool) {
         if !self.opts.tagged || !item_exported(it) {
             return self.item(s, it, parent, page);
@@ -55,6 +55,14 @@ impl Exporter<'_> {
             || matches!(it.content, Content::Graphic(_))
             || it.has_nested_items()
             || designcraft_doc::struct_role(&it.xml_tag) == designcraft_doc::StructRole::Figure;
+        if !on_parent && !figure && !it.is_artifact() && it.is_group() && !it.children().is_empty() {
+            // A plain group only gathers objects: its text stays readable and its graphics stay
+            // figures, each tagged as if it stood on the spread.
+            let outer = std::mem::replace(&mut self.tag_through, true);
+            self.item(s, it, parent, page);
+            self.tag_through = outer;
+            return;
+        }
         if on_parent || it.is_artifact() || (story.is_none() && !figure) {
             // Page furniture and decoration.
             let kind = if on_parent { ArtifactType::Page } else { ArtifactType::Other };
@@ -455,9 +463,15 @@ impl Exporter<'_> {
 
     fn draw_group_children(&mut self, s: &mut Surface, it: &Item, xf: Affine, page: Option<usize>) {
         let pushes = Self::push_group(s, it.opacity, it.blend) + Self::push_isolation(s, it);
+        let through = std::mem::take(&mut self.tag_through);
         for child in drawn_children(it) {
-            self.item(s, child, xf, page);
+            if through {
+                self.top_item(s, child, xf, page, false);
+            } else {
+                self.item(s, child, xf, page);
+            }
         }
+        self.tag_through = through;
         for _ in 0..pushes {
             s.pop();
         }
