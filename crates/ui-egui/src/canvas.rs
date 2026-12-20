@@ -36,9 +36,8 @@ use column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_at, spread_x_across};
 #[cfg(test)]
 pub(crate) use frames::item_canvas_xf;
 #[cfg(test)]
-#[cfg(test)]
-use frames::{LinkBadge, frame_x, overset_frames, overset_marks, ported_frames, text_frames_in};
-use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link_badges, link_statuses};
+use frames::{LinkBadge, frame_x, link_badges, overset_frames, overset_marks, ported_frames, text_frames_in};
+use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link_statuses, slot_link_badges};
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
@@ -71,9 +70,9 @@ use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
 pub use view::{
-    PageBox, apply_view_request, can_go_through_history, current_page, current_parent_page, current_slot, current_spread, current_spread_page,
-    drop_point, fit, go_through_history, go_to_page, go_to_spread_rect, page_box, page_box_go, page_target, set_zoom, show_spread, step_spread,
-    view_centre, zoom_at,
+    PageBox, apply_view_request, apply_view_shifts, can_go_through_history, current_page, current_parent_page, current_slot, current_spread,
+    current_spread_page, drop_point, fit, go_through_history, go_to_page, go_to_spread_rect, keep_views_in_place, page_box, page_box_go, page_target,
+    set_zoom, show_spread, step_spread, view_centre, zoom_at,
 };
 
 pub const RULER: f32 = 15.0;
@@ -273,8 +272,22 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
         return;
     }
     let status = link_statuses(app, ctx, doc);
-    for (c, badge, col) in link_badges(doc, layout, xf, &status) {
-        draw_link_badge(painter, c, badge, col);
+    let clip = painter.clip_rect();
+    let mut badges = Vec::new();
+    for slot in &layout.slots {
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
+        badges.clear();
+        slot_link_badges(doc, slot, xf, &status, &mut badges);
+        if badges.is_empty() {
+            continue;
+        }
+        let slot_painter = painter.with_clip_rect(slot_clip);
+        for &(c, badge, col) in &badges {
+            draw_link_badge(&slot_painter, c, badge, col);
+        }
     }
 }
 
@@ -333,7 +346,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let Some(&v) = app.view() else { return };
     let xf = Xf::new(rect, &v);
     let doc = st.doc.clone();
-    let mut layout = CanvasLayout::new(&doc, st.editing_parents);
+    let mut layout = st.canvas_layout();
     if presenting && let Some(cur) = current_slot(app, &layout) {
         layout.slots = layout.slots.get(cur).copied().into_iter().collect();
     }
@@ -373,6 +386,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
     }
     if !preview {
+        // Each spread (page or parent) is bounded by its own pasteboard, drawn as a line set apart from it.
+        let pb_stroke = Stroke::new(hair, t.pasteboard_border);
+        for slot in layout.slots.iter().filter(|slot| in_view(&xf, clip, slot.pasteboard, 2.0)) {
+            painter.rect_stroke(xf.rect(slot.pasteboard), 0.0, pb_stroke, StrokeKind::Middle);
+        }
         let drag = ui.data(|d| d.get_temp::<GuideDrag>(egui::Id::unique(GUIDE_DRAG)));
         let press = ui.data(|d| d.get_temp::<GuidePress>(egui::Id::unique(GUIDE_PRESS)));
         let moving = drag.as_ref().zip(press).and_then(|(g, press)| moving_guides(app, &xf, rect, g, press));

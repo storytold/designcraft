@@ -20,6 +20,7 @@ use crate::{Result, Session};
 mod cell;
 mod clear;
 mod content;
+mod layout;
 mod navigate;
 mod options;
 mod registry;

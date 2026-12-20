@@ -9,7 +9,6 @@ use craft_ui_widgets::runtime::drag::{DropMark, DropTarget, DropZone, zone_targe
 use craft_ui_widgets::runtime::env::Label;
 use designcraft_doc::{Content, Item, ItemId};
 use designcraft_geom::Point;
-use designcraft_tools::CanvasLayout;
 use egui::{Pos2, Rect};
 use serde_json::json;
 
@@ -40,9 +39,9 @@ pub(crate) fn landing(app: &DesignApp, rect: Rect, area: Rect, at: Pos2) -> Opti
     let xf = Xf::new(rect, v);
     let st = app.session.active()?;
     let doc = &st.doc;
-    let layout = CanvasLayout::new(doc, st.editing_parents);
-    let (spread, sp) = layout.spread_at(xf.to_canvas(at))?;
+    let layout = st.canvas_layout();
     let tol = EDGE_PX / v.zoom.max(1e-6);
+    let (spread, sp) = layout.spread_containing(xf.to_canvas(at), tol)?;
     // Preview, Bleed and Slug draw only what prints.
     let probe = Probe { doc, p: sp, tol, printing: app.ui.screen_mode != ScreenMode::Normal };
     // The object in front under the pointer, locked or not: a drop on a locked object is refused, never handed to the

@@ -1152,6 +1152,60 @@ fn an_item_above_its_page_stays_off_a_spread_that_touches_at_the_spine() {
     assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
 }
 
+/// Per-spread pasteboard clips (`RenderOptions::spread_clips`) keep each spread's items inside
+/// its own pasteboard rectangle (including asymmetric enlarged pasteboards and items more than
+/// 2000 pt past the page) without bleeding onto neighbours (#4071).
+#[test]
+fn spread_clips_isolate_each_spread_and_allow_enlarged_pasteboards() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    // Spread 0 has a tall cyan box reaching well past its base bottom pasteboard (792 + 72 = 864).
+    let id0 = designcraft_doc::ItemId(d.alloc());
+    let mut tall =
+        Item::new(id0, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 750.0, 300.0, 1050.0)));
+    tall.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), tall, None).unwrap();
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(0.0, 792.0 + 144.0)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions {
+        background: Some([128, 128, 128, 255]),
+        spread_clips: vec![
+            (SpreadRef::Doc(0), Rect::new(-612.0, -72.0, 1224.0, 864.0)),
+            (SpreadRef::Doc(1), Rect::new(-612.0, 864.0, 1224.0, 1800.0)),
+        ],
+        ..RenderOptions::default()
+    };
+    let img = r.render(&d, &Cache::new(), &placed, (612, 1200), Affine::IDENTITY, &opts);
+    // Inside spread 0's bottom pasteboard: cyan box is visible.
+    let inside = img.pixel(200, 840);
+    assert!(inside[0] < 80 && inside[2] > 150, "inside spread 0 pasteboard: {inside:?}");
+    // Below spread 0's pasteboard boundary (y 864) the box is clipped: at y 880 spread 1's own
+    // pasteboard (its page starts at 936) and at y 960 its page look like the pixels beside them,
+    // where the box never reaches.
+    assert_eq!(img.pixel(200, 880), img.pixel(500, 880), "clipped in spread 1 pasteboard");
+    assert_eq!(img.pixel(200, 960), img.pixel(500, 960), "clipped on spread 1 paper");
+
+    // An enlarged pasteboard whose clip ends 2458 pt below the page (792) must not be culled by the old
+    // 2000 pt margin.
+    let id_far = designcraft_doc::ItemId(d.alloc());
+    let mut far =
+        Item::new(id_far, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 3100.0, 300.0, 3200.0)));
+    far.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), far, None).unwrap();
+    let opts_far = RenderOptions {
+        background: Some([128, 128, 128, 255]),
+        spread_clips: vec![(SpreadRef::Doc(0), Rect::new(-612.0, -72.0, 1224.0, 3250.0))],
+        ..RenderOptions::default()
+    };
+    let img_far = r.render(&d, &Cache::new(), &placed[..1], (400, 300), Affine::translate(Vec2::new(0.0, -3000.0)), &opts_far);
+    let seen = img_far.pixel(200, 150);
+    assert!(seen[0] < 80 && seen[2] > 150, "item in enlarged pasteboard > 2000 pt away is rendered: {seen:?}");
+}
+
 /// A group paints its members wherever it is drawn: a member whose own layer is hidden still shows, which is why a
 /// swatch dropped on it colours it. The control hides the member itself, which does not paint.
 #[test]
