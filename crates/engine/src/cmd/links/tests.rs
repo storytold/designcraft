@@ -1443,3 +1443,113 @@ fn update_right_after_opening_reads_a_changed_file() {
     assert_ne!(a.pixels, Some((10, 10)), "the graphic takes the changed file");
     assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
 }
+
+/// The size rule: a placement relinked to a file of another shape fits the old graphic's box
+/// (inside it, touching two opposite sides, uniformly scaled) with Relink Preserves Image
+/// Dimensions on; with it off it keeps its scale; an auto-fit frame fits the new file either way.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn relink_sizes_the_new_file_by_the_preference_or_the_frame_fitting() {
+    use designcraft_doc::Graphic;
+    use designcraft_geom::Rect;
+    let dir = TempDir::new("size-rule");
+    let wide = dir.0.join("wide.png");
+    std::fs::write(&wide, png(20, 10)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    // Square graphics of files of their own, each 100 pt wide in a frame of its size.
+    let place = |s: &mut Session, k: u32| {
+        let path = dir.0.join(format!("square{k}.png"));
+        std::fs::write(&path, png(10 + 2 * k, 10 + 2 * k)).unwrap();
+        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": 36 + 150 * k, "y": 72, "width": 100})).unwrap();
+        crate::cmd::native_links::wait(s);
+        (ItemId(r["id"].as_u64().unwrap()), r["asset"].as_u64().unwrap())
+    };
+    let (on, off, fit) = (place(&mut s, 0), place(&mut s, 1), place(&mut s, 2));
+    s.execute("object.fittingOptions", &json!({"ids": [fit.0.0], "autoFit": true, "fitting": "fitProportionally"})).unwrap();
+    let graphic = |s: &Session, id: ItemId| s.doc().unwrap().doc.item(id).and_then(Item::graphic).unwrap().clone();
+    let bbox = |g: &Graphic| g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1));
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let uniform = |g: &Graphic| close(bbox(g).width() / g.size.0, bbox(g).height() / g.size.1);
+    // Inside `outer`, touching it on two opposite sides.
+    let fits = |b: Rect, outer: Rect| {
+        let inside = b.x0 >= outer.x0 - 1e-6 && b.y0 >= outer.y0 - 1e-6 && b.x1 <= outer.x1 + 1e-6 && b.y1 <= outer.y1 + 1e-6;
+        inside && ((close(b.x0, outer.x0) && close(b.x1, outer.x1)) || (close(b.y0, outer.y0) && close(b.y1, outer.y1)))
+    };
+    let path = wide.to_string_lossy();
+
+    s.prefs.relink_preserves_dimensions = true;
+    let before = graphic(&s, on.0);
+    s.execute("links.relink", &json!({"asset": on.1, "path": path})).unwrap();
+    let after = graphic(&s, on.0);
+    assert!(after.size.0 > after.size.1, "the graphic takes the new file's shape");
+    assert!(fits(bbox(&after), bbox(&before)) && uniform(&after), "on: the new file fits the old box, undistorted");
+
+    let before = graphic(&s, off.0);
+    s.execute("links.relink", &json!({"asset": off.1, "path": path, "preserveDimensions": false})).unwrap();
+    let after = graphic(&s, off.0);
+    assert!(close(bbox(&after).width() / after.size.0, bbox(&before).width() / before.size.0) && uniform(&after), "off: the scale stays");
+    assert_ne!(bbox(&after), bbox(&before), "off: the box follows the new file's shape");
+
+    let frame = s.doc().unwrap().doc.item(fit.0).unwrap().inner_bounds();
+    s.execute("links.relink", &json!({"asset": fit.1, "path": path, "preserveDimensions": false})).unwrap();
+    assert!(fits(bbox(&graphic(&s, fit.0)), frame), "an auto-fit frame fits the new file whatever the preference");
+}
+
+/// A 2×2 uncompressed RGB TIFF.
+#[cfg(not(target_arch = "wasm32"))]
+fn rgb_tiff() -> Vec<u8> {
+    let mut tiff = b"II".to_vec();
+    tiff.extend(42u16.to_le_bytes());
+    tiff.extend(8u32.to_le_bytes());
+    tiff.extend(10u16.to_le_bytes());
+    // Width, height, bits per sample (at 134), no compression, RGB, strip offset (140), samples
+    // per pixel, rows per strip, strip byte count, chunky planes.
+    for (tag, ty, count, value) in [
+        (256u16, 4u16, 1u32, 2u32),
+        (257, 4, 1, 2),
+        (258, 3, 3, 134),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, 1, 140),
+        (277, 3, 1, 3),
+        (278, 4, 1, 2),
+        (279, 4, 1, 12),
+        (284, 3, 1, 1),
+    ] {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(ty.to_le_bytes());
+        tiff.extend(count.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend(0u32.to_le_bytes());
+    for _ in 0..3 {
+        tiff.extend(8u16.to_le_bytes());
+    }
+    tiff.extend([255, 0, 0].repeat(4));
+    tiff
+}
+
+/// A TIFF may have layers, and nothing read from it says whether it does: a relink to one keeps
+/// the placement's layer options (#3917).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn tiff_relink_keeps_the_placement_s_layer_options() {
+    let dir = TempDir::new("tiff-layers");
+    let (a, t) = (dir.0.join("a.png"), dir.0.join("layered.tif"));
+    std::fs::write(&a, png(10, 10)).unwrap();
+    std::fs::write(&t, rgb_tiff()).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    let (id, aid) = (ItemId(r["id"].as_u64().unwrap()), r["asset"].as_u64().unwrap());
+    let mut g = s.doc().unwrap().doc.item(id).and_then(Item::graphic).unwrap().clone();
+    g.layer_options = Some(designcraft_doc::GraphicLayerOptions::default());
+    Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(id).unwrap().content = Content::Graphic(g);
+
+    s.execute("links.relink", &json!({"asset": aid, "path": t.to_string_lossy()})).unwrap();
+    let g = s.doc().unwrap().doc.item(id).and_then(Item::graphic).unwrap().clone();
+    assert_eq!(s.doc().unwrap().doc.assets[&g.asset].mime, "image/tiff", "the graphic shows the TIFF");
+    assert!(g.layer_options.is_some(), "the placement keeps its layer options");
+}
