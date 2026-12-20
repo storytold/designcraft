@@ -342,9 +342,7 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         on = v;
     }
     let mut warning = None;
-    if on
-        && let Some(name) = &toggle
-    {
+    if on && let Some(name) = &toggle {
         if app.session.active().is_none() {
             return Err("no document".into());
         }

@@ -654,7 +654,8 @@ fn idml_export_writes_a_bounding_box_crop_as_the_box_it_draws() {
                 g.size = size;
             }
         }
-        let (bytes, _) = crate::cmd::interchange::idml_bytes(&d, &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() }).unwrap();
+        let (bytes, _) =
+            crate::cmd::interchange::idml_bytes(&d, &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() }).unwrap();
         let bounds = graphic_bounds(&bytes);
         assert!(close(&bounds, &user), "{size:?}: {bounds:?} vs {user:?}");
 

@@ -131,9 +131,10 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         Some(designcraft_doc::SpreadRef::Doc(si)) => Some(si),
         _ => None,
     };
-    let none_shown = sep.as_ref().zip(spread.and_then(|si| app.canvas.separations.sheet(si))).is_some_and(|(sep, sheet)| {
-        sheet.as_ref().is_ok_and(|sheet| !sheet.plates.inks.is_empty() && sep.shown(sheet).is_empty())
-    });
+    let none_shown = sep
+        .as_ref()
+        .zip(spread.and_then(|si| app.canvas.separations.sheet(si)))
+        .is_some_and(|(sep, sheet)| sheet.as_ref().is_ok_and(|sheet| !sheet.plates.inks.is_empty() && sep.shown(sheet).is_empty()));
     let mut run: Option<serde_json::Value> = None;
     Stack::new().id_salt("separations").fill_width().show(ui, |ui, _| {
         if let Some(p) = mode_actions(ui, &lang, sep.is_some(), sep.as_ref().and_then(|s| s.ink_limit)) {
@@ -194,25 +195,26 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let app_ref: &DesignApp = app;
     // A plate row: its eye (`Some(shown)`; the All Inks row has none), swatch, button and the percentage under the
     // pointer, muted while the plate is hidden. Returns whether the eye and the button were clicked.
-    let row = |ui: &mut egui::Ui, eye: Option<bool>, selected: bool, color: Option<egui::Color32>, plate: Option<usize>, name: &str, value: String| {
-        let (mut toggled, mut clicked) = (false, false);
-        let muted = eye == Some(false);
-        Row::new().id_salt(("separations_row", plate)).fill_width().show(ui, |ui, _| {
-            if let Some(on) = eye {
-                toggled |= plate_eye(app_ref, ui, si, name, on);
-            }
-            Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
-                if let Some(c) = color {
-                    cx.painter.rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0)), 1.0, c);
+    let row =
+        |ui: &mut egui::Ui, eye: Option<bool>, selected: bool, color: Option<egui::Color32>, plate: Option<usize>, name: &str, value: String| {
+            let (mut toggled, mut clicked) = (false, false);
+            let muted = eye == Some(false);
+            Row::new().id_salt(("separations_row", plate)).fill_width().show(ui, |ui, _| {
+                if let Some(on) = eye {
+                    toggled |= plate_eye(app_ref, ui, si, name, on);
                 }
-            })
-            .id_salt(("separations_swatch", plate))
-            .show(ui);
-            clicked |= ink_plate_button(app_ref, ui, &sheet, si, plate, name, selected);
-            Text::new(value.clone()).role(TypeRole::Caption).shade(if muted { Shade::Muted } else { Shade::Normal }).show(ui);
-        });
-        (toggled, clicked)
-    };
+                Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
+                    if let Some(c) = color {
+                        cx.painter.rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0)), 1.0, c);
+                    }
+                })
+                .id_salt(("separations_swatch", plate))
+                .show(ui);
+                clicked |= ink_plate_button(app_ref, ui, &sheet, si, plate, name, selected);
+                Text::new(value.clone()).role(TypeRole::Caption).shade(if muted { Shade::Muted } else { Shade::Normal }).show(ui);
+            });
+            (toggled, clicked)
+        };
     let mut pick: Option<serde_json::Value> = None;
     Stack::new().id_salt("separations_plates").fill_width().show(ui, |ui, _| {
         Divider::horizontal().show(ui);

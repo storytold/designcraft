@@ -1611,7 +1611,10 @@ mod layout_place_tests {
         let mut src = Session::new();
         src.execute("file.new", &json!({})).unwrap();
         src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         let idml_path = pkg_dir.join("src.idml");
         std::fs::write(&idml_path, idml).unwrap();
 
@@ -1652,7 +1655,10 @@ mod layout_place_tests {
         let mut src = Session::new();
         src.execute("file.new", &json!({})).unwrap();
         src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         let idml_path = dir.path().join("src.idml");
         std::fs::write(&idml_path, idml).unwrap();
 

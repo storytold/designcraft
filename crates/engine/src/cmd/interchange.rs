@@ -949,7 +949,10 @@ mod tests {
         let mut session = Session::new();
         session.execute("file.new", &json!({})).unwrap();
         session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
-        let idml = designcraft_idml::export_idml_with(&session.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() });
+        let idml = designcraft_idml::export_idml_with(
+            &session.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
         let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
@@ -1386,7 +1389,10 @@ mod tests {
             doc_src.execute("edit.deselectAll", &json!({})).unwrap();
             doc_src.execute("file.place", &json!({"path": pdf_path, "pdfCrop": "trim", "width": 630, "x": x, "y": 10})).unwrap();
         }
-        let idml = designcraft_idml::export_idml_with(&doc_src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() });
+        let idml = designcraft_idml::export_idml_with(
+            &doc_src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         // Drop the second placement's GraphicBounds so `resolve_pdf_crops` must also apply the
         // precomputed crop size to a boundsless frame after linking.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -1434,7 +1440,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         // Strip only the second <Contents> element so the embedded graphic appears first and still
         // shares its LinkResourceURI with the later linked placement.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -1504,7 +1513,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         let imported = import(&idml, Some(&dir.path().join("x.idml"))).unwrap();
 
         // Both URI spellings of page 1 Trim deduplicate once resolved to the same path; page 2 and
