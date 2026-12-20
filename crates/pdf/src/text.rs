@@ -66,7 +66,7 @@ fn paint_fill(paint: Paint) -> Fill {
 
 /// Private-use characters DesignCraft stores for markers (page numbers, section markers, breaks).
 fn is_marker(c: char) -> bool {
-    ('\u{E000}'..='\u{E1FF}').contains(&c)
+    designcraft_doc::is_story_marker(c)
 }
 
 /// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own.

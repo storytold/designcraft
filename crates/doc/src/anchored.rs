@@ -22,7 +22,7 @@ use crate::story::Story;
 
 /// How deep anchored text frames (and footnotes and cells) are followed into each other: the
 /// nesting [`Document::check`] accepts.
-const NESTING: usize = 64;
+pub(crate) const NESTING: usize = 64;
 
 /// An anchored object's position in the text.
 pub const OBJECT_MARK: char = '\u{E00E}';
@@ -137,18 +137,12 @@ impl Default for AnchoredObject {
 impl Story {
     /// Insert an anchored object at `pos`.
     pub fn insert_object(&mut self, pos: usize, obj: AnchoredObject) {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        self.insert(pos, &OBJECT_MARK.to_string());
-        let k = self.text[..pos].matches(OBJECT_MARK).count();
-        self.objects[k] = Arc::new(obj);
+        self.insert_point::<crate::marks::ObjectKind>(pos, obj);
     }
 
     /// The anchored object whose mark is at byte `pos`.
     pub fn object_at(&self, pos: usize) -> Option<&AnchoredObject> {
-        if !self.text[pos.min(self.text.len())..].starts_with(OBJECT_MARK) {
-            return None;
-        }
-        self.objects.get(self.text[..pos].matches(OBJECT_MARK).count()).map(|o| &**o)
+        self.point_at::<crate::marks::ObjectKind>(pos)
     }
 }
 
@@ -236,6 +230,58 @@ fn remap_adopted_captions(st: &mut Story, ids: &HashMap<ItemId, ItemId>, depth: 
     for table in st.tables.values_mut() {
         for cell in &mut Arc::make_mut(table).cells {
             remap_adopted_captions(&mut cell.text, ids, depth + 1);
+        }
+    }
+}
+
+/// Caption links of the anchored objects in `st`'s table cells, at any depth (cells, and the notes
+/// and tables inside them), by item id.
+pub(crate) fn captions_in_tables(st: &Story) -> HashMap<ItemId, ItemId> {
+    fn scope(st: &Story, out: &mut HashMap<ItemId, ItemId>, depth: usize) {
+        out.extend(st.objects.iter().filter_map(|o| Some((o.item.id, o.caption_id?))));
+        if depth >= NESTING {
+            return;
+        }
+        for note in st.notes.iter().chain(&st.endnotes) {
+            scope(&note.text, out, depth + 1);
+        }
+        for cell in st.tables.values().flat_map(|t| &t.cells) {
+            scope(&cell.text, out, depth + 1);
+        }
+    }
+    let mut out = HashMap::new();
+    for cell in st.tables.values().flat_map(|t| &t.cells) {
+        scope(&cell.text, &mut out, 1);
+    }
+    out
+}
+
+/// Give the anchored objects in the cells of `st`'s tables `ids` (at any depth) that have no
+/// caption link the one `links` names for them.
+pub(crate) fn restore_captions_in_tables(st: &mut Story, ids: &HashSet<u64>, links: &HashMap<ItemId, ItemId>) {
+    fn scope(st: &mut Story, links: &HashMap<ItemId, ItemId>, depth: usize) {
+        for obj in &mut st.objects {
+            if obj.caption_id.is_none()
+                && let Some(&caption) = links.get(&obj.item.id)
+            {
+                Arc::make_mut(obj).caption_id = Some(caption);
+            }
+        }
+        if depth >= NESTING {
+            return;
+        }
+        for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+            scope(&mut Arc::make_mut(note).text, links, depth + 1);
+        }
+        for table in st.tables.values_mut() {
+            for cell in &mut Arc::make_mut(table).cells {
+                scope(&mut cell.text, links, depth + 1);
+            }
+        }
+    }
+    for (_, table) in st.tables.iter_mut().filter(|(id, _)| ids.contains(id)) {
+        for cell in &mut Arc::make_mut(table).cells {
+            scope(&mut cell.text, links, 1);
         }
     }
 }
@@ -828,6 +874,41 @@ mod tests {
             other => panic!("expected an invalid caption, got {other:?}"),
         };
         assert!(message.contains("claimed by more than one object"), "{message}");
+    }
+
+    #[test]
+    fn moving_image_or_caption_inside_story_keeps_caption_link() {
+        use crate::{Content, Graphic, Shape};
+        for move_caption in [false, true] {
+            let (mut d, sid) = doc();
+            let (_, caption) = anchor(&mut d, sid, "Caption");
+            let image = ItemId(d.alloc());
+            let mut item =
+                Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
+            item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(999),
+                size: (30.0, 20.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            let mut obj = AnchoredObject::new(item, Default::default());
+            obj.caption_id = Some(caption);
+            let st = d.story_mut(sid).unwrap();
+            st.insert_object(0, obj);
+            let mark = OBJECT_MARK.len_utf8();
+            let range = if move_caption { st.len() - mark..st.len() } else { 0..mark };
+            let to = if move_caption { 0 } else { st.len() };
+            let moved = st.move_text(range.clone(), to);
+            assert_ne!(moved, range, "the object mark moved");
+            let image_obj = st.objects.iter().find(|o| o.item.id == image).unwrap();
+            assert_eq!(image_obj.caption_id, Some(caption));
+        }
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub mod ids;
 pub mod index;
 pub mod item;
 pub mod items;
+pub mod marks;
 pub mod mojikumi;
 pub mod notes;
 pub mod numbering;
@@ -68,6 +69,7 @@ pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
 pub use items::{ItemFlags, ItemList};
+pub use marks::{AttrSpan, POINT_MARKS, PointAt, PointKind, PointPath, is_story_marker, without_markers};
 pub use notes::{
     CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MarksAfter,
     NoteMark,

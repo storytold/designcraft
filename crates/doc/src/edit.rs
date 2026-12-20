@@ -873,15 +873,13 @@ impl Document {
         st.chars = vec![CharRun { len: text.len(), format: fmt }];
         st.tables.clear();
         st.notes.clear();
-        st.fix_notes();
         st.endnotes.clear();
-        st.fix_endnotes();
         st.anchors.clear();
         st.xrefs.clear();
         st.index_refs.clear();
         st.objects.clear();
         st.editorial.clear();
-        st.fix_marks();
+        st.fix_points();
         st.rev = st.rev.wrapping_add(1);
         self.prune_story_text_ranges(sid);
         Ok(())

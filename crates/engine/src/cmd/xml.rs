@@ -62,7 +62,7 @@ fn esc(s: &str) -> String {
 
 /// Plain text of a story (markers dropped, forced breaks as newlines).
 fn plain(t: &str) -> String {
-    t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
+    designcraft_doc::without_markers(t).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
 }
 
 /// A paragraph's text with inline-tagged runs as elements.

@@ -26,7 +26,7 @@ const TOLERANCE: f64 = 0.3;
 
 /// Private-use characters DesignCraft stores for markers (page numbers, section markers, breaks).
 fn is_marker(c: char) -> bool {
-    ('\u{E000}'..='\u{E1FF}').contains(&c)
+    designcraft_doc::is_story_marker(c)
 }
 
 /// One piece of a line: a cluster's text and where the composer put it.
