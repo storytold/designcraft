@@ -434,7 +434,7 @@ pub(crate) mod framework {
     /// Delete or Backspace in a style list (`CollectionEvent::Delete`, which names the selected rows when the focused row is
     /// selected, else that row): the Delete Style dialog for its styles, built-in ones left out. Nothing while
     /// select-by-name takes the keys, or when no style is left.
-    pub(in crate::panels) fn delete_key(kind: StyleKind, event: &CollectionEvent<StyleRow>, names: &NameSelect) -> Option<Act> {
+    pub(in crate::panels) fn delete_key<E>(kind: StyleKind, event: &CollectionEvent<StyleRow, E>, names: &NameSelect) -> Option<Act> {
         let CollectionEvent::Delete(keys) = event else { return None };
         if names.armed() {
             return None;
