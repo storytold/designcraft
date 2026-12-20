@@ -264,6 +264,9 @@ struct Item {
     cjk: f64,
     /// A word space set as a box (a no-break space): its line has a word space.
     space_box: bool,
+    /// Word-space shrink down to the minimum word spacing (a glue, or a word space set as a box),
+    /// excluding mojikumi and line-edge shrink: what a line can close up past the minimum.
+    ws_shrink: f64,
     /// A forced break whose line is set justified: its stretch is held to the pass's tolerance
     /// like any other line's, instead of being taken whatever it is.
     rated: bool,
@@ -289,6 +292,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            ws_shrink: 0.0,
             rated: false,
         }
     }
@@ -309,6 +313,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            ws_shrink: 0.0,
             rated: false,
         }
     }
@@ -329,6 +334,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            ws_shrink: 0.0,
             rated: false,
         }
     }
@@ -662,6 +668,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
                     gl.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
                 }
                 gl.over = sp.space_overflow(g);
+                gl.ws_shrink = sh;
                 last_space = it.len();
                 it.push(gl);
                 ig.push(i);
@@ -706,6 +713,9 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         bx.start_elastic = crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only());
         bx.cjk = sp.cjk_overflow(g);
         bx.space_box = g.is_justify_space();
+        if bx.space_box {
+            bx.ws_shrink = sp.space_elastic(g).1;
+        }
         it.push(bx);
         ig.push(i);
         let next_is_space = glyphs.get(i + 1).is_none_or(|n| n.is_space());
@@ -771,6 +781,7 @@ struct Node {
     tw: f64,
     ty: [f64; 3],
     tz: [f64; 3],
+    tq: f64,
     to: f64,
     demerits: f64,
     prev: Option<usize>,
@@ -958,6 +969,8 @@ struct PrefixSums {
     sc: Vec<f64>,
     /// Word spaces set as boxes before each item.
     sb: Vec<u32>,
+    /// Word-space shrink only (see [`Item::ws_shrink`]).
+    sq: Vec<f64>,
 }
 
 fn prefix_sums(items: &[Item]) -> PrefixSums {
@@ -967,6 +980,7 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     let mut so = vec![0.0; items.len() + 1];
     let mut sc = vec![0.0; items.len() + 1];
     let mut sb = vec![0; items.len() + 1];
+    let mut sq = vec![0.0; items.len() + 1];
     for (i, it) in items.iter().enumerate() {
         let (w, y, z) = match it.kind {
             Kind::Box | Kind::Glue => (it.w, it.st, it.sh),
@@ -976,12 +990,13 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
         so[i + 1] = so[i] + it.over;
         sc[i + 1] = sc[i] + it.cjk;
         sb[i + 1] = sb[i] + u32::from(it.space_box);
+        sq[i + 1] = sq[i] + it.ws_shrink;
         for t in 0..3 {
             sy[i + 1][t] = sy[i][t] + y[t];
             sz[i + 1][t] = sz[i][t] + z[t];
         }
     }
-    PrefixSums { sw, sy, sz, so, sc, sb }
+    PrefixSums { sw, sy, sz, so, sc, sb, sq }
 }
 
 /// Glyph advances, word-space advances and word-space counts up to each glyph: the raw material
@@ -1110,7 +1125,7 @@ impl CjkLineSums {
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
-    let PrefixSums { sw, sy, sz, so, sc, sb } = prefix_sums(items);
+    let PrefixSums { sw, sy, sz, so, sc, sb, sq } = prefix_sums(items);
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
@@ -1124,6 +1139,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         tw: first_hang,
         ty: [-first_elastic[0], 0.0, 0.0],
         tz: [-first_elastic[1], 0.0, 0.0],
+        tq: 0.0,
         to: 0.0,
         demerits: 0.0,
         prev: None,
@@ -1171,7 +1187,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // space is a word space set as a box: its line rates as it did.
             let over = so[b] - n.to;
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
-            let (mut r, feasible) = tiered_ratio(d, y, z, over, sp.space_underflow(z[0]));
+            let (mut r, feasible) = tiered_ratio(d, y, z, over, sp.space_underflow(sq[b] - n.tq));
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
@@ -1223,7 +1239,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             continue;
         }
         // Totals after the break: skip glue and penalties up to the next box.
-        let (mut tw, mut ty, mut tz, mut to) = (sw[b], sy[b], sz[b], so[b]);
+        let (mut tw, mut ty, mut tz, mut tq, mut to) = (sw[b], sy[b], sz[b], sq[b], so[b]);
         let mut i = b;
         while i < m {
             let x = items[i];
@@ -1237,6 +1253,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 Kind::Glue => {
                     tw += x.w;
                     to += x.over;
+                    tq += x.ws_shrink;
                     for t in 0..3 {
                         ty[t] += x.st[t];
                         tz[t] += x.sh[t];
@@ -1261,6 +1278,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     tw,
                     ty,
                     tz,
+                    tq,
                     to,
                     demerits: d,
                     prev: Some(a),

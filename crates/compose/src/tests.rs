@@ -10002,6 +10002,40 @@ fn push_out_first_pushes_out_where_the_line_could_be_squeezed() {
     }
 }
 
+/// Closing up past the minimum word spacing is for word spaces only: layout closes up nothing else
+/// past the minimum. A justified Paragraph-composer line with one word space and a lot of mojikumi
+/// shrink (the half-em blanks of full stops) must not be rated feasible beyond that shrink. The
+/// breaker once counted the word spaces as the line's whole word-tier shrink over the spacing
+/// range, so the mojikumi shrink earned an allowance layout cannot apply: it set a line of 13
+/// glyphs where 12 fit, 8 points past its measure.
+#[test]
+fn mojikumi_shrink_earns_no_close_up_past_the_minimum_word_spacing() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs: Vec<(char, char)> = "国。「」 ".chars().map(|c| (c, '\u{2014}')).collect();
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test Closeup Em", &glyphs).unwrap());
+    let face = designcraft_fonts::FontDb::global().face("DC Test Closeup Em", "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
+    let text = "国国「国国」。。。。 国国国国。。。。国国国国。。。。国国国国";
+    let (mut d, sid, _) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 8.0 * em, 300.0),
+        ParaAttrs {
+            mojikumi: Some("LineEndAllOneHalfEmEnum".into()),
+            align: Some(Align::LeftJustified),
+            world_ready: Some(false),
+            ..Default::default()
+        },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("DC Test Closeup Em".into());
+        f.over.size = Some(20.0);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    for l in all_lines(&cs) {
+        assert!(l.end_x <= l.x1 + 0.01, "a line of {} glyphs ends at {} past its measure {}", l.glyphs.len(), l.end_x, l.x1);
+    }
+}
+
 /// A paragraph that can compress: the Mojikumi table gives its ideographs shrinkable space, so
 /// a line ending before a 禁則 boundary can be pulled in (追い込み) or pushed out (追い出し).
 fn kinsoku_push_pull_doc(kind: Option<&str>) -> (Document, StoryId) {
