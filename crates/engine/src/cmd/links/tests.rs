@@ -611,10 +611,14 @@ fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, shared, "the first placement keeps A");
     assert_eq!(s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset, replacement, "only the second placement changes");
 
-    // Frame and placement geometry/fitting stay byte-for-byte the same except for Graphic.asset.
+    // The frame and the placement's fitting stay the same; only the asset, and the graphic's size and
+    // transform under the relink size rule (tested on its own), change.
     let mut after_second = s.doc().unwrap().doc.item(second_id).unwrap().clone();
+    let Content::Graphic(before_graphic) = &before_second.content else { panic!("the placed item is a graphic") };
     let Content::Graphic(after_graphic) = &mut after_second.content else { panic!("the placed item must remain a graphic") };
     after_graphic.asset = shared;
+    after_graphic.size = before_graphic.size;
+    after_graphic.xf = before_graphic.xf;
     assert_eq!(after_second, before_second);
 
     let go = s.execute("links.goTo", &json!({"item": second_id.0})).unwrap();

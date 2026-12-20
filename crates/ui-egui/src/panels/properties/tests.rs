@@ -308,8 +308,9 @@ fn relink_with_the_search_item_off_relinks_only_the_chosen_graphic() {
     app.run("file.new", json!({})).unwrap();
     for (name, shade) in [("a.png", 200), ("b.png", 90)] {
         let png = designcraft_render::Rendered { width: 10, height: 10, pixels: vec![shade; 400] }.to_png();
-        std::fs::write(from.join(name), &png).unwrap();
-        app.run("file.place", json!({"path": from.join(name).to_string_lossy()})).unwrap();
+        std::fs::write(from.join(name), crate::tests::past_auto_embed(&png)).unwrap();
+        // Onto the spread: without a placement parameter the second file would replace the first, which is selected.
+        app.run("file.place", json!({"path": from.join(name).to_string_lossy(), "spread": 0})).unwrap();
         std::fs::rename(from.join(name), to.join(name)).unwrap();
     }
     let row = |app: &mut DesignApp, name: &str| {

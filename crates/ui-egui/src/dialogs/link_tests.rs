@@ -74,6 +74,7 @@ fn pdf_export_asks_about_a_modified_link_before_the_file() {
     std::fs::write(&image, designcraft_render::Rendered { width: 12, height: 12, pixels: vec![40; 576] }.to_png()).unwrap();
     let ctx = crate::test_window::context();
     let mut app = opened(&doc, false);
+    app.services.write = Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string())));
     settle(&mut app, &ctx, DesignApp::link_rows, |problems| !problems.modified.is_empty());
     let pdf = dir.path().join("out.pdf");
     let answer = pdf.clone();
@@ -99,5 +100,5 @@ fn pdf_export_asks_about_a_modified_link_before_the_file() {
     app.settle_dialogs();
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "Update and Continue updates the link: {rows:?}");
-    assert!(pdf.exists(), "and goes on to the save step and the export");
+    assert!(pdf.exists(), "and goes on to the save step and the export: {:?}", app.ui.status);
 }
