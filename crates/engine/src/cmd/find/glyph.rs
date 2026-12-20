@@ -53,7 +53,8 @@ pub(super) fn params(d: &Document, p: &Value, change: bool) -> Result<Option<Val
 /// The glyph `v` names (`{family, style, char? | unicode? | gid?}`, param `key`). A glyph ID is
 /// looked up in the font; so is every change glyph, which sets text in that font.
 fn resolve(d: &Document, v: Option<&Value>, key: &str, need_face: bool, cmd: &str) -> Result<Glyph> {
-    let o: &Map<String, Value> = v.and_then(Value::as_object).ok_or_else(|| bad(cmd, format!("`{key}` is an object {{family, style, char | unicode | gid}}")))?;
+    let o: &Map<String, Value> =
+        v.and_then(Value::as_object).ok_or_else(|| bad(cmd, format!("`{key}` is an object {{family, style, char | unicode | gid}}")))?;
     let text = |k: &str| match o.get(k) {
         Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
         _ => Err(bad(cmd, format!("`{key}.{k}` is a font {k} name"))),
@@ -78,9 +79,15 @@ fn resolve(d: &Document, v: Option<&Value>, key: &str, need_face: bool, cmd: &st
                 _ => return Err(bad(cmd, format!("`{key}.char` is one character"))),
             }
         }
-        "unicode" => unicode(o.get("unicode")).ok_or_else(|| bad(cmd, format!("`{key}.unicode` is a Unicode value: \"U+20AC\", \"20AC\" or a number")))?,
+        "unicode" => {
+            unicode(o.get("unicode")).ok_or_else(|| bad(cmd, format!("`{key}.unicode` is a Unicode value: \"U+20AC\", \"20AC\" or a number")))?
+        }
         _ => {
-            let gid = o.get("gid").and_then(Value::as_u64).and_then(|g| u32::try_from(g).ok()).ok_or_else(|| bad(cmd, format!("`{key}.gid` is a glyph ID")))?;
+            let gid = o
+                .get("gid")
+                .and_then(Value::as_u64)
+                .and_then(|g| u32::try_from(g).ok())
+                .ok_or_else(|| bad(cmd, format!("`{key}.gid` is a glyph ID")))?;
             face()?
                 .char_for_glyph(gid)
                 .ok_or_else(|| bad(cmd, format!("glyph {gid} has no Unicode value in {family} {style}; it can't be searched yet")))?

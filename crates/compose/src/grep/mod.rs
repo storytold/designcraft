@@ -477,7 +477,14 @@ impl Grep {
 
     /// The first match starting at or after byte `start`, with its replacement: `rep` expanded as
     /// [`Self::replacements`] does, refused if it would pass `max_bytes`.
-    pub fn replacement_at(&self, text: &str, start: usize, rep: &Replacement, clip: ClipText<'_>, max_bytes: usize) -> Result<Option<(Range<usize>, Expanded)>, GrepError> {
+    pub fn replacement_at(
+        &self,
+        text: &str,
+        start: usize,
+        rep: &Replacement,
+        clip: ClipText<'_>,
+        max_bytes: usize,
+    ) -> Result<Option<(Range<usize>, Expanded)>, GrepError> {
         if start > text.len() || !text.is_char_boundary(start) {
             return Ok(None);
         }

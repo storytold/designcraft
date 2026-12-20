@@ -11,10 +11,14 @@ use egui::Ui;
 /// Which field a menu serves.
 #[derive(Clone, Copy)]
 pub(crate) enum SpecialPickerMode {
-    Text { find: bool },
+    Text {
+        find: bool,
+    },
     GrepFind,
     /// `allow_found`: Find what has a pattern, so Change to can name found text.
-    GrepChange { allow_found: bool },
+    GrepChange {
+        allow_found: bool,
+    },
 }
 
 impl SpecialPickerMode {
@@ -273,11 +277,7 @@ fn tail(mode: SpecialPickerMode) -> &'static [SpecialGroup] {
 /// The entries of `items` the field takes: Change to leaves out find-only entries, Find what the clipboard.
 fn offered(mode: SpecialPickerMode, items: &[Entry]) -> Vec<Entry> {
     let find = mode.find();
-    items
-        .iter()
-        .copied()
-        .filter(|e| if find { !matches!(e, Code('c' | 'C')) } else { !e.find_only() })
-        .collect()
+    items.iter().copied().filter(|e| if find { !matches!(e, Code('c' | 'C')) } else { !e.find_only() }).collect()
 }
 
 /// The menu as the field shows it: the top entries, then each non-empty submenu with its entries. Used by the menu

@@ -21,6 +21,7 @@ pub(crate) mod frame_forms;
 pub(crate) mod framework;
 pub(crate) mod import_forms;
 mod layout_forms;
+mod object_format;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
@@ -249,8 +250,8 @@ impl Dialog {
 
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
-        let before = (self.id == "findChange" && matches!(key, "scope" | "story" | "mode"))
-            .then(|| (find_mode(self) == "object", find_change_params(self)));
+        let before =
+            (self.id == "findChange" && matches!(key, "scope" | "story" | "mode")).then(|| (find_mode(self) == "object", find_change_params(self)));
         #[cfg(windows)]
         if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
             self.forget_printer_driver();

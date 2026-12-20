@@ -1166,7 +1166,8 @@ mod tests {
             assert!(literal.is_ok_and(|x| !x.text.contains('~')), "untranslated GREP change token {code:?} with only a Find Format");
             let (mut s, sid) = session_with("abcdefghi");
             let change = format!("{code}$1");
-            let r = s.execute("find.change", &json!({"find": "(a)(b)(c)(d)(e)(f)(g)(h)(i)", "change": change, "grep": true, "clipboard": "Z"})).unwrap();
+            let r =
+                s.execute("find.change", &json!({"find": "(a)(b)(c)(d)(e)(f)(g)(h)(i)", "change": change, "grep": true, "clipboard": "Z"})).unwrap();
             assert_eq!(r["count"], 1, "GREP change failed for {code:?}");
             let out = &s.doc().unwrap().doc.story(sid).unwrap().text;
             assert!(!out.is_empty() && !out.contains('~'), "GREP change {code:?} produced {out:?}");

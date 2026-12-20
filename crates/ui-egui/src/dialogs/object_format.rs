@@ -109,7 +109,8 @@ const WRAPS: [(&str, &str); 5] = [
 const TECHNIQUES: [(&str, &str); 2] = [("softer", "Softer"), ("precise", "Precise")];
 const FEATHER_CORNERS: [(&str, &str); 3] = [("sharp", "Sharp"), ("rounded", "Rounded"), ("diffused", "Diffused")];
 /// The stroke types a criterion or change can name (a dashed stroke needs its dashes, which this dialog has no field for).
-const STROKE_KINDS: [&str; 10] = ["solid", "dotted", "thickThin", "thinThick", "thinThin", "thickThick", "thinThickThin", "thickThinThick", "wavy", "hashed"];
+const STROKE_KINDS: [&str; 10] =
+    ["solid", "dotted", "thickThin", "thinThick", "thinThin", "thickThick", "thinThickThin", "thickThinThick", "wavy", "hashed"];
 
 /// Every attribute control: its category, `attrs` path, label and kind, in the order a category shows them.
 const FIELDS: &[(&str, &str, &str, Kind)] = &[
@@ -448,7 +449,8 @@ fn effect_switch(lang: &str, ui: &mut Ui, fd: &mut Dialog, effect: &str, caption
         Entry::new("off".to_owned(), tr(lang, "Off")),
         Entry::new(String::new(), tr(lang, if find { "Ignore" } else { "Leave" })),
     ];
-    let out = Segmented::new(caption.to_owned(), Bind::given(current.to_owned()), &entries).id_salt(("obj_format_effect", effect.to_owned())).show(ui);
+    let out =
+        Segmented::new(caption.to_owned(), Bind::given(current.to_owned()), &entries).id_salt(("obj_format_effect", effect.to_owned())).show(ui);
     if let Some(next) = out.events.committed().cloned().filter(|next| next != current) {
         match next.as_str() {
             "on" => fd.fields.insert(key, json!(true)),

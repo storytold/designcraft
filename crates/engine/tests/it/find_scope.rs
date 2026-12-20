@@ -90,9 +90,8 @@ fn glyph_search_finds_and_changes_the_character_in_one_font_only() {
     let starts: Vec<u64> = found.as_array().unwrap().iter().map(|m| m["start"].as_u64().unwrap()).collect();
     assert_eq!(starts, [0], "only the Q in that family and style: {found}");
 
-    let r = s
-        .execute("find.change", &json!({"glyph": serif_q, "changeGlyph": {"family": "Source Sans 3", "style": "Regular", "char": "R"}}))
-        .unwrap();
+    let r =
+        s.execute("find.change", &json!({"glyph": serif_q, "changeGlyph": {"family": "Source Sans 3", "style": "Regular", "char": "R"}})).unwrap();
     assert_eq!(r["count"], 1);
     assert_eq!(s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text, "R Q Q");
     assert_eq!(family_at(&mut s, 0), "Source Sans 3", "the change glyph's font");

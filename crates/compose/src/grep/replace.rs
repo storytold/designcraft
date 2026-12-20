@@ -33,7 +33,9 @@ pub enum Piece {
     Group(u8),
     Case(CaseOp),
     /// The clipboard's contents (`~c`/`^c` formatted, `~C`/`^C` unformatted).
-    Clipboard { formatted: bool },
+    Clipboard {
+        formatted: bool,
+    },
 }
 
 /// A parsed Change to string.

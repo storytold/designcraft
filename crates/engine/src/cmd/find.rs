@@ -355,7 +355,8 @@ impl Search {
                 }
                 let one = rep.expand(None, clip, max_bytes).map_err(|e| grep_change_err(e, max_bytes))?;
                 // Every match gets its own copy of the change: bounded before any is made.
-                let text_len = if one.text.contains(designcraft_doc::is_break_char) { normalized_break_len(&one.text, Some('\n')) } else { one.text.len() };
+                let text_len =
+                    if one.text.contains(designcraft_doc::is_break_char) { normalized_break_len(&one.text, Some('\n')) } else { one.text.len() };
                 let per_match = text_len.saturating_add(one.clip_at.len().saturating_mul(clip.formatted_len.unwrap_or(0)));
                 if found.len().saturating_mul(per_match) > max_bytes {
                     return Err(over_budget(&format!("changing {} matches to {} bytes each", found.len(), per_match), max_bytes));
@@ -745,9 +746,7 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
     let given = str_param(p, "clipboard");
     let copy = s.text_clipboard.as_ref();
     let mut out = ChangeClip::default();
-    if formatted
-        && let Some((slice, _, source)) = copy.filter(|(_, plain, _)| given.is_none_or(|g| g.replace("\r\n", "\n") == *plain))
-    {
+    if formatted && let Some((slice, _, source)) = copy.filter(|(_, plain, _)| given.is_none_or(|g| g.replace("\r\n", "\n") == *plain)) {
         let mut sl = super::edit::strip_objects(slice);
         while let Some(i) = sl.text.find([designcraft_doc::OBJECT_MARK, designcraft_doc::ANCHOR_MARK]) {
             let n = sl.text[i..].chars().next().map_or(1, char::len_utf8);
