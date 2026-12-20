@@ -63,20 +63,38 @@ fn compose_using_picks_the_exceptions_that_break_a_word() {
     assert!(opened["wordListConflicts"].as_u64().is_some_and(|n| n > 0), "{opened}");
 }
 
-#[test]
-fn user_dictionaries_set_during_a_data_preview_reach_the_template_it_restores() {
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
+/// A new document under a data-merge preview: the saved template is stashed and a filled copy
+/// shows.
+fn preview_a_record(s: &mut Session) {
     let st = s.active_mut().unwrap();
     let template = st.doc.clone();
     let mut filled = (*template).clone();
     filled.title = "record 1".into();
     st.preview_stash = Some(template);
     st.doc = std::sync::Arc::new(filled);
+}
 
+#[test]
+fn user_dictionaries_set_during_a_data_preview_reach_the_template_it_restores() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    preview_a_record(&mut s);
     s.set_user_dictionaries(user_dictionary());
     s.stop_data_preview();
     let st = s.active().unwrap();
     assert_eq!(st.doc.dictionaries.generation, s.user_dictionaries().generation);
     assert!(!st.is_dirty(), "the restored template is still the saved document");
+}
+
+#[test]
+fn cancelling_a_gesture_begun_before_a_data_preview_keeps_the_template_saved() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.begin_interaction("Move").unwrap();
+    preview_a_record(&mut s);
+    s.set_user_dictionaries(user_dictionary());
+    s.cancel_interaction();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.dictionaries.generation, s.user_dictionaries().generation);
+    assert!(!st.is_dirty(), "the template the gesture began on is still the saved document");
 }
