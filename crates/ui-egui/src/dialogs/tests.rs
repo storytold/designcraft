@@ -537,6 +537,32 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
 }
 
 #[test]
+fn diagonal_lines_dialog_is_refused_when_rows_sort_under_equal_text() {
+    use designcraft_doc::DiagonalLines::{Crossed, None as No};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let tid = table_document_for_diagonals(&mut app);
+    for (r, (a, b)) in [("same", "B"), ("same", "A")].into_iter().enumerate() {
+        app.run("table.setCell", json!({"rows": [r, r], "cols": [0, 0], "text": a})).unwrap();
+        app.run("table.setCell", json!({"rows": [r, r], "cols": [1, 1], "text": b})).unwrap();
+    }
+    app.run("table.select", json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+    // An edit outside the table leaves the target cell where it was: OK applies.
+    app.run("app.diagonalLinesDialog", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
+    app.run("frame.create", json!({"rect": [420, 72, 500, 140], "content": "text", "text": "elsewhere"})).unwrap();
+    confirm(&mut app).unwrap();
+    assert_eq!(diagonal_lines_of(&app, 0, tid), [Crossed, No, No, No]);
+    // The sort moves the target row down; the cell that takes its place has the same text, and OK
+    // still refuses.
+    app.run("table.select", json!({"rows": [1, 1], "cols": [0, 0]})).unwrap();
+    app.run("app.diagonalLinesDialog", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("topRight");
+    app.run("table.sortRows", json!({"rows": [0, 1], "cols": [0, 1], "column": 1})).unwrap();
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(diagonal_lines_of(&app, 0, tid), [No, No, Crossed, No], "the sort only moved the rows");
+}
+
+#[test]
 fn diagonal_lines_dialog_is_refused_when_new_contents_reuse_the_old_address() {
     use designcraft_doc::DiagonalLines::None as No;
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
