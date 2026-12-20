@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Story, StoryId};
+use crate::{DocError, Document, Story, StoryId};
 
 /// First character of the variable-instance range; instance `i` refers to `doc.text_variables[i]`.
 pub const VAR_BASE: u32 = 0xE100;
@@ -302,9 +302,11 @@ impl Document {
     /// slice's text, its table cells and notes, and the stories of its anchored text frames. A
     /// variable whose name this document already has keeps this document's definition; another
     /// comes in as a copy of `src`'s. The instance markers in the pasted text follow. When no
-    /// variable index is free ([`VAR_MAX`]), an instance becomes plain text of the value `src`
-    /// gives it.
-    pub fn adopt_text_variables(&mut self, src: &Document, slice: &mut Story) {
+    /// variable index is free ([`VAR_MAX`]), or the next free index is named by a marker in
+    /// another story (which must stay unbound), an instance becomes plain text of the value
+    /// `src` gives it. A running header or a section's last page number has no value without its
+    /// composed page, so such an instance is an error instead of wrong text.
+    pub fn adopt_text_variables(&mut self, src: &Document, slice: &mut Story) -> Result<(), DocError> {
         let mut refs = BTreeSet::new();
         collect_var_refs(slice, 0, &mut refs);
         let ids: Vec<StoryId> = self.anchored_stories(slice).keys().copied().collect();
@@ -314,7 +316,20 @@ impl Document {
             }
         }
         if refs.is_empty() {
-            return;
+            return Ok(());
+        }
+        // Markers in other stories that name an index not yet defined: a new definition must
+        // not bind them.
+        let mut outside = BTreeSet::new();
+        let needs_new = refs.iter().any(|i| src.text_variables.get(*i).is_some_and(|v| self.variable(&v.name).is_none()));
+        if needs_new && self.text_variables.len() < VAR_MAX {
+            let free = self.text_variables.len();
+            for (sid, st) in self.stories.iter() {
+                if !ids.contains(sid) {
+                    collect_var_refs(st, 0, &mut outside);
+                }
+            }
+            outside.retain(|i| *i >= free);
         }
         let mut targets = HashMap::new();
         for i in refs {
@@ -324,9 +339,11 @@ impl Document {
             };
             if let Some(here) = self.variable(&v.name) {
                 targets.insert(i, VarTarget::Index(here));
-            } else if self.text_variables.len() < VAR_MAX {
+            } else if self.text_variables.len() < VAR_MAX && !outside.contains(&self.text_variables.len()) {
                 self.text_variables.push(v.clone());
                 targets.insert(i, VarTarget::Index(self.text_variables.len() - 1));
+            } else if matches!(v.kind, VarKind::RunningHeader { .. } | VarKind::LastPageNumber { section: true }) {
+                return Err(DocError::Invalid(format!("too many variables to paste `{}`; its value depends on the page", v.name)));
             } else {
                 let text = src.variable_value(i, Some(0)).unwrap_or_default().chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
                 targets.insert(i, VarTarget::Text(text));
@@ -340,6 +357,7 @@ impl Document {
                 remap_vars(std::sync::Arc::make_mut(st), &targets, 0);
             }
         }
+        Ok(())
     }
 }
 

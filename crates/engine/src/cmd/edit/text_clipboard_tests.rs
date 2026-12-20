@@ -483,3 +483,67 @@ fn pasted_text_variable_with_no_free_index_becomes_plain_text() {
     assert_eq!(d.text_variables.len(), VAR_MAX);
     assert_eq!(d.story(target).unwrap().text, "[plain value]");
 }
+
+/// A new definition must not land on an index that another story's marker already names: that
+/// marker was unbound before the paste and stays unbound, while the pasted instance becomes text.
+#[test]
+fn pasted_text_variable_does_not_bind_a_stray_marker_in_another_story() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New", "type": "custom", "text": "new value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("New").unwrap();
+    let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Old", "type": "custom", "text": "old value"})).unwrap();
+    let free = s.doc().unwrap().doc.text_variables.len();
+    // A marker for the next free index, with no definition (a base paste could leave one).
+    let stray = frame(&mut s, "S");
+    s.execute("text.select", &json!({"story": stray.0, "anchor": 1, "focus": 1})).unwrap();
+    s.execute("text.insert", &json!({"text": var_char(free).unwrap().to_string(), "raw": true})).unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables.len(), free, "the new definition must not fill the stray marker's index");
+    assert_eq!(d.story(target).unwrap().text, "[new value]", "the instance becomes plain text instead");
+    assert_eq!(d.story(stray).unwrap().text, format!("S{}", var_char(free).unwrap()));
+    assert_eq!(d.variable_value(free, Some(0)), None, "the stray marker stays unbound");
+}
+
+/// With no free variable index, a running header or section last page number has no source page
+/// to take its value from, so the paste fails instead of writing empty or wrong text.
+#[test]
+fn pasted_page_dependent_variable_with_no_free_index_refuses_the_paste() {
+    use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
+    for (define, kind) in [
+        (json!({"name": "Head", "type": "runningHeader", "style": "Heading"}), "running header"),
+        (json!({"name": "Section Last", "type": "lastPageNumber", "section": true}), "section last page"),
+    ] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &define).unwrap();
+        let i = s.doc().unwrap().doc.variable(define["name"].as_str().unwrap()).unwrap();
+        let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+        let len = s.doc().unwrap().doc.story(source).unwrap().len();
+        s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+        let copied = s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        s.edit(|d, _| {
+            d.text_variables = (0..VAR_MAX).map(|k| TextVariable::new(&format!("V{k}"), VarKind::Custom { text: format!("value {k}") })).collect();
+            Ok(())
+        })
+        .unwrap();
+        let target = frame(&mut s, "");
+        s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        let before = s.doc().unwrap().doc.text_variables.clone();
+        assert!(s.execute("edit.paste", &json!({"text": copied["text"]})).is_err(), "{kind}: the value needs its page");
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.text_variables, before, "{kind}: the paste changes nothing");
+        assert_eq!(d.story(target).unwrap().text, "", "{kind}: the paste changes nothing");
+    }
+}

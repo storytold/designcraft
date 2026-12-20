@@ -131,7 +131,7 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
 /// styles, swatches and text variables it names that `d` lacks.
-fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) {
+fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) -> Result<()> {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
     for a in refs {
@@ -144,7 +144,8 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
     designcraft_doc::remap_story_assets(slice, &map);
     d.adopt_anchored_from(slice, src);
     d.adopt_text_styles_and_swatches(src, slice);
-    d.adopt_text_variables(src, slice);
+    d.adopt_text_variables(src, slice)?;
+    Ok(())
 }
 
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
@@ -193,7 +194,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     if use_clip && let Some((slice, _, source)) = clip {
         let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
         return s.edit(|d, sel| {
-            adopt_text(d, &mut slice, &source);
+            adopt_text(d, &mut slice, &source)?;
             let (end, r, slice_len) = {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
@@ -283,7 +284,7 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((sl, source)) = slice {
             let mut sl = sl.clone();
-            adopt_text(d, &mut sl, source);
+            adopt_text(d, &mut sl, source)?;
             d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?.insert_story(0, &sl);
         }
         // Shrink to the composed text unless it already fills the frame.
