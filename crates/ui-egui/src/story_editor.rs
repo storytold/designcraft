@@ -143,6 +143,9 @@ struct PendingFocus {
     caret: Option<CaretAt>,
     reveal: Reveal,
     passes: u8,
+    /// The stop took the focus once. The move asks one pass more: a window that first appears in the pass the stop
+    /// took the focus moves it to its first control after the body asked.
+    settled: bool,
 }
 
 /// How a focus move brings a stop inside a table cell into view. The places it glides the scroll container to are
@@ -295,7 +298,8 @@ pub fn reveal_cell(app: &mut DesignApp, cell: CellAddr, caret: usize) {
         app.story_editor_view.tables.entry((target.doc, target.story, id)).or_default().expanded = true;
     }
     let stop = Stop::Cell(CellAddr { table: cell.table, row, col }, place.0);
-    app.story_editor_view.focus = Some(PendingFocus { target, stop, caret: Some(CaretAt::At(place.1)), reveal: Reveal::To(0), passes: FOCUS_PASSES });
+    app.story_editor_view.focus =
+        Some(PendingFocus { target, stop, caret: Some(CaretAt::At(place.1)), reveal: Reveal::To(0), passes: FOCUS_PASSES, settled: false });
 }
 
 /// The story open in the Story Editor. Story ids are counted per document, so the editor is bound
@@ -829,7 +833,8 @@ fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
     }
     move_focus(&mut app.story_editor_view, s, cross, (arrived, unshown), (revealed, reached));
     if let Some(stop) = refocus {
-        app.story_editor_view.focus = Some(PendingFocus { target: s.target, stop, caret: None, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
+        app.story_editor_view.focus =
+            Some(PendingFocus { target: s.target, stop, caret: None, reveal: Reveal::Unasked, passes: FOCUS_PASSES, settled: false });
     }
     let Some(FieldEdit { cell, range, edit }) = edit else { return };
     let sid = s.sid;
@@ -842,10 +847,11 @@ fn apply(app: &mut DesignApp, s: &Snapshot, changes: Changes) {
     let _ = app.run("story.replaceRange", params);
 }
 
-/// Moves the pending focus move on by one pass: it ends when its stop took the focus, its editor shows another story,
-/// the body no longer shows its stop, or its passes run out. A stop in a cell the scroll container did not show asks
-/// once to be scrolled into view ([`Reveal`]). Then Up or Down out of stop `cross.0` asks for the next stop down (caret
-/// at its start) or the one before (caret at its end).
+/// Moves the pending focus move on by one pass: it ends one pass after its stop took the focus
+/// ([`PendingFocus::settled`]), when its editor shows another story, when the body no longer shows its stop, or when its
+/// passes run out. A stop in a cell the scroll container did not show asks once to be scrolled into view ([`Reveal`]).
+/// Then Up or Down out of stop `cross.0` asks for the next stop down (caret at its start) or the one before (caret at
+/// its end).
 fn move_focus(
     view: &mut EditorView,
     s: &Snapshot,
@@ -854,9 +860,10 @@ fn move_focus(
     (revealed, reached): (usize, bool),
 ) {
     if let Some(pending) = view.focus.as_mut() {
-        if arrived || pending.target != s.target || pending.passes == 0 || !shows_stop(&s.lister(), s, pending.stop) {
+        if (arrived && pending.settled) || pending.target != s.target || pending.passes == 0 || !shows_stop(&s.lister(), s, pending.stop) {
             view.focus = None;
         } else {
+            pending.settled |= arrived;
             pending.passes -= 1;
             pending.reveal = match pending.reveal {
                 Reveal::Unasked if unshown => Reveal::To(0),
@@ -876,7 +883,7 @@ fn move_focus(
         Stop::Header(_) => None,
         Stop::Text(_) | Stop::Cell(..) => Some(if down { CaretAt::Start } else { CaretAt::End }),
     };
-    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
+    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: Reveal::Unasked, passes: FOCUS_PASSES, settled: false });
 }
 
 /// The body shows stop `stop`: it is one of [`stops`], found without listing them all.
@@ -981,7 +988,7 @@ fn refocus_lost_stop(view: &mut EditorView, s: &Snapshot) {
             })
         }
     };
-    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: Reveal::Unasked, passes: FOCUS_PASSES });
+    view.focus = Some(PendingFocus { target: s.target, stop, caret, reveal: Reveal::Unasked, passes: FOCUS_PASSES, settled: false });
 }
 
 /// Drops the table views of documents that closed, of stories gone from their document and of tables gone from their
@@ -2717,6 +2724,36 @@ mod tests {
         h.state_mut().app.run("window.panel.close", json!({"panel": super::PANEL})).unwrap();
         h.run_steps(2);
         assert_eq!(h.state().app.story_editor, None, "closing the panel's window closes the editor");
+    }
+
+    /// Cmd+Y with the caret in a table cell opens the editor's window with that cell's field focused and the caret where
+    /// it was.
+    #[test]
+    fn cmd_y_with_the_caret_in_a_cell_focuses_its_field() {
+        use egui::accesskit::Role;
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({})).unwrap();
+        let r = app.run("frame.create", json!({"rect": [72, 72, 372, 672], "content": "text", "text": "Before\nAfter", "caret": false})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        app.run("text.select", json!({"story": sid, "anchor": 7, "focus": 7})).unwrap();
+        let table = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        app.run("story.replaceRange", json!({"story": sid, "cell": {"table": table, "row": 1, "col": 1}, "start": 0, "text": "5"})).unwrap();
+        let mut h = crate::test_window::open(app, egui::vec2(1440.0, 900.0));
+        let cell = designcraft_doc::CellAddr { table, row: 1, col: 1 };
+        let caret = designcraft_doc::TextSel { cell: Some(cell), ..designcraft_doc::TextSel::caret(designcraft_doc::StoryId(sid), 1) };
+        h.state_mut().app.session.doc_mut().unwrap().selection = designcraft_doc::Selection { text: Some(caret), ..Default::default() };
+        h.run_steps(2);
+        h.event(egui::Event::Key { key: egui::Key::Y, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+        h.event(egui::Event::Key { key: egui::Key::Y, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::COMMAND });
+        h.run_steps(6);
+        assert!(h.state().app.story_editor.is_some(), "Cmd+Y opens the editor");
+        let field = h.get_by(|n| n.role() == Role::MultilineTextInput && n.label().is_some_and(|label| label.starts_with("Row 2, Column 2")));
+        assert!(field.is_focused(), "the cell's field takes the focus");
+        h.event(egui::Event::Text("Z".into()));
+        h.run_steps(2);
+        let text = h.state().app.session.active().unwrap().doc.text_story(designcraft_doc::StoryId(sid), Some(cell)).unwrap().text.clone();
+        assert_eq!(text, "5Z", "the letter goes where the caret was");
     }
 }
 
