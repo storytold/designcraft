@@ -238,7 +238,11 @@ fn a_check_of_an_older_state_keeps_the_current_compositions() {
     let cache = Arc::clone(&app.session.cache);
     let current = cache.get(&doc, sid, None);
     let mut own = None;
-    let found = super::check(&mut own, &mut Default::default(), super::Job { of: older, doc: Arc::clone(&older_doc), cache: Arc::clone(&cache), roots: None });
+    let found = super::check(
+        &mut own,
+        &mut Default::default(),
+        super::Job { of: older, doc: Arc::clone(&older_doc), cache: Arc::clone(&cache), roots: None },
+    );
     assert_eq!(found.issues.iter().filter(|i| i.severity == "error").count(), 1);
     assert!(Arc::ptr_eq(&cache.get(&doc, sid, None), &current), "the current state's composition is kept");
     // The worker keeps its compositions for the next check of the document over the same cache.

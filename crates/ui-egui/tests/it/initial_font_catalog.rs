@@ -114,6 +114,7 @@ fn catalog_publication_refreshes_the_unchanged_canvas_and_discards_old_results()
                     blend_space_view: !app.ui.proof_colors,
                     ..Default::default()
                 },
+                roots: None,
             };
             let worker = completed_worker(job());
             let old = worker.poll().unwrap();

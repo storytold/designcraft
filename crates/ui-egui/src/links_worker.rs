@@ -80,6 +80,8 @@ struct Job {
     snapshot: Snapshot,
     /// Set by the UI thread to end the check before its next file.
     stop: Arc<AtomicBool>,
+    /// The agent folder roots in force when the job was asked for.
+    roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 struct Done {
@@ -149,10 +151,10 @@ impl Worker {
             .name("designcraft-links".into())
             .spawn(move || {
                 let _alive = alive;
-                while let Ok(Job { token, snapshot, stop }) = jobs.recv() {
+                while let Ok(Job { token, snapshot, stop, roots }) = jobs.recv() {
                     let (key, pin, started) = (snapshot.key, Arc::downgrade(&snapshot.doc), Instant::now());
                     let mut checks = std::mem::take(&mut *pool.lock().unwrap_or_else(PoisonError::into_inner));
-                    let rows = run(&snapshot, &mut checks, &stop);
+                    let rows = designcraft_engine::file_access::confine(roots.as_ref(), || run(&snapshot, &mut checks, &stop));
                     let verified = checks.take_verified();
                     pool.lock().unwrap_or_else(PoisonError::into_inner).absorb(checks);
                     // Before the result is sent: whoever receives it finds the document no longer
@@ -337,7 +339,8 @@ impl State {
         if due && self.in_flight.is_none() && self.retry_at.is_none() {
             self.next_token = self.next_token.wrapping_add(1);
             let (token, stop) = (self.next_token, Arc::new(AtomicBool::new(false)));
-            if self.worker.as_ref().is_some_and(|worker| worker.submit(Job { token, snapshot: snapshot.clone(), stop: Arc::clone(&stop) })) {
+            let roots = designcraft_engine::file_access::current();
+            if self.worker.as_ref().is_some_and(|worker| worker.submit(Job { token, snapshot: snapshot.clone(), stop: Arc::clone(&stop), roots })) {
                 self.in_flight = Some(InFlight { token, key, stop, stopping: None });
                 self.refresh_pending = false;
             } else {

@@ -628,6 +628,8 @@ mod background {
     struct Job {
         want: Want,
         level: Option<u8>,
+        /// The thread scope in force when the decode was asked for.
+        scope: Option<Arc<dyn designcraft_doc::thread_scope::Scope>>,
     }
 
     impl Job {
@@ -696,7 +698,7 @@ mod background {
 
     /// Ask for a background decode of `want`, whose level is `level` when its size is known.
     pub(super) fn queue(want: Want, level: Option<u8>) -> Queued {
-        let job = Job { want, level };
+        let job = Job { want, level, scope: designcraft_doc::thread_scope::current() };
         let key = job.key();
         let epoch = super::epoch();
         let mut q = lock();
@@ -823,9 +825,11 @@ mod background {
                 // An unavailable file is drawn again too: from its proxy.
                 super::mip_gated(&w.bytes, w.page, w.width_pt, w.on_screen, true).is_some() || super::unavailable_now(key.0).is_some()
             });
-            let ok = std::panic::catch_unwind(run).unwrap_or_else(|_| {
-                super::with(|c| c.mark_bad(key));
-                false
+            let ok = designcraft_doc::thread_scope::run(job.scope.as_ref(), || {
+                std::panic::catch_unwind(run).unwrap_or_else(|_| {
+                    super::with(|c| c.mark_bad(key));
+                    false
+                })
             });
             drop(busy);
             // A failure redraws the image as failed (no placeholder), unless the failures fill
@@ -1201,22 +1205,27 @@ fn run_jobs(workers: usize, jobs: Vec<(usize, Vec<Want>)>) -> usize {
     let next = AtomicUsize::new(0);
     // This call's bytes decoding, and the most there were.
     let (mine, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let scope = designcraft_doc::thread_scope::current();
+    let (next_ref, mine_ref, peak_ref, jobs_ref) = (&next, &mine, &peak, &jobs);
     std::thread::scope(|s| {
         for _ in 0..workers.min(jobs.len()) {
-            let work = || {
-                while let Some((size, job)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let id = job.first().map_or(SourceKey(0), |w| w.bytes.key());
-                    let (_release, now) = reserve(*size, id, Some(&mine));
-                    peak.fetch_max(now, Ordering::Relaxed);
-                    for w in job {
-                        // A decoder panic would otherwise reach the render through the scope and
-                        // be retried on every frame; mark the image bad as a failed decode is.
-                        let run = std::panic::AssertUnwindSafe(|| mip(&w.bytes, w.page, w.width_pt, w.on_screen));
-                        if std::panic::catch_unwind(run).is_err() {
-                            with(|c| c.mark_bad((w.bytes.key(), w.page)));
+            let thread_scope = scope.clone();
+            let work = move || {
+                designcraft_doc::thread_scope::run(thread_scope.as_ref(), || {
+                    while let Some((size, job)) = jobs_ref.get(next_ref.fetch_add(1, Ordering::Relaxed)) {
+                        let id = job.first().map_or(SourceKey(0), |w| w.bytes.key());
+                        let (_release, now) = reserve(*size, id, Some(mine_ref));
+                        peak_ref.fetch_max(now, Ordering::Relaxed);
+                        for w in job {
+                            // A decoder panic would otherwise reach the render through the scope and
+                            // be retried on every frame; mark the image bad as a failed decode is.
+                            let run = std::panic::AssertUnwindSafe(|| mip(&w.bytes, w.page, w.width_pt, w.on_screen));
+                            if std::panic::catch_unwind(run).is_err() {
+                                with(|c| c.mark_bad((w.bytes.key(), w.page)));
+                            }
                         }
                     }
-                }
+                });
             };
             // A thread that can't start leaves its share to the others, or to the render.
             if std::thread::Builder::new().name("image decode".into()).spawn_scoped(s, work).is_err() {

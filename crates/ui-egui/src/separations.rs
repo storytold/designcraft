@@ -60,6 +60,8 @@ struct Job {
     key: Key,
     doc: Arc<designcraft_doc::Document>,
     cache: Arc<designcraft_compose::Cache>,
+    /// The agent folder roots in force when the job was asked for.
+    roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 struct Done {
@@ -105,8 +107,11 @@ impl Worker {
 
 fn separate(job: Job) -> Done {
     let t0 = crate::now_ms();
-    let sheet =
-        designcraft_engine::separations::separate(&job.doc, &job.cache, job.key.spread, job.key.dpi, &job.key.print).map_err(|e| e.to_string());
+    let roots = job.roots.clone();
+    let sheet = designcraft_engine::file_access::confine(roots.as_ref(), || {
+        designcraft_engine::separations::separate(&job.doc, &job.cache, job.key.spread, job.key.dpi, &job.key.print)
+    })
+    .map_err(|e| e.to_string());
     Done { key: job.key, sheet, ms: crate::now_ms() - t0 }
 }
 
@@ -242,7 +247,7 @@ pub fn dpi_for(zoom: f64, ppp: f64) -> f32 {
 fn key(app: &DesignApp, si: usize, dpi: f32) -> Option<(Key, Job)> {
     let st = app.session.active()?;
     let key = Key { uid: st.uid, revision: st.revision, spread: si, dpi, print: print_settings(app), cms: designcraft_color::cms::generation() };
-    Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone() }))
+    Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone(), roots: designcraft_engine::file_access::current() }))
 }
 
 /// The sheet of the spread nearest the view center, separated now if the canvas hasn't yet
@@ -489,8 +494,8 @@ mod tests {
     fn a_job_keeps_the_roots_it_was_asked_under() {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({})).unwrap();
-        let roots = Arc::new(designcraft_engine::file_access::AutomationRoots::none());
-        let (_, job) = designcraft_engine::file_access::confine(Some(&roots), || key(&app, 0, 72.0)).expect("a document");
+        let roots = std::sync::Arc::new(designcraft_engine::file_access::AutomationRoots::none());
+        let (_, job) = designcraft_engine::file_access::confine(Some(&roots), || super::key(&app, 0, 72.0)).expect("a document");
         assert!(job.roots.is_some(), "the job keeps the roots in force when it was asked for");
     }
 }

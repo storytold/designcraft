@@ -271,7 +271,17 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         app.canvas.token += 1;
         let token = app.canvas.token;
         if let Some(wk) = app.canvas.worker.as_ref() {
-            wk.submit(crate::render_worker::Job { token, doc, cache: app.session.cache.clone(), placed, w, h, view, opts });
+            wk.submit(crate::render_worker::Job {
+                token,
+                doc,
+                cache: app.session.cache.clone(),
+                placed,
+                w,
+                h,
+                view,
+                opts,
+                roots: designcraft_engine::file_access::current(),
+            });
         }
         app.canvas.pending = Some((token, target));
     }
