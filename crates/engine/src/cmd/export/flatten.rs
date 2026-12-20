@@ -399,13 +399,19 @@ fn rasterize_where_with_links(
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
         let reach = effects_reach(it);
-        // Just this object on its spread, no paper.
+        // Just this object on its spread, no paper, at Normal blending: the image takes the
+        // object's blend mode, so it blends with what's behind it as the object did.
         let mut solo = d.clone();
         let sp = std::sync::Arc::make_mut(&mut solo.spreads[si]);
         sp.items.retain(|x| x.id == id);
         for pg in &mut sp.pages {
             pg.show_parent_items = false;
         }
+        if let Some(x) = sp.items.first_mut() {
+            std::sync::Arc::make_mut(x).blend = Default::default();
+        }
+        // A blend mode inside the object reaches what's behind it, which the object alone lacks.
+        let backdrop = reaches_backdrop(it);
         // Skipped, the PDF would draw a soft shadow as the frame's hard outline: too big an
         // object is an image at a lower resolution instead.
         let side = f64::from(designcraft_render::MAX_SIDE);
@@ -424,14 +430,18 @@ fn rasterize_where_with_links(
         }
         let view = designcraft_geom::Affine::scale(k) * designcraft_geom::Affine::translate((-reach.x0, -reach.y0));
         let opts = designcraft_render::RenderOptions { paper: false, background: None, printing_only: true, ..Default::default() };
-        let img = rr.render(
-            &solo,
-            cache,
-            &[designcraft_render::Placed { spread: SpreadRef::Doc(si), xf: designcraft_geom::Affine::translate(designcraft_geom::Vec2::ZERO) }],
-            (w, h),
-            view,
-            &opts,
-        );
+        let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(si), xf: designcraft_geom::Affine::IDENTITY }];
+        let mut img = rr.render(&solo, cache, &placed, (w, h), view, &opts);
+        if backdrop && let Some(pos) = d.spreads[si].items.iter().position(|x| x.id == id) {
+            // The spread up to the object, without it and with it (its blend mode included).
+            let mut stack = |upto: usize| {
+                let mut below = d.clone();
+                std::sync::Arc::make_mut(&mut below.spreads[si]).items.truncate(upto);
+                rr.render(&below, cache, &placed, (w, h), view, &opts)
+            };
+            let (under, over) = (stack(pos), stack(pos + 1));
+            img = matte(&img, &under, &over);
+        }
         let aid = AssetId(out.alloc());
         out.assets.insert(
             aid,
@@ -459,6 +469,10 @@ fn rasterize_where_with_links(
             fill: Default::default(),
         });
         img_item.stroke.weight = 0.0;
+        // The object's opacity is in the image; a matted image has its blend mode in it too.
+        if !backdrop {
+            img_item.blend = it.blend;
+        }
         img_item.alt_text = it.alt_text.clone();
         img_item.export_options = it.export_options.clone();
         let linked = keep_links
@@ -485,6 +499,46 @@ fn rasterize_where_with_links(
         }
     }
     (Some(out), n)
+}
+
+/// Whether a blend mode inside `it`'s object level blends with what's behind `it`: a fill,
+/// stroke, text or graphic level's, or an object's inside it, where no Isolate Blending or
+/// Knockout Group keeps it inside a group.
+fn reaches_backdrop(it: &designcraft_doc::Item) -> bool {
+    use designcraft_color::BlendMode;
+    if it.isolate || it.knockout {
+        return false;
+    }
+    let l = &it.levels;
+    l.fill.blend != BlendMode::Normal
+        || l.stroke.blend != BlendMode::Normal
+        || it.text_level().is_some_and(|t| t.blend != BlendMode::Normal)
+        || it.graphic().is_some_and(|g| g.transparency.blend != BlendMode::Normal)
+        || it.children().iter().any(|c| c.blend != BlendMode::Normal || reaches_backdrop(c))
+}
+
+/// The image that, laid with Normal blending over `under` (what's behind an object), gives `over`
+/// (the object drawn over it), with the alpha of `solo` (the object alone), so the image is
+/// transparent around the object and nothing behind it is drawn twice. Premultiplied pixels:
+/// `over = image + (1 − a)·under` for the object's alpha `a`, each channel kept within `a`.
+fn matte(
+    solo: &designcraft_render::Rendered,
+    under: &designcraft_render::Rendered,
+    over: &designcraft_render::Rendered,
+) -> designcraft_render::Rendered {
+    if under.pixels.len() != solo.pixels.len() || over.pixels.len() != solo.pixels.len() {
+        return solo.clone();
+    }
+    let mut pixels = Vec::with_capacity(solo.pixels.len());
+    for ((s, u), o) in solo.pixels.as_chunks::<4>().0.iter().zip(under.pixels.as_chunks::<4>().0).zip(over.pixels.as_chunks::<4>().0) {
+        let a = i32::from(s[3]);
+        for c in 0..3 {
+            let v = (i32::from(o[c]) * 255 - (255 - a) * i32::from(u[c]) + 127).div_euclid(255);
+            pixels.push(u8::try_from(v.clamp(0, a)).unwrap_or(0));
+        }
+        pixels.push(s[3]);
+    }
+    designcraft_render::Rendered { width: solo.width, height: solo.height, pixels }
 }
 
 /// Whether `it`, its placed graphic or an item in it wraps text.
