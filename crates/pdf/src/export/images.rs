@@ -124,6 +124,20 @@ fn pdf16_accepts_icc(icc: &[u8]) -> bool {
     icc.get(8).is_some_and(|&major| major <= 4) && icc.get(9).is_some_and(|&minor| (minor >> 4) <= 1)
 }
 
+/// `icc` as krilla embeds it in PDF 1.7, which takes ICC up to 4.2: craft-cms writes its built-in
+/// and Image Color Settings profiles as ICC 4.3, which krilla would drop to `/DeviceRGB`. ICC 4.3
+/// only corrects the 4.2 text, so such a profile is marked 4.2, with its profile ID cleared (the ID
+/// is a digest over the header, version included; zero means "not computed").
+fn icc_for_pdf17(icc: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
+    if icc.len() < 100 || icc[8] != 4 || (icc[9] >> 4) <= 2 {
+        return icc;
+    }
+    let mut marked = icc.to_vec();
+    marked[9] = 0x20;
+    marked[84..100].fill(0);
+    Arc::new(marked)
+}
+
 /// Whether krilla embeds `icc` as an RGB `/ICCBased` space in PDF 1.6.
 fn pdf16_accepts_rgb_icc(icc: &[u8]) -> bool {
     is_rgb_icc(icc) && pdf16_accepts_icc(icc)
@@ -979,7 +993,7 @@ pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compre
             let plan = c.plan(Class::Color, (r.width, r.height), is_jpeg);
             let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform_as(icc.as_deref().map(Vec::as_slice), colour.intent));
             let converted = conv.is_some();
-            let keep = if converted { None } else { icc.map(|b| b.to_vec()) };
+            let keep = if converted { None } else { icc.map(|b| icc_for_pdf17(b).to_vec()) };
             (cmyk_image(r, keep, Some(&plan), None, conv.as_deref(), mode).map(OrientedImage::upright), converted)
         }
         Some(ImageKind::Gray) => {
@@ -1015,7 +1029,7 @@ pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compre
                 Some(icc) => raw()
                     .and_then(resampled)
                     .and_then(SrgbImage::new)
-                    .map(|s| TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc })
+                    .map(|s| TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc_for_pdf17(icc) })
                     .and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
                 None if mode.tag_rgb => raw().and_then(resampled).and_then(SrgbImage::new).and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
                 None => raw().and_then(resampled).map(|rgba| {
