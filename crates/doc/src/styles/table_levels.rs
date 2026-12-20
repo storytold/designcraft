@@ -22,18 +22,18 @@ impl CellChain {
     /// The chain of the cell at row `r`, column `c` of `t` under the resolved table style `ts`
     /// (from [`Styles::table_style_of`]) and the cell style catalog `cells`, with `direct` as the
     /// cell's style name. `direct` counts as a direct style when non-empty and not the name of the
-    /// winning (last) region style. An `unlinked` cell has an empty chain.
+    /// winning (last) region style or a region name missing from `cells`. An `unlinked` cell has an
+    /// empty chain.
     pub fn build(cells: &[CellStyle], ts: &TableStyle, t: &Table, r: usize, c: usize, direct: &str, unlinked: bool) -> Self {
         if unlinked {
             return Self::default();
         }
-        let mut styles: Vec<CellStyle> = ts
-            .region_styles(t, r, c)
-            .iter()
-            .filter(|name| cells.iter().any(|s| s.name == **name))
-            .map(|name| resolve_cell_style(cells, name))
-            .collect();
-        let is_region = styles.last().is_some_and(|s| s.name == direct);
+        let names = ts.region_styles(t, r, c);
+        let in_catalog = |name: &str| cells.iter().any(|s| s.name == name);
+        let mut styles: Vec<CellStyle> = names.iter().filter(|name| in_catalog(name)).map(|name| resolve_cell_style(cells, name)).collect();
+        // A region naming a missing style formats nothing, and a cell carrying that name (a file
+        // written before the catalog check) got it from the region, not as a direct style.
+        let is_region = styles.last().is_some_and(|s| s.name == direct) || (!in_catalog(direct) && names.iter().any(|n| n == direct));
         let direct = (!direct.is_empty() && direct != NO_CELL_STYLE && !is_region).then(|| direct.to_string());
         if let Some(name) = &direct {
             styles.push(resolve_cell_style(cells, name));
@@ -188,5 +188,22 @@ impl Styles {
             NO_TABLE_STYLE => TableStyle { name: NO_TABLE_STYLE.into(), ..TableStyle::default() },
             name => self.resolve_table_style(name),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_region_naming_a_missing_style_is_not_a_direct_style() {
+        let t = Table::new(1, 2, 2, 0, 0, 100.0);
+        let ts = TableStyle { name: "Grid".into(), body: Some("Pending".into()), ..Default::default() };
+        let chain = CellChain::build(&[], &ts, &t, 0, 0, "Pending", false);
+        assert_eq!(chain.direct, None);
+        assert!(chain.styles.is_empty());
+        let shaded = CellStyle { name: "Shaded".into(), ..Default::default() };
+        let direct = CellChain::build(&[shaded], &ts, &t, 0, 0, "Shaded", false);
+        assert_eq!(direct.direct.as_deref(), Some("Shaded"), "a style in the catalog stays direct");
     }
 }
