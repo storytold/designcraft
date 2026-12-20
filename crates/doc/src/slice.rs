@@ -261,14 +261,31 @@ impl Story {
     }
 }
 
-/// Give entries `at..` of `list` the ids `ids`, in order, each where no other entry holds it.
+/// Give entries `at..` of `list` the ids `ids`, in order, each where no entry outside them holds
+/// it. The moved entries settle their ids together, so the id one of them took while it moved
+/// never stops another from getting its old id back; one that can't keep its id gets a free one.
 fn keep_ids<T: Clone>(list: &mut [Arc<T>], at: usize, ids: &[u64], id: impl Fn(&T) -> u64, set: impl Fn(&mut T, u64)) {
-    for (k, &old) in ids.iter().enumerate() {
-        let i = at + k;
-        if i >= list.len() || list.iter().enumerate().any(|(j, n)| j != i && id(n) == old) {
-            continue;
+    let end = at.saturating_add(ids.len()).min(list.len());
+    if at >= end {
+        return;
+    }
+    let mut taken: std::collections::HashSet<u64> = list[..at].iter().chain(&list[end..]).map(|n| id(n)).collect();
+    let kept: Vec<bool> = ids[..end - at].iter().map(|&old| taken.insert(old)).collect();
+    for (k, &old) in ids[..end - at].iter().enumerate() {
+        let entry = &mut list[at + k];
+        let now = id(entry);
+        let new = if kept[k] {
+            old
+        } else if taken.insert(now) {
+            now
+        } else {
+            let free = crate::ids::next_local_id(taken.iter().copied());
+            taken.insert(free);
+            free
+        };
+        if new != now {
+            set(Arc::make_mut(entry), new);
         }
-        set(Arc::make_mut(&mut list[i]), old);
     }
 }
 
