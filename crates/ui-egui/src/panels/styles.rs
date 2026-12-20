@@ -670,7 +670,7 @@ pub(crate) mod framework {
         before_list(app, &ctx, list_id);
         let store = app.ui.lists.styles(kind).of(identity);
         ui.push_id(("framework-styles", para, identity), |ui| {
-            Stack::new().id_salt("styles").fill_width().show(ui, |ui, _| {
+            Stack::new().id_salt("styles").fill().show(ui, |ui, _| {
                 Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
                 let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
@@ -682,8 +682,7 @@ pub(crate) mod framework {
                     .activate(ActivateOn::Click)
                     .tree(true)
                     .deletable(true)
-                    .natural_height(true)
-                    .sizing(Sizing::FillWidth)
+                    .sizing(Sizing::Fill)
                     .current(current_row)
                     .selection(Bind::bound(store.bound()))
                     .show_items(ui, lines, &mut |_, icx| {
@@ -902,7 +901,7 @@ pub(crate) mod framework {
         before_list(app, &ctx, list_id);
         let store = app.ui.lists.styles(kind).of(identity);
         ui.push_id(("framework-object-styles", identity), |ui| {
-            Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
+            Stack::new().id_salt("object_styles").fill().show(ui, |ui, _| {
                 if !summary.is_empty() {
                     Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 }
@@ -915,8 +914,7 @@ pub(crate) mod framework {
                     .activate(ActivateOn::Click)
                     .tree(true)
                     .deletable(true)
-                    .natural_height(true)
-                    .sizing(Sizing::FillWidth)
+                    .sizing(Sizing::Fill)
                     .current(current.as_ref().map(|(n, _)| StyleRow::Style(n.clone())))
                     .selection(Bind::bound(store.bound()))
                     .show_items(ui, lines, &mut |_, icx| {
@@ -1935,5 +1933,23 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Alpha", "Beta"], "for every selected style");
         assert!(h.state().session.active().unwrap().doc.styles.para("Alpha").is_some(), "the dialog only asks");
+    }
+
+    /// With more styles than the panel has room for, the list scrolls and the footer keeps its place inside the panel.
+    #[test]
+    fn a_long_style_list_leaves_the_footer_inside_the_panel() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for n in 1..=30 {
+            app.run("style.paragraph.create", json!({"name": format!("Style {n}")})).unwrap();
+        }
+        let size = vec2(380.0, 300.0);
+        let h = panel_harness(app, size, true, paragraph);
+        let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let menu = h.get_by_label("Paragraph Styles Menu").rect();
+        assert!(menu.height() > 0.0 && menu.width() > 0.0, "the footer's menu button is shown: {menu:?}");
+        assert!(panel.contains_rect(menu), "and lies inside the panel: {menu:?} in {panel:?}");
+        let list = h.get_by_label("Paragraph Styles").rect();
+        assert!(list.bottom() <= menu.top(), "the list ends above the footer: {list:?}, {menu:?}");
     }
 }

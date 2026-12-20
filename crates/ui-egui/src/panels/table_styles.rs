@@ -415,7 +415,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let mut create = None;
     let store = app.ui.lists.styles(style_kind).of(identity);
     ui.push_id(("framework-table-styles", kind, identity), |ui| {
-        Stack::new().id_salt("table_styles").fill_width().show(ui, |ui, _| {
+        Stack::new().id_salt("table_styles").fill().show(ui, |ui, _| {
             match &current {
                 Some(c) => {
                     Text::new(caption(&lang, c, over)).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
@@ -439,8 +439,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                 .activate(ActivateOn::Click)
                 .tree(true)
                 .deletable(true)
-                .natural_height(true)
-                .sizing(Sizing::FillWidth)
+                .sizing(Sizing::Fill)
                 .current(panel.current.map(|n| StyleRow::Style(n.to_owned())))
                 .selection(Bind::bound(store.bound()))
                 .show_items(ui, lines, &mut |_, icx| {
