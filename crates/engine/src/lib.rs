@@ -1026,14 +1026,36 @@ impl Session {
     /// document that was saved stays saved.
     pub(crate) fn sync_user_dictionaries(&mut self) {
         let user = &self.user_dictionaries;
-        for st in self.docs.iter_mut().filter(|st| st.doc.dictionaries.generation != user.generation) {
+        for st in self.docs.iter_mut() {
+            // Identities are taken before anything is replaced: the template, the interaction's
+            // snapshot and the saved document may be one document, and stay one.
+            let saved_doc = Arc::as_ptr(&st.saved_doc);
+            // A data-merge preview's unfilled template gets them too, since ending the preview
+            // puts it back. A template that is the saved document stays the saved document.
+            let mut new_stash = None;
+            if let Some(stash) = st.preview_stash.as_mut().filter(|d| d.dictionaries.generation != user.generation) {
+                let old = Arc::as_ptr(stash);
+                Arc::make_mut(stash).dictionaries = user.clone();
+                if old == saved_doc {
+                    st.saved_doc = stash.clone();
+                    st.saved_revision = next_revision();
+                }
+                new_stash = Some((old, stash.clone()));
+            }
+            if st.doc.dictionaries.generation == user.generation {
+                continue;
+            }
             let saved = !st.is_dirty();
             // An open interaction's snapshot gets them too, else a preview or cancel brings the
             // old ones back. A snapshot of the saved document stays the saved document, and one
             // with no preview over it stays the current document.
             if let Some(it) = st.interaction.as_mut() {
-                let (snapshot_saved, current) = (Arc::ptr_eq(&it.doc, &st.saved_doc), Arc::ptr_eq(&it.doc, &st.doc));
-                Arc::make_mut(&mut it.doc).dictionaries = user.clone();
+                let snapshot = Arc::as_ptr(&it.doc);
+                let (snapshot_saved, current) = (snapshot == saved_doc, Arc::ptr_eq(&it.doc, &st.doc));
+                match &new_stash {
+                    Some((old, stash)) if *old == snapshot => it.doc = stash.clone(),
+                    _ => Arc::make_mut(&mut it.doc).dictionaries = user.clone(),
+                }
                 it.revision = next_revision();
                 if snapshot_saved {
                     st.saved_doc = it.doc.clone();
