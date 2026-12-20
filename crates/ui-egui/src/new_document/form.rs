@@ -40,6 +40,9 @@ pub(crate) const FORM: Form = Form::new(show).width(960.0).opens_at_width().foot
 
 /// Whether the Save Document Preset popover is open: a draft field, as the dialog's other transient state.
 const PRESET_POPOVER: &str = "_presetPopover";
+/// Set while the popover opens with the dialog (Edit… and Edit a Copy… in the preset manager): the dialog places its
+/// first focus a few passes after it opens, which would close the popover again.
+const PRESET_POPOVER_OPENING: &str = "_presetPopoverOpening";
 /// How high the presets and the details may grow before they scroll.
 const PANE_ROOM: f32 = 560.0;
 /// The least room the one column keeps in a very short window.
@@ -404,6 +407,7 @@ fn edit_preset(app: &DesignApp, d: &mut Dialog) {
     }
     d.fields.insert("presetName".into(), json!(name));
     d.fields.insert(PRESET_POPOVER.into(), json!(true));
+    d.fields.insert(PRESET_POPOVER_OPENING.into(), json!(true));
 }
 
 /// The Save Document Preset button and its popover: the preset's name, then Save Preset (or Enter in the name).
@@ -418,7 +422,7 @@ fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let mut open = was_open != button.clicked();
     let mut save = None;
     let title = tr(app, "Save Document Preset As:");
-    Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
+    let popover = Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
         Text::new(title.clone()).show(ui);
         let mut name = d.s("presetName");
         let out = TextField::new(tr(app, "Preset Name"), Bind::given(name.clone()))
@@ -438,6 +442,15 @@ fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
             save = Some(if name.trim().is_empty() { tr(app, "Custom") } else { name });
         }
     });
+    if let Some(closed) = popover.closed {
+        // The dialog's own first focus, moved by code with no press, reopens the popover once; any other close is the
+        // user's.
+        use craft_ui_widgets::runtime::{focus::FocusMove, overlay::CloseReason};
+        let placed = closed == CloseReason::FocusLeft(FocusMove::Other) && !ui.input(|i| i.pointer.any_pressed());
+        if d.fields.remove(PRESET_POPOVER_OPENING).is_some() && placed {
+            open = true;
+        }
+    }
     if let Some(name) = save {
         match save_preset(app, d, &name) {
             Ok(()) => open = false,

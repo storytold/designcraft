@@ -306,7 +306,9 @@ fn save_preset(app: &mut DesignApp, d: &mut Dialog, name: &str) -> Result<(), St
         o.retain(|_, v| !v.is_null());
         o.insert("name".into(), json!(name));
     }
-    app.run("file.savePreset", p)?;
+    // The store may adjust the name (`Q4: Report` is saved as `Q4- Report`): pick the name it saved under.
+    let saved = app.run("file.savePreset", p)?;
+    let name = saved.get("name").and_then(Value::as_str).unwrap_or(name);
     d.fields.insert("tab".into(), json!("saved"));
     d.fields.insert("preset".into(), json!(format!("saved:{name}")));
     Ok(())
