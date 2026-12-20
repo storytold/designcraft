@@ -45,6 +45,7 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
+pub(crate) use preferences::{dictionary_fields, notice_missing_dictionaries, offer_word_list_choice};
 pub(crate) use table_forms::open_alternating_fills;
 
 #[derive(Clone, Debug)]
@@ -3691,6 +3692,8 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "fittingOptions" => crate::i18n::tr(&app.ui.language, "Frame Fitting Options"),
         "qrCode" => crate::i18n::tr(&app.ui.language, "Generate QR Code"),
         "preferences" => crate::i18n::tr(&app.ui.language, "Preferences"),
+        "wordListChoice" => crate::i18n::tr(&app.ui.language, "Word List"),
+        "missingDictionaries" => crate::i18n::tr(&app.ui.language, "User Dictionaries"),
         "print" => crate::i18n::tr(&app.ui.language, "Print"),
         "contactSheet" => crate::i18n::tr(&app.ui.language, "Place Contact Sheet"),
         "pdfImport" => crate::i18n::tr(
@@ -3737,10 +3740,12 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
         crate::package_dialog::ID => crate::i18n::tr(&app.ui.language, "Package…").to_string(),
         crate::package_dialog::INSTRUCTIONS => crate::i18n::tr(&app.ui.language, "Continue").to_string(),
+        "wordListChoice" => crate::i18n::tr(&app.ui.language, "Keep Both (Document First)").to_string(),
+        "missingDictionaries" => crate::i18n::tr(&app.ui.language, "Open Dictionary Preferences").to_string(),
         _ => crate::i18n::tr(&app.ui.language, "  OK  ").to_string(),
     };
     let cancel_label = match d.id.as_str() {
-        "newDocument" => "Close",
+        "newDocument" | "missingDictionaries" => "Close",
         "findFont" => "Done",
         _ => "Cancel",
     };
@@ -4884,6 +4889,8 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        "wordListChoice" => preferences::confirm_word_list_choice(app, &d),
+        "missingDictionaries" => app.run("app.dictionaryPreferences", json!({})),
         "preferences" => {
             // Quick Apply lists at least one kind: OK with every kind off is refused before anything applies.
             let quick_apply: Vec<&str> =
@@ -4942,6 +4949,12 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 return Err(e);
             }
             app.ui.dynamic_spelling = d.b("dynamicSpelling");
+            // Merge User Dictionary into Document is an application setting of the user dictionaries.
+            if let Some(merge) = d.fields.get("mergeIntoDocument").and_then(Value::as_bool)
+                && merge != d.b("mergeIntoDocument.initial")
+            {
+                app.run("dictionary.settings", json!({ "mergeIntoDocument": merge }))?;
+            }
             if d.fields.contains_key("userWords") {
                 let words: Vec<String> = d.s("userWords").lines().map(str::to_string).collect();
                 app.run("spelling.setWords", json!({"words": words}))?;
