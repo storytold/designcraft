@@ -2561,6 +2561,31 @@ fn duplicate_table_ids_are_repaired_on_open() {
 }
 
 #[test]
+fn a_table_at_the_id_ceiling_reopens_after_the_next_save() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // A hand-made file can give a table the largest id the counter may reach.
+    s.edit(|d, _| {
+        let st = d.story_mut(doc::StoryId(sid)).unwrap();
+        let mut t = (*st.tables.remove(&tid).unwrap()).clone();
+        t.id = doc::MAX_NEXT_ID;
+        st.tables.insert(t.id, std::sync::Arc::new(t));
+        for p in &mut st.paras {
+            if p.table == Some(tid) {
+                p.table = Some(doc::MAX_NEXT_ID);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    // A new object after opening, then a save: the file opens again, and the table is still there.
+    back.alloc();
+    let again = crate::cmd::file_from(&crate::cmd::file_bytes(&back).unwrap()).expect("the saved file reopens");
+    assert_eq!(again.story(doc::StoryId(sid)).unwrap().tables.len(), 1);
+}
+
+#[test]
 fn converting_a_table_to_text_keeps_its_nested_tables() {
     let (mut s, sid, _) = session_with_frame();
     let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
