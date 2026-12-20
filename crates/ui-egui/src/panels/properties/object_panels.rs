@@ -897,7 +897,7 @@ mod framework {
 
     /// The egui key of the panel's announcement waiting for a pass that is shown.
     fn level_announcement() -> egui::Id {
-        egui::Id::new("effects-panel-level-announcement")
+        egui::Id::unique("effects-panel-level-announcement")
     }
 
     /// The Effects panel's level rows, as InDesign's: one per level the selection has ("Fill: Multiply 40%", or "Mixed"),
@@ -2576,7 +2576,7 @@ mod framework_panel_tests {
     /// The Effects panel's level rows, top to bottom: their accessible names.
     fn level_rows(h: &Window) -> Vec<String> {
         let mut rows: Vec<(f32, String)> =
-            h.query_all_by_role(Role::ListItem).filter_map(|n| n.label().map(|l| (n.rect().top(), l.to_string()))).collect();
+            h.query_all_by_role(Role::ListItem).filter_map(|n| n.accesskit_node().label().map(|l| (n.rect().top(), l.to_string()))).collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         rows.into_iter().map(|(_, l)| l).collect()
     }
@@ -2595,7 +2595,7 @@ mod framework_panel_tests {
         assert_eq!(order, ["Object", "Stroke", "Fill", "Text"], "a text frame's levels in panel order: {rows:?}");
         // Choosing Fill and typing 40 sets the fill level alone.
         let fill =
-            h.query_all_by_role(Role::ListItem).find(|n| n.label().is_some_and(|l| l.starts_with("Fill:"))).expect("the Fill row").rect().center();
+            h.query_all_by_role(Role::ListItem).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Fill:"))).expect("the Fill row").rect().center();
         click_at(&mut h, fill);
         type_into(&mut h, "Opacity", "40");
         assert_eq!(journal(&h, "object.opacity").last(), Some(&json!({"opacity": 0.4, "level": "fill"})));
