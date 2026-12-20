@@ -112,7 +112,7 @@ pub struct DocInk {
     /// Its own Convert to Process setting (All Spots to Process is the document's).
     pub to_process: bool,
     /// Spot inks printing the same ink on plates of their own, the first
-    /// [`MAX_DUPLICATES_LISTED`] in Swatches panel order.
+    /// [`MAX_DUPLICATES_LISTED`] in Swatches panel order. Empty for an ink that doesn't print.
     pub duplicates: Vec<Duplicate>,
     /// How many more such inks there are beyond `duplicates`.
     pub more_duplicates: usize,
@@ -229,14 +229,14 @@ fn spot_density(set: &InkSet, id: InkId, color: Color, cms: &CmsConversion) -> f
 pub const MAX_DUPLICATES_LISTED: usize = 8;
 
 /// Fills `duplicates` among the spot rows `colors` names (row index and swatch colour) that
-/// print on their own plate.
+/// print, on their own plate: an ink output makes no plate for duplicates nothing.
 fn mark_duplicates(out: &mut [DocInk], colors: &[(usize, Color)]) {
     let key = |name: &str| name.trim().to_lowercase();
     // Row, colour, name compared case- and space-blind, and the name itself.
     let own: Vec<(usize, Color, String, String)> = colors
         .iter()
         .filter_map(|&(i, c)| {
-            let ink = out.get(i).filter(|ink| ink.plate.as_deref() == Some(ink.name.as_str()))?;
+            let ink = out.get(i).filter(|ink| ink.print && ink.plate.as_deref() == Some(ink.name.as_str()))?;
             Some((i, c, key(&ink.name), ink.name.clone()))
         })
         .collect();
@@ -334,6 +334,18 @@ mod tests {
         assert!(dups(&d, "Navy").1.is_empty());
         d.inks.aliases.push(("METALLIC GOLD".into(), "Metallic Gold".into()));
         assert!(dups(&d, "Metallic Gold").1.is_empty() && dups(&d, "METALLIC GOLD").1.is_empty(), "the alias clears both");
+    }
+
+    #[test]
+    fn a_spot_that_does_not_print_duplicates_nothing() {
+        let mut d = Document::new(&NewDocument::default());
+        let gold = Color::Cmyk { c: 0.0, m: 0.2, y: 0.8, k: 0.1 };
+        spot(&mut d, "Gold", gold);
+        spot(&mut d, "Gold 2", gold);
+        let dups = |d: &Document, name: &str| ink_list(d).into_iter().find(|i| i.name == name).map(|i| i.duplicates).unwrap_or_default();
+        assert!(!dups(&d, "Gold").is_empty(), "the same colour on two plates");
+        d.inks.set("Gold 2", |s| s.print = false);
+        assert!(dups(&d, "Gold").is_empty() && dups(&d, "Gold 2").is_empty(), "output makes one plate");
     }
 
     #[test]

@@ -415,8 +415,9 @@ impl craft_behavior::ItemSource<usize> for Rows {
     }
 }
 
-/// The ink table: one row per ink, its print toggle, type, name and density field. The arrow keys move between rows;
-/// Tab moves into a row's toggle and then its density field.
+/// The ink table: one row per ink, its print toggle, type, name and density field. The table is one Tab stop: Up and
+/// Down move between rows, Space flips the selected row's print toggle, Right moves from the row into its density
+/// field, and Tab leaves it.
 fn table(lang: &str, ui: &mut Ui, state: &mut State) {
     use columns::{DENSITY, NAME, PRINT, TYPE};
     use craft_behavior::{ColumnWidth, IconId, Selection, SelectionChange};
@@ -433,7 +434,8 @@ fn table(lang: &str, ui: &mut Ui, state: &mut State) {
 
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let columns = vec![
-        ColumnSpec::toggle(PRINT, tr("Print"), ToggleColumn::sweepable()),
+        // The toggle cells are no focus stops, so Space on the row is their keyboard path.
+        ColumnSpec::toggle(PRINT, tr("Print"), ToggleColumn::sweepable().key(craft_keymap::Chord::plain(craft_keymap::Key::Space))),
         ColumnSpec::new(TYPE, tr("Type"), ColumnWidth::Content),
         ColumnSpec::new(NAME, tr("Name"), ColumnWidth::fill(1.0)),
         ColumnSpec::new(DENSITY, tr("Neutral Density"), ColumnWidth::Content),
@@ -568,5 +570,77 @@ mod tests {
             state.edits[2].density = bad.into();
             assert!(state.params().is_err() && !state.valid(), "`{bad}` is refused");
         }
+    }
+
+    /// The keyboard reaches a row's print toggle and density field: Space on the row flips its print, Right moves from
+    /// the row into its density field, and Tab from the field leaves the table, so it traps nothing.
+    #[test]
+    fn keyboard_reaches_a_rows_toggle_and_density() {
+        use egui::{Event, Key, Modifiers};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        struct Fixture {
+            app: DesignApp,
+            draft: Dialog,
+        }
+        fn steps(h: &mut Harness<'_, Fixture>, count: usize) {
+            for _ in 0..count {
+                let mut raw = std::mem::take(h.input_mut());
+                let ctx = h.ctx.clone();
+                h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+                *h.input_mut() = raw;
+                h.step();
+            }
+        }
+        fn key(h: &mut Harness<'_, Fixture>, key: Key) {
+            for pressed in [true, false] {
+                h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+                steps(h, 1);
+            }
+            steps(h, 2);
+        }
+        fn focused(h: &Harness<'_, Fixture>, name: impl Fn(&str) -> bool) -> bool {
+            h.query_by(|node| node.is_focused() && node.label().is_some_and(|label| name(&label))).is_some()
+        }
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, "en");
+        app.install_framework(&ctx);
+        app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let inks = [ink("Cyan", "process", None, Some(0.61)), ink("Gold", "spot", None, Some(0.3))];
+        let rows: Vec<Edit> = inks.iter().map(Ink::edit).collect();
+        let list = json!({"inks": [
+            {"name": "Cyan", "kind": "process", "neutralDensity": 0.61, "defaultNeutralDensity": 0.61},
+            {"name": "Gold", "kind": "spot", "neutralDensity": 0.3, "defaultNeutralDensity": 0.3},
+        ]});
+        let draft = Dialog::new(ID, json!({"list": list, "rows": rows, "allToProcess": false, "selected": 0}));
+        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(520.0, 360.0)).build_ui_state(
+            |ui, fx: &mut Fixture| {
+                let lang = fx.app.ui.language.clone();
+                form(&lang, ui, &mut fx.draft);
+            },
+            Fixture { app, draft },
+        );
+        steps(&mut h, 3);
+
+        for tabs in 0.. {
+            if focused(&h, |name| name == "Cyan") {
+                break;
+            }
+            assert!(tabs < 12, "Tab reaches the first row");
+            key(&mut h, Key::Tab);
+        }
+        let print = |h: &Harness<'_, Fixture>| State::of(&h.state().draft).expect("the draft reads").edits[0].print;
+        let before = print(&h);
+        key(&mut h, Key::Space);
+        assert_ne!(print(&h), before, "Space on the row flips its print");
+        assert!(focused(&h, |name| name == "Cyan"), "the row keeps focus after the flip");
+        key(&mut h, Key::ArrowRight);
+        assert!(focused(&h, |name| name == "Neutral Density: Cyan"), "Right moves from the row into its density field");
+        key(&mut h, Key::Tab);
+        assert!(focused(&h, |name| !name.contains("Cyan") && !name.contains("Gold")), "Tab leaves the table from the field for a control under it");
     }
 }
