@@ -2921,6 +2921,31 @@ mod height_tests {
         assert!(container.rect.contains(caret) && b.contains(caret), "caret {caret:?} outside {b:?}");
     }
 
+    /// In a cell turned 90 each space mark is centred on where its space is drawn, which runs
+    /// down the cell.
+    #[test]
+    fn a_turned_cell_s_space_marks_are_centred_on_their_spaces() {
+        use crate::hidden::{MarkKind, frame_marks};
+        let mut table = single_table(text_cell("a b c", 4.0));
+        table.cells[0].rotation = 90.0;
+        let cs = compose_table(table, 400.0);
+        let cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
+        let marks = frame_marks("\u{FFFC}", &cs.frames[0]);
+        let dots: Vec<_> = marks.iter().filter(|m| m.kind == MarkKind::Dot).collect();
+        assert_eq!(dots.len(), 2, "{marks:?}");
+        for d in dots {
+            let (l, g) = cell.text.frames[0]
+                .lines
+                .iter()
+                .find_map(|l| l.glyphs.iter().find(|g| g.byte == d.byte && g.len > 0).map(|g| (l, g)))
+                .expect("the space's glyph");
+            assert!(g.adv > 0.0, "{g:?}");
+            let drawn = cell.text_xf() * Point::new(g.x + g.adv / 2.0, l.baseline + g.y);
+            let mid = Point::new(d.x + d.adv / 2.0, d.baseline);
+            assert!((mid - drawn).hypot() < 1e-6, "the mark's middle {mid:?} is off its space's middle {drawn:?}");
+        }
+    }
+
     /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its
     /// footnote and the separator included, is drawn below the row (#3187's regression).
     #[test]

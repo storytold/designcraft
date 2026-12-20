@@ -246,6 +246,31 @@ pub(crate) fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcr
     d.adopt_anchored_from(slice, src);
     let adopted = d.adopt_text_styles_and_swatches(src, slice);
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
+    // The cell styles its tables' cells name, with what those name.
+    let mut cell = std::collections::BTreeSet::new();
+    cell_style_names(slice, 0, &mut cell);
+    if !cell.is_empty() {
+        let cell: Vec<String> = cell.into_iter().collect();
+        // The one refusal is a style based on itself in `src`: the cells then keep their style
+        // names and attributes, without the definition, as before.
+        let _ = super::load_styles::adopt_used(d, src, &[], &[], &cell, "edit.paste");
+    }
+}
+
+/// The cell styles the tables in `st` name, and those of tables nested in their cells.
+fn cell_style_names(st: &designcraft_doc::Story, depth: usize, out: &mut std::collections::BTreeSet<String>) {
+    // Tables nest at most 8 deep; the bound only stops a malformed story.
+    if depth > 16 {
+        return;
+    }
+    for t in st.tables.values() {
+        for c in &t.cells {
+            if !c.style.is_empty() {
+                out.insert(c.style.clone());
+            }
+            cell_style_names(&c.text, depth + 1, out);
+        }
+    }
 }
 
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds

@@ -103,9 +103,30 @@ pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: boo
         }
         if !overrides.contains(&a) {
             changed |= from.move_attr(&to, a, cell, &blank);
+        } else if a == CellAttr::ParagraphStyle {
+            changed |= move_paragraph_styles(&from, &to, cell, &blank);
         } else if let Some((from, to)) = from.keeping_overrides(&to, a, cell) {
             changed |= from.move_attr(&to, a, cell, &blank);
         }
+    }
+    changed
+}
+
+/// For a cell whose paragraphs override the paragraph style: the paragraphs on `from`'s paragraph
+/// style take `to`'s (a new cell's where a style leaves it open); the others keep their own.
+fn move_paragraph_styles(from: &CellStyle, to: &CellStyle, cell: &mut Cell, blank: &Cell) -> bool {
+    let open = || blank.text.paras.first().map(|p| p.style.clone()).unwrap_or_default();
+    let (old, new) = (from.paragraph_style.clone().unwrap_or_else(open), to.paragraph_style.clone().unwrap_or_else(open));
+    if old == new {
+        return false;
+    }
+    let mut changed = false;
+    for p in cell.text.paras.iter_mut().filter(|p| p.style == old) {
+        p.style = new.clone();
+        changed = true;
+    }
+    if changed {
+        cell.text.rev = cell.text.rev.wrapping_add(1);
     }
     changed
 }
@@ -233,5 +254,20 @@ mod tests {
         let shaded = CellStyle { name: "Shaded".into(), ..Default::default() };
         let direct = CellChain::build(&[shaded], &ts, &t, 0, 0, "Shaded", false);
         assert_eq!(direct.direct.as_deref(), Some("Shaded"), "a style in the catalog stays direct");
+    }
+
+    #[test]
+    fn a_style_change_moves_paragraphs_on_the_old_paragraph_style_and_keeps_the_others() {
+        let para = crate::story::ParaFormat { style: "A".into(), ..Default::default() };
+        let mut cell = Cell { text: crate::story::Story::with_text(crate::ids::StoryId(1), "one\ntwo", para), ..Cell::default() };
+        assert_eq!(cell.text.paras.len(), 2);
+        cell.text.paras[1].style = "Custom".into();
+        let chain = |name: &str, ps: &str| CellChain {
+            styles: vec![CellStyle { name: name.into(), paragraph_style: Some(ps.into()), ..Default::default() }],
+            direct: Some(name.into()),
+        };
+        restyle_cell(&mut cell, &chain("CA", "A"), &chain("CB", "B"), true);
+        let styles: Vec<&str> = cell.text.paras.iter().map(|p| p.style.as_str()).collect();
+        assert_eq!(styles, ["B", "Custom"], "the paragraph on A follows the style; the one on its own style stays");
     }
 }

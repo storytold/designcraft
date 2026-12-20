@@ -261,3 +261,45 @@ fn copied_cells_pasted_before_their_table_make_a_new_table_holding_the_caret() {
     assert_eq!(got["cells"][0]["fill"], "[Black]");
     s.doc().unwrap().doc.check().unwrap();
 }
+
+/// Cells copied from one document and pasted over cells of another bring the cell style they
+/// name, so the pasted cell's style is defined where it lands.
+#[test]
+fn cells_pasted_into_another_document_bring_their_cell_style() {
+    let (mut s, _, _) = table(2, 2);
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Shaded", "row": 0, "col": 0})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let style = tbl(&s, sid, tid).cell(0, 0).unwrap().style.clone();
+    assert_eq!(style, "Shaded", "the copied cell came over");
+    assert!(s.doc().unwrap().doc.styles.cell.iter().any(|c| c.name == style), "{style:?} is defined in the second document");
+}
+
+/// Whole rows copied from one document and pasted with Table › Paste After into another bring
+/// the cell style their cells name.
+#[test]
+fn rows_pasted_after_into_another_document_bring_their_cell_style() {
+    let (mut s, _, _) = table(2, 2);
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Shaded", "rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.pasteAfter", &json!({})).unwrap();
+    let t = tbl(&s, sid, tid);
+    let styles: Vec<String> = t.cells.iter().map(|c| c.style.clone()).filter(|n| !n.is_empty()).collect();
+    assert!(styles.contains(&"Shaded".to_string()), "the copied row came over: {styles:?}");
+    for name in &styles {
+        assert!(s.doc().unwrap().doc.styles.cell.iter().any(|c| &c.name == name), "{name:?} is defined in the second document");
+    }
+}
