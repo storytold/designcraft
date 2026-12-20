@@ -22,6 +22,8 @@ enum Change {
     Replace(Range<usize>, usize),
     /// The range moved to this offset (counted after its removal).
     Move(Range<usize>, usize),
+    /// A return was added at this offset, after a caret there.
+    Return(usize),
 }
 
 /// The caption part of `table.options`: move the caption to `e.position`, then make it
@@ -41,6 +43,7 @@ pub(super) fn apply(s: &mut Session, g: &Tgt, e: &CaptionEdit) -> Result<()> {
             match c {
                 Change::Replace(r, len) => d.adjust_text_ranges(g.story, r.clone(), *len),
                 Change::Move(r, to) => d.move_text_ranges(g.story, r.clone(), *to),
+                Change::Return(at) => d.adjust_text_ranges(g.story, *at..*at, 1),
             }
             shift_selection(sel, g.story, c);
         }
@@ -84,11 +87,11 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
     };
     // An `after` caption that ends the story has no return of its own: it gains one, moves with
     // it, and the return before it, now at the story's end, goes. A caret at the end of the anchor
-    // paragraph stays there.
+    // paragraph stays there, and one at the end of the caption moves with it.
     let record = if old == CaptionPosition::After && ranges[last].end >= st.len() {
         let (start, end) = (ranges[first].start, ranges[last].end);
         let len = end - start;
-        vec![Change::Replace(end..end, 1), Change::Move(start..end + 1, to), Change::Replace(start + len..start + len + 1, 0)]
+        vec![Change::Return(end), Change::Move(start..end + 1, to), Change::Replace(start + len..start + len + 1, 0)]
     } else {
         vec![Change::Move(moved, to)]
     };
@@ -101,7 +104,7 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
     };
     insert_empty(st, at, 1, mark);
     let start = st.para_ranges()[at].start;
-    st.insert_story(start, &slice);
+    st.insert_moved(start, &slice);
     for (k, f) in formats.into_iter().enumerate() {
         if let Some(p) = st.paras.get_mut(at + k) {
             *p = ParaFormat { table: None, caption_of: Some(table), ..f };
@@ -218,6 +221,8 @@ fn shift_selection(sel: &mut Selection, story: StoryId, c: &Change) {
             let p = if p >= r.end { p - r.len() } else { p };
             if p >= *to { p + r.len() } else { p }
         }
+        Change::Return(at) if p > *at => p + 1,
+        Change::Return(_) => p,
     };
     t.anchor = shift(t.anchor);
     t.focus = shift(t.focus);
