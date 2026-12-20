@@ -592,7 +592,9 @@ pub(crate) const FORM: crate::dialogs::framework::Form = crate::dialogs::framewo
 /// The Effects dialog on the framework's components, and the controls its pages share with Object Style Options,
 /// which shows the same effect pages. Every control edits the dialog's draft only; OK and Cancel stay the host's.
 pub(crate) mod form {
-    use super::{FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, num, preview, set, show_level, summary, switch, turn_on};
+    use super::{
+        FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, mark_forced, num, preview, set, show_level, summary, switch, turn_on,
+    };
     use crate::DesignApp;
     use crate::dialogs::Dialog;
     use craft_behavior::{
