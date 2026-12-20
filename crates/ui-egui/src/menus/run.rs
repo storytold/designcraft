@@ -125,6 +125,10 @@ fn spreadsheet_import_options(app: &mut DesignApp, path: &str) -> Result<Value, 
             "quotes": app.session.prefs.typographers_quotes,
         }),
     ));
+    // The workbook places into the document active now; OK in another one is refused.
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    }
     Ok(Value::Null)
 }
 
