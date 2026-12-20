@@ -8,7 +8,7 @@ use super::face::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SYSTEM_FALLBACKS;
 #[cfg(not(target_arch = "wasm32"))]
-use super::names::{aliases, face_names, in_catalog_family, name, norm, wws_names};
+use super::names::{aliases, face_names, in_catalog_family, name, norm, norm_chars, wws_names};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Arc, FontGroup, MetadataProvider, Ordering, PoisonError, StringId};
 use super::{FontDb, ScopedFonts};
@@ -210,78 +210,109 @@ pub(super) fn file_face_names(path: &std::path::Path) -> Vec<ScannedFace> {
         .collect()
 }
 
-/// The platform's font folders (the system's and the user's), scanned by [`FontDb::global`].
-/// Empty on wasm.
+/// Whether a font file lies inside an application bundle (Microsoft Office's `DFonts`): fonts an
+/// application ships for itself are not installed, so they come after installed ones.
+#[cfg(not(target_arch = "wasm32"))]
+fn bundled_in_app(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str().to_str().is_some_and(|s| s.to_ascii_lowercase().ends_with(".app")))
+}
+
+/// The order font files are tried in when several hold the same family and style, or cover the
+/// same character: installed fonts first, then fonts bundled in applications, each by path.
+#[cfg(not(target_arch = "wasm32"))]
+fn by_precedence(a: &std::path::Path, b: &std::path::Path) -> std::cmp::Ordering {
+    bundled_in_app(a).cmp(&bundled_in_app(b)).then_with(|| a.cmp(b))
+}
+
+/// The font folders [`FontDb::global`] scans: craft-font-catalog's `font_dirs` for the platform
+/// (on Linux and the BSDs also the Flatpak host folders, `~/.local/share/fonts`,
+/// `$XDG_DATA_DIRS/*/fonts` and fontconfig's `<dir>` entries), the suite's font store, and on
+/// macOS the Microsoft Office app fonts folder, which the shared list does not have. Fonts the
+/// system's font lookup lists on Linux are not read. The font files the platform lists outside
+/// these folders (macOS, Windows) are read by the scan too, see [`platform_font_files`]. Empty
+/// on wasm.
 pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if cfg!(target_arch = "wasm32") {
-        return dirs;
+    #[cfg(target_arch = "wasm32")]
+    return Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(Into::into));
+        // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app on macOS; read
+        // them in place from the first installed one (they share the same set).
+        if cfg!(target_os = "macos") {
+            let office = ["Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"]
+                .iter()
+                .map(|app| std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")))
+                .find(|p| p.is_dir());
+            dirs.extend(office);
+        }
+        dirs
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if cfg!(target_os = "macos") {
-        dirs.extend(["/System/Library/Fonts", "/Library/Fonts"].map(Into::into));
-        if let Some(h) = &home {
-            dirs.push(h.join("Library/Fonts"));
+}
+
+/// The font folders and the font store of the system `env` describes. In a Flatpak also the
+/// host's font store: the sandbox's `XDG_DATA_HOME` is the app's own, and the host's store is
+/// mounted at its host path (under `host_data_home`, the sandbox's `HOST_XDG_DATA_HOME`, else
+/// `~/.local/share`). A `CRAFT_FONT_STORE` replaces both.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv, host_data_home: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    let mut dirs = craft_font_catalog::font_dirs(env);
+    dirs.extend(craft_font_catalog::font_store_dir(env));
+    if env.flatpak && env.os == craft_font_catalog::Os::Unix && env.font_store.is_none() {
+        let data = host_data_home.filter(|p| p.is_absolute()).or_else(|| env.home.as_ref().map(|h| h.join(".local/share")));
+        if let Some(store) = data.map(|d| d.join("craft-fonts"))
+            && !dirs.contains(&store)
+        {
+            dirs.push(store);
         }
-        // Fonts macOS ships as assets (PingFang, Yu Mincho, …): com_apple_MobileAsset_Font<N>.
-        for parent in ["/System/Library/AssetsV2", "/System/Library/AssetsV2/PreinstalledAssetsV2/InstallWithOs"] {
-            let Ok(entries) = std::fs::read_dir(parent) else { continue };
-            for e in entries.flatten() {
-                if e.file_name().to_string_lossy().starts_with("com_apple_MobileAsset_Font") {
-                    dirs.push(e.path());
-                }
-            }
-        }
-        // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app; read them in
-        // place from the first installed one (they share the same set).
-        let office = ["Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"]
-            .iter()
-            .map(|app| std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")))
-            .find(|p| p.is_dir());
-        dirs.extend(office);
-    } else if cfg!(windows) {
-        let root = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-        dirs.push(root.join("Fonts"));
-        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(std::path::PathBuf::from(l).join("Microsoft\\Windows\\Fonts"));
-        }
-    } else {
-        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from);
-        dirs.extend(unix_font_dirs(home.as_deref(), xdg_data_home.as_deref()));
     }
     dirs
 }
 
-pub(super) fn unix_font_dirs(home: Option<&std::path::Path>, xdg_data_home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = ["/usr/share/fonts", "/usr/local/share/fonts"].map(Into::into).into();
-    if let Some(home) = home {
-        dirs.push(home.join(".fonts"));
-    }
-    let data_home =
-        xdg_data_home.filter(|path| path.is_absolute()).map(std::path::Path::to_path_buf).or_else(|| home.map(|path| path.join(".local/share")));
-    dirs.extend(data_home.map(|path| path.join("fonts")));
-    dirs
+#[cfg(windows)]
+pub(super) fn platform_font_files() -> Vec<std::path::PathBuf> {
+    // Asked again on every scan, so a rescan finds fonts a font service loaded since.
+    craft_font_catalog::listed_font_files(true)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn platform_font_files() -> Vec<std::path::PathBuf> {
     Vec::new()
 }
 
 /// The files in `listed` that aren't in `scanned` (canonical paths), each once and added to
-/// `scanned`; paths that don't lead to a file (gone, unreadable folder) are left out.
+/// `scanned`; paths that don't lead to a file (gone, unreadable folder) and files under one of
+/// the `skipped` folders (canonical paths) are left out.
 #[cfg(not(target_arch = "wasm32"))]
-fn unscanned_font_files(listed: Vec<std::path::PathBuf>, scanned: &mut std::collections::HashSet<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+fn unscanned_font_files(
+    listed: Vec<std::path::PathBuf>,
+    scanned: &mut std::collections::HashSet<std::path::PathBuf>,
+    skipped: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
     listed
         .into_iter()
         .filter(|p| {
             let Ok(canonical) = std::fs::canonicalize(p) else { return false };
-            canonical.is_file() && scanned.insert(canonical)
+            canonical.is_file() && !skipped.iter().any(|s| canonical.starts_with(s)) && scanned.insert(canonical)
         })
         .collect()
 }
 
 impl FontDb {
+    /// Run a test while initial catalog publication is held, then publish the real catalog
+    /// scanned from `font_dirs`. Returns `None` if this database was already cataloged.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub fn during_initial_catalog<T>(&self, font_dirs: Vec<std::path::PathBuf>, during: impl FnOnce() -> T) -> Option<T> {
+        let mut result = None;
+        self.cataloged.get_or_init(|| {
+            result = Some(during());
+            let source = FontDb::with_font_dirs(font_dirs);
+            source.ensure_catalog();
+            *self.catalog.write().unwrap_or_else(PoisonError::into_inner) = source.catalog.read().unwrap_or_else(PoisonError::into_inner).clone();
+        });
+        result
+    }
+
     /// Catalog the installed fonts unless that has been done: the first caller scans the font
     /// folders, any other waits for that scan to finish.
     #[cfg(not(target_arch = "wasm32"))]
@@ -328,6 +359,9 @@ impl FontDb {
         sys.chain_tried.clear();
         sys.coverage.clear();
         sys.coverage_ranges = 0;
+        drop(sys);
+        // Styles installed since their family was loaded can now be found (#2617).
+        self.styles_tried.write().unwrap_or_else(PoisonError::into_inner).clear();
         count
     }
 
@@ -397,6 +431,11 @@ impl FontDb {
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_dir() {
+                    // The font store keeps files it is still installing, or left by an
+                    // interrupted install, in `.staging`: they are not installed fonts.
+                    if p.file_name().is_some_and(|n| n == ".staging") && self.font_dirs.contains(&d) {
+                        continue;
+                    }
                     stack.push(p);
                     continue;
                 }
@@ -421,7 +460,9 @@ impl FontDb {
         }
         // Font services name their files as they like (no extension, say): the face names read
         // decide what is a font.
-        for p in unscanned_font_files((self.font_files)(), &mut scanned) {
+        // The `.staging` folders the walk skipped are not installed fonts either, whoever lists them.
+        let staging: Vec<_> = self.font_dirs.iter().filter_map(|d| std::fs::canonicalize(d.join(".staging")).ok()).collect();
+        for p in unscanned_font_files((self.font_files)(), &mut scanned, &staging) {
             for f in file_face_names(&p) {
                 found.push(CatalogEntry {
                     family: f.family,
@@ -447,11 +488,61 @@ impl FontDb {
         let paths: Vec<std::path::PathBuf> = {
             let cat = self.read_catalog();
             let mut p: Vec<_> = cat.iter().filter(|c| in_catalog_family(c, family)).map(|c| c.path.clone()).collect();
-            p.sort();
+            p.sort_by(|a, b| by_precedence(a, b));
             p.dedup();
             p
         };
         // The whole family arrives at once (see `insert_faces`).
+        let mut faces = Vec::new();
+        for p in paths {
+            if let Some(data) = self.read_installed(&p) {
+                faces.extend(self.new_faces(data, FontSource::Installed(p)));
+            }
+        }
+        self.insert_faces(faces) > 0
+    }
+
+    /// Load the installed files that hold `style` of `family` (by its typographic or WWS names),
+    /// for a family loaded before that style was installed (#2617). Each family and style is
+    /// looked for once per scan of the font folders, so a style that isn't installed costs one
+    /// catalog search. Returns whether any face was added.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn load_cataloged_style(&self, family: &str, style: &str) -> bool {
+        // This optional exact-style upgrade must not make an already-loaded family wait for
+        // startup discovery. Do not cache this early fallback: the first scan may find it.
+        if !self.system_fonts_cataloged() {
+            return false;
+        }
+        // `ScopedFonts` has already resolved the canonical family name. On a cached miss,
+        // borrow that key and normalize style characters lazily, with shared read access.
+        if self
+            .styles_tried
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(family)
+            .is_some_and(|styles| styles.iter().any(|tried| tried.chars().eq(norm_chars(style))))
+        {
+            return false;
+        }
+        let ns = norm(style);
+        let paths: Vec<std::path::PathBuf> = {
+            // Held while the catalog is read: a rescan clears it only after its catalog is in.
+            let mut tried = self.styles_tried.write().unwrap_or_else(PoisonError::into_inner);
+            let styles = tried.entry(family.to_string()).or_default();
+            if styles.contains(&ns) {
+                return false;
+            }
+            styles.push(ns.clone());
+            let cat = self.read_catalog();
+            let named = |c: &CatalogEntry| {
+                (c.family.eq_ignore_ascii_case(family) && norm(&c.style) == ns)
+                    || c.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(family) && norm(&w.1) == ns)
+            };
+            let mut p: Vec<_> = cat.iter().filter(|c| named(c)).map(|c| c.path.clone()).collect();
+            p.sort_by(|a, b| by_precedence(a, b));
+            p.dedup();
+            p
+        };
         let mut faces = Vec::new();
         for p in paths {
             if let Some(data) = self.read_installed(&p) {
@@ -609,7 +700,7 @@ impl FontDb {
             }
         }
         let mut paths: Vec<std::path::PathBuf> = self.catalog.read().unwrap_or_else(PoisonError::into_inner).iter().map(|e| e.path.clone()).collect();
-        paths.sort();
+        paths.sort_by(|a, b| by_precedence(a, b));
         paths.dedup();
         #[cfg(all(test, target_os = "linux"))]
         {

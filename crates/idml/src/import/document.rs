@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::values::tint;
 use super::{BaselineGrid, El, GridRelative, Importer, PARA_BUILTINS, TopKind, TopLevelNode, names};
 
@@ -90,7 +92,16 @@ impl<'r> Importer<'r> {
             return;
         }
         let kind = match values.kind {
-            craft_idml::model::TextVariableKind::CustomText { text } => VarKind::Custom { text },
+            craft_idml::model::TextVariableKind::CustomText { text } => {
+                // InDesign writes the contents as a `<Contents>` child of the preference's `Properties`,
+                // which the model (reading an attribute) leaves empty.
+                let text = if text.is_empty() {
+                    e.elements().find(|c| c.local().ends_with("Preference")).and_then(|p| p.prop("Contents")).unwrap_or_default()
+                } else {
+                    text
+                };
+                VarKind::Custom { text }
+            }
             craft_idml::model::TextVariableKind::LastPageNumber { section } => VarKind::LastPageNumber { section },
             craft_idml::model::TextVariableKind::ChapterNumber => VarKind::ChapterNumber,
             craft_idml::model::TextVariableKind::FileName { extension } => VarKind::FileName { extension },
@@ -192,6 +203,49 @@ impl<'r> Importer<'r> {
         };
     }
 
+    /// Custom footnote marks DesignCraft keeps in a document label (InDesign has no setting for
+    /// them), with the numbering style under them. Marks past the caps, without text or naming a
+    /// character style the file lacks are left out (a missing style: the mark keeps the
+    /// reference's style alone). The label counts only while the file's style is still Symbols,
+    /// as written: InDesign keeps the label when the style is changed there. A label past
+    /// [`names::MAX_FOOTNOTE_MARKS_LABEL`] isn't read.
+    pub(super) fn footnote_marks_label(&mut self, root: &craft_idml::model::Values) {
+        if self.footnote_options.style != designcraft_doc::NumberStyle::Symbols {
+            return;
+        }
+        let Some(value) = root
+            .properties
+            .iter()
+            .filter(|p| p.local() == "Label")
+            .flat_map(|l| l.children("KeyValuePair"))
+            .find(|kv| kv.attr("Key") == Some(names::FOOTNOTE_MARKS_LABEL))
+            .and_then(|kv| kv.attr("Value"))
+        else {
+            return;
+        };
+        if value.len() > names::MAX_FOOTNOTE_MARKS_LABEL {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(value) else { return };
+        let style = v.get(names::FOOTNOTE_MARKS_STYLE).cloned().and_then(|s| serde_json::from_value::<designcraft_doc::NumberStyle>(s).ok());
+        let Ok(mut c) = serde_json::from_value::<designcraft_doc::CustomMarks>(v) else { return };
+        c.marks.retain(|m| !m.text.is_empty() && m.text.chars().count() <= designcraft_doc::MAX_MARK_CHARS);
+        c.marks.truncate(designcraft_doc::MAX_CUSTOM_MARKS);
+        for m in &mut c.marks {
+            if m.char_style != designcraft_doc::NO_CHAR_STYLE
+                && (m.char_style.chars().count() > designcraft_doc::MAX_MARK_STYLE_CHARS || self.styles.char_style(&m.char_style).is_none())
+            {
+                m.char_style = designcraft_doc::NO_CHAR_STYLE.into();
+            }
+        }
+        if !c.marks.is_empty() {
+            self.footnote_options.custom_marks = Some(c);
+            if let Some(style) = style {
+                self.footnote_options.style = style;
+            }
+        }
+    }
+
     /// Preferences › `FootnoteOption` (after styles: it names the footnote text and marker styles).
     pub(super) fn footnote_option(&mut self, e: &El) {
         let values = craft_idml::model::FootnotePreferences::from_el(&crate::xml::to_craft(e));
@@ -241,16 +295,100 @@ impl<'r> Importer<'r> {
         self.footnote_options = o;
     }
 
-    /// The table of contents: the TOC style a story is generated from (`AppliedTOCStyle`), with
-    /// its entries. Styles the document doesn't have fall back to the generated TOC styles.
-    pub(super) fn toc_of(&self, top: &[TopLevelNode]) -> Option<designcraft_doc::Toc> {
+    /// The TOC styles, except the default one, as saved TOC styles, and the tables of contents:
+    /// each story generated from a TOC style (`AppliedTOCStyle`), with that style's settings,
+    /// in story order.
+    pub(super) fn tocs_of(&mut self, top: &[TopLevelNode]) -> (Vec<designcraft_doc::TocStyle>, Vec<designcraft_doc::Toc>) {
+        let mut saved: Vec<designcraft_doc::TocStyle> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        // Self id → (the saved style its tables were made from, settings).
+        let mut by_id: HashMap<String, (Option<String>, designcraft_doc::TocStyle, Option<bool>)> = HashMap::new();
+        // Older exports wrote one TOC style and nothing else, so a style of their id next to
+        // others is a saved style that has that name.
+        let only_style = top.iter().filter(|node| node.kind == TopKind::TocStyle).count() == 1;
+        for node in top.iter().filter(|node| node.kind == TopKind::TocStyle) {
+            let values = craft_idml::model::TocStyleValues::from_el(&node.to_el());
+            let attrs = node.values();
+            let (Some(id), Some((mut settings, truncated))) = (attrs.self_id(), self.toc_settings(&values)) else { continue };
+            // An InDesign preference, kept for export; it doesn't make a table book-wide here. A
+            // table keeps it as written; a saved style keeps only `true`, as false is what an
+            // export writes when there is none.
+            let book = attrs.get("IncludeBookDocuments").and_then(|v| match v.trim() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            });
+            settings.idml_include_book_documents = book.filter(|b| *b);
+            // A style export made for one table's own settings names the saved style it came from.
+            let generated = attrs
+                .properties
+                .iter()
+                .filter(|p| p.local() == "Label")
+                .flat_map(|l| l.children("KeyValuePair"))
+                .find(|kv| kv.attr("Key") == Some(names::GENERATED_TOC_STYLE_LABEL))
+                .map(|kv| kv.attr("Value").unwrap_or("").trim().to_string());
+            let name = attrs.get("Name").unwrap_or("").trim();
+            let default = name.is_empty()
+                || designcraft_doc::reserved_toc_style_name(name)
+                || (generated.is_none() && only_style && id == names::OLD_GENERATED_TOC_STYLE_ID);
+            let shown = if name.is_empty() { "(unnamed)" } else { name };
+            if truncated {
+                warnings.push(format!("TOC style {shown}: only its first {} entries are kept", designcraft_doc::MAX_TOC_ENTRIES));
+            }
+            let name = match generated {
+                Some(from) => Some(from).filter(|n| !n.is_empty()),
+                None if default => None,
+                None if name.chars().count() > 256 => {
+                    warnings.push(format!("TOC style {shown}: its name is over 256 characters, so it is not kept as a saved style"));
+                    None
+                }
+                None if saved.iter().any(|t| t.name == name) => {
+                    warnings.push(format!("TOC style {shown}: another TOC style has this name, so only the first is kept"));
+                    None
+                }
+                None if saved.len() >= designcraft_doc::MAX_TOC_STYLES => {
+                    warnings.push(format!(
+                        "TOC style {shown}: more than {} TOC styles, so it is not kept as a saved style",
+                        designcraft_doc::MAX_TOC_STYLES
+                    ));
+                    None
+                }
+                None => {
+                    saved.push(designcraft_doc::TocStyle { name: name.to_string(), ..settings.clone() });
+                    Some(name.to_string())
+                }
+            };
+            by_id.entry(id.to_string()).or_insert((name, settings, book));
+        }
+        let mut tocs = Vec::new();
+        for node in top.iter().filter(|node| node.kind == TopKind::Story) {
+            let attrs = node.values();
+            let Some((style, t, book)) = attrs.get("AppliedTOCStyle").and_then(|id| by_id.get(id)) else { continue };
+            let Some(story) = attrs.self_id().and_then(|id| self.story_ids.get(id)) else { continue };
+            if tocs.iter().any(|toc: &designcraft_doc::Toc| toc.story == *story) {
+                continue;
+            }
+            tocs.push(designcraft_doc::Toc {
+                scope: designcraft_doc::TocScope::CurrentDocument,
+                idml_include_book_documents: *book,
+                story: *story,
+                // A label may name a style the file doesn't keep.
+                style: style.clone().filter(|n| saved.iter().any(|t| t.name == *n)),
+                title: t.title.clone(),
+                entries: t.entries.clone(),
+                page_numbers: t.page_numbers,
+                title_style: t.title_style.clone(),
+                create_bookmarks: t.create_bookmarks,
+            });
+        }
+        self.warnings.extend(warnings);
+        (saved, tocs)
+    }
+
+    /// A TOC style's settings, unnamed; `None` without a usable entry. Styles the document doesn't
+    /// have fall back to the generated TOC styles. The flag is whether entries past the limit were dropped.
+    fn toc_settings(&self, toc: &craft_idml::model::TocStyleValues) -> Option<(designcraft_doc::TocStyle, bool)> {
         use designcraft_doc::{TocEntry, TocPageNumber};
-        let (toc, story) = top.iter().filter(|node| node.kind == TopKind::TocStyle).find_map(|node| {
-            let toc = craft_idml::model::TocStyleValues::from_el(&node.to_el());
-            let id = toc.self_id.as_deref()?;
-            let story = top.iter().find(|node| node.kind == TopKind::Story && node.values().get("AppliedTOCStyle") == Some(id))?;
-            Some((toc, *self.story_ids.get(story.values().self_id()?)?))
-        })?;
         // Property children are element text: formatting whitespace around a reference is dropped
         // unless the reference as written names a style.
         let known = |r: Option<&str>| r.map(|r| self.listed_para_style_ref(r)).filter(|n| self.styles.para(n).is_some());
@@ -284,9 +422,30 @@ impl<'r> Importer<'r> {
         if entries.is_empty() {
             return None;
         }
+        let mut entries = entries;
+        let truncated = entries.len() > designcraft_doc::MAX_TOC_ENTRIES;
+        entries.truncate(designcraft_doc::MAX_TOC_ENTRIES);
+        // Without page numbers, export writes every entry without one; such a style is read back
+        // as one without page numbers whose entries take the default position.
+        let page_numbers = !entries.iter().all(|e| e.page_number == TocPageNumber::None);
+        if !page_numbers {
+            entries.iter_mut().for_each(|e| e.page_number = TocPageNumber::After);
+        }
         let title: String = toc.title.as_deref().unwrap_or("").chars().filter(|c| !matches!(c, '\n' | '\r' | '\u{2029}')).take(1024).collect();
         let title_style = known(toc.title_style.as_deref()).filter(|n| n != "TOC Title");
         let create_bookmarks = toc.create_bookmarks == Some(true);
-        Some(designcraft_doc::Toc { story, title, entries, page_numbers: true, title_style, create_bookmarks })
+        Some((
+            designcraft_doc::TocStyle {
+                name: String::new(),
+                title,
+                title_style,
+                entries,
+                page_numbers,
+                create_bookmarks,
+                scope: designcraft_doc::TocScope::CurrentDocument,
+                idml_include_book_documents: None,
+            },
+            truncated,
+        ))
     }
 }

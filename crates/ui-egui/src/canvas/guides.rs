@@ -1,6 +1,6 @@
 use super::rulers::ruler_pieces_of;
 use super::view::current_slot;
-use super::{CanvasLayout, DRect, DesignApp, Document, GuideSel, Overlay, Point, Pos2, Rect, SpreadRef, SpreadSlot, Xf, json, pos2};
+use super::{DRect, DesignApp, Document, GuideSel, Overlay, Point, Pos2, Rect, SpreadRef, SpreadSlot, Xf, json, pos2};
 
 pub(super) const GUIDE_DRAG: &str = "canvas_guide_drag";
 
@@ -53,7 +53,7 @@ pub(super) fn readout_at(p: Pos2, size: egui::Vec2, area: Rect) -> Pos2 {
 pub(super) fn guide_measure(app: &DesignApp, xf: &Xf, g: &GuideDrag) -> Option<(&'static str, f64, designcraft_geom::Unit)> {
     let p = g.at?;
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     // Measured where the guide is dropped (`guide_drag`): its snapped spot, on the spread under
     // the pointer, as the rulers measure that spread, not the one in the middle of the view.
     let (c, slot) = match guide_spot(app, xf, g) {
@@ -102,7 +102,7 @@ pub(super) struct GuideSpot {
 pub(super) fn guide_spot(app: &DesignApp, xf: &Xf, g: &GuideDrag) -> Option<GuideSpot> {
     let p = g.at?;
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let (r, pointer) = layout.spread_at(xf.to_canvas(p))?;
     let spot = |sp: Point, marks: Vec<Overlay>| GuideSpot { spread: r, pointer, sp, screen: xf.to_screen(layout.to_canvas(r, sp)), marks };
     if g.mods.command || g.from.is_some_and(|(from, _, _)| from != r) {
@@ -169,7 +169,7 @@ pub(super) fn guide_spot(app: &DesignApp, xf: &Xf, g: &GuideDrag) -> Option<Guid
 /// The nearest ruler tick to spread point `sp` along a guide of `orientation`'s axis, in spread
 /// coordinates: the horizontal ruler's (the piece under the point) where that axis runs across the
 /// screen, else the vertical ruler's. `None` when the ruler has no ticks there.
-fn ruler_tick_of(doc: &Document, slot: &SpreadSlot, orientation: designcraft_doc::Orientation, zoom: f64, sp: Point) -> Option<f64> {
+pub(super) fn ruler_tick_of(doc: &Document, slot: &SpreadSlot, orientation: designcraft_doc::Orientation, zoom: f64, sp: Point) -> Option<f64> {
     let vertical = matches!(orientation, designcraft_doc::Orientation::Vertical);
     // A quarter-turned spread runs its x axis down the screen.
     let across = vertical == slot.rotation.is_multiple_of(2);
@@ -192,33 +192,99 @@ fn ruler_tick_of(doc: &Document, slot: &SpreadSlot, orientation: designcraft_doc
     Some(if vertical { s.x } else { s.y }).filter(|v| v.is_finite())
 }
 
-/// The guide under a screen point (within 3 px), as (spread, page, index, orientation).
-pub(super) fn guide_at(app: &DesignApp, xf: &Xf, p: Pos2) -> Option<(designcraft_doc::SpreadRef, usize, usize, designcraft_doc::Orientation)> {
-    let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
-    let cp = xf.to_canvas(p);
-    let tol = 3.0 / xf.zoom;
-    for slot in &layout.slots {
-        let sp = st.doc.spread(slot.spread)?;
-        let local = slot.to_spread(cp);
-        for (pi, pg) in sp.pages.iter().enumerate() {
-            let pr = if pg.guides.iter().any(|g| g.spread) { slot.xf.inverse().transform_rect_bbox(layout.pasteboard) } else { pg.bounds() };
-            for (gi, g) in pg.guides.iter().enumerate() {
-                if !g.editable_in(&st.doc) {
-                    continue;
-                }
-                let r = if g.spread { pr } else { pg.bounds() };
-                let hit = match g.orientation {
-                    designcraft_doc::Orientation::Horizontal => (local.y - g.position).abs() <= tol && local.x >= r.x0 && local.x <= r.x1,
-                    designcraft_doc::Orientation::Vertical => (local.x - g.position).abs() <= tol && local.y >= r.y0 - tol && local.y <= r.y1 + tol,
-                };
-                if hit && !g.locked {
-                    return Some((slot.spread, pi, gi, g.orientation));
-                }
-            }
+/// Why a ruler guide under the pointer can't be grabbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GuideBlock {
+    /// The guide itself is locked.
+    Locked,
+    /// Its layer is locked.
+    Layer,
+    /// Its layer is not locked but has Lock Guides on.
+    LayerGuides,
+    /// A parent page's guide, shown on a document page: it is edited on the parent page.
+    Parent,
+}
+
+impl GuideBlock {
+    /// The English text the status bar shows when a press lands on a guide that can't be grabbed.
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            GuideBlock::Locked => "This ruler guide is locked, so it can't be selected or moved.",
+            GuideBlock::Layer => "This ruler guide's layer is locked, so the guide can't be selected or moved.",
+            GuideBlock::LayerGuides => "This ruler guide's layer locks its guides, so the guide can't be selected or moved.",
+            GuideBlock::Parent => "This ruler guide comes from the parent page. Edit it on the parent page.",
         }
     }
-    None
+}
+
+/// A ruler guide within 3 screen pixels of a point: its address and orientation, and what stops it
+/// being grabbed (`None`: it can be).
+pub(super) struct GuideNear {
+    pub(super) at: (designcraft_doc::SpreadRef, usize, usize, designcraft_doc::Orientation),
+    pub(super) block: Option<GuideBlock>,
+}
+
+/// The visible ruler guides within 3 px of screen point `p`, in drawing order.
+pub(super) fn guides_near(app: &DesignApp, xf: &Xf, p: Pos2) -> Vec<GuideNear> {
+    let mut out = Vec::new();
+    let Some(st) = app.session.active() else { return out };
+    let layout = st.canvas_layout();
+    let cp = xf.to_canvas(p);
+    let tol = 3.0 / xf.zoom;
+    let Some((sr, local)) = layout.spread_containing(cp, tol) else { return out };
+    let Some(slot) = layout.slot(sr) else { return out };
+    let Some(sp) = st.doc.spread(sr) else { return out };
+    let spread_pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
+    for (pi, pg) in sp.pages.iter().enumerate() {
+        let own = pg.guides.len();
+        // The page's own guides, then the ones it shows from its parent page (drawn, never grabbed).
+        for (gi, g) in pg.guides.iter().cloned().chain(st.doc.parent_guides(pg)).enumerate() {
+            if !g.visible_in(&st.doc) {
+                continue;
+            }
+            let r = if g.spread { spread_pb } else { pg.bounds() };
+            let hit = match g.orientation {
+                designcraft_doc::Orientation::Horizontal => (local.y - g.position).abs() <= tol && local.x >= r.x0 && local.x <= r.x1,
+                designcraft_doc::Orientation::Vertical => (local.x - g.position).abs() <= tol && local.y >= r.y0 - tol && local.y <= r.y1 + tol,
+            };
+            if !hit {
+                continue;
+            }
+            let block = if gi >= own {
+                Some(GuideBlock::Parent)
+            } else if g.locked {
+                Some(GuideBlock::Locked)
+            } else if !g.editable_in(&st.doc) {
+                let layer = g.layer.and_then(|l| st.doc.layer(l));
+                Some(if layer.is_some_and(|l| !l.locked && l.lock_guides) { GuideBlock::LayerGuides } else { GuideBlock::Layer })
+            } else {
+                None
+            };
+            out.push(GuideNear { at: (sr, pi, gi, g.orientation), block });
+        }
+    }
+    out
+}
+
+/// The guide under a screen point (within 3 px), as (spread, page, index, orientation).
+pub(super) fn guide_at(app: &DesignApp, xf: &Xf, p: Pos2) -> Option<(designcraft_doc::SpreadRef, usize, usize, designcraft_doc::Orientation)> {
+    guides_near(app, xf, p).into_iter().find(|g| g.block.is_none()).map(|g| g.at)
+}
+
+/// Tells the user, in the status bar, why the guide under screen point `p` can't be grabbed: it is
+/// locked, its layer is locked or locks its guides, or it comes from a parent page. With View › Lock Guides on, any guide
+/// there is the reason.
+fn explain_blocked_guide(app: &mut DesignApp, xf: &Xf, p: Pos2) {
+    let near = guides_near(app, xf, p);
+    let lang = app.ui.language.clone();
+    let text = if app.ui.guides_locked {
+        (!near.is_empty()).then_some("Ruler guides are locked. Turn off View > Lock Guides to select or move them.")
+    } else {
+        near.iter().find_map(|g| g.block).map(GuideBlock::message)
+    };
+    if let Some(text) = text {
+        app.status(crate::i18n::tr(&lang, text));
+    }
 }
 
 /// A primary press at `o` on a ruler starts a new guide; on a guide it selects and grabs it.
@@ -238,6 +304,7 @@ fn begin_guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respons
         }
     } else if rect.contains(o)
         && matches!(app.session.tool_id(), "selection" | "directSelection")
+        && !over_handle(app, xf, o)
         && let Some((r, pi, gi, orientation)) = guide_at(app, xf, o)
     {
         let shift = ui.input(|i| i.modifiers.shift);
@@ -253,23 +320,49 @@ fn begin_guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respons
 }
 
 /// Ruler guides: drag one out of a ruler, drag an existing one (Selection tools) to move it, drop
-/// it back on a ruler to delete it. A press near an unlocked guide takes it even over an object:
-/// the guide is selected and the object is not. Returns true from the press to the release, so
-/// the tools never see that press.
+/// it back on a ruler to delete it. A press near an unlocked guide takes it over an object's body,
+/// while a handle of the current selection takes priority so resizing is not intercepted. Returns
+/// true from the press to the release, so the tools never see that press.
 pub(super) fn guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect, xf: &Xf) -> bool {
     let id = egui::Id::unique(GUIDE_DRAG);
-    let (pressed, released, origin, latest) =
-        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.press_origin(), i.pointer.latest_pos()));
+    let (pressed, released, origin, latest) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            // A release this frame, or one missed while something else had the pointer (#2833):
+            // otherwise the guide follows the pointer after the click and drops at the next one.
+            i.pointer.primary_released() || !i.pointer.primary_down(),
+            i.pointer.press_origin(),
+            i.pointer.latest_pos(),
+        )
+    });
     let mut drag: Option<GuideDrag> = ui.data(|d| d.get_temp(id));
     if drag.is_none() && pressed && resp.hovered() && app.ui.guides && !app.ui.guides_locked {
         let Some(o) = origin else { return false };
         drag = begin_guide_drag(app, ui, resp, rect, xf, o);
     }
-    let Some(mut g) = drag else { return false };
-    if let Some(p) = latest {
-        g.at = Some(p);
+    if drag.is_none()
+        && pressed
+        && resp.hovered()
+        && app.ui.guides
+        && app.ui.screen_mode == crate::ScreenMode::Normal
+        && let Some(o) = origin
+        && rect.contains(o)
+        && matches!(app.session.tool_id(), "selection" | "directSelection")
+        && !over_handle(app, xf, o)
+        && !over_item(app, xf, o)
+    {
+        explain_blocked_guide(app, xf, o);
     }
-    g.mods = ui.input(|i| i.modifiers);
+    let Some(mut g) = drag else { return false };
+    // A release missed while something else had the pointer ends the drag where it was last shown
+    // (position and modifiers), not wherever the pointer went since.
+    let missed = released && !ui.input(|i| i.pointer.primary_released());
+    if !missed {
+        if let Some(p) = latest {
+            g.at = Some(p);
+        }
+        g.mods = ui.input(|i| i.modifiers);
+    }
     if !released {
         ui.ctx().set_cursor_icon(match g.orientation {
             designcraft_doc::Orientation::Horizontal => egui::CursorIcon::ResizeVertical,
@@ -360,7 +453,7 @@ pub(super) fn guide_drag_delta(app: &DesignApp, xf: &Xf, g: &GuideDrag, origin: 
     }
     let sp = spot.sp;
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let start = layout.slot(r)?.to_spread(xf.to_canvas(origin));
     let at = st.doc.spread(r)?.pages.get(pi)?.guides.get(gi)?.position;
     let (dx, dy) = match g.orientation {
@@ -392,12 +485,10 @@ pub(super) fn moving_guides(app: &DesignApp, xf: &Xf, rect: Rect, g: &GuideDrag,
     Some(MovingGuides { guides, dx, dy })
 }
 
-/// An object is under screen point `p` where the Selection tool would pick it (a document
-/// spread's, or a parent spread's while editing parents): it takes the press before the guides
-/// behind it.
-pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
-    let Some(st) = app.session.active() else { return false };
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+fn with_selection_ctx<T>(app: &DesignApp, xf: &Xf, f: impl FnOnce(&designcraft_tools::ToolContext<'_>) -> T) -> Option<T> {
+    let st = app.session.active()?;
+    let layout = st.canvas_layout();
+    let vi = app.view_info();
     let cx = designcraft_tools::ToolContext {
         doc: &st.doc,
         selection: &st.selection,
@@ -405,10 +496,24 @@ pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
         layout: &layout,
         zoom: xf.zoom.max(1e-6),
         layer: st.active_layer,
-        snap: app.ui.snap_view(),
-        unit: app.ui.units,
-        stroke_in_front: false,
-        loaded: None,
+        snap: vi.snap,
+        unit: vi.unit,
+        stroke_in_front: vi.stroke_in_front,
+        loaded: app.session.loaded.map(|l| l.size),
     };
-    cx.hit(xf.to_canvas(p)).is_some()
+    Some(f(&cx))
+}
+
+/// An object is under screen point `p` where the Selection tool would pick it (a document
+/// spread's, or a parent spread's while editing parents): it takes the press before the guides
+/// behind it.
+pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
+    with_selection_ctx(app, xf, |cx| cx.pick(xf.to_canvas(p)).is_some()).unwrap_or(false)
+}
+
+/// A resize or reshape handle of the current selection is under screen point `p`: it takes the
+/// press before a ruler or column guide running through it.
+pub(super) fn over_handle(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
+    let direct = app.session.tool_id() == "directSelection";
+    with_selection_ctx(app, xf, |cx| designcraft_tools::select::handle_under(cx, xf.to_canvas(p), direct)).unwrap_or(false)
 }

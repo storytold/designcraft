@@ -1,4 +1,9 @@
 //! Where MCP tool calls end up: a control-channel method call.
+//!
+//! The channel the app opens for agents ([`Remote::agents`]) authenticates each connection with the
+//! challenge handshake: the app proves it holds the agent token before the client sends its own
+//! proof, so the token never crosses the wire and a program that took a stale port learns nothing
+//! derived from it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -21,6 +26,11 @@ pub trait Backend {
     }
     /// Short human description ("headless", "connected to 127.0.0.1:7979").
     fn describe(&self) -> String;
+    /// Whether a screenshot without a `path` comes back in the reply (`ui.screenshot {inline}`)
+    /// rather than through a file the app writes for this process to read.
+    fn screenshot_inline(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// A running DesignCraft app, reached through its loopback control port.
@@ -28,14 +38,61 @@ pub struct Remote {
     addr: String,
     conn: Option<(BufReader<TcpStream>, TcpStream)>,
     next_id: u64,
+    /// The agent token of the window's agents channel; `None` for `--control`, which has none.
+    token: Option<String>,
+    /// The longest request line the app accepts; `None`: the app's own limit decides.
+    max_request: Option<usize>,
 }
 
 impl Remote {
     /// Connect to `addr` (`127.0.0.1:7979`), failing fast when nothing is listening.
     pub fn connect(addr: &str) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1 };
+        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1, token: None, max_request: None };
         r.reconnect()?;
         Ok(r)
+    }
+
+    /// The open window's agents channel on `127.0.0.1:port`, signed in with `token` (from the
+    /// connection file's token file) through the challenge handshake, now and on every reconnect.
+    pub fn agents(port: u16, token: String) -> std::io::Result<Self> {
+        let max_request = Some(craft_automation::security::MAX_REQUEST_BYTES);
+        let mut r = Self { addr: format!("127.0.0.1:{port}"), conn: None, next_id: 1, token: Some(token), max_request };
+        r.reconnect()?;
+        Ok(r)
+    }
+
+    /// The challenge handshake: `auth.challenge` with our nonce, check the app's proof, then send
+    /// ours. Nothing derived from the token goes to a listener that can't prove it holds it.
+    fn sign_in(&mut self, token: &str) -> std::io::Result<()> {
+        use craft_automation::security::{self, ProofRole};
+        let failed = |e: security::AutomationError| std::io::Error::other(e.to_string());
+        let client_nonce = security::generate_nonce().map_err(failed)?;
+        let challenge = self
+            .handshake_step(security::CHALLENGE_METHOD, json!({"clientNonce": client_nonce}))?
+            .map_err(|e| std::io::Error::other(format!("{} refused challenge authentication ({e}); the agent token was not used", self.addr)))?;
+        let field = |key: &str| challenge.get(key).and_then(Value::as_str).filter(|v| security::is_hex256(v)).map(str::to_owned);
+        let (Some(server_nonce), Some(server_proof)) = (field("serverNonce"), field("serverProof")) else {
+            return Err(std::io::Error::other(format!("{} answered the challenge without a proof; the agent token was not used", self.addr)));
+        };
+        if !security::proof_matches(token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
+            return Err(std::io::Error::other(format!("{} could not prove it holds DesignCraft's agent token; nothing was sent to it", self.addr)));
+        }
+        let proof = security::handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce).map_err(failed)?;
+        self.handshake_step(security::AUTH_METHOD, json!({"proof": proof}))?
+            .map_err(|e| std::io::Error::other(format!("DesignCraft refused the agent token: {e}")))?;
+        Ok(())
+    }
+
+    /// One handshake request (id 0) and its reply: `Err` when the connection failed, `Ok(Err)`
+    /// when the app answered with an error.
+    fn handshake_step(&mut self, method: &str, params: Value) -> std::io::Result<Result<Value, String>> {
+        let reply = self.roundtrip(&json!({"id": 0, "method": method, "params": params}).to_string())?;
+        let v: Value = serde_json::from_str(reply.trim()).map_err(|e| std::io::Error::other(format!("bad reply from app: {e}")))?;
+        Ok(if v.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(v.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(v.get("error").and_then(Value::as_str).unwrap_or("error").to_string())
+        })
     }
 
     pub fn addr(&self) -> &str {
@@ -53,6 +110,12 @@ impl Remote {
                     s.set_read_timeout(Some(Duration::from_secs(90))).ok();
                     let read = s.try_clone()?;
                     self.conn = Some((BufReader::new(read), s));
+                    if let Some(token) = self.token.clone()
+                        && let Err(e) = self.sign_in(&token)
+                    {
+                        self.conn = None;
+                        return Err(e);
+                    }
                     return Ok(());
                 }
                 Err(e) => last = e,
@@ -101,6 +164,11 @@ impl Backend for Remote {
         let id = self.next_id;
         self.next_id += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();
+        if let Some(max) = self.max_request.filter(|max| line.len() > *max) {
+            return Err(format!(
+                "the request is larger than the {max} bytes the DesignCraft window accepts from agents; nothing was sent: split it into smaller calls"
+            ));
+        }
         if let Err(e) = self.prepare_connection() {
             self.conn = None;
             return Err(format!("DesignCraft app at {} is not reachable: {e}; nothing was sent", self.addr));
@@ -124,8 +192,36 @@ impl Backend for Remote {
         true
     }
 
+    /// On the agents channel, a file kept for a tool (the PNG of `render_page`) stays inside the
+    /// folders the window gives agents, as the window's own commands do.
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.token.is_none() {
+            return designcraft_engine::io::write_file(path, bytes);
+        }
+        let answer = self.call(crate::agents::FOLDERS_METHOD, json!({}))?;
+        let folder = |key: &str| answer.get(key).and_then(Value::as_str).map(std::path::PathBuf::from);
+        let mut folders = craft_control::agents::AgentFolders::default();
+        folders.read = folder("read_folder");
+        folders.write = folder("write_folder");
+        let roots = crate::agents::roots_for(&folders, designcraft_engine::profile::settings_dir().as_deref())?;
+        // The command's own write roots (`--automation-write-root`) still apply: the window's
+        // folders narrow what this process may write, they don't widen it.
+        if let Some(command) = designcraft_engine::file_access::current() {
+            command.check(path, designcraft_engine::file_access::Access::Write)?;
+        }
+        designcraft_engine::file_access::confine(Some(&roots), || designcraft_engine::io::write_file(path, bytes))
+    }
+
+    fn screenshot_inline(&mut self) -> Result<bool, String> {
+        Ok(self.token.is_some())
+    }
+
     fn describe(&self) -> String {
-        format!("connected to the DesignCraft app at {}", self.addr)
+        if self.token.is_some() {
+            format!("the open DesignCraft window (agents channel at {})", self.addr)
+        } else {
+            format!("connected to the DesignCraft app at {}", self.addr)
+        }
     }
 }
 
