@@ -268,6 +268,41 @@ fn convert_all_keeps_the_caret_in_a_cell_or_a_footnote() {
     }
 }
 
+/// #4638: Convert All to Text writes each table cell's value for the page the cell is placed
+/// on. A row that continues in a frame on a later page shows that page's running header.
+#[test]
+fn convert_all_uses_the_page_each_table_cell_is_placed_on() {
+    let (mut s, ..) = running_heads();
+    let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
+    let sp1 = s.doc().unwrap().doc.page_loc(0).unwrap().0;
+    let sp3 = s.doc().unwrap().doc.page_loc(2).unwrap().0;
+    let r = s.execute("frame.create", &json!({"spread": sp1, "rect": [72, 400, 400, 440], "content": "text", "text": ""})).unwrap();
+    let from = r["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": from, "rect": [72, 400, 400, 720], "spread": sp3})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let sid = d.item(designcraft_doc::ItemId(from)).unwrap().text_frame().unwrap().story;
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 8, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    for row in 0..8 {
+        s.execute("table.setCell", &json!({"story": sid.0, "table": table, "row": row, "col": 0, "text": c.to_string()})).unwrap();
+    }
+    let layout = s.execute("table.layout", &json!({"story": sid.0, "table": table})).unwrap();
+    let mut row_page = std::collections::HashMap::new();
+    for cell in layout["cells"].as_array().unwrap() {
+        if cell["repeated"] == false {
+            row_page.insert(cell["row"].as_u64().unwrap() as usize, cell["page"].as_u64().unwrap() as usize);
+        }
+    }
+    assert!(row_page.values().any(|&p| p == 0) && row_page.values().any(|&p| p == 2), "the table splits across pages: {row_page:?}");
+    s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let t = d.story(sid).unwrap().tables.get(&table).unwrap();
+    for (row, page) in row_page {
+        let want = if page == 0 { "Alpha" } else { "Epsilon" };
+        assert_eq!(t.cells[row].text.text, want, "row {row} on page {page}");
+    }
+}
+
 /// Deleting a variable flattens its instances in table cells too and moves the instances of
 /// later variables down, so cells keep showing the same text.
 #[test]

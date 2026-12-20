@@ -243,14 +243,49 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// What converting one story's instances of a variable writes: the value for each instance in
-/// its own text, and for the text of each table (by id), footnote and endnote, the value on the
-/// page of its anchor.
+/// its own text; for each table cell, the value on the page the cell is placed on; and for each
+/// footnote and endnote, the value on the page of its anchor.
 struct StoryPlan {
     sid: designcraft_doc::StoryId,
     own: Vec<(usize, String)>,
-    tables: Vec<(u64, String)>,
+    tables: Vec<TablePlan>,
     notes: Vec<String>,
     endnotes: Vec<String>,
+}
+
+struct TablePlan {
+    id: u64,
+    /// For each cell in the table's `cells` order: its row, column and the value it shows.
+    cells: Vec<(usize, usize, String)>,
+}
+
+/// The page each placed cell of every table in `cs` is shown on, by `(table id, row, col)`.
+/// The first fragment that shows a cell gives its page (a repeated header or footer row shows
+/// in later fragments too); a cell that is not placed has no entry.
+fn placed_cell_pages(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    cs: &designcraft_compose::ComposedStory,
+) -> std::collections::HashMap<(u64, usize, usize), Option<usize>> {
+    let mut pages = std::collections::HashMap::new();
+    for ft in &cs.frames {
+        let on = super::table::frame_on_spread(d, cache, sid, ft.frame);
+        for frag in &ft.tables {
+            for cell in &frag.cells {
+                let page = on.as_ref().and_then(|(spread, xf)| match *spread {
+                    designcraft_doc::SpreadRef::Doc(si) => {
+                        let at = *xf * cell.rect.center();
+                        let local = d.spread(*spread)?.page_at_x(at.x).unwrap_or(0);
+                        Some(d.first_page_of_spread(si) + local)
+                    }
+                    designcraft_doc::SpreadRef::Parent(_) => None,
+                });
+                pages.entry((frag.table, cell.row, cell.col)).or_insert(page);
+            }
+        }
+    }
+    pages
 }
 
 fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -266,11 +301,32 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let cs = s.cache.get(d, *sid, None);
-            let mut value = |pos: usize| pv.get(i, shown_page(d, &cs, pos));
-            let own = instances(&st.text, 0..st.text.len(), Some(i)).into_iter().map(|(pos, _)| (pos, value(pos))).collect();
-            let tables = st.tables.keys().map(|id| (*id, table_anchor(st, *id).map(&mut value).unwrap_or_default())).collect();
-            let notes = st.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(k, _)| value(k)).collect();
-            let endnotes = st.text.match_indices(designcraft_doc::ENDNOTE_REF).map(|(k, _)| value(k)).collect();
+            let placed = placed_cell_pages(d, &s.cache, *sid, &cs);
+            let own = instances(&st.text, 0..st.text.len(), Some(i)).into_iter().map(|(pos, _)| (pos, pv.get(i, shown_page(d, &cs, pos)))).collect();
+            let tables = st
+                .tables
+                .iter()
+                .map(|(&id, table)| {
+                    let anchor = table_anchor(st, id).and_then(|a| shown_page(d, &cs, a));
+                    let nc = table.ncols().max(1);
+                    let cells = table
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .map(|(k, _)| {
+                            let (row, col) = (k / nc, k % nc);
+                            let page = match placed.get(&(id, row, col)) {
+                                Some(page) => *page,
+                                None => anchor,
+                            };
+                            (row, col, pv.get(i, page))
+                        })
+                        .collect();
+                    TablePlan { id, cells }
+                })
+                .collect();
+            let notes = st.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(k, _)| pv.get(i, shown_page(d, &cs, k))).collect();
+            let endnotes = st.text.match_indices(designcraft_doc::ENDNOTE_REF).map(|(k, _)| pv.get(i, shown_page(d, &cs, k))).collect();
             plans.push(StoryPlan { sid: *sid, own, tables, notes, endnotes });
         }
         (i, plans)
@@ -292,7 +348,12 @@ fn convert_plan(d: &mut designcraft_doc::Document, sel: &mut designcraft_doc::Se
     {
         let value = match c.footnote_id() {
             Some(id) => d.story(plan.sid).and_then(|st| st.notes.iter().position(|n| n.id == id)).and_then(|k| plan.notes.get(k)),
-            None => plan.tables.iter().find(|(id, _)| *id == c.table).map(|(_, v)| v),
+            None => plan
+                .tables
+                .iter()
+                .find(|tp| tp.id == c.table)
+                .and_then(|tp| tp.cells.iter().find(|(row, col, _)| *row == c.row && *col == c.col))
+                .map(|(_, _, v)| v),
         };
         if let Some(v) = value
             && let Some(text) = d.text_story_mut(plan.sid, Some(c))
@@ -319,11 +380,11 @@ fn convert_plan(d: &mut designcraft_doc::Document, sel: &mut designcraft_doc::Se
 /// Replaces variable `i` in the tables and foot/endnotes of `st` that hold it. Returns whether any did.
 fn replace_in_tables_and_notes(st: &mut designcraft_doc::Story, i: usize, plan: &StoryPlan) -> bool {
     let mut nested = false;
-    for (id, v) in &plan.tables {
-        if let Some(t) = st.tables.get_mut(id)
+    for tp in &plan.tables {
+        if let Some(t) = st.tables.get_mut(&tp.id)
             && t.cells.iter().any(|c| holds(&c.text, i, 1))
         {
-            for c in &mut std::sync::Arc::make_mut(t).cells {
+            for (c, (_, _, v)) in std::sync::Arc::make_mut(t).cells.iter_mut().zip(&tp.cells) {
                 replace_nested(&mut c.text, i, v, 1);
             }
             nested = true;
