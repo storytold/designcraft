@@ -100,10 +100,15 @@ pub fn resolve_page_reference(
 /// of consecutive pages, `first-last` or one page, joined by `, `. With
 /// [`PageNumbering::Section`] pages are written by name, runs break at section starts, and a page
 /// whose name would read as another page is written `+n`. [`resolve_page_range`] reads the text
-/// back as the sorted pages, each once.
+/// back as the sorted pages, each once. A lone page named `all` (any case) is written `+n`, so
+/// it doesn't read back as every page.
 pub fn format_page_range(doc: &Document, pages: &[usize], numbering: PageNumbering) -> String {
     let count = doc.page_count();
-    Names::new(Some(doc), count, numbering).resolver(count).format(pages)
+    let text = Names::new(Some(doc), count, numbering).resolver(count).format(pages);
+    match pages.iter().min() {
+        Some(page) if text.eq_ignore_ascii_case("all") => format!("+{}", page + 1),
+        _ => text,
+    }
 }
 
 fn rules() -> RangeRules {
@@ -258,6 +263,16 @@ mod tests {
         let text = format_page_range(&big, &every_other, PageNumbering::Absolute);
         assert!(text.chars().count() > long.chars().count(), "{} characters", text.chars().count());
         assert_eq!(resolve_page_range(Some(&big), &text, big.page_count(), PageNumbering::Absolute), Ok(every_other));
+    }
+
+    /// A page the page box names `ALL` is written so it reads back as that page alone, not as
+    /// every page.
+    #[test]
+    fn a_page_named_all_reads_back_as_itself() {
+        let mut d = Document::new(&NewDocument { pages: 3, facing_pages: false, ..NewDocument::default() });
+        d.sections = vec![section(0, NumberStyle::UpperLetters, "AL", Some(12), true)];
+        let text = format_page_range(&d, &[0], PageNumbering::Section);
+        assert_eq!(resolve_page_range(Some(&d), &text, d.page_count(), PageNumbering::Section), Ok(vec![0]), "{text}");
     }
 
     fn style() -> impl Strategy<Value = NumberStyle> {
