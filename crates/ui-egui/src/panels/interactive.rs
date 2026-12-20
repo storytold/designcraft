@@ -2155,6 +2155,37 @@ mod ui223_object_states_forms_tests {
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(add.id), "with no row after the deleted one, focus goes to +");
         no_replay(&mut h);
     }
+
+    /// FND-INTER S04: with a row selected and focus in the list, Space switches the action off and Alt+Up moves it.
+    #[test]
+    fn fnd_inter_space_and_alt_arrows_act_on_the_focused_row() {
+        let mut app = app();
+        let id = item(&mut app, 72);
+        select(&mut app, &[id]);
+        app.run("button.set", json!({"action": "firstPage"})).unwrap();
+        app.run("button.addAction", json!({"action": "lastPage"})).unwrap();
+        let mut h = fixture(app, buttons);
+        let enabled = |h: &Harness<'_, Window>| {
+            let doc = &h.state().app.session.active().unwrap().doc;
+            doc.item(id)
+                .unwrap()
+                .button
+                .as_ref()
+                .unwrap()
+                .actions(designcraft_doc::ButtonEvent::ReleaseOrTap)
+                .iter()
+                .map(|e| e.enabled)
+                .collect::<Vec<_>>()
+        };
+
+        click(&mut h, "Go To Last Page, 2 of 2, on");
+        key(&mut h, Key::Space);
+        assert_eq!(enabled(&h), [true, false], "Space switches the focused row's action off");
+        key_mod(&mut h, Key::ArrowUp, Modifiers::ALT);
+        assert_eq!(actions_of(&h, id), [ButtonAction::GoToLastPage { zoom: Zoom::Inherit }, ButtonAction::GoToFirstPage { zoom: Zoom::Inherit }]);
+        assert_eq!(enabled(&h), [false, true], "Alt+Up moves the action with its switch");
+        no_replay(&mut h);
+    }
 }
 
 #[cfg(test)]
