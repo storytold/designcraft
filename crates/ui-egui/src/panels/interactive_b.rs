@@ -1044,6 +1044,40 @@ fn with_buttons(peers: &[ItemId], mut params: serde_json::Map<String, Value>) ->
     Value::Object(params)
 }
 
+/// What an edit deferred until a file chooser closes was made against: the document, as it was
+/// (File › Revert keeps the uid and replaces the document), and the shown list of each button.
+struct ChooserGuard {
+    uid: u64,
+    epoch: u64,
+    event: ButtonEvent,
+    lists: Vec<(ItemId, Vec<ActionEntry>)>,
+}
+
+impl ChooserGuard {
+    fn new(app: &DesignApp, peers: &[ItemId], event: ButtonEvent) -> Option<Self> {
+        let st = app.session.active()?;
+        let lists = peers.iter().map(|id| (*id, button_actions(&st.doc, *id, event))).collect();
+        Some(ChooserGuard { uid: st.uid, epoch: st.identity_epoch, event, lists })
+    }
+
+    /// Whether the answer still applies: the same document, and every list as it was, so the row
+    /// index names the action the chooser was opened for.
+    fn holds(&self, app: &DesignApp) -> bool {
+        app.session.active().is_some_and(|st| {
+            st.uid == self.uid
+                && st.identity_epoch == self.epoch
+                && self.lists.iter().all(|(id, list)| button_actions(&st.doc, *id, self.event) == *list)
+        })
+    }
+}
+
+/// The actions of item `id` (on a spread or anchored in text) for `event`.
+fn button_actions(doc: &designcraft_doc::Document, id: ItemId, event: ButtonEvent) -> Vec<ActionEntry> {
+    doc.item(id).or_else(|| doc.anchored_item(id)).and_then(|it| it.button.as_ref()).map_or_else(Vec::new, |b| b.actions(event).to_vec())
+}
+
+const CHANGED_WHILE_CHOOSING: &str = "The button changed while the file chooser was open. Choose the file again.";
+
 /// `params` with the row it edits: the buttons, the event and the row's index.
 fn row_params(v: &ActionsView, index: usize, mut params: serde_json::Map<String, Value>) -> Value {
     params.insert("event".into(), json!(v.event.id()));
@@ -1114,8 +1148,13 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
             }
             ActionEdit::Document(i, path, zoom) => {
                 let (peers, event, doc_path) = (v.peers.clone(), v.event.id(), v.doc_path.clone());
+                let guard = ChooserGuard::new(app, &v.peers, v.event);
                 // The first anchor of the other document is the default; the Anchor menu then lists them all.
                 let set = move |app: &mut DesignApp, path: String| {
+                    if !guard.as_ref().is_some_and(|g| g.holds(app)) {
+                        app.status_error("Buttons", tr(app, CHANGED_WHILE_CHOOSING));
+                        return;
+                    }
                     let anchors =
                         app.session.execute("anchor.list", &json!({"path": resolve_path(doc_path.as_deref(), &path)})).map(|v| anchor_rows(&v));
                     let name = anchors.ok().and_then(|a| a.into_iter().next()).map(|(_, n)| n).unwrap_or_default();
@@ -1145,7 +1184,13 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                 let (item, shown_event, row_state, focus_state) = (v.item, v.event, v.ids.row_state, v.ids.focus_state);
                 // A new action goes on the objects selected now, not on what is selected when the dialog closes.
                 let selection: Vec<u64> = app.session.active().map(|d| d.selection.items.iter().map(|i| i.0).collect()).unwrap_or_default();
+                // Adding needs only the same document, for the selected ids; a row edit also needs the list unchanged.
+                let guard = ChooserGuard::new(app, if index.is_some() { &v.peers } else { &[] }, v.event);
                 let asked = app.ask_open("openFile", crate::app::file_dialogs::Bound::Document, move |app, path| {
+                    if !guard.as_ref().is_some_and(|g| g.holds(app)) {
+                        app.status_error("Buttons", tr(app, CHANGED_WHILE_CHOOSING));
+                        return Ok(Value::Null);
+                    }
                     let r = match index {
                         Some(i) => {
                             let mut params = serde_json::Map::new();

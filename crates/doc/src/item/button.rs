@@ -439,9 +439,10 @@ pub enum ExportTarget {
 pub enum IssueReason {
     /// Its event or kind is not carried by the target.
     Unsupported,
-    /// Its target is gone: a Show/Hide object, a state object (or no longer multi-state, or the
-    /// state index past its count), a text anchor, or another document named by a path that is
-    /// not a relative or local one ([`crate::is_safe_file_path`]).
+    /// Its target is gone: a page past the last, a Show/Hide object (or no longer a button or form
+    /// field), a state object (or no longer multi-state, or the state index past its count), a
+    /// text anchor, or another document named by a path that is not a relative or local one
+    /// ([`crate::is_safe_file_path`]).
     Broken,
 }
 
@@ -497,7 +498,9 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
                 anchor_name.is_empty() || !crate::is_safe_file_path(document)
             }
         }
-        ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.contains_key(&t.id)),
+        // A target that stopped being a button or form field is gone for every target, as for authoring.
+        ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.get(&t.id).is_some_and(|it| it.is_visibility_target())),
+        ButtonAction::GoToPage { page, .. } => *page >= doc.page_count(),
         ButtonAction::GoToState { object, state } => by_id.get(object).is_none_or(|o| *state >= o.states.len()),
         ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. } => {
             by_id.get(object).is_none_or(|o| o.states.is_empty())
@@ -521,6 +524,13 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         }
     }
     out
+}
+
+impl Item {
+    /// Whether a Show/Hide action may name this object: a button or form field.
+    pub fn is_visibility_target(&self) -> bool {
+        self.button.is_some() || self.form_field.is_some()
+    }
 }
 
 impl Document {

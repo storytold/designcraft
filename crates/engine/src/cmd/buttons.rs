@@ -126,6 +126,28 @@ pub(super) fn document_ref(document: &str, this_doc: Option<&str>) -> String {
     if cfg!(windows) { relative.replace('\\', "/") } else { relative }
 }
 
+/// `path`, a file an action names relative to the folder `from_dir`, as the document saved at
+/// `to_doc` names the same file ([`document_ref`]). An absolute path, or one an export won't write,
+/// stays as it is.
+pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Option<&str>) -> String {
+    use std::path::{Component, PathBuf};
+    if path.is_empty() || std::path::Path::new(path).is_absolute() || !designcraft_doc::is_safe_file_path(path) {
+        return path.to_string();
+    }
+    // `..` steps are taken here: `document_ref` compares the paths component by component.
+    let mut full = PathBuf::new();
+    for c in from_dir.join(path).components() {
+        match c {
+            Component::ParentDir => {
+                full.pop();
+            }
+            Component::CurDir => {}
+            c => full.push(c),
+        }
+    }
+    document_ref(&full.to_string_lossy(), to_doc)
+}
+
 /// What an action's params are read against.
 struct ParseCtx<'a> {
     cmd: &'static str,
@@ -165,7 +187,7 @@ fn zoom_param(cmd: &str, p: &Value) -> Result<Zoom> {
 
 /// Whether a Show/Hide action may name item `id`: a button or form field.
 fn is_visibility_target(d: &Document, id: ItemId) -> bool {
-    find_item(d, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some())
+    find_item(d, id).is_some_and(Item::is_visibility_target)
 }
 
 /// The `targets` of a Show/Hide action: buttons and form fields, each once (a later entry wins).
@@ -812,7 +834,7 @@ fn press_button(s: &mut crate::Session, p: &Value) -> crate::Result<Value> {
     let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| super::bad(ID, "`id` required"))?;
     let cache = s.cache.clone();
     let st = s.doc_mut()?;
-    if !find_item(&st.doc, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some()) {
+    if !find_item(&st.doc, id).is_some_and(Item::is_visibility_target) {
         return Err(super::bad(ID, "no such button"));
     }
     let doc = st.doc.clone();

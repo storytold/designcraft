@@ -1400,8 +1400,10 @@ pub(in crate::cmd) enum CopySource {
     SameDocument,
     /// Another document: an object an action names that wasn't copied is left out of the copy, and a destination
     /// in it becomes one in `document` (the source as a Go To Destination action names it; `None` when it was
-    /// never saved), by the name `anchors` gives its anchor.
-    OtherDocument { document: Option<String>, anchors: HashMap<u64, String> },
+    /// never saved), by the name `anchors` gives its anchor. A relative path to another file, which names it from
+    /// `from_dir` (the source's folder; `None` when it was never saved), is rewritten to name the same file from
+    /// `to_doc`, the file copied into.
+    OtherDocument { document: Option<String>, anchors: HashMap<u64, String>, from_dir: Option<std::path::PathBuf>, to_doc: Option<String> },
 }
 
 /// The button side of one copy operation, gathered across its calls: a call may copy one object, and a button
@@ -1430,6 +1432,8 @@ impl CopySource {
         CopySource::OtherDocument {
             document: path.map(|p| super::buttons::document_ref(p, dst_path)),
             anchors: src.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect(),
+            from_dir: path.and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
+            to_doc: dst_path.map(str::to_string),
         }
     }
 }
@@ -1459,7 +1463,7 @@ pub(in crate::cmd) fn clip_source(s: &Session, clip: &Document) -> CopySource {
     match from {
         Some((i, _)) if Some(*i) == s.active => CopySource::SameDocument,
         Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), s.active().and_then(|a| a.path.as_deref())),
-        None => CopySource::OtherDocument { document: None, anchors: HashMap::new() },
+        None => CopySource::OtherDocument { document: None, anchors: HashMap::new(), from_dir: None, to_doc: None },
     }
 }
 
@@ -1538,6 +1542,11 @@ fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Opt
     let same_document = matches!(op.source, CopySource::SameDocument);
     // An object the action names: its copy, else itself within one document.
     let object = |id: &ItemId| op.items.get(id).copied().or(same_document.then_some(*id));
+    // A path relative to the source's folder, as the file copied into names the same file.
+    let rebased = |path: &str| match &op.source {
+        CopySource::OtherDocument { from_dir: Some(dir), to_doc, .. } => super::buttons::rebase_file_ref(path, dir, to_doc.as_deref()),
+        _ => path.to_string(),
+    };
     Some(match a {
         ButtonAction::ShowHide { targets } => {
             let kept: Vec<VisibilityTarget> = targets.iter().filter_map(|t| Some(VisibilityTarget { id: object(&t.id)?, show: t.show })).collect();
@@ -1555,13 +1564,17 @@ fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Opt
             } else {
                 match &op.source {
                     CopySource::SameDocument => a.clone(),
-                    CopySource::OtherDocument { document, anchors } => {
+                    CopySource::OtherDocument { document, anchors, .. } => {
                         let name = anchors.get(anchor).filter(|n| !n.is_empty()).or(Some(anchor_name).filter(|n| !n.is_empty()))?;
                         ButtonAction::GoToDestination { anchor: 0, document: document.clone()?, anchor_name: name.clone(), zoom: *zoom }
                     }
                 }
             }
         }
+        ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } => {
+            ButtonAction::GoToDestination { anchor: *anchor, document: rebased(document), anchor_name: anchor_name.clone(), zoom: *zoom }
+        }
+        ButtonAction::OpenFile { path } => ButtonAction::OpenFile { path: rebased(path) },
         other => other.clone(),
     })
 }

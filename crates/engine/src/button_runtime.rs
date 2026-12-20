@@ -136,7 +136,7 @@ impl ButtonRuntime {
                     }
                 }
                 ButtonAction::ShowHide { targets, .. } => {
-                    if targets.iter().any(|t| find(doc, t.id).is_none()) {
+                    if targets.iter().any(|t| !find(doc, t.id).is_some_and(Item::is_visibility_target)) {
                         Err(SkipReason::Broken)
                     } else {
                         for t in targets {
@@ -185,10 +185,15 @@ impl ButtonRuntime {
     /// Move to the visit at `cursor` without recording a new one. A visit to a page deleted since
     /// (one of `pages` no longer) is not a view to go to.
     fn view(&mut self, cursor: Option<usize>, pages: usize) -> Option<Option<Effect>> {
-        let cursor = cursor.filter(|c| self.history.get(*c).is_some_and(|p| *p < pages))?;
+        let cursor = self.view_at(cursor, pages)?;
         self.cursor = cursor;
         self.page = self.history[cursor];
         Some(Some(Effect::GoToPage { page: self.page, zoom: Zoom::Inherit }))
+    }
+
+    /// `cursor` when its visit is to one of `pages`.
+    fn view_at(&self, cursor: Option<usize>, pages: usize) -> Option<usize> {
+        cursor.filter(|c| self.history.get(*c).is_some_and(|p| *p < pages))
     }
 
     /// A state action also shows a multi-state object that was hidden.
@@ -220,8 +225,8 @@ impl ButtonRuntime {
     pub fn snapshot(&self, doc: &Document) -> Value {
         let mut shown = serde_json::Map::new();
         let mut states = serde_json::Map::new();
-        let anchored = doc.anchored_items().into_iter().map(|(_, it)| it);
-        for it in doc.all_items().into_iter().filter_map(|id| doc.item(id)).chain(anchored) {
+        // Every object `apply` can change, parent pages included.
+        for it in doc.placed_items() {
             if it.hidden_until_triggered || self.shown.contains_key(&it.id) {
                 shown.insert(it.id.0.to_string(), json!(self.is_shown(it)));
             }
@@ -234,8 +239,8 @@ impl ButtonRuntime {
             "page": self.page.min(doc.page_count().saturating_sub(1)),
             "shown": shown,
             "states": states,
-            "canGoBack": self.cursor > 0,
-            "canGoForward": self.cursor + 1 < self.history.len(),
+            "canGoBack": self.view_at(self.cursor.checked_sub(1), doc.page_count()).is_some(),
+            "canGoForward": self.view_at(self.cursor.checked_add(1), doc.page_count()).is_some(),
         })
     }
 

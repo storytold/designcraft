@@ -46,3 +46,18 @@ fn presses_step_states_and_show_objects_without_editing_the_document() {
     assert_eq!((st.revision, st.history.undo.len(), st.is_dirty()), (revision, undo_depth, dirty), "presses leave the document alone");
     assert!(!st.doc.item(ItemId(hidden)).unwrap().hidden, "the document keeps drawing the object");
 }
+
+#[test]
+fn previous_view_is_unavailable_when_its_page_was_deleted() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3})).unwrap();
+    let (to_last, to_first) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [to_last], "action": "page", "page": 2})).unwrap();
+    s.execute("button.set", &json!({"ids": [to_first], "action": "page", "page": 0})).unwrap();
+    s.execute("button.press", &json!({"id": to_last})).unwrap();
+    s.execute("button.press", &json!({"id": to_first})).unwrap();
+    assert_eq!(preview(&mut s)["canGoBack"], true);
+
+    s.execute("layout.pages.delete", &json!({"pages": [2]})).unwrap();
+    assert_eq!(preview(&mut s)["canGoBack"], false, "the view before is on the deleted page");
+}
