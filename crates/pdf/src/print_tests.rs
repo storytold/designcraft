@@ -621,7 +621,14 @@ fn objects_in_a_nested_table_are_clipped_to_the_container_cell() {
     let fills = fills_in_clips(&exported(&d));
     let (_, clips) = fills.iter().find(|(b, _)| b.width() > 140.0).unwrap_or_else(|| panic!("no anchored box: {fills:?}"));
     let shown = clips.iter().fold(kurbo::Rect::new(f64::MIN, f64::MIN, f64::MAX, f64::MAX), |a, c| a.intersect(*c));
-    assert!(shown.width() < container.width() + 1.0, "the box shows past its container cell: {shown:?} in {container:?}");
+    // The cell's rectangle is in page coordinates with y down; the PDF's device space has y up.
+    let page = &d.spreads[0].pages[0];
+    let cell =
+        kurbo::Rect::new(container.x0 - page.x, page.height - container.y1, container.x1 - page.x, page.height - container.y0).inflate(1.0, 1.0);
+    assert!(
+        shown.x0 >= cell.x0 && shown.y0 >= cell.y0 && shown.x1 <= cell.x1 && shown.y1 <= cell.y1,
+        "the box shows past its container cell: {shown:?} in {cell:?}"
+    );
 }
 
 /// Device bounds of every filled path on the first page, with the bounds of the clips around it.
