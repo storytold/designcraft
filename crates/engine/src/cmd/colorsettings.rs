@@ -8,7 +8,7 @@ use designcraft_color::cms::{self, ColorSettings, DocProfile, DocProfiles, Inten
 use designcraft_doc::{Asset, AssetId};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, bool_or, cmd, has_doc, str_param};
+use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
 use crate::{Result, Session, presets};
 
 /// The first preset (built-ins, then user presets) that `st` equals, by `presets::matches`.
