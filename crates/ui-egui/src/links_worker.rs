@@ -407,6 +407,13 @@ impl State {
         rows
     }
 
+    /// The rows [`Self::rows`] last returned, when they were for the document state `key`; asks
+    /// no file.
+    pub(crate) fn shown_rows(&self, key: Key) -> Option<Arc<Vec<Value>>> {
+        self.structure.as_ref().filter(|structure| structure.key == key)?;
+        self.shown.as_ref().map(|(_, rows)| Arc::clone(rows))
+    }
+
     fn keep(&mut self, checked: Checked) {
         self.checked.insert(checked.key.uid, checked);
         if self.checked.len() > MAX_DOCUMENTS
