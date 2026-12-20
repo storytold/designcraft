@@ -443,14 +443,15 @@ impl Prepared {
         book.numbering_needs_update = true;
         book.modified |= value(&book)? != value(&snapshot.book)?;
         s.book = Some(book.clone());
-        batch.commit_with(|path, staged, _| {
+        batch.commit_with(|path, staged, unchanged| {
             let chapter = snapshot
                 .chapters
                 .iter()
                 .find(|c| std::path::Path::new(&c.path) == path)
                 .ok_or_else(|| std::io::Error::other("chapter missing from verified snapshot"))?;
             crate::io::replace_checked(path, staged, || {
-                if identity(&chapter.path).map_err(|e| e.to_string())? != chapter.identity || crate::io::read_file(path)? != chapter.bytes {
+                unchanged()?;
+                if identity(&chapter.path).map_err(|e| e.to_string())? != chapter.identity {
                     return Err("Book source changed during commit; retry".to_string());
                 }
                 Ok(())

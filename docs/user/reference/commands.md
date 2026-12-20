@@ -363,7 +363,7 @@ How to read an entry:
 **Style Source**
 
 ```text
-{index}
+{index} — make the document at this zero-based index the style source
 ```
 
 ### `book.syncOptions`

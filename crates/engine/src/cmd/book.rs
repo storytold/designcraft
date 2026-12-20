@@ -1651,12 +1651,10 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "book.remove", "Remove Document", [], None,
         "{index} or {documents: [index]} — remove the documents at these zero-based indices; the style source stays with its document, or moves to the next one when it is removed → {removed}", has_book, remove),
-        cmd!(noundo "book.styleSource", "Style Source", [], None, "{index}", has_book, |s, p| {
-            let i = p.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        cmd!(noundo "book.styleSource", "Style Source", [], None, "{index} — make the document at this zero-based index the style source", has_book, |s, p| {
+            let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("book.styleSource", "`index` required: a zero-based document index"))?;
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            if i >= b.documents.len() {
-                return Err(bad("book.styleSource", format!("no document {i}")));
-            }
+            let i = usize::try_from(i).ok().filter(|&i| i < b.documents.len()).ok_or_else(|| bad("book.styleSource", format!("no document {i}")))?;
             if i == b.style_source {
                 return ok();
             }
