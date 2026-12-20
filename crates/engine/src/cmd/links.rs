@@ -841,6 +841,19 @@ fn sought_missing(a: &Asset, status: &str, document: Option<&Path>) -> bool {
     }
 }
 
+/// Whether `a` is known to be missing without reading the disk: a link nothing was read from, or
+/// a linked file the check made when the document was opened found missing. An auto-embedded
+/// graphic keeps its bytes in the document and never is.
+fn known_missing(a: &Asset, open: &super::native_links::OpenLinks) -> bool {
+    if a.link.is_none() || a.auto_embedded || embedded_copy(a) {
+        return false;
+    }
+    if a.storage == Storage::Linked {
+        return open.status(a) == Some(super::native_links::LinkStatus::Missing);
+    }
+    a.data.is_empty()
+}
+
 /// Whether `fresh`, `a` read again from a file found by name, may stand for `a`: the same bytes
 /// when `a` recorded their hash, else the same size when `a` recorded that. A graphic that
 /// recorded neither (IDML imports, older documents) is found by name alone.
@@ -1709,9 +1722,10 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
             if !already {
                 todo.push((a.id, cand));
             }
-        } else if ext.is_some() || listed.is_some() || missing.unwrap_or_else(|| image_status(a, document, images, Some(&st.links)).0 == "missing") {
+        } else if ext.is_some() || listed.is_some() || missing.unwrap_or_else(|| known_missing(a, &st.links)) {
             // Not found is said of the graphics asked for (by list or by a new extension) or missing,
-            // not of every other one a folder relink passes over.
+            // not of every other one a folder relink passes over. Of those, only the ones known to
+            // be missing without a look at their stored path, which may lie outside the folder.
             not_found.push(name);
         }
     }

@@ -1792,7 +1792,8 @@ fn an_auto_embedded_graphic_stays_apart_from_an_embedded_copy_and_embed_checks_i
 
 /// Relink to Folder over every graphic (`missingOnly: false`): a link that already names the file
 /// there is left alone, a graphic whose file moved there is relinked, and of the graphics with no
-/// file there only the missing one is named not found, not the OK one linked elsewhere.
+/// file there only the one the open found missing is named not found, not the OK one linked
+/// elsewhere.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_folder_over_every_graphic_leaves_links_there_alone_and_names_only_missing_ones() {
@@ -1812,8 +1813,13 @@ fn relink_folder_over_every_graphic_leaves_links_there_alone_and_names_only_miss
     let moved = place(&mut s, &elsewhere.join("moved.svg"));
     let ok = place(&mut s, &elsewhere.join("ok.svg"));
     place(&mut s, &elsewhere.join("gone.svg"));
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
     std::fs::rename(elsewhere.join("moved.svg"), folder.join("moved.svg")).unwrap();
     std::fs::remove_file(elsewhere.join("gone.svg")).unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", &json!({"path": doc.to_string_lossy()})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
 
     let r = s.execute("links.relinkFolder", &json!({"dir": folder.to_string_lossy(), "missingOnly": false})).unwrap();
     assert_eq!(r["relinked"], 1, "{r}");
