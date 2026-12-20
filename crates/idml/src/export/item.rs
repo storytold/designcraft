@@ -1,4 +1,4 @@
-use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
+use super::common::{affine_s, bool_s, color_percent, p, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -410,6 +410,13 @@ impl<'a> Ex<'a> {
             None => ([0.0, 0.0, g.size.0, g.size.1], Affine::IDENTITY),
         };
         el.set("ItemTransform", affine_s(g.xf * inner.inverse()));
+        // Object › Image Color Settings, on raster images only: the intent when the image has its
+        // own, and the profile when it names one. Document Default and Embedded write nothing, as
+        // the IDML spelling of those choices is not confirmed.
+        let color = g.color.as_ref().filter(|_| !is_eps && !is_pdf);
+        if let Some(intent) = color.and_then(|c| c.intent) {
+            el.set("ImageRenderingIntent", rendering_intent_out(intent));
+        }
         // The swatch that colours a greyscale or bitmap image; written only when it exists.
         if !g.fill.is_none()
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
@@ -433,6 +440,9 @@ impl<'a> Ex<'a> {
             let mut c = El::new("Contents");
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
+        }
+        if let Some(designcraft_doc::ImageProfile::Named(name)) = color.map(|c| &c.profile) {
+            props.push(p("Profile", "string", name.clone()));
         }
         let [left, top, right, bottom] = bounds;
         props.push(El::new("GraphicBounds").attr("Left", num(left)).attr("Top", num(top)).attr("Right", num(right)).attr("Bottom", num(bottom)));
@@ -637,6 +647,17 @@ fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {
     match t {
         designcraft_doc::GlowTechnique::Softer => "Softer",
         designcraft_doc::GlowTechnique::Precise => "Precise",
+    }
+}
+
+/// IDML's `ImageRenderingIntent` value for an image's own intent.
+fn rendering_intent_out(intent: designcraft_color::cms::Intent) -> &'static str {
+    use designcraft_color::cms::Intent;
+    match intent {
+        Intent::Perceptual => "Perceptual",
+        Intent::Saturation => "Saturation",
+        Intent::RelativeColorimetric => "RelativeColorimetric",
+        Intent::AbsoluteColorimetric => "AbsoluteColorimetric",
     }
 }
 

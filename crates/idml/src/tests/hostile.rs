@@ -128,3 +128,28 @@ fn ordinary_nesting_imports_whole() {
     assert!(!imported.warnings.iter().any(|w| w.contains("nested too deeply")), "{:?}", imported.warnings);
     assert_eq!(imported.document.spreads[0].items.iter().map(|i| group_depth(i)).max(), Some(20));
 }
+
+/// An image profile name that is empty, far too long or holds control characters, and an
+/// intent nobody spells, import without a setting and without a panic.
+#[test]
+fn hostile_image_colour_settings_import_without_a_setting() {
+    let placed = |n: usize, intent: &str, profile: &str| {
+        format!(
+            r#"<Rectangle Self="hr{n}" ItemTransform="1 0 0 1 0 0" ContentType="GraphicType"><Image Self="him{n}" ImageRenderingIntent="{intent}"><Properties><Profile type="string">{profile}</Profile><GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties></Image></Rectangle>"#
+        )
+    };
+    let graphics = |d: &Document| d.spreads.iter().flat_map(|s| &s.items).filter_map(|i| i.graphic().cloned()).collect::<Vec<_>>();
+    let before = graphics(&import_on_a_small_stack(in_spread("")).unwrap().document).len();
+    let long = "P".repeat(10_000);
+    for (case, frame) in [
+        ("empty", placed(1, "UseColorSettings", "")),
+        ("overlong", placed(2, "UseColorSettings", &long)),
+        ("control characters", placed(3, "UseColorSettings", "Coated\tFOGRA39")),
+        ("unknown intent", placed(4, &"Perceptual".repeat(1_000), "$ID/None")),
+    ] {
+        let imported = import_on_a_small_stack(in_spread(&frame)).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let graphics = graphics(&imported.document);
+        assert!(graphics.len() > before, "{case}: the image is kept");
+        assert!(graphics.iter().all(|g| g.color.is_none()), "{case}");
+    }
+}

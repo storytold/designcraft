@@ -607,3 +607,52 @@ fn an_embedded_wmf_draws_its_bitmap() {
     assert_eq!((rgba.get_pixel(0, 0).0, rgba.get_pixel(1, 0).0), ([255, 0, 0, 255], [0, 0, 255, 255]));
     assert_eq!(g.size, (40.0, 30.0));
 }
+
+/// Object › Image Color Settings (`ImageRenderingIntent`, `<Properties><Profile>`): an intent and
+/// a named profile come in and go back out; `UseColorSettings` and `$ID/None` are no setting,
+/// and an image without a setting writes neither.
+#[test]
+fn image_colour_settings_survive_a_round_trip() {
+    use designcraft_color::cms::Intent;
+    use designcraft_doc::{ImageColor, ImageProfile};
+    const FOGRA: &str = "Coated FOGRA39 (ISO 12647-2:2004)";
+    let bytes = vec![42u8; 300];
+    let reader = |p: &str| p.ends_with("couple.jpg").then(|| bytes.clone());
+    let set = |n: usize, intent: &str, profile: &str| {
+        image(n, PHOTO, None)
+            .replacen(&format!(r#"Self="im{n}""#), &format!(r#"Self="im{n}" ImageRenderingIntent="{intent}""#), 1)
+            .replacen("<Properties>", &format!(r#"<Properties><Profile type="string">{profile}</Profile>"#), 1)
+    };
+    let frames = vec![
+        frame(1, 0.0, 0.0, &set(1, "Perceptual", FOGRA)),
+        frame(2, 100.0, 0.0, &set(2, "UseColorSettings", "$ID/None")),
+        frame(3, 200.0, 0.0, &set(3, "AbsoluteColorimetric", "$ID/Embedded")),
+        frame(4, 300.0, 0.0, &image(4, PHOTO, None)),
+    ];
+    let colors = |d: &Document| {
+        let mut v: Vec<(f64, Option<ImageColor>)> = d.spreads[0]
+            .items
+            .iter()
+            .filter_map(|i| i.graphic().map(|g| (i.xf.translation().x, g.color.clone())))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|(_, c)| c).collect::<Vec<_>>()
+    };
+    let want = vec![
+        Some(ImageColor { profile: ImageProfile::Named(FOGRA.to_string()), intent: Some(Intent::Perceptual) }),
+        None,
+        Some(ImageColor { profile: ImageProfile::Embedded, intent: Some(Intent::AbsoluteColorimetric) }),
+        None,
+    ];
+    let d = import_idml_with(&package(&frames), &reader).unwrap();
+    assert_eq!(colors(&d), want);
+
+    let out = export_idml_with(&d, &ExportOptions::default());
+    let spreads = zip_text(&out, "Spreads/");
+    let images: Vec<&str> = spreads.split("<Image ").skip(1).map(|s| s.split('>').next().unwrap_or("")).collect();
+    assert_eq!(images.len(), 4);
+    assert_eq!(images.iter().filter(|e| e.contains("ImageRenderingIntent=")).count(), 2, "{images:?}");
+    assert_eq!(spreads.matches("<Profile").count(), 1, "{spreads}");
+    assert!(spreads.contains(&format!(r#"<Profile type="string">{FOGRA}</Profile>"#)), "{spreads}");
+    assert_eq!(colors(&import_idml_with(&out, &reader).unwrap()), want);
+}
