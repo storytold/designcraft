@@ -353,6 +353,11 @@ impl Document {
             n.s(a);
             n.s(b);
         }
+        for ink in &mut self.inks.inks {
+            if crate::process_ink_name(&ink.name).is_none() {
+                n.s(&mut ink.name);
+            }
+        }
         n.s(&mut self.footnote_options.rule.color);
         n.s(&mut self.settings.new_object.fill);
         n.s(&mut self.settings.new_object.stroke);
