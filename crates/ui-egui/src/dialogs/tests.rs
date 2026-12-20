@@ -2193,6 +2193,25 @@ fn export_images_dialog_writes_the_pages_asked_for() {
     }
 }
 
+/// Export PDF says a page range the engine refuses, in the engine's words and announced, before a file name is asked
+/// for, and stays open (FND-OUT-S12).
+#[test]
+fn pdf_export_refuses_a_bad_range_before_asking_for_a_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("p.pdf").to_string_lossy().into_owned())));
+    open_pdf_export(&mut app);
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!("SecZ:1"));
+    let e = confirm(&mut app).unwrap_err();
+    assert!(e.contains("SecZ:1"), "{e}");
+    let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+    assert_eq!(d.s("status"), e);
+    assert!(d.announce_status, "the refusal is announced");
+    assert_eq!(app.file_dialogs.queued(), 0, "no file name is asked for");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+}
+
 /// Export Images keeps its dialog open, with a message, for settings the export would refuse (a resolution or quality out
 /// of range, a page range the document doesn't have, a number that isn't one), before a file name is asked for.
 #[test]

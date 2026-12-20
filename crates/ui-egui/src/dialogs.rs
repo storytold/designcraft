@@ -4893,6 +4893,15 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         })
                 });
             }
+            // A range or option the engine refuses is said now, in its words, not after a path is chosen.
+            if let Err(e) = designcraft_engine::cmd::check_export_pdf(&app.session, &params) {
+                let message = e.to_string();
+                let mut held = d;
+                held.fields.insert("status".into(), json!(message));
+                held.announce_status = true;
+                app.ui.dialog = Some(held);
+                return Err(message);
+            }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
             } else if let Some(remembered) = app.pdf_export_name() {

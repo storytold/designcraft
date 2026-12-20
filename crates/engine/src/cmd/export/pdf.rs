@@ -405,6 +405,14 @@ pub(crate) fn print_pdf(
     Ok(r)
 }
 
+/// What `file.exportPdf` refuses in `p` for the active document before it writes anything: its
+/// page range (in `pageNumbering`) and options, read as the command reads them. The Export PDF
+/// dialog says it before asking where to save.
+pub fn check_export_pdf(s: &Session, p: &Value) -> Result<()> {
+    let p = super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
+    options(&p, s.doc()?.doc.page_count()).map(drop)
+}
+
 /// The PDF that File › Export PDF writes for `p`, with its warnings: the print PDF
 /// ([`print_pdf`]) with its view options, timings and transitions. File › Print prints it.
 pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::ExportReport> {
