@@ -1963,6 +1963,90 @@ fn table_frame(degrees: f64) -> (Document, ItemId) {
     (d, id)
 }
 
+/// [`table_frame`] with a `w` × `h` object anchored by `position` in cell (1, 1), which `set`
+/// sets up.
+fn cell_object(w: f64, h: f64, position: designcraft_doc::AnchorPosition, set: impl FnOnce(&mut designcraft_doc::Cell)) -> (Document, ItemId) {
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let item = Item::new(ItemId(d.alloc()), d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, w, h)));
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(1, 1).unwrap();
+    set(cell);
+    cell.text.insert_object(0, designcraft_doc::AnchoredObject::new(item, position));
+    (d, id)
+}
+
+/// An object in a cell whose text is turned is selected where it is drawn: turned with the text,
+/// so its handles don't resize it.
+#[test]
+fn an_object_in_a_turned_cell_is_picked_where_it_is_drawn() {
+    let (d, id) = cell_object(30.0, 10.0, Default::default(), |c| c.rotation = 90.0);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let placed = crate::anchored::placed(&d, &c, &l, None);
+    let [p] = placed.as_slice() else { panic!("{placed:?}") };
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let cs = c.get(&d, sid, None);
+    let cell = p.sel.cell.unwrap();
+    let f = designcraft_compose::find_cell_placed(&cs, cell.table, cell.row, cell.col).unwrap();
+    let o = &f.cell.text.frames[0].objects[0];
+    let frame = d.parent_xf(&d.find(id).unwrap()) * d.text_xf(d.item(id).unwrap());
+    let drawn = o.object.item.bounds_under(frame * f.text_xf() * designcraft_geom::Affine::translate(o.origin.to_vec2())).unwrap();
+    assert!(drawn.height() > drawn.width(), "the turned text turns the 30 × 10 object: {drawn:?}");
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let r = p.spread_rect;
+    assert!(close(r.x0, drawn.x0) && close(r.y0, drawn.y0) && close(r.x1, drawn.x1) && close(r.y1, drawn.y1), "placed at {r:?}, drawn at {drawn:?}");
+    assert!(p.turned, "its handles don't resize a turned object");
+}
+
+/// A click on the part of a cell's object outside the cell selects it only when the cell lets
+/// its contents overhang; with Clip Contents to Cell that part isn't drawn.
+#[test]
+fn a_cell_that_clips_its_contents_hides_its_objects_overhang_from_clicks() {
+    use designcraft_doc::anchored::AnchorRelative;
+    let past_the_cell = designcraft_doc::AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset: 60.0,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    for clip in [false, true] {
+        let (d, _) = cell_object(40.0, 10.0, past_the_cell.clone(), |c| c.clip_text = clip);
+        let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+        let placed = crate::anchored::placed(&d, &c, &l, None);
+        let [p] = placed.as_slice() else { panic!("clip {clip}: {placed:?}") };
+        assert_eq!(p.hit_rect.width() < p.canvas_rect.width() - 1.0, clip, "clip {clip}: {p:?}");
+    }
+}
+
+/// A place-cursor click on a cell of a table nested in turned cell text places into that cell.
+#[test]
+fn a_place_click_on_a_cell_nested_in_turned_text_places_into_it() {
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let inner = d.alloc();
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(1, 1).unwrap();
+    cell.rotation = 90.0;
+    cell.text.insert_table(0, designcraft_doc::Table::new(inner, 1, 1, 0, 0, 40.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = ctx(&d, &s, &c, &l);
+    cx.loaded = Some((40.0, 20.0));
+    let at = {
+        let cs = c.get(&d, sid, None);
+        let f = designcraft_compose::find_cell_placed(&cs, inner, 0, 0).expect("the nested table is composed");
+        cx.item_canvas_xf(id).unwrap() * d.text_xf(d.item(id).unwrap()) * f.rect().center()
+    };
+    let mut t = create("placeGun");
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, at.x, at.y));
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, at.x, at.y));
+    let [Action::Exec(cmd, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!((cmd.as_str(), p["table"].as_u64(), p["row"].as_u64(), p["col"].as_u64()), ("place.drop", Some(inner), Some(0), Some(0)));
+}
+
 /// In a table cell Shift+Tab goes back a cell and Esc toggles cell selection, as InDesign; out of
 /// a table Tab types a tab and Esc leaves the text.
 #[test]

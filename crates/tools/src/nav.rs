@@ -348,7 +348,7 @@ fn cell_drop_at(cx: &ToolContext, p: Point) -> Option<CellDrop> {
     let cs = cx.cache.get(cx.doc, sid, None);
     let fi = cs.frames.iter().position(|f| f.frame == id)?;
     let (table, row, col, pos) = designcraft_compose::hit_cell(&cs, fi, local)?;
-    let r = shown_cell_rect(&cs.frames.get(fi)?.tables, (table, row, col), local, 0)?;
+    let r = shown_cell_rect(cs.frames.get(fi)?, (table, row, col), local)?;
     let mut outline = designcraft_geom::BezPath::new();
     outline.move_to(xf * Point::new(r.x0, r.y0));
     outline.line_to(xf * Point::new(r.x1, r.y0));
@@ -358,23 +358,14 @@ fn cell_drop_at(cx: &ToolContext, p: Point) -> Option<CellDrop> {
     Some(CellDrop { story: sid, table, row, col, pos, outline })
 }
 
-/// The rectangle of cell `at` (table, row, col) under `p` among `tables`, looking into tables
-/// nested in the cells under `p`; a nested cell's is clipped to its container cells, as drawn.
-fn shown_cell_rect(tables: &[designcraft_compose::TableFrag], at: (u64, usize, usize), p: Point, depth: usize) -> Option<Rect> {
-    for t in tables.iter().filter(|t| t.rect.contains(p)) {
-        for c in t.cells.iter().filter(|c| c.rect.contains(p)) {
-            if (t.table, c.row, c.col) == at {
-                return Some(c.rect);
-            }
-            if depth < designcraft_doc::TABLE_LOOKUP_DEPTH
-                && let Some(f) = c.text.frames.first()
-                && let Some(r) = shown_cell_rect(&f.tables, at, p - c.origin.to_vec2(), depth + 1)
-            {
-                return Some((r + c.origin.to_vec2()).intersect(c.rect));
-            }
-        }
-    }
-    None
+/// The rectangle of cell `at` (table, row, col) under `p` in frame text `ft`, nested tables
+/// included (frame inner space); a nested cell's is clipped to its container cells, as drawn.
+fn shown_cell_rect(ft: &designcraft_compose::FrameText, (table, row, col): (u64, usize, usize), p: Point) -> Option<Rect> {
+    designcraft_compose::placed_table_frags(ft, table).into_iter().find_map(|(t, xf, clip)| {
+        let r = xf.transform_rect_bbox(t.cell(row, col)?.rect);
+        let shown = clip.map_or(r, |k| k.intersect(r));
+        shown.contains(p).then_some(shown)
+    })
 }
 
 /// The default gutter between place-grid cells, in points. The tool sends its gutters with

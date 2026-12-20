@@ -583,18 +583,18 @@ fn release(s: &mut Session, p: &Value) -> Result<Value> {
     let st = d0.text_story(sid, a.cell).ok_or_else(|| bad("anchored.release", "no such story"))?;
     let obj = st.objects.get(k).cloned().ok_or_else(|| bad("anchored.release", "no such anchored object"))?;
     let pos = st.text.match_indices(OBJECT_MARK).nth(k).map(|(i, _)| i).ok_or_else(|| bad("anchored.release", "no mark"))?;
-    // Where it shows now: its frame's transform and its placement (in a cell, the cell's text
-    // origin in the frame plus its place in the cell).
+    // Where it shows now: its frame's transform and its placement (in a cell, its place in the
+    // cell's text, which the cell turns and places in the frame).
     let cs = s.cache.get(&d0, sid, None);
     let placed = match a.cell {
-        None => cs.frames.iter().find_map(|ft| ft.objects.iter().find(|o| o.index == k).map(|o| (ft.frame, o.origin))),
+        None => cs.frames.iter().find_map(|ft| ft.objects.iter().find(|o| o.index == k).map(|o| (ft.frame, Affine::translate(o.origin.to_vec2())))),
         Some(c) => designcraft_compose::find_cell_placed(&cs, c.table, c.row, c.col).and_then(|f| {
             let o = f.cell.text.frames.first()?.objects.iter().find(|o| o.index == k)?;
-            Some((cs.frames.get(f.frame)?.frame, o.origin + f.origin().to_vec2()))
+            Some((cs.frames.get(f.frame)?.frame, f.text_xf() * Affine::translate(o.origin.to_vec2())))
         }),
     };
     let (spread, xf) = match placed {
-        Some((fid, origin)) => {
+        Some((fid, at)) => {
             let frame = d0.item(fid).or_else(|| d0.anchored_item(fid)).ok_or_else(|| bad("anchored.release", "frame not found"))?;
             let (spread, parent) = if let Some(loc) = d0.find(fid) {
                 (loc.spread, d0.parent_xf(&loc))
@@ -603,7 +603,7 @@ fn release(s: &mut Session, p: &Value) -> Result<Value> {
                     .ok_or_else(|| bad("anchored.release", "frame not found"))?;
                 (placement.spread, placement.xf)
             };
-            (spread, parent * d0.text_xf(frame) * Affine::translate(origin.to_vec2()))
+            (spread, parent * d0.text_xf(frame) * at)
         }
         None => (SpreadRef::Doc(0), Affine::IDENTITY),
     };
@@ -1095,6 +1095,45 @@ mod tests {
         s.execute("anchored.release", &json!({})).unwrap();
         assert!(s.doc().unwrap().doc.story(sid).unwrap().objects.is_empty());
         assert_eq!(s.doc().unwrap().selection.items.len(), 1, "the released item is selected");
+    }
+
+    /// An object in a cell whose text is turned is released where it is drawn, turned with the
+    /// cell's text.
+    #[test]
+    fn release_from_a_turned_cell_keeps_the_object_where_it_is_drawn() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+        let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        s.execute("table.setCell", &json!({"table": table, "row": 1, "col": 0, "rotation": 90})).unwrap();
+        let obj = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].clone();
+        let cell = json!({"story": sid.0, "table": table, "row": 1, "col": 0});
+        let mut insert = cell.clone();
+        insert["ids"] = json!([obj]);
+        insert["pos"] = json!(0);
+        s.execute("anchored.insert", &insert).unwrap();
+        // Where it is drawn: the cell's text transform, in a frame with no transform of its own.
+        let drawn = {
+            let st = s.doc().unwrap();
+            let cs = s.cache.get(&st.doc, sid, None);
+            let f = designcraft_compose::find_cell_placed(&cs, table, 1, 0).unwrap();
+            let o = &f.cell.text.frames[0].objects[0];
+            let frame = st.doc.item(cs.frames[f.frame].frame).unwrap();
+            o.object.item.bounds_under(st.doc.text_xf(frame) * f.text_xf() * Affine::translate(o.origin.to_vec2())).unwrap()
+        };
+        assert!(drawn.width() > drawn.height(), "the turned text turns the 60 × 120 object: {drawn:?}");
+        let mut release = cell;
+        release["index"] = json!(0);
+        let id = ItemId(s.execute("anchored.release", &release).unwrap()["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let shown = d.item(id).unwrap().bounds_under(d.parent_xf(&d.find(id).unwrap())).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(
+            close(shown.x0, drawn.x0) && close(shown.y0, drawn.y0) && close(shown.x1, drawn.x1) && close(shown.y1, drawn.y1),
+            "released at {shown:?}, drawn at {drawn:?}"
+        );
     }
 
     #[test]
