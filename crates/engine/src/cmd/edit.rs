@@ -345,6 +345,13 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
                     end = end.saturating_sub(1);
                 }
             }
+            // A paste that ends with a table's paragraph (a copied table or cell range takes the
+            // separator along) leaves the caret after that table, in its paragraph, so the table
+            // commands act on the pasted table rather than on what follows it.
+            let pasted = st.text.get(at..end).unwrap_or_default();
+            if pasted.strip_suffix('\n').is_some_and(|t| t.ends_with(TABLE_ANCHOR)) && st.table_at(end - 1).is_some() {
+                end -= 1;
+            }
             (end, r, at, slice.text.len(), before)
         };
         if t.cell.is_none() {

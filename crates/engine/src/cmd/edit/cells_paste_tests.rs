@@ -203,3 +203,25 @@ fn text_only_paste_ignores_the_html_flavour() {
     assert_eq!(tables_after_paste("textOnly"), (0, true), "the plain text, no table");
     assert_eq!(tables_after_paste("formatted"), (1, false), "the HTML's table; its text is in the cells");
 }
+
+/// Copied cells pasted at an insertion point in the story, outside every table, make a table of
+/// their own there, and the insertion point is in it, so the table commands act on the new table.
+#[test]
+fn copied_cells_pasted_before_their_table_make_a_new_table_holding_the_caret() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 6, "cols": 3, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"rows": [1, 2], "cols": [0, 1], "fill": "[Black]"})).unwrap();
+    s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [1, 2], "cols": [0, 1]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let got = s.execute("table.get", &json!({})).unwrap();
+    assert_ne!(got["table"].as_u64(), Some(tid), "the insertion point is in the pasted table: {}", got["table"]);
+    assert_eq!(got["rows"].as_array().map(Vec::len), Some(2), "{}", got["rows"]);
+    assert_eq!(got["cells"][0]["fill"], "[Black]");
+    s.doc().unwrap().doc.check().unwrap();
+}
