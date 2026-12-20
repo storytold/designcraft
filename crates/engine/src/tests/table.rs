@@ -2869,6 +2869,25 @@ fn replace_range_deleting_the_caret_s_nested_table_moves_the_caret_to_the_edit()
     assert_eq!((t.anchor, t.focus), (0, 0), "at the edit's start");
 }
 
+/// A `story.replaceRange` before the caret, in the story or in the caret's cell, keeps the caret at its character.
+#[test]
+fn replace_range_before_the_caret_shifts_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let caret = |s: &Session| s.doc().unwrap().selection.text.map(|t| (t.anchor, t.focus)).unwrap();
+    s.execute("text.insert", &json!({"text": "Lead"})).unwrap();
+    let (before, _) = caret(&s);
+    s.execute("story.replaceRange", &json!({"story": sid, "start": 0, "end": 0, "text": "XY"})).unwrap();
+    assert_eq!(caret(&s), (before + 2, before + 2), "the story caret stays after \"Lead\"");
+
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "ABCDE"})).unwrap();
+    let cell = json!({"table": outer, "row": 0, "col": 0});
+    let (before, _) = caret(&s);
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell, "start": 0, "end": 0, "text": "XY"})).unwrap();
+    check(&s);
+    assert_eq!(caret(&s), (before + 2, before + 2), "the cell caret stays after \"ABCDE\"");
+}
+
 #[test]
 fn deleting_a_whole_caption_paragraph_leaves_the_paragraph_after_it_uncaptioned() {
     let (mut s, sid, _) = session_with_frame();
