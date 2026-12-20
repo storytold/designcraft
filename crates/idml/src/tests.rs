@@ -5887,7 +5887,7 @@ fn transparency_levels_and_knockout_groups_round_trip() {
     });
     let mut photo = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(200.0, 10.0, 300.0, 110.0)));
     photo.content = Content::Graphic(Graphic {
-        transparency: Transparency { opacity: 0.4, blend: BlendMode::Screen, ..Default::default() },
+        transparency: Box::new(Transparency { opacity: 0.4, blend: BlendMode::Screen, ..Default::default() }),
         layer_options: None,
         asset,
         size: (100.0, 100.0),

@@ -614,7 +614,7 @@ fn level_opacity(t: &Transparency) -> f64 {
 
 /// `paint` with its opacity (a gradient's, stop by stop) multiplied by `k`.
 fn with_opacity(paint: co::Paint, k: f64) -> co::Paint {
-    if !(k < 1.0) {
+    if k.is_nan() || k >= 1.0 {
         return paint;
     }
     match paint {
