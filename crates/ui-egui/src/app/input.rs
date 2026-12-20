@@ -200,6 +200,11 @@ impl DesignApp {
         let Some(first) = events.first() else { return };
         let n = match first {
             egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } => 1,
+            // A modifier change travels with the pointer event it precedes, so the frame that
+            // moves or presses sees the new modifiers, as a real key press before a click does.
+            egui::Event::ModifiersChanged(_) => {
+                events.get(1).map_or(1, |next| if matches!(next, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }) { 2 } else { 1 })
+            }
             _ => events.iter().position(|e| matches!(e, egui::Event::Key { pressed: false, .. })).map_or(events.len(), |i| i + 1),
         };
         let batch: Vec<egui::Event> = events.drain(..n).collect();
