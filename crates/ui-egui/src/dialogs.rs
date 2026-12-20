@@ -3654,7 +3654,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" => crate::i18n::tr(&app.ui.language, "Cell Options"),
-        table_forms::TABLE_OPTIONS_ID | table_forms::ALTERNATING_STROKES_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
+        table_forms::TABLE_OPTIONS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -4444,7 +4444,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        table_forms::TABLE_OPTIONS_ID | table_forms::ALTERNATING_STROKES_ID => {
+        table_forms::TABLE_OPTIONS_ID => {
             // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
             // or edited.
             let r = table_forms::confirm_table_options(app, &d);

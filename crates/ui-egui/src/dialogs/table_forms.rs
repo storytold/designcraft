@@ -1,9 +1,8 @@
 //! Insert Table, Convert Text to Table and Convert Table to Text on the framework's form components. Each form edits the
 //! same `Dialog` draft the native bodies (`insert_table_dialog`, `convert_table_dialog`) edit, so OK runs the same
 //! `table.insert`, `table.convertFromText` or `table.convertToText` with the same parameters. Also Table › Table
-//! Options, whose pages (Table Setup, Headers and Footers, Fills, Caption) set the table's options through one
-//! `table.options`, and Table › Table Options › Alternating Row Strokes and Alternating Column Strokes, which set the
-//! table's stroke patterns.
+//! Options, whose pages (Table Setup, Row Strokes, Column Strokes, Fills, Headers and Footers, Caption) set the table's
+//! options through `table.options`.
 
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::choice::Checkbox;
@@ -32,10 +31,6 @@ pub(crate) const CONVERT: Form = Form::new(convert_table);
 pub(crate) const TABLE_OPTIONS: Form = Form::new(table_options);
 /// The Table Options dialog's id.
 pub(crate) const TABLE_OPTIONS_ID: &str = "tableOptions";
-/// Table › Table Options › Alternating Row Strokes and Alternating Column Strokes (one form; the draft's `axis`).
-pub(crate) const ALTERNATING_STROKES: Form = Form::new(alternating_strokes);
-/// The Alternating Row and Column Strokes dialog's id.
-pub(crate) const ALTERNATING_STROKES_ID: &str = "alternatingStrokes";
 
 /// The names of the document's table styles.
 fn table_styles(app: &DesignApp) -> Vec<String> {
@@ -372,60 +367,31 @@ fn preset_select(
     }
 }
 
-/// Preserve Local Formatting, kept in the draft's `preserveLocal` (unchecked when the dialog opens).
-fn preserve_local_check(ui: &mut Ui, d: &mut Dialog, label: &str, salt: &str) {
-    let on = d.b("preserveLocal");
-    let out = Checkbox::new(Bind::given(on)).label(label.to_owned()).id_salt(("preserve_local", salt)).show(ui);
+/// A pattern page's Preserve Local Formatting, kept in the draft's `key` (unchecked when the dialog opens).
+fn preserve_local_check(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str) {
+    let on = d.b(key);
+    let out = Checkbox::new(Bind::given(on)).label(label.to_owned()).id_salt(("preserve_local", key.to_owned())).show(ui);
     let mut next = on;
     for event in out.events {
         event.apply(&mut next);
     }
     if next != on {
-        d.fields.insert("preserveLocal".into(), json!(next));
+        d.fields.insert(key.into(), json!(next));
     }
 }
 
-/// The parts of a Table Options dialog's draft that name its table and document: the table `table.get` read, and the
-/// document as the dialog opened (so OK edits that table and refuses once the document has changed).
-fn table_options_draft(
-    app: &mut DesignApp,
-    table: &Value,
-    fields: &mut Map<String, Value>,
-) -> Result<std::sync::Arc<designcraft_doc::Document>, String> {
-    // A previewing dialog's interaction would otherwise stay open, and OK's edit would get no undo step.
-    super::end_open_dialog_preview(app);
-    let st = app.session.active().ok_or("no document open")?;
-    fields.insert("story".into(), table["story"].clone());
-    fields.insert("table".into(), table["table"].clone());
-    fields.insert("document".into(), json!({"uid": st.uid, "epoch": st.identity_epoch}));
-    fields.insert("preserveLocal".into(), json!(false));
-    Ok(st.doc.clone())
-}
-
-/// Send the patterns in `params` to the dialog's table as one `table.options`, with `preserveLocal: false` when one of
-/// them is set and Preserve Local Formatting is unchecked. An empty `params` sends nothing. Refuses once the document the dialog opened in has changed.
-fn apply_table_options(app: &mut DesignApp, d: &Dialog, title: &str, mut params: Map<String, Value>) -> Result<Value, String> {
-    // The saved table id may name another table once the document has changed (undo restores the id counter).
-    match super::dialog_document(app, d) {
-        super::DialogDocument::Ready => {}
-        super::DialogDocument::Inactive => return Err(format!("{title}: the document the dialog opened in is not the active document")),
-        super::DialogDocument::Changed => return Err(format!("{title}: the document changed while the dialog was open")),
-        super::DialogDocument::Gone => return Err(format!("{title}: the document the dialog opened in was closed or reverted")),
-    }
-    if params.is_empty() {
-        return Ok(Value::Null);
-    }
-    if !d.b("preserveLocal") && params.values().any(|v| !v.is_null()) {
-        params.insert("preserveLocal".into(), json!(false));
-    }
-    for key in ["story", "table"] {
-        params.insert(key.into(), d.fields.get(key).cloned().unwrap_or(Value::Null));
-    }
-    app.run("table.options", Value::Object(params))
-}
+/// The draft key of the Fills page's Preserve Local Formatting.
+const FILLS_PRESERVE: &str = "fillsPreserve";
 
 /// The Table Options pages: the section id `app.tableOptionsDialog` takes and the caption in the section list.
-const SECTIONS: [(&str, &str); 4] = [("setup", "Table Setup"), ("headers", "Headers and Footers"), ("fills", "Fills"), ("caption", "Caption")];
+const SECTIONS: [(&str, &str); 6] = [
+    ("setup", "Table Setup"),
+    ("rowStrokes", "Row Strokes"),
+    ("columnStrokes", "Column Strokes"),
+    ("fills", "Fills"),
+    ("headers", "Headers and Footers"),
+    ("caption", "Caption"),
+];
 
 /// The stroke attributes of the Table Border fields, as `table.options border` takes them.
 const BORDER_KEYS: [&str; 6] = ["weight", "type", "color", "tint", "gapColor", "gapTint"];
@@ -467,7 +433,7 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
     let section = match p.get("section").and_then(Value::as_str) {
         None => "setup",
         Some(s) if SECTIONS.iter().any(|(id, _)| *id == s) => s,
-        Some(s) => return Err(format!("unknown Table Options section `{s}`; use setup, headers, fills or caption")),
+        Some(s) => return Err(format!("unknown Table Options section `{s}`; use setup, rowStrokes, columnStrokes, fills, headers or caption")),
     };
     // Read the table first: when there is none, the open dialog keeps its preview.
     let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
@@ -530,7 +496,16 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
         fields.insert(axis.pattern.into(), if current.is_null() { default_fill_pattern() } else { current.clone() });
         seed.insert(axis.option.into(), current);
     }
+    for (axis, current) in STROKE_AXES.iter().zip([&o.row_strokes, &o.column_strokes]) {
+        fields.insert(axis.on.into(), json!(current.is_some()));
+        fields.insert(axis.option.into(), stroke_pattern_param(current.as_ref().unwrap_or(&default_stroke_pattern())));
+        seed.insert(axis.option.into(), current.as_ref().map_or(Value::Null, stroke_pattern_param));
+    }
+    for key in STROKE_AXES.iter().map(|axis| axis.preserve).chain([FILLS_PRESERVE]) {
+        fields.insert(key.into(), json!(false));
+    }
     fields.insert("section".into(), json!(section));
+    fields.insert("shown".into(), json!([section]));
     fields.insert("seed".into(), Value::Object(seed));
     fields.insert("story".into(), json!(story.0));
     fields.insert("table".into(), json!(id));
@@ -559,10 +534,30 @@ fn changed(out: &mut Map<String, Value>, seed: &Value, key: &str, value: Value) 
     }
 }
 
-/// The `table.options` parameters whose draft values differ from the table's, without `story` and `table`.
-fn table_options_params(d: &Dialog) -> Map<String, Value> {
+/// A pattern axis's draft value: its pattern while it is on, else null.
+fn pattern_value(d: &Dialog, on: &str, key: &str) -> Value {
+    if d.b(on) { d.fields.get(key).cloned().unwrap_or(Value::Null) } else { Value::Null }
+}
+
+/// A pattern page's axes, each `(table.options key, draft value)`. With `replace` (the page was shown and its Preserve
+/// Local Formatting is unchecked) every axis that is on goes into `release`, changed or not, so OK clears the cells
+/// formatted since. Otherwise, and for an axis turned off, only a change goes into `keep`.
+fn pattern_params(seed: &Value, axes: &[(&str, Value)], replace: bool, keep: &mut Map<String, Value>, release: &mut Map<String, Value>) {
+    for (key, value) in axes {
+        if replace && !value.is_null() {
+            release.insert((*key).into(), value.clone());
+        } else {
+            changed(keep, seed, key, value.clone());
+        }
+    }
+}
+
+/// The `table.options` parameters of OK, without `story` and `table`: the draft values that differ from the table's,
+/// and apart from them the patterns to apply with `preserveLocal: false`.
+fn table_options_params(d: &Dialog) -> (Map<String, Value>, Map<String, Value>) {
     let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
     let mut out = Map::new();
+    let mut release = Map::new();
     for key in ["bodyRows", "columns", "headerRows", "footerRows", "headerColumns"] {
         if let Some(n) = d.n(key).filter(|n| n.is_finite()) {
             changed(&mut out, &seed, key, json!(n.max(0.0).round() as u64));
@@ -600,9 +595,13 @@ fn table_options_params(d: &Dialog) -> Map<String, Value> {
     if !edit.is_empty() {
         out.insert("border".into(), Value::Object(edit));
     }
-    for axis in &FILL_AXES {
-        let value = if d.b(axis.on) { d.fields.get(axis.pattern).cloned().unwrap_or(Value::Null) } else { Value::Null };
-        changed(&mut out, &seed, axis.option, value);
+    // A page never shown has no edits, and leaves the cells' own formatting alone.
+    let shown = |page: &str| d.fields.get("shown").and_then(Value::as_array).is_some_and(|pages| pages.iter().any(|p| p == page));
+    let fills: Vec<(&str, Value)> = FILL_AXES.iter().map(|axis| (axis.option, pattern_value(d, axis.on, axis.pattern))).collect();
+    pattern_params(&seed, &fills, shown("fills") && !d.b(FILLS_PRESERVE), &mut out, &mut release);
+    for axis in &STROKE_AXES {
+        let value = pattern_value(d, axis.on, axis.option);
+        pattern_params(&seed, &[(axis.option, value)], shown(axis.option) && !d.b(axis.preserve), &mut out, &mut release);
     }
     let mut caption = Map::new();
     let had = seed["caption"]["paragraphs"].as_u64().unwrap_or(0);
@@ -619,14 +618,16 @@ fn table_options_params(d: &Dialog) -> Map<String, Value> {
     if !caption.is_empty() {
         out.insert("caption".into(), Value::Object(caption));
     }
-    out
+    (out, release)
 }
 
-/// Apply the Table Options that differ from the table's, as one `table.options` (one undo step).
+/// The `table.options` keys under which `preserveLocal: false` clears the cells' own formatting.
+const RELEASING_KEYS: [&str; 5] = ["border", "altRows", "altCols", "rowStrokes", "columnStrokes"];
+
+/// Apply the Table Options that differ from the table's, as one `table.options` (one undo step). The patterns of a page
+/// whose Preserve Local Formatting is unchecked go with `preserveLocal: false`; when the same OK also edits the border
+/// or a pattern whose page keeps local formatting, which that flag would clear too, they follow as a second call.
 pub(crate) fn confirm_table_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    if d.id == ALTERNATING_STROKES_ID {
-        return confirm_alternating_strokes(app, d);
-    }
     // The saved table id may name another table once the document has changed (undo restores the id counter).
     match super::dialog_document(app, d) {
         super::DialogDocument::Ready => {}
@@ -634,14 +635,22 @@ pub(crate) fn confirm_table_options(app: &mut DesignApp, d: &Dialog) -> Result<V
         super::DialogDocument::Changed => return Err("Table Options: the document changed while the dialog was open".into()),
         super::DialogDocument::Gone => return Err("Table Options: the document the dialog opened in was closed or reverted".into()),
     }
-    let mut params = table_options_params(d);
-    if params.is_empty() {
-        return Ok(Value::Null);
+    let (mut keep, mut release) = table_options_params(d);
+    if !release.is_empty() {
+        release.insert("preserveLocal".into(), json!(false));
+        let shares = !keep.iter().any(|(key, value)| !value.is_null() && RELEASING_KEYS.contains(&key.as_str()));
+        if shares {
+            keep.append(&mut release);
+        }
     }
-    for key in ["story", "table"] {
-        params.insert(key.into(), d.fields.get(key).cloned().unwrap_or(Value::Null));
+    let mut out = Value::Null;
+    for mut params in [keep, release].into_iter().filter(|params| !params.is_empty()) {
+        for key in ["story", "table"] {
+            params.insert(key.into(), d.fields.get(key).cloned().unwrap_or(Value::Null));
+        }
+        out = app.run("table.options", Value::Object(params))?;
     }
-    app.run("table.options", Value::Object(params))
+    Ok(out)
 }
 
 /// The least height of the Table Options pages; they keep the tallest page's height on top of it.
@@ -665,9 +674,12 @@ fn table_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                 if let Some(next) = super::framework::section_list(ui, "table_options_sections", tr("Table Options"), &sections, &d.s("section")) {
                     d.fields.insert("section".into(), json!(next));
                 }
+                mark_shown(d);
             });
             Divider::vertical().show(ui);
             let page = Stack::new().id_salt("table_options_page").fill_width().show(ui, |ui, _| match d.s("section").as_str() {
+                "rowStrokes" => strokes_page(app, ui, d, &STROKE_AXES[0]),
+                "columnStrokes" => strokes_page(app, ui, d, &STROKE_AXES[1]),
                 "headers" => headers_page(app, ui, d),
                 "fills" => fills_page(app, ui, d),
                 "caption" => caption_page(app, ui, d),
@@ -682,6 +694,18 @@ fn table_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         },
     );
     None
+}
+
+/// Notes the page shown in the draft's `shown`: OK applies a pattern page's patterns over the cells' own formatting only
+/// once the page was shown.
+fn mark_shown(d: &mut Dialog) {
+    let section = json!(d.s("section"));
+    let shown = d.fields.entry("shown").or_insert_with(|| json!([]));
+    if let Some(pages) = shown.as_array_mut()
+        && !pages.contains(&section)
+    {
+        pages.push(section);
+    }
 }
 
 /// A whole-number field of a Table Options page under its label.
@@ -802,8 +826,9 @@ fn caption_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     });
 }
 
-/// Fills: Rows, then Columns, each a switch and its pattern (the first run's count, colour and tint, the next run's,
-/// and the rows or columns skipped at the start and end), the pattern disabled while the switch is off.
+/// Fills: Rows, then Columns, each an Alternating Pattern select and its pattern (the first run's count, colour and tint,
+/// the next run's, and the rows or columns skipped at the start and end), the pattern disabled while it is None; then
+/// Preserve Local Formatting.
 fn fills_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
@@ -857,30 +882,40 @@ fn fills_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
                 }
             });
         }
-        preserve_local_check(ui, d, &tr("Preserve Local Formatting"), "alternating_fills");
+        preserve_local_check(ui, d, FILLS_PRESERVE, &tr("Preserve Local Formatting"));
     });
 }
 
-/// One direction of Alternating Strokes: the axis the opening command names, its `table.options` parameter and its
-/// labels.
+/// One direction of Alternating Strokes: its Table Options page, which is also its `table.options` parameter and the
+/// draft key of its pattern, the draft keys of whether it is on, of the Custom pick and of Preserve Local Formatting,
+/// and its labels.
 struct StrokeAxis {
-    key: &'static str,
     option: &'static str,
-    title: &'static str,
+    on: &'static str,
+    custom: &'static str,
+    preserve: &'static str,
     count: &'static str,
     columns: bool,
 }
 
 const STROKE_AXES: [StrokeAxis; 2] = [
-    StrokeAxis { key: "rows", option: "rowStrokes", title: "Alternating Row Strokes", count: "Rows", columns: false },
-    StrokeAxis { key: "columns", option: "columnStrokes", title: "Alternating Column Strokes", count: "Columns", columns: true },
+    StrokeAxis {
+        option: "rowStrokes",
+        on: "rowStrokesOn",
+        custom: "rowStrokesCustom",
+        preserve: "rowStrokesPreserve",
+        count: "Rows",
+        columns: false,
+    },
+    StrokeAxis {
+        option: "columnStrokes",
+        on: "columnStrokesOn",
+        custom: "columnStrokesCustom",
+        preserve: "columnStrokesPreserve",
+        count: "Columns",
+        columns: true,
+    },
 ];
-
-/// The draft's axis (rows when it names none).
-fn stroke_axis(d: &Dialog) -> &'static StrokeAxis {
-    let key = d.s("axis");
-    STROKE_AXES.iter().find(|axis| axis.key == key).unwrap_or(&STROKE_AXES[0])
-}
 
 /// The pattern a direction starts with when it is switched on: one 1 pt solid black line, then one 0.25 pt line.
 fn default_stroke_pattern() -> AltStrokes {
@@ -912,66 +947,43 @@ fn stroke_type_param(value: Value) -> Value {
     }
 }
 
-/// Table › Table Options › Alternating Row Strokes… (`axis` "rows") or Alternating Column Strokes… ("columns") for the
-/// table at the selection. The draft holds the pattern (the table's own, or the default pattern while it has none) and
-/// whether it is on; `seed` holds the table's pattern, so OK sends it only when it was edited.
+/// Table › Table Options › Alternating Row Strokes… (`axis` "rows") or Alternating Column Strokes… ("columns"): Table
+/// Options on its Row Strokes or Column Strokes page.
 pub(crate) fn open_alternating_strokes(app: &mut DesignApp, axis: &str) -> Result<Value, String> {
-    let axis = STROKE_AXES.iter().find(|a| a.key == axis).ok_or_else(|| format!("unknown axis `{axis}`; use rows or columns"))?;
-    // Read the table first: when there is none, the open dialog keeps its preview.
-    let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
-    let current = table["options"][axis.option].clone();
-    let pattern: Option<AltStrokes> = if current.is_null() { None } else { Some(serde_json::from_value(current).map_err(|e| e.to_string())?) };
-    let mut fields = Map::new();
-    let contents = table_options_draft(app, &table, &mut fields)?;
-    fields.insert("axis".into(), json!(axis.key));
-    fields.insert("on".into(), json!(pattern.is_some()));
-    fields.insert("seed".into(), pattern.as_ref().map_or(Value::Null, stroke_pattern_param));
-    fields.insert("pattern".into(), stroke_pattern_param(&pattern.unwrap_or_else(default_stroke_pattern)));
-    let mut d = super::Dialog::new(ALTERNATING_STROKES_ID, Value::Object(fields));
-    d.contents = Some(contents);
-    app.ui.dialog = Some(d);
-    Ok(Value::Null)
+    let section = match axis {
+        "rows" => "rowStrokes",
+        "columns" => "columnStrokes",
+        _ => return Err(format!("unknown axis `{axis}`; use rows or columns")),
+    };
+    open_table_options(app, &json!({"section": section}))
 }
 
-/// Apply the stroke pattern when it differs from the table's, as one `table.options`. With Preserve Local Formatting
-/// unchecked, a pattern that is on is sent, changed or not, so OK clears the cells formatted since.
-fn confirm_alternating_strokes(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    let axis = stroke_axis(d);
-    let value = if d.b("on") { d.fields.get("pattern").cloned().unwrap_or(Value::Null) } else { Value::Null };
-    let replace = !d.b("preserveLocal");
-    let mut params = Map::new();
-    if d.fields.get("seed").unwrap_or(&Value::Null) != &value || (replace && !value.is_null()) {
-        params.insert(axis.option.into(), value);
-    }
-    apply_table_options(app, d, axis.title, params)
-}
-
-/// Alternating Pattern; the First and Next runs, each its count of rows or columns and its stroke; Skip First and Skip
-/// Last; Preserve Local Formatting. The runs and skips are disabled while the pattern is None.
-fn alternating_strokes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+/// Row Strokes or Column Strokes: Alternating Pattern; the First and Next runs, each its count of rows or columns and
+/// its stroke; Skip First and Skip Last; Preserve Local Formatting. The runs and skips are disabled while the pattern is
+/// None.
+fn strokes_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, axis: &StrokeAxis) {
     let lang = app.ui.language.clone();
     let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
-    let axis = stroke_axis(d);
-    let on = d.b("on");
-    let mut pattern = d.fields.get("pattern").and_then(Value::as_object).cloned().unwrap_or_default();
+    let on = d.b(axis.on);
+    let mut pattern = d.fields.get(axis.option).and_then(Value::as_object).cloned().unwrap_or_default();
     let before = pattern.clone();
     let entries = preset_entries(&lang, axis.columns);
-    let salt = format!("strokes_{}", axis.key);
-    let custom = d.b("custom");
+    let salt = format!("strokes_{}", axis.option);
+    let custom = d.b(axis.custom);
     let (mut next_on, mut next_custom) = (on, custom);
-    Stack::new().id_salt(("alternating_strokes_form", axis.key)).fill_width().show(ui, |ui, _| {
+    Stack::new().id_salt(("alternating_strokes_form", axis.option)).fill_width().show(ui, |ui, _| {
         let label = tr("Alternating Pattern");
-        Field::new(label.clone()).id_salt(("alternating_strokes_pattern", axis.key)).show(ui, |ui, _| {
-            (next_on, next_custom) = preset_select(ui, &label, ("strokes", axis.key), &entries, (on, custom), &mut pattern);
+        Field::new(label.clone()).id_salt(("alternating_strokes_pattern", axis.option)).show(ui, |ui, _| {
+            (next_on, next_custom) = preset_select(ui, &label, ("strokes", axis.option), &entries, (on, custom), &mut pattern);
         });
         for (run, title, stroke_key, min) in [("first", "First", "firstStroke", 1.0), ("next", "Next", "nextStroke", 0.0)] {
-            GroupBox::new(tr(title), None).id_salt(("alternating_strokes_run", axis.key, run)).show(ui, |ui, _| {
+            GroupBox::new(tr(title), None).id_salt(("alternating_strokes_run", axis.option, run)).show(ui, |ui, _| {
                 let count = tr(axis.count);
-                Field::new(count.clone()).id_salt(("alternating_strokes_count", axis.key, run)).enabled(next_on).show(ui, |ui, _| {
+                Field::new(count.clone()).id_salt(("alternating_strokes_count", axis.option, run)).enabled(next_on).show(ui, |ui, _| {
                     pattern_count(ui, &mut pattern, (salt.as_str(), run), &count, min);
                 });
                 let current = pattern.get(stroke_key).cloned().unwrap_or(Value::Null);
-                let id = format!("alternating_strokes_{}_{run}", axis.key);
+                let id = format!("alternating_strokes_{}_{run}", axis.option);
                 if let Some((key, value)) = stroke::table_stroke_fields(app, ui, &id, &current, next_on) {
                     let mut edited = current.as_object().cloned().unwrap_or_default();
                     edited.insert(key.into(), if key == "type" { stroke_type_param(value) } else { value });
@@ -981,22 +993,21 @@ fn alternating_strokes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
         }
         for (key, label) in [("skipFirst", "Skip First"), ("skipLast", "Skip Last")] {
             let label = tr(label);
-            Field::new(label.clone()).id_salt(("alternating_strokes_count", axis.key, key)).enabled(next_on).show(ui, |ui, _| {
+            Field::new(label.clone()).id_salt(("alternating_strokes_count", axis.option, key)).enabled(next_on).show(ui, |ui, _| {
                 pattern_count(ui, &mut pattern, (salt.as_str(), key), &label, 0.0);
             });
         }
-        preserve_local_check(ui, d, &tr("Preserve Local Formatting"), &salt);
+        preserve_local_check(ui, d, axis.preserve, &tr("Preserve Local Formatting"));
     });
     if next_on != on {
-        d.fields.insert("on".into(), json!(next_on));
+        d.fields.insert(axis.on.into(), json!(next_on));
     }
     if next_custom != custom {
-        d.fields.insert("custom".into(), json!(next_custom));
+        d.fields.insert(axis.custom.into(), json!(next_custom));
     }
     if pattern != before {
-        d.fields.insert("pattern".into(), Value::Object(pattern));
+        d.fields.insert(axis.option.into(), Value::Object(pattern));
     }
-    None
 }
 
 /// A whole number in the pattern's `key.1`, from `min` to [`MAX_FILL_COUNT`].
