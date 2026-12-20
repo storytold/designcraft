@@ -2998,6 +2998,39 @@ fn pasting_a_table_at_a_captioned_table_edge_keeps_the_caption() {
 }
 
 #[test]
+fn a_copy_that_starts_with_a_before_caption_keeps_it_in_a_new_text_frame() {
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    let (mut s, sid, _) = session_with_frame();
+    // A table before it, so the captioned table's id is not the first one a new story gives out.
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    let len = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().len();
+    s.execute("text.select", &json!({"story": sid, "anchor": len})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session, sid: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s, sid);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+
+    // Copy from the caption through the table, and paste with no insertion point: a new text frame.
+    let st = story(&s, sid);
+    let (start, a) = (st.para_ranges()[st.caption_paras(tid)[0]].start, st.table_anchor(tid).unwrap());
+    s.execute("text.select", &json!({"story": sid, "anchor": start, "focus": a + n})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let plain = s.text_clipboard.as_ref().unwrap().1.clone();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let pasted = s.execute("edit.paste", &json!({"text": plain})).unwrap()["story"].as_u64().unwrap();
+
+    let st = story(&s, pasted);
+    let &copy = st.tables.keys().next().expect("the table was pasted");
+    let ranges = st.para_ranges();
+    let caption: Vec<&str> = st.caption_paras(copy).iter().map(|&i| &st.text[ranges[i].clone()]).collect();
+    assert_eq!(caption, ["Cap"], "the pasted table keeps its caption: {:?}", st.paras.iter().map(|p| p.caption_of).collect::<Vec<_>>());
+    check(&s);
+}
+
+#[test]
 fn merging_cells_keeps_a_nested_table() {
     let (mut s, sid, _) = session_with_frame();
     let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
