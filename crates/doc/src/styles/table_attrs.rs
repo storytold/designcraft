@@ -279,20 +279,6 @@ impl CellStrokeAttrs {
         }
     }
 
-    /// These attributes without the ones `mask` sets.
-    fn without(&self, mask: &Self) -> Self {
-        Self {
-            weight: self.weight.filter(|_| mask.weight.is_none()),
-            color: self.color.clone().filter(|_| mask.color.is_none()),
-            tint: self.tint.filter(|_| mask.tint.is_none()),
-            kind: self.kind.clone().filter(|_| mask.kind.is_none()),
-            gap_color: self.gap_color.clone().filter(|_| mask.gap_color.is_none()),
-            gap_tint: self.gap_tint.filter(|_| mask.gap_tint.is_none()),
-            overprint: self.overprint.filter(|_| mask.overprint.is_none()),
-            gap_overprint: self.gap_overprint.filter(|_| mask.gap_overprint.is_none()),
-        }
-    }
-
     /// The attributes set here whose value `stroke` doesn't hold.
     fn differing_from(&self, stroke: &CellStroke) -> Self {
         Self {
@@ -302,6 +288,8 @@ impl CellStrokeAttrs {
             kind: self.kind.clone().filter(|v| *v != stroke.kind),
             gap_color: self.gap_color.clone().filter(|v| *v != stroke.gap_color),
             gap_tint: self.gap_tint.filter(|&v| !same_tint(v, stroke.gap_tint)),
+            overprint: self.overprint.filter(|&v| v != stroke.overprint),
+            gap_overprint: self.gap_overprint.filter(|&v| v != stroke.gap_overprint),
         }
     }
 
@@ -314,6 +302,8 @@ impl CellStrokeAttrs {
             kind: self.kind.clone().filter(|_| other.kind.is_none()),
             gap_color: self.gap_color.clone().filter(|_| other.gap_color.is_none()),
             gap_tint: self.gap_tint.filter(|_| other.gap_tint.is_none()),
+            overprint: self.overprint.filter(|_| other.overprint.is_none()),
+            gap_overprint: self.gap_overprint.filter(|_| other.gap_overprint.is_none()),
         }
     }
 }
