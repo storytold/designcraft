@@ -64,6 +64,19 @@ fn settings_the_command_would_refuse_are_not_stored() {
     assert_eq!(s.doc().unwrap().doc, before, "a refused value leaves the document unchanged");
 }
 
+/// A `copies` that isn't a whole number is refused by key and value, when printing and when
+/// stored, rather than printing one copy.
+#[test]
+fn copies_that_are_not_a_whole_number_are_refused() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let print = s.execute("file.print", &json!({"printer": "Office", "copies": "x", "dryRun": true})).unwrap_err().to_string();
+    assert!(print.contains("copies") && print.contains("\"x\""), "{print}");
+    let store = s.execute("document.outputSettings", &json!({"kind": "print", "settings": {"copies": "x"}})).unwrap_err().to_string();
+    assert!(store.contains("copies") && store.contains("\"x\""), "{store}");
+    assert!(s.execute("file.print", &json!({"printer": "Office", "copies": 2, "dryRun": true})).is_ok());
+}
+
 /// A whole-book export merges its chapters, which keeps no tags or standard: a preset exports without its tagging,
 /// and a preset that sets a standard is refused by name unless the call gives the standard.
 #[test]
