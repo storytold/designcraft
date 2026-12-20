@@ -142,19 +142,67 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 mod framework {
     use super::{StyleAction, TableChoice, table_committed_choice, table_new_style, table_style_menu};
     use crate::DesignApp;
-    use craft_behavior::EditEvent;
+    use crate::framework_transform::{Number, Quantity, icon_number, icon_tip, icon_toggle, number_field};
+    use crate::panels::properties::{block, place, sub};
+    use crate::widgets::FIELD_H;
     use craft_ui_widgets::buttons::Button;
-    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::controls::disclosure::Disclosure;
     use craft_ui_widgets::display::{Divider, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::style::TypeRole;
-    use craft_ui_widgets::text::{NumberField, TextField};
-    use designcraft_geom::{Unit, format_measure, units::parse_measure};
+    use craft_ui_widgets::text::link_toggle;
+    use designcraft_geom::Unit;
     use egui::Ui;
     use serde_json::{Value, json};
 
     type Identity = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+
+    /// The layout grid: a field's icon, then the field; counts side by side; the toggles in one row; the insets in two
+    /// columns with the link between them. Everything fits the panel's default width.
+    const ICON_W: f32 = 20.0;
+    const COUNT_W: f32 = 70.0;
+    const COUNT_STEP: f32 = 112.0;
+    const RULE_W: f32 = 86.0;
+    const VALUE_X: f32 = ICON_W + RULE_W + 6.0;
+    const VALUE_W: f32 = 76.0;
+    const ROW_GAP: f32 = 5.0;
+    const TOGGLE_W: f32 = 23.0;
+    const TOGGLE_H: f32 = 21.0;
+    const TOGGLE_STEP: f32 = 25.0;
+    const ROTATION_X: f32 = 4.0 * TOGGLE_STEP + 10.0;
+    const INSET_W: f32 = 70.0;
+    const LINK_W: f32 = 22.0;
+    const STYLE_W: f32 = 120.0;
+
+    /// The vertical justification toggles: value, icon and name.
+    const VERTICAL_JUSTIFICATIONS: [(&str, &str, &str); 4] = [
+        ("top", "vjust-top", "Align Top"),
+        ("center", "vjust-center", "Align Center"),
+        ("bottom", "vjust-bottom", "Align Bottom"),
+        ("justify", "vjust-justify", "Justify Vertically"),
+    ];
+
+    /// The text rotation toggles: clockwise degrees, icon and name.
+    const ROTATIONS: [(f64, &str, &str); 4] = [
+        (0.0, "text-rotate-0", "Rotate Text 0°"),
+        (90.0, "text-rotate-90", "Rotate Text 90°"),
+        (180.0, "text-rotate-180", "Rotate Text 180°"),
+        (270.0, "text-rotate-270", "Rotate Text 270°"),
+    ];
+
+    /// The inset fields: index in `[top, left, bottom, right]`, icon, name and place in the block.
+    const INSET_FIELDS: [(usize, &str, &str, f32, f32); 4] = [
+        (0, "margin-top", "Top Inset", 0.0, 0.0),
+        (2, "margin-bottom", "Bottom Inset", 0.0, FIELD_H + ROW_GAP),
+        (1, "margin-inside", "Left Inset", ICON_W + INSET_W + LINK_W + 8.0, 0.0),
+        (3, "margin-outside", "Right Inset", ICON_W + INSET_W + LINK_W + 8.0, FIELD_H + ROW_GAP),
+    ];
+
+    /// Where a field's icon goes in the row block `b`, the field starting [`ICON_W`] after `x`.
+    fn icon_rect(b: egui::Rect, x: f32, y: f32) -> egui::Rect {
+        sub(b, x, y + 2.0, 17.0, 17.0)
+    }
 
     /// A command to run after the pass, and whether a refusal shows in the status line as the Table panel's.
     type Commands = Vec<(String, Value, bool)>;
@@ -178,31 +226,6 @@ mod framework {
             Some(tooltip) => button.tooltip(tooltip).show(ui).clicked(),
             None => button.show(ui).clicked(),
         }
-    }
-
-    fn check(ui: &mut Ui, identity: Identity, key: &str, label: String, value: bool) -> Option<bool> {
-        Checkbox::new(Bind::given(value)).id_salt(("table-option", identity, key)).label(label).show(ui).events.committed().copied()
-    }
-
-    /// A whole number (rows, columns, header and footer rows), committed with Enter or when the field is left.
-    fn count(ui: &mut Ui, identity: Identity, key: &str, label: String, value: Option<f64>) -> Option<f64> {
-        let out = NumberField::new(label, Bind::given(value))
-            .id_salt(("table-count", identity, key))
-            .step(1.0)
-            .fixed_decimals(0)
-            .commit_decimals(0)
-            .show(ui);
-        out.edit.events.committed().copied().flatten().filter(|v| v.is_finite())
-    }
-
-    /// A length in points, shown and typed in the document's unit (`3p6`, `2c4`), committed with Enter or when the
-    /// field is left; a text that is no measure, or the value it already has, commits nothing.
-    fn measure(ui: &mut Ui, identity: Identity, key: &str, label: String, points: Option<f64>, unit: Unit) -> Option<f64> {
-        let text = points.filter(|v| v.is_finite()).map(|v| format_measure(v, unit)).unwrap_or_default();
-        let out = TextField::new(label, Bind::given(text)).id_salt(("table-measure", identity, key)).limit(None::<usize>).show(ui);
-        let Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = out.events.ended() else { return None };
-        let value = parse_measure(after, unit).ok().filter(|v| v.is_finite())?;
-        points.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value)
     }
 
     pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
@@ -241,31 +264,145 @@ mod framework {
         let mut grow: Option<(&str, &str, &str, usize, usize)> = None;
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
         let mut style_dialogs: Vec<(bool, StyleAction, String)> = Vec::new();
+        let row = rows.get(r0).cloned().unwrap_or(Value::Null);
+        let exactly = row["mode"] == "exactly";
+        let fid = |key: &str| egui::Id::unique(("table-panel-field", identity, key));
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
-            Row::new().id_salt("cell-type").wrap(true).show(ui, |ui, _| {
-                caption(ui, tr("Cell Type"));
-                if button(ui, identity, "graphic-cell", tr("Graphic…"), (true, false), None) {
-                    run("app.graphicCell", json!({}), true);
+            // Rows and columns: typing a count adds tracks after the last or deletes them from the end.
+            let b = block(ui, FIELD_H);
+            let rows_label = tr("Rows");
+            let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
+            for (k, (label, icon, n, key)) in
+                [(&rows_label, "table-rows", rows.len(), "rows"), (&columns, "table-columns", cols.len(), "columns")].into_iter().enumerate()
+            {
+                let x = k as f32 * COUNT_STEP;
+                let field = Number::new(label, Some(n as f64), Quantity::Plain { decimals: 0 });
+                let Some(Some(v)) = icon_number(ui, icon_rect(b, x, 0.0), sub(b, x + ICON_W, 0.0, COUNT_W, FIELD_H), fid(key), icon, field) else {
+                    continue;
+                };
+                let want = v.round().max(1.0) as usize;
+                match (key, want.cmp(&n)) {
+                    ("rows", std::cmp::Ordering::Greater) => grow = Some(("table.insertRow", "rows", "below", n - 1, want - n)),
+                    ("rows", std::cmp::Ordering::Less) => run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [want, n - 1]}), false),
+                    (_, std::cmp::Ordering::Greater) => grow = Some(("table.insertColumn", "cols", "right", n - 1, want - n)),
+                    (_, std::cmp::Ordering::Less) => run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [want, n - 1]}), false),
+                    _ => {}
                 }
-                if button(ui, identity, "text-cell", tr("Text"), (true, false), None) {
-                    run("table.textCell", json!({}), false);
+            }
+            ui.add_space(ROW_GAP);
+            // Row height: its rule, then the value.
+            let b = block(ui, FIELD_H);
+            let row_label = tr("Row Height");
+            icon_tip(ui, icon_rect(b, 0.0, 0.0), "row-height", &row_label, true);
+            let modes: Vec<_> =
+                [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
+            let rule_label = tr("Row Height Rule");
+            let choice = TableChoice {
+                key: "row-height-mode",
+                label: &rule_label,
+                choices: &modes,
+                current: if exactly { "exactly" } else { "atLeast" },
+                width: RULE_W,
+                tooltip: Some(&rule_label),
+            };
+            if let Some(mode) = place(ui, sub(b, ICON_W, 0.0, RULE_W, FIELD_H), |ui| table_committed_choice(app, ui, &info, &choice)) {
+                run("table.setRowHeight", json!({"mode": mode}), false);
+            }
+            let field = Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0);
+            if let Some(Some(h)) = number_field(ui, Some(sub(b, VALUE_X, 0.0, VALUE_W, FIELD_H)), fid("row-height"), field) {
+                run("table.setRowHeight", json!({"height": h}), false);
+            }
+            ui.add_space(ROW_GAP);
+            let b = block(ui, FIELD_H);
+            let width_label = tr("Column Width");
+            let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit)).range(0.0, 15552.0);
+            if let Some(Some(w)) =
+                icon_number(ui, icon_rect(b, 0.0, 0.0), sub(b, ICON_W, 0.0, VALUE_W, FIELD_H), fid("column-width"), "column-width", field)
+            {
+                run("table.setColumnWidth", json!({"width": w}), false);
+            }
+            ui.add_space(ROW_GAP);
+            Divider::horizontal().show(ui);
+            // Cell text: vertical justification, then rotation, as one row of toggles.
+            let b = block(ui, TOGGLE_H);
+            for (k, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
+                if icon_toggle(ui, sub(b, k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H), fid(vj), icon, &tr(tip), cell["vj"] == vj) {
+                    run("table.setCell", json!({"vj": vj}), false);
                 }
-            });
-            // Move the target row / column (InDesign drags them).
-            Row::new().id_salt("move").wrap(true).show(ui, |ui, _| {
-                caption(ui, tr("Move"));
-                let (nr, nc) = (rows.len(), cols.len());
-                for (label, id, from, to, ok) in [
-                    ("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0),
-                    ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr),
-                    ("Col ←", "table.moveColumn", c0, c0.saturating_sub(1), c0 > 0),
-                    ("Col →", "table.moveColumn", c0, c0 + 1, c0 + 1 < nc),
-                ] {
-                    if button(ui, identity, label, tr(label), (ok, false), None) {
-                        run(id, json!({"from": from, "to": to}), true);
+            }
+            let turned = cell["rotation"].as_f64().unwrap_or(0.0);
+            for (k, (deg, icon, tip)) in ROTATIONS.into_iter().enumerate() {
+                let at = sub(b, ROTATION_X + k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H);
+                if icon_toggle(ui, at, fid(icon), icon, &tr(tip), (turned - deg).abs() < 0.5) {
+                    run("table.setCell", json!({"rotation": deg}), false);
+                }
+            }
+            ui.add_space(ROW_GAP);
+            // Cell insets: top and bottom on the left, left and right on the right, the link between them.
+            let insets: Vec<f64> = cell["insets"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_else(|| vec![4.0; 4]);
+            let b = block(ui, 2.0 * FIELD_H + ROW_GAP);
+            let even = insets.iter().all(|v| (v - insets[0]).abs() < 1e-9);
+            let link_id = egui::Id::unique(("table-inset-linked", identity, range.to_string()));
+            let linked = ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
+            for (i, icon, tip, x, y) in INSET_FIELDS {
+                let label = tr(tip);
+                let field = Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0);
+                if let Some(Some(v)) = icon_number(ui, icon_rect(b, x, y), sub(b, x + ICON_W, y, INSET_W, FIELD_H), fid(icon), icon, field) {
+                    let mut n = insets.clone();
+                    n.resize(4, 4.0);
+                    if linked {
+                        n = vec![v.max(0.0); 4];
+                    } else {
+                        n[i] = v.max(0.0);
                     }
+                    run("table.setCell", json!({"insets": n}), false);
                 }
-            });
+            }
+            let tip = tr("Make all settings the same");
+            let link_at = sub(b, ICON_W + INSET_W + 4.0, (FIELD_H + ROW_GAP) / 2.0, LINK_W, FIELD_H);
+            if let Some(on) =
+                link_toggle(tip.clone(), Bind::given(linked)).id(fid("inset-link")).tooltip(tip).show_at(ui, link_at).events.committed().copied()
+            {
+                ui.data_mut(|d| d.insert_temp(link_id, on));
+            }
+            ui.add_space(ROW_GAP);
+            // More: the controls with no home outside this panel, closed until opened.
+            let open_id = egui::Id::unique(("table-panel-more", identity));
+            let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+            let b = block(ui, FIELD_H);
+            let more = tr("More");
+            if let Some(on) = Disclosure::new(Bind::given(open))
+                .id(fid("more"))
+                .label(more.clone())
+                .show_at(ui, sub(b, 0.0, 0.0, ICON_W, FIELD_H))
+                .events
+                .committed()
+                .copied()
+            {
+                ui.data_mut(|d| d.insert_temp(open_id, on));
+            }
+            place(ui, sub(b, ICON_W + 4.0, 0.0, b.width() - ICON_W - 4.0, FIELD_H), |ui| caption(ui, more.clone()));
+            if !open {
+                return;
+            }
+            // Move the target row / column (InDesign drags them).
+            let (nr, nc) = (rows.len(), cols.len());
+            for (salt, moves) in [
+                ("move-row", [("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0), ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr)]),
+                (
+                    "move-column",
+                    [("Col ←", "table.moveColumn", c0, c0.saturating_sub(1), c0 > 0), ("Col →", "table.moveColumn", c0, c0 + 1, c0 + 1 < nc)],
+                ),
+            ] {
+                Row::new().id_salt(salt).show(ui, |ui, _| {
+                    caption(ui, tr("Move"));
+                    for (label, id, from, to, ok) in moves {
+                        if button(ui, identity, label, tr(label), (ok, false), None) {
+                            run(id, json!({"from": from, "to": to}), true);
+                        }
+                    }
+                });
+            }
             // Table and cell styles: pick to apply, + to save the current look as a new style.
             if let Some(st) = app.session.active() {
                 let styles = &st.doc.styles;
@@ -275,13 +412,12 @@ mod framework {
                 let ccur = cell["style"].as_str().filter(|s| !s.is_empty()).unwrap_or(designcraft_doc::NO_CELL_STYLE).to_string();
                 for (label, kind, names, cur) in [("Table Style", "table", tnames, tcur), ("Cell Style", "cell", cnames, ccur)] {
                     let choices: Vec<_> = names.into_iter().map(|name| (name.clone(), name)).collect();
-                    Row::new().id_salt(("style", kind)).wrap(true).show(ui, |ui, _| {
+                    Row::new().id_salt(("style", kind)).show(ui, |ui, _| {
                         let label = tr(label);
-                        caption(ui, label.clone());
                         // Alt (Option) held while a cell style is picked, by click or Enter, clears the cells' own formatting.
                         let hint = tr(if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" });
-                        let tooltip = (kind == "cell").then_some(hint.as_str());
-                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0, tooltip };
+                        let tooltip = Some(if kind == "cell" { hint.as_str() } else { label.as_str() });
+                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: STYLE_W, tooltip };
                         let target = json!({"story": sid, "table": tid, "rows": [range["r0"], range["r1"]], "cols": [range["c0"], range["c1"]]});
                         let with_name = |name: &str, clear: bool| {
                             let mut params = target.clone();
@@ -291,6 +427,8 @@ mod framework {
                             }
                             params
                         };
+                        let icon_at = ui.allocate_exact_size(egui::vec2(ICON_W, FIELD_H), egui::Sense::hover()).0;
+                        icon_tip(ui, icon_rect(icon_at, 0.0, 0.0), if kind == "cell" { "cell-style" } else { "table-style" }, &label, true);
                         if let Some(name) = table_committed_choice(app, ui, &info, &choice) {
                             let clear = kind == "cell" && ui.input(|i| i.modifiers.alt);
                             run(&format!("style.{kind}.apply"), with_name(&name, clear), false);
@@ -314,147 +452,6 @@ mod framework {
                     });
                 }
             }
-            Row::new().id_salt("counts").wrap(true).show(ui, |ui, _| {
-                // A caption stays beside its field when the row wraps: each pair is a row of its own.
-                let rows_pair = Row::new().id_salt("rows-pair").show(ui, |ui, _| {
-                    caption(ui, tr("Rows"));
-                    count(ui, identity, "rows", tr("Rows"), Some(rows.len() as f64))
-                });
-                if let Some(v) = rows_pair.inner.flatten() {
-                    let n = v.round().max(1.0) as usize;
-                    if n > rows.len() {
-                        grow = Some(("table.insertRow", "rows", "below", rows.len() - 1, n - rows.len()));
-                    } else if n < rows.len() {
-                        run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [n, rows.len() - 1]}), false);
-                    }
-                }
-                let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
-                let cols_pair = Row::new().id_salt("columns-pair").show(ui, |ui, _| {
-                    caption(ui, columns.clone());
-                    count(ui, identity, "columns", columns.clone(), Some(cols.len() as f64))
-                });
-                if let Some(v) = cols_pair.inner.flatten() {
-                    let n = v.round().max(1.0) as usize;
-                    if n > cols.len() {
-                        grow = Some(("table.insertColumn", "cols", "right", cols.len() - 1, n - cols.len()));
-                    } else if n < cols.len() {
-                        run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [n, cols.len() - 1]}), false);
-                    }
-                }
-            });
-            let row = rows.get(r0).cloned().unwrap_or(Value::Null);
-            let exactly = row["mode"] == "exactly";
-            // One line: the caption, the rule and the height stay together (the measure field is narrow).
-            Row::new().id_salt("row-height").show(ui, |ui, _| {
-                let row_label = tr("Row Height");
-                caption(ui, row_label.clone());
-                let modes: Vec<_> =
-                    [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
-                let choice = TableChoice {
-                    key: "row-height-mode",
-                    label: &row_label,
-                    choices: &modes,
-                    current: if exactly { "exactly" } else { "atLeast" },
-                    width: 92.0,
-                    tooltip: None,
-                };
-                if let Some(mode) = table_committed_choice(app, ui, &info, &choice) {
-                    run("table.setRowHeight", json!({"mode": mode}), false);
-                }
-                if let Some(h) = measure(ui, identity, "row-height", row_label, row["height"].as_f64(), unit) {
-                    run("table.setRowHeight", json!({"height": h}), false);
-                }
-            });
-            Row::new().id_salt("column-width").show(ui, |ui, _| {
-                let label = tr("Column Width");
-                caption(ui, label.clone());
-                if let Some(w) = measure(ui, identity, "column-width", label, cols.get(c0).and_then(|c| c["width"].as_f64()), unit) {
-                    run("table.setColumnWidth", json!({"width": w}), false);
-                }
-            });
-            let tip = tr("Equal fixed heights for the selected rows; cell text may become overset.");
-            if button(ui, identity, "distribute-rows", tr("Distribute Rows Evenly"), (true, false), Some(tip)) {
-                run("table.distributeRows", json!({}), true);
-            }
-            Divider::horizontal().show(ui);
-            caption(ui, tr("Cell Text"));
-            Row::new().id_salt("vertical-justification").wrap(true).show(ui, |ui, _| {
-                for (label, vj) in [("Top", "top"), ("Center", "center"), ("Bottom", "bottom"), ("Justify", "justify")] {
-                    if button(ui, identity, vj, tr(label), (true, cell["vj"] == vj), None) {
-                        run("table.setCell", json!({"vj": vj}), false);
-                    }
-                }
-            });
-            let insets: Vec<f64> = cell["insets"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_else(|| vec![4.0; 4]);
-            for pair in [[0, 1], [2, 3]] {
-                Row::new().id_salt(("insets", pair[0])).wrap(true).show(ui, |ui, _| {
-                    for i in pair {
-                        let label = tr(["Top", "Left", "Bottom", "Right"][i]);
-                        let edited = Row::new().id_salt(("inset-pair", i)).show(ui, |ui, _| {
-                            caption(ui, label.clone());
-                            measure(ui, identity, &format!("inset{i}"), label.clone(), insets.get(i).copied(), unit)
-                        });
-                        if let Some(v) = edited.inner.flatten() {
-                            let mut n = insets.clone();
-                            n.resize(4, 4.0);
-                            n[i] = v.max(0.0);
-                            run("table.setCell", json!({"insets": n}), false);
-                        }
-                    }
-                });
-            }
-            Divider::horizontal().show(ui);
-            for (salt, pair) in [
-                ("merge", [("merge", "Merge Cells", "table.merge"), ("unmerge", "Unmerge", "table.unmerge")]),
-                ("insert", [("insert-row", "Insert Row", "table.insertRowBelow"), ("insert-column", "Insert Column", "table.insertColumnRight")]),
-                ("delete", [("delete-row", "Delete Row", "table.deleteRow"), ("delete-column", "Delete Column", "table.deleteColumn")]),
-            ] {
-                Row::new().id_salt(salt).wrap(true).show(ui, |ui, _| {
-                    for (key, label, command) in pair {
-                        if button(ui, identity, key, tr(label), (true, false), None) {
-                            run(command, json!({}), false);
-                        }
-                    }
-                });
-            }
-            Divider::horizontal().show(ui);
-            // Column order: right to left puts the first column on the right.
-            let rtl = info["options"]["direction"] == "rightToLeft";
-            if crate::show_rtl_control(app, rtl) {
-                Row::new().id_salt("direction").wrap(true).show(ui, |ui, _| {
-                    caption(ui, tr("Direction"));
-                    for (on, label, dir) in [(!rtl, "Left to Right", "leftToRight"), (rtl, "Right to Left", "rightToLeft")] {
-                        if button(ui, identity, dir, tr(label), (true, on), None) && !on {
-                            run("table.options", json!({"direction": dir}), false);
-                        }
-                    }
-                });
-            }
-            let alt = !info["options"]["altRows"].is_null();
-            if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt) {
-                let v =
-                    if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
-                run("table.options", json!({"altRows": v}), false);
-            }
-            let repeat = info["options"]["repeatHeader"].as_bool().unwrap_or(true);
-            if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat) {
-                run("table.options", json!({"repeatHeader": on}), false);
-            }
-            let repeat = info["options"]["repeatFooter"].as_bool().unwrap_or(true);
-            if let Some(on) = check(ui, identity, "repeat-footer", tr("Repeat Footer Rows"), repeat) {
-                run("table.options", json!({"repeatFooter": on}), false);
-            }
-            Row::new().id_salt("header-footer").wrap(true).show(ui, |ui, _| {
-                for (label, key, option) in [("Header Rows", "header-rows", "headerRows"), ("Footer Rows", "footer-rows", "footerRows")] {
-                    let edited = Row::new().id_salt((key, "pair")).show(ui, |ui, _| {
-                        caption(ui, tr(label));
-                        count(ui, identity, key, tr(label), info[option].as_f64())
-                    });
-                    if let Some(v) = edited.inner.flatten() {
-                        run("table.options", json!({ (option): v.max(0.0) as u64 }), false);
-                    }
-                }
-            });
             if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
                 run("app.tableOptionsDialog", json!({}), true);
             }
