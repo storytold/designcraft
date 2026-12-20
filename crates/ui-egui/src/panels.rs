@@ -20,6 +20,7 @@ pub mod story;
 pub mod styles;
 pub mod swatches;
 pub mod table;
+pub(crate) mod table_counts;
 pub mod table_styles;
 pub mod tabs;
 pub mod typography;

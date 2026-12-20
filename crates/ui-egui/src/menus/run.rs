@@ -1396,13 +1396,31 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(json!(app.ui.control_bar))
         }
         "window.controlBarMode" => {
+            let table = crate::selection_context::table_context(app);
             let next = match p.get("mode") {
                 None | Some(Value::Null) => !app.ui.control_bar_para_mode,
                 Some(v) if v == "character" => false,
                 Some(v) if v == "paragraph" => true,
-                Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\" or \"paragraph\"".into())),
+                Some(v) if v == "table" => {
+                    let Some(t) = table else {
+                        return Some(Err(
+                            "window.controlBarMode: the table controls show only while the insertion point or a cell selection is in a table".into(),
+                        ));
+                    };
+                    app.ui.control_bar_table_choice = Some((t.key(), true));
+                    app.ui.control_bar_mode_chosen = true;
+                    return Some(Ok(json!({"mode": "table"})));
+                }
+                Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\", \"paragraph\" or \"table\"".into())),
             };
+            // Naming A or ¶ inside a table chooses the text controls for that table; the toggle only flips A and ¶.
+            if p.get("mode").is_some_and(|m| !m.is_null())
+                && let Some(t) = table
+            {
+                app.ui.control_bar_table_choice = Some((t.key(), false));
+            }
             app.ui.control_bar_para_mode = next;
+            app.ui.control_bar_mode_chosen = true;
             Ok(json!(if next { "paragraph" } else { "character" }))
         }
         "links.editOriginal" => open_link(app, p, false),

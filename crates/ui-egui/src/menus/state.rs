@@ -153,12 +153,16 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             app.session.selection_has_list(if id == "list.bullets" { designcraft_doc::ListType::Bullets } else { designcraft_doc::ListType::Numbers })
         }
         "window.controlBar" => app.ui.control_bar && app.ui.hidden_panels == 0,
-        "window.controlBarMode" => match params.get("mode").and_then(Value::as_str) {
-            Some("character") => !app.ui.control_bar_para_mode,
-            Some("paragraph") => app.ui.control_bar_para_mode,
-            None => app.ui.control_bar_para_mode,
-            Some(_) => return None,
-        },
+        "window.controlBarMode" => {
+            let table = crate::selection_context::control_bar_mode(app) == crate::state::ControlBarMode::Table;
+            match params.get("mode").and_then(Value::as_str) {
+                Some("character") => !table && !app.ui.control_bar_para_mode,
+                Some("paragraph") => !table && app.ui.control_bar_para_mode,
+                Some("table") => table,
+                None => app.ui.control_bar_para_mode,
+                Some(_) => return None,
+            }
+        }
         "window.controlBarDock" => match params.get("dock").and_then(Value::as_str) {
             Some("top") => app.ui.control_bar_dock == crate::ControlBarDock::Top,
             Some("bottom") => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,

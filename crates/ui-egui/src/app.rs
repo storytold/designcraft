@@ -348,6 +348,14 @@ impl DesignApp {
         if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
             self.ui.control_bar_focus_pending = false;
         }
+        // Settled every frame, drawn or not, so a hidden Control panel doesn't bring back a stale choice.
+        crate::selection_context::settle_table_choice(self);
+        // A hidden Control panel announces nothing on its return, and a choice made meanwhile doesn't silence the
+        // next change.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_last_mode = None;
+            self.ui.control_bar_mode_chosen = false;
+        }
         if !presenting {
             chrome::app_bar(self, ui);
             if dbg {

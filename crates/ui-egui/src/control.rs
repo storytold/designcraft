@@ -184,6 +184,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     json!({
         "tool": app.session.tool_id(),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
+        // The set of controls the Control panel shows: page, text, table or object.
+        "controlBar": {"mode": crate::selection_context::control_bar_mode(app).id()},
         "view": app.view().map(|v| serde_json::to_value(v).unwrap_or_default()),
         "canvasRect": app.canvas_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "docking": crate::panel_docking::inspect(app, ctx),
