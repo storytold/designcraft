@@ -119,21 +119,38 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
     Ok(Sheet { spread: si, area, plates, cms, warnings })
 }
 
-/// Whether plate names `a` and `b` denote the same ink, as [`Sheet::ink`] reads them: a process
-/// ink by its name in any case, a spot ink by its normalized name.
+/// The process ink a plate name denotes in any case, after [`craft_prepress::normalize_name`].
+fn process_in_any_case(name: &str) -> Option<Process> {
+    let name = craft_prepress::normalize_name(name);
+    Process::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
+}
+
+/// Whether plate names `a` and `b` denote the same ink without a sheet to read them against: a
+/// process ink by its name in any case, a spot ink by its normalized name. With a sheet, use
+/// [`Sheet::same_ink`], which tells a spot named `cyan` from process Cyan.
 pub fn same_ink(a: &str, b: &str) -> bool {
-    let process = |n: &str| Process::ALL.into_iter().position(|p| p.name().eq_ignore_ascii_case(n));
-    match (process(a), process(b)) {
+    match (process_in_any_case(a), process_in_any_case(b)) {
         (None, None) => craft_prepress::normalize_name(a) == craft_prepress::normalize_name(b),
         (pa, pb) => pa == pb,
     }
 }
 
 impl Sheet {
-    /// The ink a plate name denotes: a process ink by its name in any case (`cyan`), or a spot
-    /// ink by name.
+    /// The ink a plate name denotes: the plate of that exact name (after
+    /// [`craft_prepress::normalize_name`]: process `Cyan`, or a spot named `cyan`), else a process
+    /// ink by its name in any case (`cyan` when no spot has that name).
     pub fn ink(&self, name: &str) -> Option<InkId> {
-        Process::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(name)).map(InkId::process).or_else(|| self.plates.inks.lookup(name))
+        self.plates.inks.lookup(name).or_else(|| process_in_any_case(name).map(InkId::process))
+    }
+
+    /// Whether plate names `a` and `b` denote the same ink, as [`Sheet::ink`] reads them. Two
+    /// names this sheet doesn't print compare as [`same_ink`] does.
+    pub fn same_ink(&self, a: &str, b: &str) -> bool {
+        match (self.ink(a), self.ink(b)) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => same_ink(a, b),
+            _ => false,
+        }
     }
 
     /// Every plate: name and whether it's a spot ink, process inks first.

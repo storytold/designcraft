@@ -114,7 +114,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.separations" => {
             let sep = app.ui.separations.as_ref();
             if let Some(ink) = params.get("toggle").and_then(Value::as_str) {
-                return Some(sep.is_some_and(|x| x.shows(ink)));
+                return Some(sep.is_some_and(|x| x.shows(ink, crate::separations::cached_sheet(app).as_deref())));
             }
             match (params.get("plate"), params.get("inkLimit")) {
                 (Some(Value::Null), _) => sep.is_none(),
@@ -255,6 +255,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     }
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
+    }
+    if id == "app.inkManager" {
+        return enabled(app, id);
     }
     if id == "app.alternatingFillsDialog" {
         return enabled(app, "table.options");

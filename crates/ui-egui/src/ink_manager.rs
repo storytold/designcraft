@@ -38,11 +38,13 @@ struct Ink {
     /// The typed density, else the default.
     neutral_density: Option<f64>,
     default_neutral_density: Option<f64>,
-    /// The ink whose plate it prints on; `None` when it prints as process.
-    plate: Option<String>,
+    /// The spot whose plate it prints on, which may itself be aliased or converted.
     alias: Option<String>,
     to_process: bool,
+    /// The inks of the same ink `ink.list` lists, at most a few of them.
     duplicates: Vec<Duplicate>,
+    /// How many more inks of the same ink there are than `duplicates` lists.
+    more_duplicates: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -195,16 +197,22 @@ impl State {
         match ink.kind.as_str() {
             "process" => (tr("Process"), false),
             "spot" => {
-                let converted = |at: usize| self.all || self.edits.get(at).is_some_and(|e| e.to_process);
-                if converted(at) {
-                    return (tr("Prints as process"), true);
+                // As the plates print: the alias chain first, then the conversion of the ink at its end.
+                let mut end = at;
+                for _ in 0..self.inks.len() {
+                    let Some(alias) = &self.inks[end].alias else { break };
+                    let Some(next) = self.inks.iter().position(|o| &o.name == alias) else {
+                        // An alias the list doesn't hold prints on its own plate.
+                        return (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(alias)), true);
+                    };
+                    end = next;
                 }
-                let Some(alias) = &ink.alias else { return (tr("Spot"), false) };
-                let target = ink.plate.clone().unwrap_or_else(|| alias.clone());
-                if self.inks.iter().position(|o| o.name == target).is_some_and(converted) {
+                if self.all || self.edits.get(end).is_some_and(|e| e.to_process) {
                     (tr("Prints as process"), true)
+                } else if end == at {
+                    (tr("Spot"), false)
                 } else {
-                    (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(&target)), true)
+                    (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(&self.inks[end].name)), true)
                 }
             }
             _ => (tr("Placed"), false),
@@ -214,32 +222,52 @@ impl State {
 
 /// Open the Ink Manager on the active document's inks.
 pub(crate) fn open(app: &mut DesignApp) -> Result<Value, String> {
-    let Some(doc) = app.session.active().map(|d| d.uid) else { return Err("no document open".into()) };
+    let Some(document) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return Err("no document open".into()) };
+    // A previewing dialog's preview comes off first, so the list is the document's own.
+    crate::dialogs::end_open_dialog_preview(app);
     let list = app.run("ink.list", json!({}))?;
     let inks: Vec<Ink> = serde_json::from_value(list.get("inks").cloned().unwrap_or(Value::Null)).map_err(|e| format!("ink.list: {e}"))?;
     let rows: Vec<Edit> = inks.iter().map(Ink::edit).collect();
     let all = list.get("allToProcess").and_then(Value::as_bool).unwrap_or(false);
-    app.ui.dialog = Some(Dialog::new(ID, json!({"doc": doc, "list": list, "rows": rows, "allToProcess": all, "selected": 0})));
+    let mut d = Dialog::new(ID, json!({"list": list, "rows": rows, "allToProcess": all, "selected": 0}));
+    d.document = Some(document);
+    crate::dialogs::replace_dialog(app, d);
     Ok(Value::Null)
 }
 
-/// OK: one `ink.options` with every change, or nothing when nothing changed. An unusable density, or a call the
-/// engine refuses, keeps the dialog open with its edits and says why.
+/// Each ink of an `ink.list` result by name and kind, in order.
+fn identities(list: &Value) -> Vec<(Option<&str>, Option<&str>)> {
+    let inks = list.get("inks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    inks.iter().map(|ink| (ink.get("name").and_then(Value::as_str), ink.get("kind").and_then(Value::as_str))).collect()
+}
+
+/// OK: one `ink.options` with every change, or nothing when nothing changed. An unusable density, inks that changed
+/// since the dialog opened, or a call the engine refuses keep the dialog open with its edits and say why. A draft of
+/// another document, or of one reverted since, or one that can't be read, closes with the reason on the status line.
 pub(crate) fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    if app.session.active().map(|st| st.uid) != d.fields.get("doc").and_then(Value::as_u64) {
-        return Err("the active document changed after the Ink Manager opened".into());
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    if app.session.active().map(|st| (st.uid, st.identity_epoch)) != d.document {
+        return dropped(app, tr("The Ink Manager closed: the active document changed after it opened."));
     }
-    let Some(state) = State::of(d) else { return Err("the Ink Manager's draft is unreadable".into()) };
+    let Some(state) = State::of(d) else { return dropped(app, tr("The Ink Manager closed: its edits could not be read.")) };
     let params = match state.params() {
         Ok(params) => params,
         Err(()) => {
-            let lang = app.ui.language.clone();
             let bad = state.inks.iter().zip(&state.edits).find(|(_, e)| parse_density(&e.density).is_err()).map(|(i, _)| i.name.as_str());
-            let field = crate::i18n::tr(&lang, "Neutral Density: {ink}").replace("{ink}", bad.unwrap_or_default());
-            return keep_open(app, d, format!("{field} {}", crate::i18n::tr(&lang, "0.001 to 10")));
+            let field = tr("Neutral Density: {ink}").replace("{ink}", bad.unwrap_or_default());
+            return keep_open(app, d, format!("{field} {}", tr("0.001 to 10")));
         }
     };
     let Some(params) = params else { return Ok(Value::Null) };
+    // `ink.options` names inks; a rename or a new swatch since the dialog opened could give a name to another ink.
+    let now = match app.run("ink.list", json!({})) {
+        Ok(now) => now,
+        Err(e) => return keep_open(app, d, e),
+    };
+    if d.fields.get("list").map(identities) != Some(identities(&now)) {
+        return keep_open(app, d, tr("The document's inks changed after the Ink Manager opened. Cancel, then open it again."));
+    }
     match app.run("ink.options", params) {
         Ok(v) => Ok(v),
         Err(e) => keep_open(app, d, e),
@@ -252,13 +280,24 @@ fn keep_open(app: &mut DesignApp, d: &Dialog, why: String) -> Result<Value, Stri
     Err(why)
 }
 
-/// Draw the open Ink Manager, then confirm or cancel it as its buttons and keys ask.
-pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context) {
+/// The draft no longer belongs to the active document: the dialog closes, and the status line says why.
+fn dropped(app: &mut DesignApp, why: String) -> Result<Value, String> {
+    app.status(why.clone());
+    Err(why)
+}
+
+/// Draw the open Ink Manager, then confirm or cancel it as its buttons and keys ask. `enabled` is the enabled state
+/// of the app's Ui the dialog belongs to: a disabled app takes no accept, cancel or edit through its dialog.
+pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     let Some(mut draft) = app.ui.dialog.clone().filter(|d| d.id == ID) else { return };
     // The area only gives the dialog a parent: the framework mounts its own modal layer.
-    let shown = egui::Area::new(egui::Id::unique("ink_manager_host")).order(egui::Order::Foreground).show(ctx, |ui| dialog(app, ui, &mut draft));
+    let shown =
+        egui::Area::new(egui::Id::unique("ink_manager_host")).order(egui::Order::Foreground).show(ctx, |ui| dialog(app, ui, &mut draft, enabled));
     app.ui.dialog = Some(draft);
     let out = shown.inner;
+    if !enabled {
+        return;
+    }
     if out.picked == Some(0) {
         let _ = crate::dialogs::confirm(app);
     } else if out.closed.is_some() {
@@ -266,7 +305,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context) {
     }
 }
 
-fn dialog(app: &DesignApp, ui: &mut Ui, draft: &mut Dialog) -> craft_ui_panels::dialog::DialogOutput {
+fn dialog(app: &DesignApp, ui: &mut Ui, draft: &mut Dialog, enabled: bool) -> craft_ui_panels::dialog::DialogOutput {
     use craft_ui_panels::dialog::Dialog as FrameworkDialog;
     use craft_ui_panels::sections::{DialogRole, FooterButton};
     use craft_ui_widgets::contract::{Bind, Props as _, ShowContainer as _};
@@ -283,14 +322,14 @@ fn dialog(app: &DesignApp, ui: &mut Ui, draft: &mut Dialog) -> craft_ui_panels::
         // The table comes first: focus opens on its first row.
         .initial_focus(Initial::First)
         .opened(Bind::bound(&mut opened))
-        .enabled(ui.is_enabled())
+        .enabled(enabled)
         .backdrop(Backdrop::None)
         .closable(false)
         .outer_gesture(false)
-        .close_on_enter(true)
+        .close_on_enter(enabled)
         .buttons([
-            FooterButton::new(tr("OK"), DialogRole::Accept).enabled(valid).stays_open(true),
-            FooterButton::new(tr("Cancel"), DialogRole::Cancel),
+            FooterButton::new(tr("OK"), DialogRole::Accept).enabled(enabled && valid).stays_open(true),
+            FooterButton::new(tr("Cancel"), DialogRole::Cancel).enabled(enabled),
         ]);
     crate::dialogs::framework::in_own_window(dialog, crate::dialogs::framework::own_windows(app), true)
         .show(ui, |ui, _| form(&lang, ui, draft))
@@ -405,6 +444,7 @@ fn table(lang: &str, ui: &mut Ui, state: &mut State) {
     let print_name = tr("Print plate: {row}");
     let density_name = tr("Neutral Density: {ink}");
     let same_as = tr("Same ink as {names}");
+    let same_as_more = tr("Same ink as {names} and {n} more");
     let typed: RefCell<Vec<(usize, String)>> = RefCell::new(Vec::new());
     let (inks, edits) = (&state.inks, &state.edits);
     let out = Table::<usize>::new(tr("Inks"), columns)
@@ -431,13 +471,20 @@ fn table(lang: &str, ui: &mut Ui, state: &mut State) {
                     .submits()
                     .id_salt(("ink_manager_density", at));
             let typed = &typed;
+            let before = edit.density.clone();
             let mut row = ListRow::new(ink.name.clone())
                 .cells(icx.cells())
                 .toggle(ToggleCell::check(PRINT, ToggleState::of(edit.print), print_name.clone()))
                 .cell(TYPE, kind)
+                // The draft follows the text as it is typed, not only once committed, so OK's state and OK itself
+                // read the text the field shows.
                 .cell_field(DENSITY, field, move |out| {
-                    if let Some(text) = out.events.committed() {
-                        typed.borrow_mut().push((at, text.clone()));
+                    let mut text = before.clone();
+                    for event in &out.events {
+                        event.apply(&mut text);
+                    }
+                    if text != before {
+                        typed.borrow_mut().push((at, text));
                     }
                 });
             if note {
@@ -446,7 +493,12 @@ fn table(lang: &str, ui: &mut Ui, state: &mut State) {
             // A spot that prints on its own plate beside another of the same ink; the text says it, not only the tone.
             if !note && !ink.duplicates.is_empty() {
                 let names: Vec<String> = ink.duplicates.iter().map(|d| crate::rtl::isolate(&d.name)).collect();
-                row = row.icon(IconSpec::svg(IconId::new("warning"))).detail(same_as.replace("{names}", &names.join(", "))).detail_tone(Tone::Warn);
+                let detail = if ink.more_duplicates > 0 {
+                    same_as_more.replace("{n}", &ink.more_duplicates.to_string()).replace("{names}", &names.join(", "))
+                } else {
+                    same_as.replace("{names}", &names.join(", "))
+                };
+                row = row.icon(IconSpec::svg(IconId::new("warning"))).detail(detail).detail_tone(Tone::Warn);
             }
             row
         });

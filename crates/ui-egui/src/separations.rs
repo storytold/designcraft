@@ -31,8 +31,14 @@ pub struct Separations {
 }
 
 impl Separations {
-    /// Whether ink `name` is shown: the picked plate alone, or every ink not hidden.
-    pub fn shows(&self, name: &str) -> bool {
+    /// Whether ink `name` is shown: as `sheet` shows it when that sheet prints it, else the picked
+    /// plate alone, or every ink not hidden.
+    pub fn shows(&self, name: &str, sheet: Option<&Sheet>) -> bool {
+        if let Some(sheet) = sheet
+            && let Some(id) = sheet.ink(name)
+        {
+            return sheet.shown(self.plate.as_deref(), &self.hidden).get(id.index()).copied().unwrap_or(true);
+        }
         match &self.plate {
             Some(p) => same_ink(p, name),
             None => !self.hidden.iter().any(|h| same_ink(h, name)),
@@ -45,17 +51,21 @@ impl Separations {
         sheet.inks().into_iter().zip(shown).filter(|(_, on)| *on).map(|((name, _), _)| name).collect()
     }
 
-    /// Hides or shows ink `name` on `sheet`, the current spread's plates. With a plate picked,
-    /// every other plate of the sheet becomes hidden first and the pick ends, so toggling the
-    /// picked plate itself hides every plate. Hiding every plate leaves none shown.
+    /// Hides or shows ink `name` on `sheet`, the current spread's plates; names compare as
+    /// [`Sheet::ink`] reads them. With a plate picked that the sheet prints, every other plate of
+    /// the sheet becomes hidden first, so toggling the picked plate itself hides every plate. A
+    /// pick the sheet doesn't print shows every plate not hidden, and the toggle starts from that.
+    /// Either way the pick ends. Hiding every plate leaves none shown.
     pub fn toggle(&mut self, name: &str, sheet: &Sheet) {
-        if let Some(p) = self.plate.take() {
-            self.hidden = sheet.inks().into_iter().map(|(n, _)| n).filter(|n| !same_ink(n, &p)).collect();
+        if let Some(p) = self.plate.take()
+            && sheet.ink(&p).is_some()
+        {
+            self.hidden = sheet.inks().into_iter().map(|(n, _)| n).filter(|n| !sheet.same_ink(n, &p)).collect();
         }
-        if self.hidden.iter().any(|h| same_ink(h, name)) {
-            self.hidden.retain(|h| !same_ink(h, name));
+        if self.hidden.iter().any(|h| sheet.same_ink(h, name)) {
+            self.hidden.retain(|h| !sheet.same_ink(h, name));
         } else {
-            let known = sheet.inks().into_iter().map(|(n, _)| n).find(|n| same_ink(n, name));
+            let known = sheet.inks().into_iter().map(|(n, _)| n).find(|n| sheet.same_ink(n, name));
             self.hidden.push(known.unwrap_or_else(|| name.to_string()));
         }
     }
@@ -307,6 +317,14 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     let sheet = done.sheet.map(Arc::new);
     preview.insert(done.key, sheet.clone());
     sheet
+}
+
+/// The sheet of the spread nearest the view center if the active document has one separated
+/// already (possibly of an earlier revision, as the panel shows it), without separating.
+pub fn cached_sheet(app: &DesignApp) -> Option<Arc<Sheet>> {
+    let uid = app.session.active()?.uid;
+    let Some(SpreadRef::Doc(si)) = crate::canvas::current_spread(app) else { return None };
+    app.canvas.separations.entries.iter().find(|e| e.key.uid == uid && e.key.spread == si)?.sheet.as_ref().ok().cloned()
 }
 
 /// The preview's state for `ui.inspect`: the view, and each kept sheet's plates (`null` when the

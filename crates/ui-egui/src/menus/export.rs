@@ -291,6 +291,16 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
     }
     let mut sep = app.ui.separations.clone().unwrap_or_default();
     let mut on = app.ui.separations.is_some();
+    // Names given by the plate the current spread prints by that name (a spot named `cyan` is not
+    // process Cyan), as the panel's plate rows send them.
+    let cached = crate::separations::cached_sheet(app);
+    let same = |a: &str, b: &str| cached.as_ref().map_or_else(|| designcraft_engine::separations::same_ink(a, b), |sheet| sheet.same_ink(a, b));
+    let plate_name = |s: &str| {
+        let spot = cached
+            .as_ref()
+            .is_some_and(|sheet| sheet.plates.inks.lookup(s).and_then(|id| sheet.plates.inks.get(id)).is_some_and(|ink| ink.is_spot()));
+        if spot { s.to_string() } else { process_name(s) }
+    };
     match p.get("plate") {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("all") || s.is_empty() => {
             sep.plate = None;
@@ -298,7 +308,7 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
             on = true;
         }
         Some(Value::String(s)) => {
-            sep.plate = Some(process_name(s));
+            sep.plate = Some(plate_name(s));
             on = true;
         }
         Some(Value::Null) => {
@@ -321,8 +331,8 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
                 .ok_or_else(|| format!("`hide`: a list of ink names, not {v}"))?;
             sep.hidden.clear();
             for name in names {
-                if !sep.hidden.iter().any(|h| designcraft_engine::separations::same_ink(h, name)) {
-                    sep.hidden.push(process_name(name));
+                if !sep.hidden.iter().any(|h| same(h, name)) {
+                    sep.hidden.push(plate_name(name));
                 }
             }
             on = true;
