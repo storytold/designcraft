@@ -34,13 +34,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| {
-            // Taken out for the call so the document needn't be cloned on every poll.
-            let mut checks = std::mem::take(&mut s.link_checks);
-            let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
-            s.link_checks = checks;
-            Ok(Value::Array(links?))
-        }),
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), autoEmbedded?: true (a bitmap of at most 48 KiB placed from disk, kept in the document while following its file; storage embedded, status the file's), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| Ok(Value::Array(session_rows(s)?))),
         cmd!(
             "links.relink",
             "Relink…",
@@ -75,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Link",
             ["Window", "Links"],
             None,
-            "{asset? | story?} — reload modified links from their files (all when neither); a linked text file is imported again into its story with the import options it was placed with, replacing edits made in the layout → {updated, warnings}",
+            "{asset? | story?} — reload modified links from their files (all when neither); a linked text file is imported again into its story with the import options it was placed with, replacing edits made in the layout; an auto-embedded graphic is read again: still at most 48 KiB it stays auto-embedded, larger it links → {updated, warnings}",
             has_doc,
             update
         ),
@@ -84,7 +78,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Embed Link",
             ["Window", "Links"],
             None,
-            "{asset | story} — copy a linked graphic's file into the document (its link is kept for Unembed); fails when the file is missing or has changed (update or relink it first). A text file: unlink the story",
+            "{asset | story} — copy a linked graphic's file into the document (its link is kept for Unembed); fails when the file is missing or has changed (update or relink it first); an auto-embedded graphic becomes plainly embedded. A text file: unlink the story",
             has_doc,
             embed
         ),
@@ -93,10 +87,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "Unembed Link…",
             ["Window", "Links"],
             None,
-            "{asset, dir?} — link an embedded graphic to a file instead of keeping it in the document: its original file when that still holds the same bytes, else a file written into `dir` (an existing one with the same bytes is reused) → {path}. Not on the web",
+            "{asset, dir?} — link an embedded graphic to a file instead of keeping it in the document: its original file when that still holds the same bytes, else a file written into `dir` (an existing one with the same bytes is reused), whatever its size → {path}. Not on the web",
             can_unembed,
             unembed
         ),
+        cmd!(
+            "links.unlink",
+            "Unlink",
+            ["Window", "Links"],
+            None,
+            "{exactly one of asset: id | item: id | story: id} → {name, asset?, warning?} — the graphic stops following its file: the bytes the document has (a modified file's newer bytes are not read) become embedded with no link record; a missing file's preview (at most 1024 px) is kept instead, with a warning, and with no preview it fails; item unlinks only that placement (a shared graphic's other placements stay linked); story stops following its text file (as links.embed {story})",
+            has_doc,
+            unlink::unlink
+        ),
+        cmd!(query "links.summary", "Link Summary", [], None, "{} → {missing: [{asset, name}], modified: [{asset, name} | {story, name}], checking: n} — by the statuses of links.list; an auto-embedded graphic whose file is missing isn't listed", has_doc, unlink::summary),
         cmd!(noundo "links.goTo", "Go To Link", ["Window", "Links"], None, "{exactly one of asset: id | item: id | story: id} — selects all frames showing an asset, one placed graphic, or the linked text", has_doc, |s, p| {
             let selector = link_selector(p, "links.goTo")?;
             let st = s.doc_mut()?;
@@ -2033,6 +2037,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
 
 mod others;
 mod size;
+mod unlink;
 #[cfg(test)]
 mod tests;
 
