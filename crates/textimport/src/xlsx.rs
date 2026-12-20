@@ -173,6 +173,12 @@ fn is_worksheet(entry: &craft_xlsx::SheetEntry) -> bool {
 
 /// File › Place of a workbook: the worksheet and cells `opts` choose.
 pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, ImportError> {
+    import_within(bytes, opts, MAX_PLACE_CELLS)
+}
+
+/// [`import_with`], keeping at most `outside` cells outside the range while the read waits for
+/// the merges.
+fn import_within(bytes: &[u8], opts: &SheetImport, outside: usize) -> Result<Imported, ImportError> {
     let mut package = open(bytes)?;
     let workbook = package.workbook().map_err(corrupt)?;
     let sheets: Vec<SheetRef> = workbook.sheets.iter().map(|s| SheetRef { name: &s.name, worksheet: is_worksheet(s) }).collect();
@@ -180,7 +186,7 @@ pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, 
         workbook.defined_names.iter().map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula }).collect();
     let (at, window) = sheet::resolve(opts, &sheets, &names)?;
     let entry = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
-    let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window)?;
+    let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window, outside)?;
     Ok(sheet::build(data, opts, window))
 }
 
@@ -212,13 +218,15 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
 
 /// The cells, looks, sizes, hidden rows and columns, merges and pictures of one worksheet, under
 /// the place caps; with a `window`, only its cells, so the caps count the range alone, and the
-/// top left cells outside it of the merges that reach into it.
+/// top left cells outside it of the merges that reach into it. At most `outside_cap` cells
+/// outside the window wait for the merges; the origins a full list missed are read again.
 fn read_sheet(
     package: &mut craft_xlsx::Package,
     entry: &craft_xlsx::SheetEntry,
     date_1904: bool,
     opts: &SheetImport,
     window: Option<craft_xlsx::Range>,
+    outside_cap: usize,
 ) -> Result<SheetData, ImportError> {
     let strings = package.shared_strings().map_err(corrupt)?;
     let styles = package.styles().map_err(corrupt)?;
@@ -238,6 +246,32 @@ fn read_sheet(
     // top left cell wait here (text, kind, style), under caps of their own, until they are known.
     let mut outside: Vec<(CellRef, String, Kind, u32)> = Vec::new();
     let mut outside_bytes = 0usize;
+    let mut outside_full = false;
+    let picture_at =
+        |cell: &craft_xlsx::Cell| cell.value_metadata.and_then(|vm| cell_pictures.get((vm as usize).checked_sub(1)?)).and_then(Option::as_ref);
+    // What a cell shows: its value in the General form. A picture in a cell keeps an error value
+    // for older readers; the picture is the content.
+    let shown = |value: craft_xlsx::CellValue, style: u32, has_picture: bool| -> (String, Kind) {
+        let value = match value {
+            // A value that doesn't read as its type says (`inf`, `n/a` in a number cell) is
+            // shown as written.
+            craft_xlsx::CellValue::Invalid(raw) => craft_xlsx::Value::Text(raw.into()),
+            value => value.resolve(&strings, date_1904),
+        };
+        let (text, kind) = match value {
+            _ if has_picture => (String::new(), Kind::Empty),
+            craft_xlsx::Value::Empty => (String::new(), Kind::Empty),
+            craft_xlsx::Value::Number(n) => {
+                let code = styles.as_ref().and_then(|s| s.cell_number_format(style));
+                (crate::numfmt::shown(code, n, date_1904, opts.decimals), Kind::Number)
+            }
+            craft_xlsx::Value::Text(t) => (t.to_string(), Kind::Text),
+            craft_xlsx::Value::Bool(b) => (if b { "TRUE" } else { "FALSE" }.to_string(), Kind::Bool),
+            craft_xlsx::Value::Error(e) => (e.to_string(), Kind::Error),
+        };
+        let kind = if text.is_empty() { Kind::Empty } else { kind };
+        (text, kind)
+    };
     let result = package.sheet(entry, |row| {
         if row.hidden || row.height.is_some() {
             data.rows.insert(row.index, (row.hidden, row.height));
@@ -247,7 +281,7 @@ fn read_sheet(
             if !inside && !window.is_some_and(|w| cell.at.row <= w.last.row && cell.at.col <= w.last.col) {
                 continue;
             }
-            let in_cell = cell.value_metadata.and_then(|vm| cell_pictures.get((vm as usize).checked_sub(1)?)).and_then(Option::as_ref);
+            let in_cell = picture_at(&cell);
             let has_picture = in_cell.is_some();
             if let Some(p) = in_cell.filter(|_| inside) {
                 match p.image_type() {
@@ -257,30 +291,15 @@ fn read_sheet(
                     _ => unusable += 1,
                 }
             }
-            let value = match cell.value {
-                // A value that doesn't read as its type says (`inf`, `n/a` in a number cell) is
-                // shown as written.
-                craft_xlsx::CellValue::Invalid(raw) => craft_xlsx::Value::Text(raw.into()),
-                value => value.resolve(&strings, date_1904),
-            };
-            // A picture in a cell keeps an error value for older readers; the picture is the content.
-            let (text, kind) = match value {
-                _ if has_picture => (String::new(), Kind::Empty),
-                craft_xlsx::Value::Empty => (String::new(), Kind::Empty),
-                craft_xlsx::Value::Number(n) => {
-                    let code = styles.as_ref().and_then(|s| s.cell_number_format(cell.style));
-                    (crate::numfmt::shown(code, n, date_1904, opts.decimals), Kind::Number)
-                }
-                craft_xlsx::Value::Text(t) => (t.to_string(), Kind::Text),
-                craft_xlsx::Value::Bool(b) => (if b { "TRUE" } else { "FALSE" }.to_string(), Kind::Bool),
-                craft_xlsx::Value::Error(e) => (e.to_string(), Kind::Error),
-            };
-            let kind = if text.is_empty() { Kind::Empty } else { kind };
+            let (text, kind) = shown(cell.value, cell.style, has_picture);
             if !inside {
-                let fits = outside.len() < MAX_PLACE_CELLS && outside_bytes.saturating_add(text.len()) <= MAX_PLACE_TEXT_BYTES;
-                if fits && (kind != Kind::Empty || formatted) {
-                    outside_bytes += text.len();
-                    outside.push((cell.at, text, kind, cell.style));
+                if kind != Kind::Empty || formatted {
+                    let fits = outside.len() < outside_cap && outside_bytes.saturating_add(text.len()) <= MAX_PLACE_TEXT_BYTES;
+                    if fits {
+                        outside_bytes += text.len();
+                        outside.push((cell.at, text, kind, cell.style));
+                    }
+                    outside_full |= !fits;
                 }
                 continue;
             }
@@ -321,8 +340,30 @@ fn read_sheet(
             unusable += floating_pictures(package, &part, &mut data, &mut picture_bytes)?;
         }
         data.merges = part.merges;
-        let origins = sheet::outside_origins(window, &data.merges);
-        for (at, text, kind, style) in outside.into_iter().filter(|(at, ..)| origins.contains(at)) {
+        let mut origins = sheet::outside_origins(window, &data.merges);
+        let mut kept: Vec<_> = outside.into_iter().filter(|(at, ..)| origins.contains(at)).collect();
+        if outside_full {
+            // The list was full before the merges were known: the origins it missed are read
+            // again, so a merged cell never loses its text to the cap.
+            for (at, ..) in &kept {
+                origins.remove(at);
+            }
+            if !origins.is_empty() {
+                package
+                    .sheet(entry, |row| {
+                        for cell in row.cells.into_iter().filter(|c| origins.contains(&c.at)) {
+                            let has_picture = picture_at(&cell).is_some();
+                            let (text, kind) = shown(cell.value, cell.style, has_picture);
+                            if kind != Kind::Empty || formatted {
+                                kept.push((cell.at, text, kind, cell.style));
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(corrupt)?;
+            }
+        }
+        for (at, text, kind, style) in kept {
             let look = match (&styles, formatted) {
                 (Some(st), true) => *look_of.entry(style).or_insert_with(|| {
                     let (look, family) = look_from(st, style, theme.as_ref(), default_font.as_deref());
@@ -639,6 +680,22 @@ mod tests {
         assert!(t.nrows() * t.ncols() <= 100_000);
         assert!(!imp.warnings.is_empty());
         assert_eq!(cell_ref("XFDXFDXFDXFDXFDXFD1"), None);
+    }
+
+    /// A merge reaching into the range keeps its text when the cells above it filled the list of
+    /// cells kept outside the range before the merges were known.
+    #[test]
+    fn a_merge_origin_past_a_full_outside_list_keeps_its_text() {
+        let above: String = (1..=5).map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#)).collect();
+        let wb = workbook_with(&format!(
+            r#"<worksheet><sheetData>{above}<row r="7"><c r="A7" t="inlineStr"><is><t>Heading</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A7:C7"/></mergeCells></worksheet>"#
+        ));
+        let opts = SheetImport { range: Some("B7:C7".into()), ..SheetImport::default() };
+        let text = |imp: &Imported| imp.story.tables.values().next().expect("a table").plain_text();
+        let roomy = import_within(&wb, &opts, MAX_PLACE_CELLS).unwrap();
+        assert!(text(&roomy).contains("Heading"), "the merged cell shows its text: {:?}", text(&roomy));
+        let full = import_within(&wb, &opts, 2).unwrap();
+        assert_eq!(text(&full), text(&roomy), "a full list changes nothing");
     }
 
     fn sheets(parts: &[(&str, &str)]) -> Vec<u8> {
