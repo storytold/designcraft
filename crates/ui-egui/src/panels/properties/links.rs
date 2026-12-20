@@ -593,9 +593,10 @@ mod framework {
         }
     }
 
-    /// The Links panel's selection state: the single row targeted by action buttons (`chosen`) and
-    /// every row highlighted in the list (`highlighted` holds all active canvas links when following
-    /// the canvas, or just `[chosen]` after a click in the panel).
+    /// The Links panel's selection state: the single row selected and targeted by the action buttons (`chosen`) and
+    /// every row marked in the list (`highlighted` holds all active canvas links when following the canvas, or just
+    /// `[chosen]` after a click in the panel). Only the chosen row is drawn and reported as selected; the others get
+    /// an outline.
     #[derive(Clone, Default)]
     struct LinksSelection {
         chosen: Option<u64>,
@@ -784,10 +785,18 @@ mod framework {
             let thumb = if r["story"].is_null() { app.session.active().and_then(|st| proxy_thumb(ui.ctx(), st.uid, &st.doc, aid)) } else { None };
             let b = block(ui, if path.is_some() { 38.0 } else { THUMB });
             let row_rect = b.expand2(vec2(3.0, 2.0));
-            let is_selected = sel.highlighted.contains(&aid);
-            // Selected rows carry the full-row selection fill plus a leading accent bar (non-colour cue); unselected
+            // Only the chosen row is selected: it is the one the action buttons and the path line act on. The other
+            // canvas-selected rows get an outline alone, which is not reported as selected.
+            let is_selected = sel.chosen == Some(aid);
+            let is_also_on_canvas = !is_selected && sel.highlighted.contains(&aid);
+            // The selected row carries the full-row selection fill plus a leading accent bar (non-colour cue); unselected
             // even rows keep the alternating darker band.
-            if is_selected {
+            if is_also_on_canvas {
+                if index % 2 == 0 {
+                    ui.painter().rect_filled(row_rect, 3.0, tokens.panel_darker);
+                }
+                ui.painter().rect_stroke(row_rect, 3.0, egui::Stroke::new(1.0, tokens.accent), egui::StrokeKind::Inside);
+            } else if is_selected {
                 ui.painter().rect_filled(row_rect, 3.0, tokens.row_selected);
                 let bar_w = 3.0_f32.min(row_rect.width().max(0.0));
                 let bar = if rtl {
@@ -1201,6 +1210,20 @@ mod ui223_links_tests {
             .collect()
     }
 
+    /// Outline-only rect shapes stroked with `color` whose vertical span covers `y`.
+    fn row_outlines_at(h: &Harness<'_, DesignApp>, color: egui::Color32, y: f32) -> Vec<egui::Rect> {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::TRANSPARENT && r.stroke.color == color && r.rect.y_range().contains(y) => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn ui223_links_selected_rows_paint_full_row_highlight_follow_multi_select_and_clear_on_deselect() {
         let (mut app, items, assets) = graphics();
@@ -1234,9 +1257,21 @@ mod ui223_links_tests {
         // narrows the highlight to the clicked row.
         h.state_mut().session.active_mut().unwrap().selection.items = vec![items[0], items[2]];
         idle(&mut h, 3);
-        assert!(!row_rects_at(&h, tokens.row_selected, y0).is_empty(), "first selected graphic is highlighted");
+        assert!(!row_rects_at(&h, tokens.row_selected, y0).is_empty(), "first selected graphic is the selected row");
         assert!(row_rects_at(&h, tokens.row_selected, y1).is_empty(), "unselected graphic is not highlighted");
-        assert!(!row_rects_at(&h, tokens.row_selected, y2).is_empty(), "second selected graphic is highlighted");
+        assert!(row_rects_at(&h, tokens.row_selected, y2).is_empty(), "the other canvas-selected graphic is not drawn as selected");
+        assert!(!row_outlines_at(&h, tokens.accent, y2).is_empty(), "the other canvas-selected graphic keeps a weaker outline");
+        assert!(row_outlines_at(&h, tokens.accent, y1).is_empty());
+        // The first selected graphic's name button is the first "photo.svg"; the embedded graphic's is "embedded.svg".
+        let reported = |n: egui_kittest::Node<'_>| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        assert!(
+            reported(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()),
+            "the chosen row is reported as selected"
+        );
+        assert!(
+            !reported(h.get_by_role_and_label(egui::accesskit::Role::Button, "embedded.svg")),
+            "the other canvas-selected row is not reported as selected"
+        );
         click(&mut h, "embedded.svg");
         assert!(row_rects_at(&h, tokens.row_selected, y0).is_empty(), "panel click narrows highlight to chosen row");
         assert!(!row_rects_at(&h, tokens.row_selected, y2).is_empty());
