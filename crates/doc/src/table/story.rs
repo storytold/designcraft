@@ -584,7 +584,22 @@ impl Story {
             }
         }
         // The anchor is alone in its paragraph, so the text starts and ends at paragraph bounds.
+        let k = MARKS.map(|m| self.text[..a].matches(m).count());
         self.replace(a..a + TABLE_ANCHOR.len_utf8(), &out);
+        // The cells' marks arrive in row order with empty payloads, as in `tables_to_text_at`:
+        // the cells' own take their places. Tables nested in the cells move whole, with theirs.
+        let n = MARKS.map(|m| out.matches(m).count());
+        let cells = || t.cells.iter().map(|c| &c.text);
+        let note = |s: &Arc<Footnote>, o: &Arc<Footnote>| Arc::new(Footnote { id: s.id, text: o.text.clone() });
+        fill(&mut self.objects, k[0], n[0], cells().flat_map(|c| &c.objects), same);
+        fill(&mut self.notes, k[1], n[1], cells().flat_map(|c| &c.notes), note);
+        fill(&mut self.endnotes, k[2], n[2], cells().flat_map(|c| &c.endnotes), note);
+        fill(&mut self.editorial, k[3], n[3], cells().flat_map(|c| &c.editorial), |s, o| {
+            Arc::new(EditorialNote { id: s.id, ..EditorialNote::clone(o) })
+        });
+        fill(&mut self.index_refs, k[4], n[4], cells().flat_map(|c| &c.index_refs), same);
+        fill(&mut self.xrefs, k[5], n[5], cells().flat_map(|c| &c.xrefs), same);
+        fill(&mut self.anchors, k[6], n[6], cells().flat_map(|c| &c.anchors), same);
         if !moved.is_empty() {
             let mut free = None;
             let mut claims = Vec::new();

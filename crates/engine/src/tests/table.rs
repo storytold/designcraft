@@ -3306,3 +3306,22 @@ fn text_on_a_path_threads_into_a_frame_whose_table_stays_in_that_frame() {
     let with_table: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(i, _)| i).collect();
     assert_eq!(with_table, [1], "the table is set in the frame, not on the path");
 }
+
+/// The footnote command refuses table cells, but an opened file can put a note there.
+#[test]
+fn convert_table_to_text_keeps_what_a_cells_footnote_holds() {
+    let (mut s, sid, _) = session_with_frame();
+    let t = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Cell"})).unwrap();
+    s.edit(|d, _| {
+        let cell = d.text_story_mut(doc::StoryId(sid), Some(doc::CellAddr { table: t, row: 0, col: 0 })).unwrap();
+        cell.insert_note(4, "Held in the cell", doc::ParaFormat::default()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.convertToText", &json!({"table": t})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert!(st.tables.is_empty() && st.text.contains("Cell"), "{:?}", st.text);
+    assert!(st.notes.iter().any(|n| n.text.text.contains("Held in the cell")), "the note keeps its text");
+}
