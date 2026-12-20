@@ -33,6 +33,7 @@ pub mod mojikumi;
 pub mod notes;
 pub mod numbering;
 pub mod otf;
+pub mod output;
 pub mod page;
 pub mod ruby;
 pub mod selection;
@@ -72,6 +73,7 @@ pub use notes::{
     CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MarksAfter,
     NoteMark,
 };
+pub use output::{DocOutput, OutputKind, OutputParams, PdfExportOutput, PrintOutput};
 pub use page::*;
 pub use selection::*;
 pub use stories::StoryMap;
@@ -503,6 +505,9 @@ pub struct DocSettings {
     /// EPUB Export Options › Split Document.
     #[serde(skip_serializing_if = "EpubSplit::is_off")]
     pub epub_split: EpubSplit,
+    /// Output settings kept with the document (`document.outputSettings`); empty in documents that never set them.
+    #[serde(skip_serializing_if = "DocOutput::is_empty")]
+    pub output: DocOutput,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -683,6 +688,7 @@ impl Default for DocSettings {
             column_guides_locked: true,
             new_object: NewObjectColors::default(),
             epub_split: EpubSplit::Off,
+            output: DocOutput::default(),
         }
     }
 }

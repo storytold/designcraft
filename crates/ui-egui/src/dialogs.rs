@@ -2179,8 +2179,9 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// The presets offered by the Export PDF dialog, in display order. The stored value is the
-/// English name; the caption is translated.
+/// The presets offered by the Export PDF dialog, in display order: the engine's built-in presets
+/// (`file.pdfPresets`), then Custom, which the dialog alone has. The stored value is the English
+/// name; the caption is translated.
 const PDF_EXPORT_PRESETS: &[&str] =
     &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
 
@@ -2347,34 +2348,41 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
     params
 }
 
-/// The PDF presets a document can be exported with, by name (Custom aside).
+/// The PDF presets a document can be exported with, by name (Custom aside): the engine's built-in presets.
 pub(crate) fn pdf_presets() -> impl Iterator<Item = &'static str> {
-    PDF_EXPORT_PRESETS.iter().copied().filter(|p| *p != "Custom")
+    designcraft_engine::cmd::pdf_presets().into_iter().map(|(name, _)| name)
 }
 
-/// The `file.exportPdf` options of PDF preset `preset`, as the Export PDF dialog sets them.
+/// The `file.exportPdf` options of PDF preset `preset`: the engine's, which the Export PDF dialog sets too.
 pub(crate) fn pdf_preset_params(preset: &str) -> Value {
-    let mut d = Dialog::new("pdfExport", json!({}));
-    apply_pdf_preset(&mut d, preset);
-    pdf_export_params(&d)
+    match designcraft_engine::cmd::pdf_preset(preset) {
+        Some(params) => Value::Object(params.0),
+        None => pdf_export_params(&Dialog::new("pdfExport", json!({}))),
+    }
 }
 
-/// The Compression fields of a preset, as the reference app's presets have them: the print presets (and Custom, which
-/// has no values of its own) downsample colour and grey images to 300 ppi above 450 with automatic compression at
-/// maximum quality and monochrome to 1200 ppi above 1800; Screen and Email downsample to 100 ppi above 150 with JPEG at
-/// low quality, monochrome to 300 above 450.
+/// The Compression fields of a preset, from the engine's preset table. Custom, which has no values of its own, and an
+/// unknown name take the print presets' values (Desktop Printing's).
 pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
-    let screen = preset == "Screen and Email";
-    let (ppi, mono_ppi, codec, quality) = if screen { (100, 300, "jpeg", "low") } else { (300, 1200, "auto", "maximum") };
+    let params = designcraft_engine::cmd::pdf_preset(preset).or_else(|| designcraft_engine::cmd::pdf_preset("Desktop Printing")).unwrap_or_default();
+    pdf_compression_fields(params.0.get("compression"))
+}
+
+/// The Compression fields standing for a `compression` option: each class's downsampling, resolution and threshold, and
+/// colour and grey's compression and quality (monochrome is always ZIP, so it has neither field).
+fn pdf_compression_fields(compression: Option<&Value>) -> Map<String, Value> {
+    let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    // A resolution as the fields show it: 300, not 300.0.
+    let number = |c: &Value, k: &str| c.get(k).and_then(Value::as_f64).map(|n| n.to_string()).unwrap_or_default();
     let mut fields = Map::new();
     for (class, _) in PDF_IMAGE_CLASSES {
-        let target: u32 = if class == "mono" { mono_ppi } else { ppi };
-        fields.insert(format!("{class}Downsample"), json!("bicubic"));
-        fields.insert(format!("{class}Ppi"), json!(target.to_string()));
-        fields.insert(format!("{class}Above"), json!((target * 3 / 2).to_string()));
+        let Some(c) = compression.and_then(|c| c.get(class)) else { continue };
+        fields.insert(format!("{class}Downsample"), json!(text(c, "downsample")));
+        fields.insert(format!("{class}Ppi"), json!(number(c, "ppi")));
+        fields.insert(format!("{class}Above"), json!(number(c, "abovePpi")));
         if class != "mono" {
-            fields.insert(format!("{class}Compression"), json!(codec));
-            fields.insert(format!("{class}Quality"), json!(quality));
+            fields.insert(format!("{class}Compression"), json!(text(c, "compression")));
+            fields.insert(format!("{class}Quality"), json!(text(c, "quality")));
         }
     }
     fields
@@ -2408,33 +2416,46 @@ pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool 
     true
 }
 
-/// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
-/// except `"PDF/X-1a:2003"` (High Resolution); `"Custom"` (and any unknown value) changes nothing.
-/// Screen and Email converts every colour to sRGB, so the file carries no CMYK profile; the other
-/// presets turn that conversion off and leave a CMYK conversion as it is.
+/// Apply a preset's dependent fields from the engine's preset table: the standard, the printer's marks, the flattener
+/// (`""`, live transparency, unless the preset names one), the Compression fields and an sRGB destination. `"Custom"`
+/// (and any unknown value) changes nothing. Screen and Email converts every colour to sRGB, so the file carries no CMYK
+/// profile; the other presets turn that conversion off and leave a CMYK conversion as it is.
 fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
-    let (standard, crop, bleed, page_info, flatten) = match preset {
-        "Desktop Printing" => ("none", false, false, false, ""),
-        "Commercial Printing" => ("none", true, true, false, ""),
-        "Screen and Email" => ("none", false, false, false, ""),
-        "PDF/X-1a:2003" => ("x1a", true, true, false, "high"),
-        "PDF/X-4" => ("x4", true, true, false, ""),
-        "PDF/A-2b" => ("a2b", false, false, false, ""),
-        _ => return,
-    };
-    d.fields.extend(pdf_preset_compression(preset));
-    d.fields.insert("standard".into(), json!(standard));
-    d.fields.insert("marksCrop".into(), json!(crop));
-    d.fields.insert("marksBleed".into(), json!(bleed));
-    d.fields.insert("marksPageInfo".into(), json!(page_info));
-    d.fields.insert("flatten".into(), json!(flatten));
+    let Some(params) = designcraft_engine::cmd::pdf_preset(preset) else { return };
+    let p = &params.0;
+    let mark = |k: &str| p.get("marks").and_then(|m| m.get(k)).and_then(Value::as_bool).unwrap_or(false);
+    d.fields.extend(pdf_compression_fields(p.get("compression")));
+    d.fields.insert("standard".into(), json!(p.get("standard").and_then(Value::as_str).unwrap_or("none")));
+    d.fields.insert("marksCrop".into(), json!(mark("crop")));
+    d.fields.insert("marksBleed".into(), json!(mark("bleed")));
+    d.fields.insert("marksPageInfo".into(), json!(mark("pageInfo")));
+    d.fields.insert("flatten".into(), json!(p.get("flatten").and_then(Value::as_str).unwrap_or_default()));
     let srgb = designcraft_color::cms::SRGB;
-    if preset == "Screen and Email" {
-        d.fields.insert("colorConversion".into(), json!("destination"));
-        d.fields.insert("destination".into(), json!(srgb));
+    if let Some(output) = p.get("output") {
+        d.fields.insert("colorConversion".into(), json!(output.get("conversion").and_then(Value::as_str).unwrap_or("none")));
+        d.fields.insert("destination".into(), json!(output.get("destination").and_then(Value::as_str).unwrap_or_default()));
     } else if d.s("destination").trim() == srgb {
         d.fields.insert("colorConversion".into(), json!("none"));
         d.fields.insert("destination".into(), json!(""));
+    }
+}
+
+#[cfg(test)]
+mod pdf_preset_tests {
+    use super::*;
+
+    /// The engine's preset table gives the Export PDF dialog what it exports for each preset, so a preset exported by
+    /// name (`preset`, File › Package) and one picked in the dialog are the same file.
+    #[test]
+    fn a_preset_by_name_is_what_the_dialog_exports_for_it() {
+        let names: Vec<&str> = pdf_presets().collect();
+        let listed: Vec<&str> = PDF_EXPORT_PRESETS.iter().copied().filter(|p| *p != "Custom").collect();
+        assert_eq!(names, listed, "the dialog lists the engine's presets");
+        for name in names {
+            let mut d = Dialog::new("pdfExport", json!({}));
+            apply_pdf_preset(&mut d, name);
+            assert_eq!(pdf_preset_params(name), pdf_export_params(&d), "{name}");
+        }
     }
 }
 

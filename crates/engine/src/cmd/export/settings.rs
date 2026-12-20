@@ -1,0 +1,259 @@
+//! Output settings in stored form ([`OutputParams`]): the keys of `file.exportPdf`'s and
+//! `file.print`'s parameters that a document or preset keeps, and [`effective_params`], the one
+//! step that turns `preset` and `useDocumentSettings` into the parameters a command runs with.
+//!
+//! The stored form is the parameter model itself: what [`options_for`](super::pdf::options_for)
+//! accepts for a stored key is valid here. An option added to the model adds its key to the list
+//! of each kind that keeps it.
+
+use designcraft_doc::{DocOutput, OutputKind, OutputParams};
+use serde_json::{Map, Value};
+
+use super::pdf::{check_pdf_options, without_nulls};
+use super::presets::{pdf_preset, preset_names};
+use super::{EngineError, Result, Session, bad};
+
+/// The `file.exportPdf` keys a document or preset keeps.
+pub const PDF_KEYS: &[&str] = &[
+    "spreads",
+    "bleed",
+    "marks",
+    "standard",
+    "compressImages",
+    "compression",
+    "output",
+    "flatten",
+    "tagged",
+    "media",
+    "fullScreen",
+    "bookmarksPanel",
+    "pageLayout",
+    "view",
+];
+
+/// The `file.print` keys a document or preset keeps: the PDF keys that print (no interactive
+/// view options or media) and the job's own.
+pub const PRINT_KEYS: &[&str] = &[
+    "spreads",
+    "bleed",
+    "marks",
+    "standard",
+    "compressImages",
+    "compression",
+    "output",
+    "flatten",
+    "tagged",
+    "copies",
+    "collate",
+    "duplex",
+    "scaling",
+    "grayscale",
+    "sequence",
+    "reverseOrder",
+];
+
+/// Keys chosen for one job or one machine, never stored. `media` is `file.print`'s paper key;
+/// `file.exportPdf`'s interactive-media flag of the same name is in [`PDF_KEYS`].
+const PER_JOB_KEYS: &[&str] = &[
+    "path",
+    "pages",
+    "pageNumbering",
+    "layouts",
+    "separateJobs",
+    "dryRun",
+    "title",
+    "author",
+    "created",
+    "advanceSeconds",
+    "printer",
+    "media",
+    "driverOptions",
+    "preset",
+    "useDocumentSettings",
+];
+
+/// The keys `kind` keeps.
+pub fn keys(kind: OutputKind) -> &'static [&'static str] {
+    match kind {
+        OutputKind::PdfExport => PDF_KEYS,
+        OutputKind::Print => PRINT_KEYS,
+    }
+}
+
+/// `v` as the stored settings of `kind`, refused as command `id`: an object of `kind`'s keys
+/// (null members dropped at any depth), each value one the command accepts. Values are kept as
+/// given, so the stored form runs exactly as the parameters did.
+pub fn from_params(kind: OutputKind, id: &str, v: &Value) -> Result<OutputParams> {
+    let Value::Object(m) = without_nulls(v) else { return Err(bad(id, "settings must be an object")) };
+    let allowed = keys(kind);
+    for k in m.keys() {
+        if allowed.contains(&k.as_str()) {
+            continue;
+        }
+        if PER_JOB_KEYS.contains(&k.as_str()) {
+            return Err(bad(id, format!("`{k}` is chosen per job and isn't stored")));
+        }
+        return Err(bad(id, format!("unknown setting `{k}` for {} (one of {})", kind.id(), allowed.join(", "))));
+    }
+    let obj = Value::Object(m.clone());
+    check_pdf_options(id, &obj, 1)?;
+    if kind == OutputKind::Print {
+        let spreads = obj.get("spreads").and_then(Value::as_bool).unwrap_or(false);
+        crate::cmd::print::PageOrder::parse(&obj, spreads)?;
+        crate::cmd::print::build_job(id, &obj, String::new(), None)?;
+    }
+    Ok(OutputParams(m))
+}
+
+/// Where `useDocumentSettings` takes its settings from.
+#[derive(Clone, Copy)]
+pub(crate) enum Stored<'a> {
+    /// The settings stored with the document being output.
+    Document(&'a DocOutput),
+    /// A book, which has no single document's settings.
+    Book,
+}
+
+/// The parameters command `id` runs with for `p`: the active document's stored settings with
+/// `useDocumentSettings`, see [`effective_params_with`].
+pub(crate) fn effective_params(s: &Session, id: &str, kind: OutputKind, p: &Value) -> Result<Value> {
+    effective_params_with(Stored::Document(&s.doc()?.doc.settings.output), id, kind, p)
+}
+
+/// The parameters command `id` runs with for `p`, in order:
+/// 1. `preset`: the built-in PDF preset of that name, matched without case;
+/// 2. `useDocumentSettings: true`: the settings of `kind` in `stored` (none stored: nothing);
+/// 3. the explicit keys of `p` over that base: an object merges into the base's object of the
+///    same key member by member, at any depth; another value replaces; `null` removes the key,
+///    which then takes the command's default;
+/// 4. `preset` and `useDocumentSettings` removed.
+///
+/// Without `preset` and `useDocumentSettings` the result is `p`, so every command behaves as it
+/// did before the stored form existed.
+pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKind, p: &Value) -> Result<Value> {
+    resolve(stored, id, kind, p, |_, _| Ok(()))
+}
+
+/// `book.exportPdf`'s parameters for `p`, see [`effective_params_with`]. When its pages merge several chapters
+/// (`merges`), a preset's `tagged` is left out and a preset that sets a standard is refused unless `p` gives
+/// `standard`, as the Export PDF dialog does for a book: a merged file keeps neither. Keys `p` gives itself are left to
+/// the merge refusal.
+pub(crate) fn book_params(p: &Value, merges: bool) -> Result<Value> {
+    const ID: &str = "book.exportPdf";
+    resolve(Stored::Book, ID, OutputKind::PdfExport, p, |name, base| {
+        if !merges {
+            return Ok(());
+        }
+        base.remove("tagged");
+        match base.get("standard").and_then(Value::as_str) {
+            Some(standard) if standard != "none" && p.get("standard").is_none() => Err(bad(
+                ID,
+                format!(
+                    "preset `{name}` sets standard `{standard}`, which pages merged from several chapters can't keep: export pages of one chapter, or give `standard: \"none\"`"
+                ),
+            )),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// [`effective_params_with`], with `adjust` applied to a preset's settings (named as given) before `p`'s keys merge
+/// over them.
+fn resolve(
+    stored: Stored<'_>,
+    id: &str,
+    kind: OutputKind,
+    p: &Value,
+    adjust: impl FnOnce(&str, &mut Map<String, Value>) -> Result<()>,
+) -> Result<Value> {
+    let Value::Object(given) = p else { return Ok(p.clone()) };
+    if !given.contains_key("preset") && !given.contains_key("useDocumentSettings") {
+        // `pageNumbering` (section-aware page ranges) resolves a string `pages` here too, once it lands.
+        return Ok(p.clone());
+    }
+    let preset = match given.get("preset") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => {
+            let settings = pdf_preset(name).ok_or_else(|| bad(id, format!("unknown PDF preset `{name}` (one of {})", preset_names())))?;
+            Some((name.as_str(), settings))
+        }
+        Some(_) => return Err(bad(id, "`preset` must be a preset name")),
+    };
+    let use_document = match given.get("useDocumentSettings") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(id, "`useDocumentSettings` must be a boolean")),
+    };
+    let mut merged = match (preset, use_document) {
+        (Some(_), true) => return Err(bad(id, "choose `preset` or `useDocumentSettings`, not both")),
+        (Some((name, preset)), false) => {
+            let mut base = preset.0;
+            adjust(name, &mut base)?;
+            base
+        }
+        (None, true) => match stored {
+            Stored::Book => return Err(bad(id, "useDocumentSettings needs one document; a book has several")),
+            Stored::Document(output) => match output.get(kind) {
+                Some(settings) => from_params(kind, id, &Value::Object(settings.0.clone())).map_err(|e| from_document(e, kind))?.0,
+                None => Map::new(),
+            },
+        },
+        (None, false) => Map::new(),
+    };
+    for (k, v) in given {
+        if k != "preset" && k != "useDocumentSettings" {
+            merge_setting(&mut merged, k, v);
+        }
+    }
+    // `pageNumbering` (section-aware page ranges) resolves a string `pages` here, then is removed.
+    Ok(Value::Object(merged))
+}
+
+/// The explicit setting `v` at `key` over `base`, as [`merge`] does, with two forms the command reads alike made one
+/// first: `marks: true` is all three marks, so an object merges into them; a compression class given `ppi` without
+/// `abovePpi` takes the command's threshold for that `ppi`, not the base's.
+fn merge_setting(base: &mut Map<String, Value>, key: &str, v: &Value) {
+    match (key, base.get_mut(key), v) {
+        ("marks", Some(marks @ Value::Bool(_)), Value::Object(_)) => {
+            let on = marks.as_bool().unwrap_or(false);
+            *marks = serde_json::json!({"crop": on, "bleed": on, "pageInfo": on});
+        }
+        ("compression", Some(Value::Object(classes)), Value::Object(over)) => {
+            for (class, given) in over {
+                if given.get("ppi").is_some_and(|ppi| !ppi.is_null())
+                    && given.get("abovePpi").is_none()
+                    && let Some(Value::Object(c)) = classes.get_mut(class)
+                {
+                    c.remove("abovePpi");
+                }
+            }
+        }
+        _ => {}
+    }
+    merge(base, key, v);
+}
+
+/// `v` at `key` of `base`: an object merges into an object member by member, `null` removes the
+/// key, anything else replaces it. Recursion follows the base, whose depth the stored keys bound.
+fn merge(base: &mut Map<String, Value>, key: &str, v: &Value) {
+    if v.is_null() {
+        base.remove(key);
+        return;
+    }
+    if let (Some(Value::Object(inner)), Value::Object(over)) = (base.get_mut(key), v) {
+        for (k, v) in over {
+            merge(inner, k, v);
+        }
+        return;
+    }
+    base.insert(key.to_string(), v.clone());
+}
+
+/// Refusal `e` of a document's stored settings, saying where the value came from.
+fn from_document(e: EngineError, kind: OutputKind) -> EngineError {
+    let note = format!(" (from the document's stored {} settings)", kind.id());
+    match e {
+        EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: msg + &note },
+        e => EngineError::Other(format!("{e}{note}")),
+    }
+}
