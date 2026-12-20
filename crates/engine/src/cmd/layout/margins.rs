@@ -1238,6 +1238,7 @@ mod adjust_tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: designcraft_doc::Fill::none(),
+                color: None,
             };
             d.item_mut(gf_id).unwrap().content = designcraft_doc::Content::Graphic(graphic);
             Ok(())

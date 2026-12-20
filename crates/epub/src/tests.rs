@@ -91,6 +91,7 @@ fn anchored_objects_are_exported_in_place() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         item
     };
@@ -605,6 +606,7 @@ fn images_get_readable_names_and_no_file_name_alt() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
         aid.0
@@ -722,6 +724,7 @@ fn metadata_is_serialized_for_its_output_context() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
 
@@ -1122,6 +1125,7 @@ fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         if poster.is_some() {
             item.media = Some(MediaOptions { poster, ..Default::default() });

@@ -1797,6 +1797,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         (d, it)
     }
@@ -1849,6 +1850,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let s = &mut it.effects.drop_shadow;
         (s.on, s.color, s.opacity, s.size, s.distance) = (true, "[Black]".into(), 0.75, 12.0, 9.0);
@@ -2098,6 +2100,7 @@ mod tests {
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
             } else {
                 it.fill = Fill::swatch("C=100 M=0 Y=0 K=0");

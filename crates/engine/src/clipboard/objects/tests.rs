@@ -115,6 +115,7 @@ fn objects_survive_a_round_trip_through_the_payload() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Fill::none(),
+        color: None,
     });
 
     for it in [rect, group, frame, picture] {

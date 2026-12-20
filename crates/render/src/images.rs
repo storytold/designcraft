@@ -2065,6 +2065,7 @@ pub(crate) mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         d

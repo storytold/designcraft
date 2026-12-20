@@ -6842,6 +6842,7 @@ fn exports_graphic_in_table_cell() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.story_mut(sid).unwrap().insert_table(5, t);
     let story = zip_text(&export_idml(&d), "Stories/");

@@ -103,6 +103,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         clamp_selection(d, sel);
         Ok(json!({"asset": aid.0, "row": r, "col": c}))

@@ -968,6 +968,7 @@ mod image_content_cache_tests {
                 wrap: Default::default(),
                 fill: Default::default(),
                 layer_options: None,
+                color: None,
             };
             ex.graphic_unclipped(&mut surface, &graphic, hidden.as_deref());
             assert!(ex.layer_error.is_none());
@@ -1278,6 +1279,7 @@ mod eps_tests {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         doc.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
         for standard in [Standard::None, Standard::PdfX4] {

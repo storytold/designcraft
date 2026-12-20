@@ -43,6 +43,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 fid
@@ -68,6 +69,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 d.insert_item(spread, it, None)?;

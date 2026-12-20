@@ -344,6 +344,10 @@ fn write_links(
             continue;
         }
         let Some(a) = d.assets.get(&id) else { continue };
+        // A document profile's ICC bytes stay embedded in the packaged document.
+        if a.is_icc_profile() {
+            continue;
+        }
         // A missing link has no bytes: an empty file under its name would read as present, so it
         // keeps its old (missing) path instead.
         // Bytes that can't be had are left like a missing link.

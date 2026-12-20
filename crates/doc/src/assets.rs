@@ -399,6 +399,12 @@ impl Document {
         for st in self.stories.values() {
             complete &= story_refs(st, f, 0);
         }
+        // ICC bytes of the document's profiles.
+        for p in [&self.color_profiles.rgb, &self.color_profiles.cmyk].into_iter().flatten() {
+            if let Some(a) = p.asset {
+                f(AssetId(a));
+            }
+        }
         complete
     }
 
@@ -429,6 +435,12 @@ impl Document {
         for st in self.stories.values_mut() {
             if story_uses(st, map) {
                 remap_story(Arc::make_mut(st), map, 0);
+            }
+        }
+        let profiles = &mut self.color_profiles;
+        for p in [&mut profiles.rgb, &mut profiles.cmyk].into_iter().flatten() {
+            if let Some(to) = p.asset.and_then(|a| map.get(&AssetId(a))) {
+                p.asset = Some(to.0);
             }
         }
     }
@@ -630,6 +642,7 @@ mod tests {
             crop: [crop; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it
     }

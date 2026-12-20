@@ -60,6 +60,7 @@ fn shown(file: Vec<u8>, fill: Fill) -> Vec<[u8; 4]> {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill,
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let mut r = Renderer::new();
@@ -194,6 +195,7 @@ fn uncoloured_one_bit_tiff_leaves_white_transparent_over_items_behind() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill,
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
 

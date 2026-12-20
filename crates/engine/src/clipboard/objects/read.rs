@@ -510,6 +510,7 @@ impl<'a> Reader<'a> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Fill::none(),
+            color: None,
         });
         Some(frame)
     }

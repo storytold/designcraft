@@ -430,6 +430,7 @@ fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), xf: designcraft_geo
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
 }

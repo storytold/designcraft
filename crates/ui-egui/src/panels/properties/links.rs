@@ -856,6 +856,7 @@ mod ui223_links_tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: None,
             });
             items.push(item);
             assets.push(asset);

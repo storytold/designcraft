@@ -730,6 +730,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let mut obj = AnchoredObject::new(item, Default::default());
         obj.caption_id = Some(caption);
@@ -799,6 +800,7 @@ mod tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: None,
             });
             graphics.push(AnchoredObject::new(item, Default::default()));
         }
@@ -851,6 +853,7 @@ mod tests {
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 let mut obj = AnchoredObject::new(item, Default::default());
                 obj.caption_id = Some(caption);
@@ -1116,6 +1119,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let st = a.story_mut(inner).unwrap();
         let n = st.len();

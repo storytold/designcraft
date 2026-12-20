@@ -294,6 +294,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         Arc::make_mut(&mut d.spreads[0]).items.push(Arc::new(it));
         let old = d.clone();

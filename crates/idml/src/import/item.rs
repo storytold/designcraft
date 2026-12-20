@@ -468,6 +468,7 @@ impl<'r> Importer<'r> {
                 // over the graphic's own object style when it names one.
                 wrap,
                 fill: Default::default(),
+                color: None,
             })
         };
         let mut data = model.contents().unwrap_or_default();

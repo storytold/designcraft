@@ -547,6 +547,7 @@ mod tests {
                 wrap: Default::default(),
                 fill: Default::default(),
                 layer_options: None,
+                color: None,
             });
             *object = AnchoredObject::new(object.item.clone(), object.position.clone());
             Ok(Value::Null)
@@ -586,6 +587,7 @@ mod tests {
                 wrap: Default::default(),
                 fill: Default::default(),
                 layer_options: None,
+                color: None,
             });
             Ok(Value::Null)
         })
@@ -627,6 +629,7 @@ mod tests {
                 wrap: Default::default(),
                 fill: Default::default(),
                 layer_options: None,
+                color: None,
             });
             Ok(Value::Null)
         })
@@ -687,6 +690,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         s.edit(|d, _| {
             d.alloc();
@@ -911,6 +915,7 @@ mod tests {
             wrap: Default::default(),
             fill: Default::default(),
             layer_options: Default::default(),
+            color: None,
         };
         s.edit(|d, _| {
             let it = &mut Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]).item;

@@ -197,6 +197,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: None,
             });
             d.insert_item(spread, it, None)?;
             id
@@ -441,6 +442,7 @@ fn replacing_graphic(frame: &Item, asset: AssetId, size: (f64, f64), xf: Affine)
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     };
     match shown_graphic(frame) {
         Some((old, _)) => Graphic { auto_fit: old.auto_fit, fit_align: old.fit_align, crop: old.crop, fill: old.fill.clone(), ..base },
@@ -647,6 +649,7 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let id = if let Some(fid) = frame {
             let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
@@ -783,6 +786,7 @@ fn insert_grid_image(
         clip: None,
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(spread, item, None)?;
     Ok(id)

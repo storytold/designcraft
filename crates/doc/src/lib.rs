@@ -1046,7 +1046,21 @@ impl PartialEq for AlphaOutline {
     }
 }
 
+/// MIME type of an asset holding the ICC bytes of a document profile
+/// ([`Document::color_profiles`]): kept with the document, never a link.
+pub const ICC_PROFILE_MIME: &str = "application/vnd.iccprofile";
+
 impl Asset {
+    /// The ICC bytes of a document profile, which the Links panel, link checks and Package leave out.
+    pub fn is_icc_profile(&self) -> bool {
+        self.mime == ICC_PROFILE_MIME
+    }
+
+    /// An embedded asset holding the ICC bytes of the document profile `name`.
+    pub fn icc_profile(id: AssetId, name: &str, bytes: Vec<u8>) -> Asset {
+        Asset { id, name: name.into(), mime: ICC_PROFILE_MIME.into(), data: AssetData::embedded(bytes), ..Default::default() }
+    }
+
     /// A raster image (PNG, JPEG, GIF, WebP, TIFF, BMP, PSD), as opposed to a PDF, EPS or SVG.
     pub fn is_raster(&self) -> bool {
         matches!(
@@ -1094,6 +1108,10 @@ pub struct Document {
     /// Ink Manager: spot inks printed as process, and spot inks aliased to others.
     #[serde(default, skip_serializing_if = "InkManager::is_default")]
     pub inks: InkManager,
+    /// Edit › Assign Profiles: the document's own RGB and CMYK profiles and intents. Empty: the
+    /// working settings apply.
+    #[serde(default, skip_serializing_if = "designcraft_color::cms::DocProfiles::is_empty")]
+    pub color_profiles: designcraft_color::cms::DocProfiles,
     /// Document Endnote Options, and the story shown in the endnote frame (generated).
     #[serde(default)]
     pub endnote_options: EndnoteOptions,

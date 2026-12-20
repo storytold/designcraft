@@ -477,6 +477,7 @@ mod plate_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         };
         let item = |d: &mut Document, shadow: f64, with_graphic: bool| {
             let mut it = Item::new(

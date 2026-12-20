@@ -454,6 +454,7 @@ fn transparent_image_frame(d: &mut Document) -> ItemId {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Fill::none(),
+        color: None,
     });
     id
 }

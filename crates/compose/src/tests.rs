@@ -1253,6 +1253,7 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it.wrap.mode = WrapMode::Contour;
         it.wrap.side = WrapSide::LeftSide;
@@ -1345,6 +1346,7 @@ fn same_as_clipping_wrap_follows_the_clipping_path() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::LeftSide;
@@ -1534,6 +1536,7 @@ fn an_image_contour_stops_at_its_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::RightSide;
@@ -1574,6 +1577,7 @@ fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.stroke = designcraft_doc::Stroke { swatch: "Black".into(), weight: 10.0, align: designcraft_doc::StrokeAlign::Center, ..Default::default() };
     it.wrap.mode = WrapMode::Contour;
@@ -1617,6 +1621,7 @@ fn a_clipping_path_contour_stops_at_its_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::LeftSide;
@@ -12363,6 +12368,7 @@ fn anchored_graphic_wrap_wraps_another_storys_text() {
         crop: [0.0; 4],
         wrap,
         fill: Default::default(),
+        color: None,
     });
     let cs = compose_story(&d, b, &ComposeOptions::default());
     let band = lines_in_band(&cs, 100.0, 160.0);
@@ -16791,6 +16797,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
         crop: [0.0; 4],
         wrap: designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0, 6.0, 8.0, 10.0], ..Default::default() },
         fill: Default::default(),
+        color: None,
     });
     let g_rings = graphic_wrap_outline(&d, &frame, Affine::IDENTITY);
     assert_eq!(ring_bounds(&g_rings).unwrap(), Rect::new(14.0, 16.0, 130.0, 128.0));

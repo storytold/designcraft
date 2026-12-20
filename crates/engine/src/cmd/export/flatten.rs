@@ -51,6 +51,7 @@ pub(super) fn flatten(
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: None,
             });
             it.stroke.weight = 0.0;
             it
@@ -407,6 +408,7 @@ fn rasterize_where_with_links(
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         img_item.stroke.weight = 0.0;
         img_item.alt_text = it.alt_text.clone();
