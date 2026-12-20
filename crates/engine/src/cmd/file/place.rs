@@ -772,7 +772,8 @@ fn drop_into_cell(
     // A graphic cell takes the new image in place of its own; text keeps its place and gets an
     // inline object, so nothing typed is hidden.
     let graphic_cell = cell.graphic.is_some() || cell.text.is_empty();
-    let fit = if graphic_cell { Some(crate::cmd::table::fit_in_cell(t, (r, c), (nw, nh), designcraft_doc::Fitting::FitProportionally, ID)?) } else { None };
+    let fit =
+        if graphic_cell { Some(crate::cmd::table::fit_in_cell(t, (r, c), (nw, nh), designcraft_doc::Fitting::FitProportionally, ID)?) } else { None };
     if let Some(xf) = fit {
         validate_placement((nw, nh), Rect::new(0.0, 0.0, nw, nh), xf, ID)?;
     }

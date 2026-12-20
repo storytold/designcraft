@@ -1,7 +1,7 @@
 use super::{Arc, Story, StoryId, TABLE_ANCHOR, Table};
 use crate::CellAddr;
-use crate::marks::{PointKind, PointVisitor};
 use crate::endnotes::{ENDNOTE_REF, EditorialNote, NOTE_MARK};
+use crate::marks::{PointKind, PointVisitor};
 use crate::notes::{FOOTNOTE_REF, Footnote};
 
 /// The marks whose payloads [`Story::tables_to_text`] carries out of the cells, in the order it
