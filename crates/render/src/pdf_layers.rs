@@ -370,6 +370,11 @@ pub(crate) fn layered(data: &AssetData, hidden: &[String], wait: bool, covered: 
         if !data.readable() {
             return Layered::Failed;
         }
+        // A cached variant may derive from bytes read from a candidate this scope refuses:
+        // read an allowed candidate's verified bytes before reusing it.
+        if !data.cached_allowed() && crate::images::load_bytes(data, false).is_none() {
+            return Layered::Failed;
+        }
     } else {
         // Cached variants and stand-ins are drawn only once this scope's permission is
         // confirmed: an unknown permit is asked for in the background without blocking.

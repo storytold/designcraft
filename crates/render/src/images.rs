@@ -162,15 +162,10 @@ fn unavailable_now(id: SourceKey) -> Option<Unavailable> {
 }
 
 /// Why `data` couldn't be loaded for a decode, when it couldn't (since the links last changed):
-/// it is drawn from its proxy meanwhile.
+/// it is drawn from its proxy meanwhile. Whether cached contents are allowed is checked apart
+/// ([`AssetData::readable_cached`], [`AssetData::cached_allowed`]).
 pub fn unavailable(data: &AssetData) -> Option<Unavailable> {
-    if !data.is_linked() {
-        None
-    } else if data.readable_cached() == Some(false) {
-        Some(Unavailable::Denied)
-    } else {
-        unavailable_now(data.key())
-    }
+    if !data.is_linked() { None } else { unavailable_now(data.key()) }
 }
 
 /// The bytes of `data` to decode. Linked bytes the store doesn't hold are loaded, `gate`d at
@@ -267,15 +262,26 @@ fn dims_from(id: SourceKey, bytes: &[u8], page: u32) -> Option<(u32, u32)> {
 }
 
 /// The full-resolution pixel size of `data` (loading it if need be: a failure is remembered).
+/// A remembered size is used only while cached contents are allowed; else allowed bytes are
+/// read and measured first.
 fn dims_of(data: &AssetData, page: u32) -> Option<(u32, u32)> {
     if !data.readable() {
         return None;
     }
-    match known_dims(data.key(), page) {
-        Some(size) => Some(size),
-        None if unavailable_now(data.key()).is_some() => None,
-        None => dims_from(data.key(), &load_bytes(data, false)?, page),
+    let cached = data.cached_allowed();
+    if cached && let Some(size) = known_dims(data.key(), page) {
+        return Some(size);
     }
+    if unavailable_now(data.key()).is_some() {
+        return None;
+    }
+    let bytes = load_bytes(data, false)?;
+    if cached && let Some(size) = known_dims(data.key(), page) {
+        return Some(size);
+    }
+    let size = drawn_pixels(&bytes, page)?;
+    set_dims(data.key(), page, size, true);
+    Some(size)
 }
 
 /// [`dims_of`] without loading anything or asking the file system: `None` for linked bytes not
@@ -329,17 +335,19 @@ fn fault(id: SourceKey) {
 #[cfg(not(test))]
 fn fault(_: SourceKey) {}
 
-/// Full-resolution decode of `data` (cached).
+/// Full-resolution decode of `data` (cached). Cached pixels are returned only while the
+/// candidate file they came from is allowed; else an allowed candidate is read and decoded.
 pub fn decoded(data: &AssetData, page: u32) -> Option<Arc<Pixmap>> {
     if !data.readable() {
         return None;
     }
     let id = data.key();
     let colour = designcraft_color::cms::generation();
-    if let Some(pm) = lookup((id, page, 0)) {
+    let cached = data.cached_allowed();
+    if cached && let Some(pm) = lookup((id, page, 0)) {
         return Some(pm);
     }
-    if is_bad(id, page) || unavailable_now(id).is_some() {
+    if (cached && is_bad(id, page)) || unavailable_now(id).is_some() {
         return None;
     }
     let bytes = load_bytes(data, false)?;
@@ -434,7 +442,8 @@ fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: b
         return None;
     }
     let id = data.key();
-    if is_bad(id, page) || unavailable_now(id).is_some() {
+    let allowed = data.cached_allowed();
+    if (allowed && is_bad(id, page)) || unavailable_now(id).is_some() {
         return None;
     }
     let colour = designcraft_color::cms::generation();
@@ -446,14 +455,20 @@ fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: b
         }
         Some(entry)
     };
-    if let Some(entry) = known_dims(id, page).and_then(cached) {
+    if allowed && let Some(entry) = known_dims(id, page).and_then(cached) {
         return Some(entry);
     }
     let bytes = load_bytes(data, gate)?;
     // Encoded bytes this decode alone holds.
     let held = if gate && data.is_linked() && data.resident().is_none() { bytes.len() } else { 0 };
     let mut zoom_in = false;
-    if let Some(size) = dims_from(id, &bytes, page) {
+    let size = if allowed {
+        dims_from(id, &bytes, page)
+    } else {
+        // The allowed candidate's bytes were read: measure them, replacing an older size.
+        drawn_pixels(&bytes, page).inspect(|&size| set_dims(id, page, size, true))
+    };
+    if let Some(size) = size {
         if let Some(entry) = cached(size) {
             return Some(entry);
         }

@@ -373,9 +373,48 @@ mod tests {
         let loaded = crate::file_access::confine(Some(&nearby_roots), || data.load());
         assert!(loaded.is_ok(), "the allowed relative copy serves: {:?}", loaded.err());
         assert!(data.resident().is_some(), "the bytes are kept");
-        let (resident, err) = crate::file_access::confine(Some(&elsewhere_roots), || (data.resident(), data.load().err()));
+        let (readable, cached, resident, err) =
+            crate::file_access::confine(Some(&elsewhere_roots), || (data.readable(), data.cached_allowed(), data.resident(), data.load().err()));
+        assert!(readable, "an allowed candidate pathname still permits attempting a fresh read");
+        assert!(!cached, "the candidate the cached bytes came from is refused");
         assert!(resident.is_none(), "the relative copy is refused now: no cached bytes");
         assert_eq!(err, Some(Unavailable::Denied), "the absolute copy does not authorize bytes read from the relative one");
+    }
+
+    /// Cached pixels from a candidate this scope refuses are withheld even when an allowed
+    /// candidate pathname exists: the allowed candidate is read first (here it is missing).
+    #[test]
+    fn cached_pixels_from_a_refused_candidate_are_withheld_when_only_a_missing_candidate_is_allowed() {
+        install();
+        let dir = Dir::new("pixels");
+        let outside = dir.0.join("outside");
+        let inside = dir.0.join("inside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let far = outside.join("a.png");
+        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: [0, 0, 255, 255].repeat(4) }.to_png();
+        std::fs::write(&far, &png).unwrap();
+        let mut source = source_of(&far);
+        source.relative = Some("a.png".into());
+        source.document = Some(inside.join("doc.designcraft"));
+        let data = AssetData::linked(source);
+        let outside_roots = crate::file_access::AutomationRoots::new(&[outside.as_path()], &[]).unwrap().unwrap();
+        let inside_roots = crate::file_access::AutomationRoots::new(&[inside.as_path()], &[]).unwrap().unwrap();
+        let px = crate::file_access::confine(Some(&outside_roots), || designcraft_render::images::decoded(&data, 0));
+        assert!(px.is_some(), "the outside candidate decodes first");
+        let (readable, cached, px, mip) = crate::file_access::confine(Some(&inside_roots), || {
+            (
+                data.readable(),
+                data.cached_allowed(),
+                designcraft_render::images::decoded(&data, 0),
+                designcraft_render::images::mip(&data, 0, 2.0, 1.0),
+            )
+        });
+        assert!(readable, "the missing allowed candidate pathname permits a fresh read attempt");
+        assert!(!cached, "the cached pixels came from the refused candidate");
+        assert!(px.is_none(), "cached pixels are withheld: the allowed candidate is missing");
+        assert!(mip.is_none(), "cached mip levels are withheld too");
+        designcraft_doc::asset_data::links_changed();
     }
 
     /// A link with no candidate file (a Windows-only path on another platform) keeps the

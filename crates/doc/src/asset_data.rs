@@ -231,9 +231,11 @@ impl AssetData {
         }
     }
 
-    /// Whether the current file roots allow reading this asset's linked file (always true for
-    /// embedded bytes, and when no loader confines reads). Asks the loader, which may look at
-    /// the file system: not for the drawing thread (use [`Self::readable_cached`] there).
+    /// Whether the current file roots allow attempting a fresh read of this asset's linked file:
+    /// some candidate file may be read (always true for embedded bytes, and when no loader
+    /// confines reads). This does not allow reusing contents cached from another candidate
+    /// ([`Self::cached_allowed`]). Asks the loader, which may look at the file system: not for the
+    /// drawing thread (use [`Self::readable_cached`] there).
     pub fn readable(&self) -> bool {
         match &self.repr {
             Repr::Embedded(_) => true,
@@ -246,9 +248,22 @@ impl AssetData {
         }
     }
 
-    /// [`Self::readable`] without looking at the file system: `None` when the loader has no
-    /// result for the current read scope yet (the drawing thread then treats it as not readable
-    /// and lets a worker find out).
+    /// Whether cached contents of this asset (resident bytes, decoded pixels, measured sizes
+    /// and boxes, derived variants) may be used in the current scope: for a linked file, the
+    /// candidate they were read from is allowed now. Asks the loader, which may look at the file
+    /// system: use [`Self::readable_cached`] on the drawing thread. Embedded bytes are always
+    /// allowed. A refusal here does not deny a fresh read: an allowed candidate may still supply
+    /// the bytes ([`Self::readable`], then [`Self::load`]).
+    pub fn cached_allowed(&self) -> bool {
+        match &self.repr {
+            Repr::Embedded(_) => true,
+            Repr::Linked(l) => linked_cached(l),
+        }
+    }
+
+    /// Whether cached contents are allowed in the current read scope, without looking at the
+    /// file system: `None` when the loader has no result for the current read scope yet (the
+    /// drawing thread then treats cached contents as not allowed and lets a worker find out).
     pub fn readable_cached(&self) -> Option<bool> {
         match &self.repr {
             Repr::Embedded(_) => Some(true),
@@ -263,6 +278,8 @@ impl AssetData {
             Repr::Embedded(b) => Ok(Arc::clone(b)),
             Repr::Linked(l) => {
                 if !linked_readable(l) {
+                    // Record the refusal for nonblocking checks in this scope.
+                    let _ = linked_permit(l, true);
                     return Err(Unavailable::Denied);
                 }
                 let result = store::global().load(self.key, l, store::installed().as_deref());
@@ -280,6 +297,7 @@ impl AssetData {
     pub fn load_for_output(&self) -> Result<(Arc<Vec<u8>>, bool), Unavailable> {
         let Repr::Linked(l) = &self.repr else { return Ok((self.load()?, false)) };
         if !linked_readable(l) {
+            let _ = linked_permit(l, true);
             return Err(Unavailable::Denied);
         }
         if let Some(kept) = store::global().resident(self.key)
