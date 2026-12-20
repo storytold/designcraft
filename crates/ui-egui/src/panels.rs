@@ -661,8 +661,9 @@ fn added_recently(added: Option<u64>) -> bool {
 type FontSetsKey = (u32, u64, bool);
 
 /// The font sets read last, the newest last, for a few keys (switching back to a document finds its sets): each with
-/// the key it was read for, `None` while a background read runs.
-type FontSetsCache = Vec<(FontSetsKey, Option<std::sync::Arc<FontSets>>)>;
+/// the key it was read for, the sets last read for it (`None` before the first read ends) and whether a background read
+/// for it runs.
+type FontSetsCache = Vec<(FontSetsKey, Option<std::sync::Arc<FontSets>>, bool)>;
 
 /// How many keys' font sets [`FontSetsCache`] keeps.
 const FONT_SETS_KEPT: usize = 8;
@@ -673,10 +674,10 @@ fn lock_font_sets() -> std::sync::MutexGuard<'static, FontSetsCache> {
     FONT_SETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Keep `sets` as the newest for `key`.
-fn store_font_sets(cache: &mut FontSetsCache, key: FontSetsKey, sets: Option<std::sync::Arc<FontSets>>) {
-    cache.retain(|(of, _)| *of != key);
-    cache.push((key, sets));
+/// Keep `sets` as the newest for `key`, with whether a read for it runs. While one runs the sets read before stay.
+fn store_font_sets(cache: &mut FontSetsCache, key: FontSetsKey, sets: Option<std::sync::Arc<FontSets>>, reading: bool) {
+    let before = cache.iter().position(|(of, ..)| *of == key).map(|at| cache.remove(at).1);
+    cache.push((key, sets.or(before.flatten()), reading));
     if cache.len() > FONT_SETS_KEPT {
         cache.remove(0);
     }
@@ -694,9 +695,9 @@ fn font_sets_key(app: &DesignApp) -> FontSetsKey {
 pub fn font_sets(app: &DesignApp, ctx: &egui::Context) -> Option<std::sync::Arc<FontSets>> {
     let key = font_sets_key(app);
     let mut cache = lock_font_sets();
-    match cache.iter().find(|(of, _)| *of == key) {
-        Some((_, Some(sets))) if sets.current() => return Some(sets.clone()),
-        Some((_, None)) => return None,
+    match cache.iter().find(|(of, ..)| *of == key) {
+        Some((_, Some(sets), false)) if sets.current() => return Some(sets.clone()),
+        Some((.., true)) => return None,
         _ => {}
     }
     let read = move || std::sync::Arc::new(FontSets::of(key.0, designcraft_fonts::FontDb::global().scoped(key.0).family_entries(key.2)));
@@ -704,14 +705,14 @@ pub fn font_sets(app: &DesignApp, ctx: &egui::Context) -> Option<std::sync::Arc<
     {
         let _ = ctx;
         let sets = read();
-        store_font_sets(&mut cache, key, Some(sets.clone()));
+        store_font_sets(&mut cache, key, Some(sets.clone()), false);
         Some(sets)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        store_font_sets(&mut cache, key, None);
+        store_font_sets(&mut cache, key, None, true);
         drop(cache);
-        let finish = move |sets: std::sync::Arc<FontSets>| store_font_sets(&mut lock_font_sets(), key, Some(sets));
+        let finish = move |sets: std::sync::Arc<FontSets>| store_font_sets(&mut lock_font_sets(), key, Some(sets), false);
         let ctx = ctx.clone();
         let job = move || {
             finish(read());
@@ -730,7 +731,7 @@ pub fn font_sets(app: &DesignApp, ctx: &egui::Context) -> Option<std::sync::Arc<
 /// The font sets a font field shows while [`font_sets`] reads new ones: the newest read for `scope`, else the newest.
 fn last_font_sets(scope: u32) -> Option<std::sync::Arc<FontSets>> {
     let cache = lock_font_sets();
-    let done = || cache.iter().rev().filter_map(|(_, sets)| sets.clone());
+    let done = || cache.iter().rev().filter_map(|(_, sets, _)| sets.clone());
     done().find(|sets| sets.scope == scope).or_else(|| done().next())
 }
 
