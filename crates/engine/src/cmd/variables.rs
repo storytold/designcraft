@@ -217,17 +217,30 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let d = &s.doc()?.doc;
         let st = d.story(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let text = d.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
-        // Text in a cell or a footnote is on the page of its table's or note's anchor.
+        // A cell's text is on the page the cell is placed on (the table's anchor page for a cell
+        // not placed in a frame, like a merged cell hidden under its owner); a footnote's text is
+        // on the page of its reference.
         let anchor = match t.cell {
             None => None,
             Some(c) if c.table == designcraft_doc::FOOTNOTE_TABLE => st.note_anchor(c.row as u64),
             Some(c) => table_anchor(st, c.table),
         };
         let cs = s.cache.get(d, t.story, None);
+        let placed = placed_cell_pages(d, &s.cache, t.story, &cs);
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };
         let at = instances(&text.text, range.clone(), None);
-        let values: std::collections::HashMap<usize, String> =
-            at.iter().map(|&(pos, i)| (pos, pv.get(i, shown_page(d, &cs, anchor.unwrap_or(pos))))).collect();
+        let values: std::collections::HashMap<usize, String> = at
+            .iter()
+            .map(|&(pos, i)| {
+                let page = match t.cell {
+                    Some(c) if c.table != designcraft_doc::FOOTNOTE_TABLE => {
+                        placed.get(&(c.table, c.row, c.col)).copied().unwrap_or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos)))
+                    }
+                    _ => shown_page(d, &cs, anchor.unwrap_or(pos)),
+                };
+                (pos, pv.get(i, page))
+            })
+            .collect();
         (at, values)
     };
     if at.is_empty() {

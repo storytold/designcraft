@@ -171,7 +171,7 @@ fn threaded(s: &mut Session) -> designcraft_doc::StoryId {
     sid
 }
 
-/// An instance selected in a table cell becomes the value on the page of the table's anchor.
+/// An instance selected in a table cell becomes the value on the page the cell is placed on.
 #[test]
 fn convert_variable_to_text_in_a_table_cell() {
     let (mut s, ..) = running_heads();
@@ -268,11 +268,10 @@ fn convert_all_keeps_the_caret_in_a_cell_or_a_footnote() {
     }
 }
 
-/// #4638: Convert All to Text writes each table cell's value for the page the cell is placed
-/// on. A row that continues in a frame on a later page shows that page's running header.
-#[test]
-fn convert_all_uses_the_page_each_table_cell_is_placed_on() {
-    let (mut s, ..) = running_heads();
+/// #4638: a one-column, 8-row table in a frame threaded from page 1 to page 3, each cell
+/// holding an instance of `Chapter Head`; its rows split across the two pages. Returns the
+/// story and the table.
+fn table_across_pages(s: &mut Session) -> (designcraft_doc::StoryId, u64) {
     let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
     let sp1 = s.doc().unwrap().doc.page_loc(0).unwrap().0;
     let sp3 = s.doc().unwrap().doc.page_loc(2).unwrap().0;
@@ -286,13 +285,29 @@ fn convert_all_uses_the_page_each_table_cell_is_placed_on() {
     for row in 0..8 {
         s.execute("table.setCell", &json!({"story": sid.0, "table": table, "row": row, "col": 0, "text": c.to_string()})).unwrap();
     }
+    (sid, table)
+}
+
+/// The page `table.layout` places each row on, as `table.layout` reports it (0-based); a
+/// repeated row shows on several pages and is left out.
+fn row_pages(s: &mut Session, sid: designcraft_doc::StoryId, table: u64) -> std::collections::HashMap<usize, usize> {
     let layout = s.execute("table.layout", &json!({"story": sid.0, "table": table})).unwrap();
-    let mut row_page = std::collections::HashMap::new();
+    let mut pages = std::collections::HashMap::new();
     for cell in layout["cells"].as_array().unwrap() {
         if cell["repeated"] == false {
-            row_page.insert(cell["row"].as_u64().unwrap() as usize, cell["page"].as_u64().unwrap() as usize);
+            pages.insert(cell["row"].as_u64().unwrap() as usize, cell["page"].as_u64().unwrap() as usize);
         }
     }
+    pages
+}
+
+/// #4638: Convert All to Text writes each table cell's value for the page the cell is placed
+/// on. A row that continues in a frame on a later page shows that page's running header.
+#[test]
+fn convert_all_uses_the_page_each_table_cell_is_placed_on() {
+    let (mut s, ..) = running_heads();
+    let (sid, table) = table_across_pages(&mut s);
+    let row_page = row_pages(&mut s, sid, table);
     assert!(row_page.values().any(|&p| p == 0) && row_page.values().any(|&p| p == 2), "the table splits across pages: {row_page:?}");
     s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
     let d = &s.doc().unwrap().doc;
@@ -301,6 +316,84 @@ fn convert_all_uses_the_page_each_table_cell_is_placed_on() {
         let want = if page == 0 { "Alpha" } else { "Epsilon" };
         assert_eq!(t.cells[row].text.text, want, "row {row} on page {page}");
     }
+}
+
+/// #4638: Convert Variable to Text on a cell placed on a later page writes the value that cell
+/// shows there (page 3's Epsilon), as Convert All to Text does; it does not use the table
+/// anchor's page 1 value.
+#[test]
+fn convert_variable_to_text_uses_the_page_each_table_cell_is_placed_on() {
+    let (mut s, ..) = running_heads();
+    let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
+    let (sid, table) = table_across_pages(&mut s);
+    let row_page = row_pages(&mut s, sid, table);
+    let row = *row_page.iter().find(|&(_, &page)| page == 2).unwrap().0;
+    let cell = designcraft_doc::CellAddr { table, row, col: 0 };
+    s.doc_mut().unwrap().selection =
+        designcraft_doc::Selection::text(designcraft_doc::TextSel { story: sid, anchor: 0, focus: c.len_utf8(), frame: None, cell: Some(cell) });
+    s.execute("variables.convertToText", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_story(sid, Some(cell)).unwrap().text, "Epsilon", "row {row} on page 3");
+    let other = *row_page.iter().find(|&(_, &page)| page == 0).unwrap().0;
+    let other = designcraft_doc::CellAddr { table, row: other, col: 0 };
+    assert_eq!(d.text_story(sid, Some(other)).unwrap().text, c.to_string(), "a cell on page 1 is not converted");
+}
+
+/// #4638: a cell on a later page that holds a nested table shows that page's running header
+/// in the nested cells; Convert All to Text writes that value there too.
+#[test]
+fn convert_all_uses_the_page_a_nested_table_in_a_later_cell_shows() {
+    let (mut s, ..) = running_heads();
+    let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
+    let (sid, table) = table_across_pages(&mut s);
+    let row = 7;
+    let nested = s
+        .edit(|d, _| {
+            let id = d.alloc();
+            let mut nested = designcraft_doc::Table::new(id, 1, 1, 0, 0, 60.0);
+            nested.cells[0] = designcraft_doc::Cell::with_text(&c.to_string(), Default::default());
+            d.story_mut(sid).unwrap().table_mut(table).unwrap().cells[row].text.insert_table(0, nested);
+            Ok(id)
+        })
+        .unwrap();
+    assert_eq!(row_pages(&mut s, sid, table).get(&row), Some(&2), "the cell stays on page 3");
+    s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let st = d.story(sid).unwrap();
+    let outer = &st.tables.get(&table).unwrap().cells[row].text;
+    assert_eq!(outer.tables.get(&nested).unwrap().cells[0].text.text, "Epsilon");
+}
+
+/// #4638: a table in a text frame anchored in a host story on page 3 shows page 3's running
+/// header; Convert All to Text writes that value, not page 1's.
+#[test]
+fn convert_all_uses_the_page_an_anchored_table_frame_is_placed_on() {
+    use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+    let (mut s, ..) = running_heads();
+    let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
+    let sid = threaded(&mut s);
+    let (anchored, table) = s
+        .edit(|d, _| {
+            let layer = d.default_layer();
+            let (id, story) =
+                d.add_text_frame(SpreadRef::Doc(0), designcraft_geom::Rect::new(0.0, 0.0, 120.0, 80.0), layer, "", ParaFormat::default()).unwrap();
+            let item = d.item(id).unwrap().clone();
+            let st = d.stories.get(&story).unwrap().clone();
+            d.remove_item(id).unwrap();
+            d.stories.insert(story, st);
+            let at = "Lead\n".len();
+            d.story_mut(sid).unwrap().insert_object(at, AnchoredObject { item, position: Default::default(), caption_id: None });
+            let table = d.alloc();
+            let mut t = designcraft_doc::Table::new(table, 1, 1, 0, 0, 60.0);
+            t.cells[0] = designcraft_doc::Cell::with_text(&c.to_string(), ParaFormat::default());
+            d.story_mut(story).unwrap().insert_table(0, t);
+            Ok((story, table))
+        })
+        .unwrap();
+    s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let t = d.story(anchored).unwrap().tables.get(&table).unwrap();
+    assert_eq!(t.cells[0].text.text, "Epsilon");
 }
 
 /// #4638 review: a table in a frame across the spine shows the running header of the page
