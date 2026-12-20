@@ -366,7 +366,8 @@ impl FontDb {
         drop(sys);
         // Styles installed since their family was loaded can now be found (#2617).
         self.styles_tried.write().unwrap_or_else(PoisonError::into_inner).clear();
-        let count = Installed::new(self.catalog.faces(), self).iter().count();
+        // A variable font counts once, as its default style, whatever named instances it has.
+        let count = Installed::new(self.catalog.faces(), self).iter().filter(|f| f.variations.is_empty()).count();
         log::debug!("cataloged {count} system font faces");
         count
     }
