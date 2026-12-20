@@ -45,8 +45,8 @@ pub const PAGES: [(&str, &str); 10] = [
     ("gradientFeather", "Gradient Feather"),
 ];
 
-/// The first effect a level has, in the dialog's order: the page the Effects panel's fx badge
-/// opens. None without effects.
+/// The first effect a level has, in the dialog's order: the page a level row of the Effects panel
+/// opens on (Enter or a double click). None without effects.
 pub fn first_page(e: &designcraft_doc::Effects) -> Option<&'static str> {
     let on = [
         ("dropShadow", e.drop_shadow.on),
@@ -188,8 +188,8 @@ pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
 }
 
 /// Open the dialog as [`open`] does, showing `level` (the first level the selection has when it
-/// lacks that one) and `page`, or with `None` that level's first applied effect (the panel's fx
-/// badge), else Transparency.
+/// lacks that one) and `page`, or with `None` that level's first applied effect (a level row of
+/// the panel opened), else Transparency.
 pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<(), String> {
     let Some(st) = app.session.active() else { return Err("no document open".into()) };
     if st.interaction.is_some() && !crate::dialogs::open_dialog_owns_interaction(app) {

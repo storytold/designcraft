@@ -95,7 +95,7 @@ fn clear_all_leaves_every_level_opaque_and_clear_effects_keeps_the_levels_opacit
         &json!({"ids": [id.0], "levels": {
             "object": {"opacity": 0.5, "effects": {"outerGlow": {"on": true}}},
             "fill": {"opacity": 0.4, "blend": "multiply", "effects": {"dropShadow": {"on": true}}},
-            "stroke": {"opacity": 0.7},
+            "stroke": {"opacity": 0.7, "effects": {"innerGlow": {"on": true}}},
         }}),
     )
     .unwrap();
@@ -105,6 +105,15 @@ fn clear_all_leaves_every_level_opaque_and_clear_effects_keeps_the_levels_opacit
     assert!(!cleared.effects.any(), "the fill level's effects go");
     assert_eq!((cleared.opacity, cleared.blend), (fill.opacity, fill.blend), "its opacity and blend stay");
     assert!(level(&s, id, Level::Object).effects.any(), "other levels keep their effects");
+    // Several levels at once, as Remove Effects with several rows selected: one undo step.
+    let stroke = level(&s, id, Level::Stroke);
+    let undo = undo_steps(&s);
+    s.execute("object.clearEffects", &json!({"ids": [id.0], "levels": ["fill", "stroke"]})).unwrap();
+    let cleared = level(&s, id, Level::Stroke);
+    assert!(stroke.effects.any() && !cleared.effects.any(), "the stroke level's effects go with the fill's");
+    assert_eq!(cleared.opacity, stroke.opacity, "its opacity stays");
+    assert!(level(&s, id, Level::Object).effects.any(), "a level not listed keeps its effects");
+    assert_eq!(undo_steps(&s), undo + 1, "one undo step");
     s.execute("object.clearEffects", &json!({"ids": [id.0], "opaque": true})).unwrap();
     let it = s.doc().unwrap().doc.item(id).cloned().unwrap();
     for l in Level::ALL {

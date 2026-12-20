@@ -743,7 +743,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear Effects",
             ["Object", "Effects"],
             None,
-            "{level?: object|fill|stroke|text|graphic|all (all: every level loses its effects and becomes Normal 100 %, the Effects panel's Clear All; without level: all with opaque, else the object level, or text with the Type tool and no ids), opaque?: bool (the level also becomes Normal 100 %), ids?} — removes a level's effects (the Effects panel's trash button)",
+            "{level?: object|fill|stroke|text|graphic|all (all: every level loses its effects and becomes Normal 100 %, the Effects panel's Clear All; without level or levels: all with opaque, else the object level, or text with the Type tool and no ids), levels?: [object|fill|stroke|text|graphic…] (several levels at once, one undo step; not with level; a level no target has is skipped), opaque?: bool (the level also becomes Normal 100 %), ids?} — removes a level's effects (the Effects panel's trash button, for every selected level)",
             has_editable_selection_or_text,
             clear_effects
         ),
@@ -3378,18 +3378,41 @@ fn write_levels(s: &mut Session, changes: Vec<(ItemId, Level, Transparency)>, ch
     })
 }
 
-/// `object.clearEffects`: a level's effects go, or with `level: "all"` (or `opaque` and no level)
-/// every level's effects go and every level becomes Normal 100 %.
+/// `object.clearEffects`: a level's effects go, or each listed level's with `levels`, or with
+/// `level: "all"` (or `opaque` and no level) every level's effects go and every level becomes
+/// Normal 100 %.
 fn clear_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.clearEffects";
     let opaque = bool_or(p, "opaque", false);
-    let all = match p.get("level") {
-        None | Some(Value::Null) => opaque,
-        Some(Value::String(l)) => l.eq_ignore_ascii_case("all"),
-        Some(_) => false,
-    };
+    let listed = p.get("levels").filter(|v| !v.is_null());
+    let all = listed.is_none()
+        && match p.get("level") {
+            None | Some(Value::Null) => opaque,
+            Some(Value::String(l)) => l.eq_ignore_ascii_case("all"),
+            Some(_) => false,
+        };
     let (levels, ids) = if all {
         (Level::ALL.to_vec(), level_objects(s, p)?)
+    } else if let Some(listed) = listed {
+        if p.get("level").is_some_and(|v| !v.is_null()) {
+            return Err(bad(ID, "give level or levels, not both"));
+        }
+        let raw = listed.as_array().ok_or_else(|| bad(ID, "levels must be an array of level names"))?;
+        let mut levels = Vec::new();
+        for v in raw {
+            let level = level_param(&json!({"level": v}), ID)?.ok_or_else(|| bad(ID, "levels must be an array of level names"))?;
+            if !levels.contains(&level) {
+                levels.push(level);
+            }
+        }
+        let first = *levels.first().ok_or_else(|| bad(ID, "levels must name at least one level"))?;
+        let ids = level_objects(s, p)?;
+        let d = &s.doc()?.doc;
+        // A listed level no target has is skipped; with none of them anywhere, the first one's error.
+        if !levels.iter().any(|l| ids.iter().any(|id| d.item(*id).is_some_and(|it| it.transparency(*l).is_some()))) {
+            with_level(d, &ids, first, ID)?;
+        }
+        (levels, ids)
     } else {
         let (level, ids) = level_targets(s, p, ID)?;
         (vec![level], ids)

@@ -901,12 +901,13 @@ mod framework {
     }
 
     /// The Effects panel's level rows, as InDesign's: one per level the selection has ("Fill: Multiply 40%", or "Mixed"),
-    /// with an fx badge on a level that has effects. The selected row is the current level. What the rows asked for:
-    /// the level chosen, and the level whose dialog to open with its page (`None`: the level's first effect).
+    /// with an fx badge on a level that has effects. Several rows can be selected; the lead row is the primary level,
+    /// which the panel's other controls edit. What the rows asked for: the selected levels with the primary, and the
+    /// level whose dialog to open.
     #[derive(Default)]
     struct LevelPick {
-        chosen: Option<designcraft_doc::Level>,
-        open: Option<(designcraft_doc::Level, Option<&'static str>)>,
+        chosen: Option<(Vec<designcraft_doc::Level>, designcraft_doc::Level, Option<designcraft_doc::Level>)>,
+        open: Option<designcraft_doc::Level>,
     }
 
     /// The rows of the level list: each level's id, the text the row shows, its accessible name, whether it shows the fx
@@ -929,52 +930,57 @@ mod framework {
 
     impl craft_behavior::ItemSource<String> for LevelRows {}
 
-    /// The fx badge of a level row.
-    const FX_BADGE: craft_ui_widgets::list::TrailingPart = craft_ui_widgets::list::TrailingPart::new(0);
-
-    /// The level list: a single-select list over `rows` with `current` selected. Up and Down move the selection and the
-    /// keyboard focus with it; Enter (or a double click) opens the Effects dialog at the row's level, and the badge opens
-    /// it on the level's first effect.
+    /// The level list: a multi-select list over `rows` with the panel's selected levels, `current` the lead. A click
+    /// selects a row (Shift a range, Cmd/Ctrl adds or drops one) and makes it the primary level; Up and Down move the
+    /// selection and the keyboard focus with it. Enter or a double click opens the Effects dialog at the row's level, on
+    /// its first applied effect, else on Transparency. The fx badge only marks a level with effects.
     fn level_list(app: &DesignApp, ui: &mut Ui, rows: &LevelRows, current: designcraft_doc::Level) -> LevelPick {
-        use craft_behavior::{Selection, SelectionChange};
+        use craft_behavior::{Selection, SelectionModel as _};
         use craft_ui_widgets::contract::{CollectionEvent, SelectMode, ShowCollection as _, Sizing};
-        use craft_ui_widgets::list::{List, ListRow, RowEvent, TrailingFace};
-        let tip = crate::i18n::tr(&app.ui.language, "Effects…").to_owned();
+        use craft_ui_widgets::list::{List, ListRow};
+        let lang = &app.ui.language;
+        let badge = crate::i18n::tr(lang, "Effects applied: double-click or press Enter to edit them").to_owned();
         let level = |key: &str| designcraft_doc::Level::parse(key);
-        let out = List::<String>::new(crate::i18n::tr(&app.ui.language, "Effects levels").to_owned())
+        let id = |l: &designcraft_doc::Level| l.id().to_owned();
+        let mut selection =
+            Selection::new(app.ui.effects_levels.iter().map(id).collect(), Some(id(&current)), app.ui.effects_levels_anchor.as_ref().map(id));
+        let out = List::<String>::new(crate::i18n::tr(lang, "Effects levels").to_owned())
             .id_salt("effects_levels")
-            .select(SelectMode::Single)
+            .select(SelectMode::Multi)
             .allow_empty(false)
             .header(false)
             .sizing(Sizing::Content)
             .natural_height(true)
-            .selection(Bind::given(Selection::single(current.id().to_owned())))
+            .selection(Bind::given(selection.clone()))
             .show_items(ui, rows, &mut |key, _| {
                 let Some((_, shown, name, fx)) = rows.0.iter().find(|row| row.0 == *key) else { return ListRow::spacer() };
                 let row = ListRow::new(shown.clone()).accessible_name(name.clone());
-                if *fx { row.trailing_part(FX_BADGE, TrailingFace::Strong("fx".into()), tip.clone()) } else { row }
+                if *fx { row.trailing_strong("fx", badge.clone()) } else { row }
             });
         let mut pick = LevelPick::default();
+        let mut changed = false;
         for event in out.events {
             match event {
-                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                    if let Some(l) = keys.last().and_then(|k| level(k)) {
-                        pick.chosen = Some(l);
-                    }
+                CollectionEvent::Selection { change, .. } => {
+                    selection.apply(change);
+                    changed = true;
                 }
-                CollectionEvent::Activate(key) => {
-                    if let Some(l) = level(&key) {
-                        pick.chosen = Some(l);
-                        pick.open = Some((l, Some("transparency")));
-                    }
-                }
-                CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == FX_BADGE => {
-                    if let Some(l) = level(&key) {
-                        pick.open = Some((l, None));
-                    }
-                }
+                CollectionEvent::Activate(key) => pick.open = level(&key),
                 _ => {}
             }
+        }
+        // The selected levels in panel order; the primary is the lead, or the last selected row when Cmd/Ctrl dropped the
+        // lead. An emptied selection keeps the panel's.
+        let selected: Vec<designcraft_doc::Level> =
+            rows.0.iter().filter(|row| selection.items.contains(&row.0)).filter_map(|row| level(&row.0)).collect();
+        let primary = selection
+            .lead
+            .as_deref()
+            .and_then(level)
+            .filter(|l| selected.contains(l))
+            .or_else(|| selection.items.iter().rev().find_map(|k| level(k).filter(|l| selected.contains(l))));
+        if changed && let Some(primary) = primary {
+            pick.chosen = Some((selected, primary, selection.anchor.as_deref().and_then(level)));
         }
         pick
     }
@@ -1075,12 +1081,20 @@ mod framework {
                 .collect(),
         );
         let pick = level_list(app, ui, &rows, cur);
-        if let Some(level) = pick.chosen {
-            app.ui.effects_level = level;
+        if let Some((levels, primary, anchor)) = pick.chosen {
+            app.ui.effects_level = primary;
+            app.ui.effects_levels = levels;
+            app.ui.effects_levels_anchor = anchor;
         }
-        if let Some((level, page)) = pick.open {
+        if let Some(level) = pick.open {
+            // The dialog edits the primary level: a row opened outside the selection becomes the only one selected.
+            if app.ui.effects_levels.contains(&level) {
+                app.ui.effects_level = level;
+            } else {
+                app.ui.select_effects_level(level);
+            }
             // A refusal is on the status line.
-            let _ = crate::effects_dialog::open_at(app, page, level);
+            let _ = crate::effects_dialog::open_at(app, None, level);
         }
         let cur = app.ui.effects_level;
         divider(ui);
@@ -1154,7 +1168,7 @@ mod framework {
         ui.add_space(4.0);
         // The buttons at the bottom of InDesign's Effects panel, at its end: Clear All (every level's effects go and every
         // level is Normal 100 %), the fx menu (each effect opens the Effects dialog on its page at the current level) and
-        // Remove Effects (the current level's effects go). They act on what Clear Effects can: not on locked objects.
+        // Remove Effects (every selected level's effects go). They act on what Clear Effects can: not on locked objects.
         let editable = crate::menus::enabled(app, "object.clearEffects");
         let b = block(ui, 20.0);
         let end = b.width();
@@ -1190,8 +1204,9 @@ mod framework {
         let id = cid(ui, "remove-effects");
         let tip = tr("Remove effects from the selected target");
         if bottom_button(ui, sub(b, end - 24.0, 0.0, 22.0, 20.0), id, "trash", &tip, editable) {
-            let mut p = at_level(app, json!({}), cur);
-            p["level"] = json!(cur.id());
+            let selected: Vec<designcraft_doc::Level> = info.available.iter().copied().filter(|l| app.ui.effects_levels.contains(l)).collect();
+            let p =
+                if selected.len() > 1 { json!({"levels": selected.iter().map(|l| l.id()).collect::<Vec<_>>()}) } else { json!({"level": cur.id()}) };
             let _ = app.run("object.clearEffects", p);
         }
     }
