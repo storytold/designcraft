@@ -870,6 +870,32 @@ fn known_missing(a: &Asset, open: &super::native_links::OpenLinks) -> bool {
     a.data.is_empty()
 }
 
+/// The linked asset already showing the file `fresh` was just read from, as the file is now: the
+/// same link, page, crop and storage, and the same recorded hash (else size and time).
+/// [`designcraft_doc::find_same_asset`] tells linked bytes apart by their version, which a new
+/// read never shares.
+fn same_linked_asset(assets: &BTreeMap<AssetId, Arc<Asset>>, fresh: &Asset) -> Option<AssetId> {
+    if fresh.storage != Storage::Linked || fresh.link.is_none() {
+        return None;
+    }
+    let same_version = |a: &Asset| match (&a.link_hash, &fresh.link_hash) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.link_fingerprint.is_some() && a.link_fingerprint == fresh.link_fingerprint,
+    };
+    assets
+        .values()
+        .find(|a| {
+            a.storage == Storage::Linked
+                && a.link == fresh.link
+                && a.mime == fresh.mime
+                && a.page == fresh.page
+                && a.pdf_crop == fresh.pdf_crop
+                && a.pdf_recorded_box == fresh.pdf_recorded_box
+                && same_version(a)
+        })
+        .map(|a| a.id)
+}
+
 /// Whether `fresh`, `a` read again from a file found by name, may stand for `a`: the same bytes
 /// when `a` recorded their hash, else the same size when `a` recorded that. A graphic that
 /// recorded neither (IDML imports, older documents) is found by name alone.
@@ -1541,7 +1567,9 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             let name = fresh.name.clone();
             // Reuse an identical target already in the document. If this placement is the source
             // asset's only reference, keep its id stable instead of splitting it unnecessarily.
-            let replacement_id = if let Some(existing) = designcraft_doc::find_same_asset(&d.assets, fresh.as_ref()) {
+            let replacement_id = if let Some(existing) =
+                designcraft_doc::find_same_asset(&d.assets, fresh.as_ref()).or_else(|| same_linked_asset(&d.assets, fresh.as_ref()))
+            {
                 existing
             } else if only_use {
                 d.assets.insert(aid, fresh.clone());

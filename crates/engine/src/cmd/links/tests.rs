@@ -2045,3 +2045,26 @@ fn relink_folder_over_every_graphic_leaves_links_there_alone_and_names_only_miss
     assert_eq!(asset_of(&s, there).link.as_deref(), folder.join("there.svg").to_str());
     assert_eq!(asset_of(&s, ok).link.as_deref(), elsewhere.join("ok.svg").to_str());
 }
+
+/// One placement of a linked graphic relinked to a file another linked graphic shows takes that
+/// graphic: the file is listed once.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn relink_one_placement_to_a_linked_file_already_placed_takes_its_graphic() {
+    let dir = TempDir::new("placement-linked-reuse");
+    let (a, b) = (dir.0.join("a.png"), dir.0.join("b.png"));
+    std::fs::write(&a, crate::tests::past_auto_embed(&png(10, 10))).unwrap();
+    std::fs::write(&b, crate::tests::past_auto_embed(&png(20, 10))).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let first = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72, "width": 72})).unwrap();
+    let copy = s.execute("transform.move", &json!({"ids": [first["id"]], "dx": 120, "dy": 0, "copy": true})).unwrap();
+    let copy_id = ItemId(copy["ids"][0].as_u64().unwrap());
+    s.doc_mut().unwrap().selection = Default::default();
+    let existing_b = placed(&mut s, json!({"path": b.to_string_lossy(), "x": 280, "y": 72, "width": 72}));
+    let assets = s.doc().unwrap().doc.assets.len();
+
+    let r = s.execute("links.relink", &json!({"item": copy_id.0, "path": b.to_string_lossy()})).unwrap();
+    assert_eq!(AssetId(r["asset"].as_u64().unwrap()), existing_b, "{r}");
+    assert_eq!(s.doc().unwrap().doc.assets.len(), assets, "no second graphic for b.png");
+}
