@@ -52,6 +52,6 @@ fn an_explicit_p_export_tag_wins_over_a_heading_story() {
     let mut d = doc();
     let heading = StructRole::Heading(1);
     assert_ne!(pdf_para_role(&d, "Body", heading), ParaRole::P, "an automatic tag falls back to the story's role");
-    d.styles.export_tags.insert("p:Body".into(), ExportTag { tag: "p".into(), ..Default::default() });
+    d.styles_mut().export_tags.insert("p:Body".into(), ExportTag { tag: "p".into(), ..Default::default() });
     assert_eq!(pdf_para_role(&d, "Body", heading), ParaRole::P);
 }
