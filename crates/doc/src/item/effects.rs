@@ -261,6 +261,9 @@ pub struct GradientFeather {
     pub angle: f64,
     pub start: f32,
     pub end: f32,
+    /// Where the opacity is halfway between `start` and `end`, as a fraction (0–1) of the way from
+    /// the first stop to the last. 0.5 is a straight ramp.
+    pub midpoint: f32,
     /// Gradient Feather tool vector in the item's space: start and end (linear), centre and
     /// radius point (radial).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,11 +272,28 @@ pub struct GradientFeather {
 
 impl Default for GradientFeather {
     fn default() -> Self {
-        GradientFeather { on: false, radial: false, angle: 0.0, start: 1.0, end: 0.0, vector: None }
+        GradientFeather { on: false, radial: false, angle: 0.0, start: 1.0, end: 0.0, midpoint: 0.5, vector: None }
     }
 }
 
 impl GradientFeather {
+    /// The opacity ramp as `(offset 0–1, opacity)` stops: two for a straight ramp, else samples of
+    /// `start + (end - start) * t^N` with `N = ln 0.5 / ln midpoint`, as InDesign's midpoint (and a
+    /// PDF exponential function) shape it.
+    pub fn stops(&self) -> Vec<(f32, f32)> {
+        let m = f64::from(self.midpoint).clamp(0.01, 0.99);
+        if (m - 0.5).abs() < 1e-3 {
+            return vec![(0.0, self.start), (1.0, self.end)];
+        }
+        let n = 0.5f64.ln() / m.ln();
+        (0..=32)
+            .map(|i| {
+                let t = f64::from(i) / 32.0;
+                (t as f32, self.start + (self.end - self.start) * t.powf(n) as f32)
+            })
+            .collect()
+    }
+
     /// The gradient's two points in item space for an object with inner bounds `b`.
     pub fn points(&self, b: designcraft_geom::Rect) -> (designcraft_geom::Point, designcraft_geom::Point) {
         use designcraft_geom::{Point, Vec2};
@@ -361,5 +381,21 @@ impl Effects {
             || self.bevel.on
             || self.satin.on
             || self.directional_feather.on
+    }
+}
+
+#[cfg(test)]
+mod gradient_feather_tests {
+    use super::GradientFeather;
+
+    #[test]
+    fn midpoint_ramp_is_half_way_at_the_midpoint() {
+        let g = GradientFeather { on: true, start: 1.0, end: 0.0, midpoint: 0.875, ..Default::default() };
+        let s = g.stops();
+        let at = s.iter().find(|(o, _)| (*o - 0.875).abs() < 1e-6).expect("a sample at 0.875");
+        assert!((at.1 - 0.5).abs() < 1e-3, "{at:?}");
+        assert_eq!((s[0], *s.last().unwrap()), ((0.0, 1.0), (1.0, 0.0)));
+        let straight = GradientFeather { on: true, ..Default::default() };
+        assert_eq!(straight.stops(), vec![(0.0, 1.0), (1.0, 0.0)]);
     }
 }

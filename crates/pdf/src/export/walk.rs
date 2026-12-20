@@ -261,10 +261,11 @@ impl Exporter<'_> {
         let xf = parent * it.xf;
         let (p0, p1) = gf.points(it.feather_bounds());
         let gray = |a: f32| -> krilla::color::Color { luma::Color::new((a.clamp(0.0, 1.0) * 255.0).round() as u8).into() };
-        let stops = vec![
-            Stop { offset: NormalizedF32::ZERO, color: gray(gf.start), opacity: NormalizedF32::ONE },
-            Stop { offset: NormalizedF32::ONE, color: gray(gf.end), opacity: NormalizedF32::ONE },
-        ];
+        let stops: Vec<_> = gf
+            .stops()
+            .into_iter()
+            .map(|(o, a)| Stop { offset: NormalizedF32::new(o).unwrap_or(NormalizedF32::ONE), color: gray(a), opacity: NormalizedF32::ONE })
+            .collect();
         let paint: krilla::paint::Paint = if gf.radial {
             let r = (p1 - p0).hypot().max(1e-3) as f32;
             RadialGradient {

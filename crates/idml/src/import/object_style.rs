@@ -100,6 +100,7 @@ impl<'r> Importer<'r> {
         }
         if let Some(g) = settings.gradient_feather.as_ref().filter(|g| g.applied) {
             fx.gradient_feather = gradient_feather_in(g);
+            fx.gradient_feather.midpoint = gradient_feather_midpoint(raw);
         }
         if let Some(df) = settings.directional_feather.as_ref().filter(|df| df.applied) {
             let w = |value| finite(value).unwrap_or(0.0).max(0.0);
@@ -310,6 +311,15 @@ impl<'r> Importer<'r> {
     }
 }
 
+/// The midpoint (0–1) of a `GradientFeatherSetting`'s last stop: where the opacity is halfway
+/// between the first and last stop. 0.5 when it is missing.
+fn gradient_feather_midpoint(raw: &El) -> f32 {
+    let Some(gf) = raw.find("GradientFeatherSetting") else { return 0.5 };
+    let num = |e: &El, k: &str| e.get(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let last = gf.find_all("OpacityGradientStop").max_by(|a, b| num(a, "Location").unwrap_or(0.0).total_cmp(&num(b, "Location").unwrap_or(0.0)));
+    last.and_then(|e| num(e, "Midpoint")).map_or(0.5, |m| (m / 100.0).clamp(0.01, 0.99) as f32)
+}
+
 /// A `GradientFeatherSetting`. The model holds two opacity stops at the ends of the gradient: the
 /// first and last `OpacityGradientStop` give them; with a linear vector, their `Location`s move its
 /// ends.
@@ -332,7 +342,7 @@ fn gradient_feather_in(g: &craft_idml::model::GradientFeatherValues) -> Gradient
         }
         _ => None,
     };
-    GradientFeather { on: true, radial: g.radial, angle, start: first.1 as f32, end: last.1 as f32, vector }
+    GradientFeather { on: true, radial: g.radial, angle, start: first.1 as f32, end: last.1 as f32, midpoint: 0.5, vector }
 }
 
 fn names_angle(x: f64, y: f64) -> f64 {

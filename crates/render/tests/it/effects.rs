@@ -779,3 +779,30 @@ fn a_groups_shadow_does_not_count_its_objects_again() {
     ds.opacity = 1.0;
     assert_eq!(count(&d), plain);
 }
+
+/// The midpoint of a gradient feather's last stop is where the opacity is halfway: with 87 the
+/// ramp keeps the band opaque for most of its length, then drops.
+#[test]
+fn a_gradient_feather_midpoint_shapes_the_ramp() {
+    let build = |midpoint: f32| {
+        let mut d = doc();
+        rect_item(&mut d, Rect::new(0.0, 0.0, 160.0, 160.0), "[Black]");
+        let band = rect_item(&mut d, Rect::new(0.0, 0.0, 160.0, 160.0), "[Paper]");
+        d.item_mut(band).unwrap().effects.gradient_feather = designcraft_doc::GradientFeather {
+            on: true,
+            start: 1.0,
+            end: 0.0,
+            midpoint,
+            vector: Some([80.0, 160.0, 80.0, 0.0]),
+            ..Default::default()
+        };
+        render(&d)
+    };
+    let (straight, bent) = (build(0.5), build(0.87));
+    // Black is 30 here: half white over it is about 142.
+    let half = bent.pixel(80, 21)[0];
+    assert!(half.abs_diff(142) <= 14, "50% white at 87% along: {half}");
+    let mid = bent.pixel(80, 80)[0];
+    assert!(mid > 230, "clearly whiter than linear at 50%: {mid}");
+    assert!(straight.pixel(80, 80)[0].abs_diff(142) <= 14, "midpoint 50 stays linear: {}", straight.pixel(80, 80)[0]);
+}

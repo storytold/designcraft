@@ -4841,12 +4841,20 @@ fn gradient_and_directional_feathers_round_trip() {
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     };
     let linear = designcraft_doc::Effects {
-        gradient_feather: GradientFeather { on: true, radial: false, angle: 0.0, start: 0.75, end: 0.25, vector: Some([50.0, 60.0, 110.0, 60.0]) },
+        gradient_feather: GradientFeather {
+            on: true,
+            radial: false,
+            angle: 0.0,
+            start: 0.75,
+            end: 0.25,
+            midpoint: 0.5,
+            vector: Some([50.0, 60.0, 110.0, 60.0]),
+        },
         directional_feather: DirectionalFeather { on: true, widths: [1.0, 2.0, 3.0, 4.0] },
         ..Default::default()
     };
     let radial = designcraft_doc::Effects {
-        gradient_feather: GradientFeather { on: true, radial: true, angle: 30.0, start: 0.0, end: 1.0, vector: None },
+        gradient_feather: GradientFeather { on: true, radial: true, angle: 30.0, start: 0.0, end: 1.0, midpoint: 0.5, vector: None },
         ..Default::default()
     };
     add(&mut d, linear.clone());
@@ -7316,4 +7324,21 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
         let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
         assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
+}
+
+#[test]
+fn imports_gradient_feather_midpoint() {
+    let fx = |mid: &str| {
+        let d = feather_fixture(&format!(
+            r#"<TransparencySetting>
+                 <GradientFeatherSetting Applied="true" Type="Linear" Angle="90" Length="100" GradientStart="10 120">
+                   <OpacityGradientStop Self="s0" Opacity="100" Location="0" Midpoint="50"/>
+                   <OpacityGradientStop Self="s1" Opacity="0" Location="100"{mid}/>
+                 </GradientFeatherSetting>
+               </TransparencySetting>"#
+        ));
+        d.spreads[0].items[0].effects.gradient_feather.clone()
+    };
+    assert!((fx(r#" Midpoint="87""#).midpoint - 0.87).abs() < 1e-6);
+    assert_eq!(fx("").midpoint, 0.5, "no Midpoint is a straight ramp");
 }

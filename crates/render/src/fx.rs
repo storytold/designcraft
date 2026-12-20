@@ -196,7 +196,7 @@ pub(crate) fn gradient_feather_mask(ctx: &mut RenderContext, f: &Frame, it: &Ite
     let gf = &it.effects.gradient_feather;
     let (p0, p1) = gf.points(it.feather_bounds());
     let stop = |o: f32, a: f32| peniko::ColorStop::from((o, peniko::Color::from_rgba8(0, 0, 0, (a.clamp(0.0, 1.0) * 255.0).round() as u8)));
-    let stops = [stop(0.0, gf.start), stop(1.0, gf.end)];
+    let stops: Vec<_> = gf.stops().into_iter().map(|(o, a)| stop(o, a)).collect();
     let grad = if gf.radial {
         peniko::Gradient::new_radial(p0, (p1 - p0).hypot().max(1e-3) as f32).with_stops(stops.as_slice())
     } else {
