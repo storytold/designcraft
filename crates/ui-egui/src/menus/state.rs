@@ -35,6 +35,9 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "links.findMissingDialog" {
         return crate::dialogs::find_missing::enabled(app);
     }
+    if id == "links.relinkExtensionDialog" {
+        return !cfg!(target_arch = "wasm32") && app.services.open_async.is_none() && app.session.active().is_some();
+    }
     // The Control panel is drawn only over a document, and not in Presentation mode.
     if id == "window.controlBarFocus" {
         return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;

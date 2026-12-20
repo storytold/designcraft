@@ -482,6 +482,18 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{} → {missing: n}: opens Find Missing Links over the active document's missing linked graphics; Search, Locate…, Link and Leave Offline act on one row at a time, each relink its own undo step; an error when nothing is missing, and on the web",
     ),
+    (
+        "links.relinkExtensionDialog",
+        "Relink File Extension…",
+        None,
+        "{asset?: id (default: the selected placed graphic)} — opens Relink File Extension for that graphic; desktop only",
+    ),
+    (
+        "links.searchChosenFolder",
+        "Search for Missing Links in the Chosen Folder",
+        None,
+        "{on?: bool (toggles without it)} → {on} — whether Relink… also relinks the other missing links found beside the new file, and Relink to Folder… relinks only missing links",
+    ),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
     (
         "window.controlBarMode",

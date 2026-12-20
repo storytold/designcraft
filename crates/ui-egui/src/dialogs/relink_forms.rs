@@ -112,7 +112,8 @@ fn relink_extension(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
 }
 
 fn unlink_missing(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let text = tr(app, "{name} is missing. Unlinking keeps its preview (at most 1024 px) in the document instead of the file.").replace("{name}", &d.s("name"));
+    let text = tr(app, "{name} is missing. Unlinking keeps its preview (at most 1024 px) in the document instead of the file.")
+        .replace("{name}", &d.s("name"));
     Text::new(text).sizing(Sizing::FillWidth).show(ui);
     None
 }

@@ -29,6 +29,7 @@ pub(crate) mod paragraph_forms;
 mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
+pub(crate) mod relink_forms;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3707,6 +3708,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
             },
         ),
         link_forms::WARNING | link_forms::OUTPUT => crate::i18n::tr(&app.ui.language, link_forms::title(&d.id)),
+        relink_forms::EXTENSION | relink_forms::UNLINK_MISSING => crate::i18n::tr(&app.ui.language, relink_forms::title(&d.id)),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
         "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
@@ -3737,6 +3739,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
         link_forms::WARNING | link_forms::OUTPUT => crate::i18n::tr(&app.ui.language, link_forms::accept_label(&d.id)).to_string(),
+        relink_forms::UNLINK_MISSING => crate::i18n::tr(&app.ui.language, "Unlink").to_string(),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
@@ -4780,6 +4783,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         }
         link_forms::WARNING => link_forms::confirm_warning(app, d),
         link_forms::OUTPUT => link_forms::confirm_output(app, d),
+        relink_forms::EXTENSION => relink_forms::confirm_extension(app, d),
+        relink_forms::UNLINK_MISSING => relink_forms::confirm_unlink(app, d),
         "pdfExport" => {
             // Resolutions that don't read keep the dialog open to be fixed, rather than silently
             // not downsampling.
