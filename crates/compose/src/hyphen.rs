@@ -189,6 +189,18 @@ pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) ->
     Some(j)
 }
 
+/// Where the letters from the word that ends at item `j` end when `~` joins them to the words
+/// after it (`alpha~bet`), for the hyphenation exceptions that name such a word. `None` when no
+/// `~` with a letter after it follows.
+pub fn tilde_joined_end(j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let mut end = j;
+    while item(end).is_some_and(|(c, continues, no_break)| c == '~' && !continues && !no_break) {
+        let Some(next) = word_end(end.saturating_add(1), &item) else { break };
+        end = next;
+    }
+    (end > j).then_some(end)
+}
+
 /// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
 /// automatic hyphenation.
 pub fn discretionary(i: usize, j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> bool {

@@ -884,6 +884,23 @@ impl Session {
         let user = &self.user_dictionaries;
         for st in self.docs.iter_mut().filter(|st| st.doc.dictionaries.generation != user.generation) {
             let saved = !st.is_dirty();
+            // An open interaction's snapshot gets them too, else a preview or cancel brings the
+            // old ones back. A snapshot of the saved document stays the saved document, and one
+            // with no preview over it stays the current document.
+            if let Some(it) = st.interaction.as_mut() {
+                let (snapshot_saved, current) = (Arc::ptr_eq(&it.doc, &st.saved_doc), Arc::ptr_eq(&it.doc, &st.doc));
+                Arc::make_mut(&mut it.doc).dictionaries = user.clone();
+                it.revision = next_revision();
+                if snapshot_saved {
+                    st.saved_doc = it.doc.clone();
+                    st.saved_revision = it.revision;
+                }
+                if current {
+                    st.doc = it.doc.clone();
+                    st.revision = it.revision;
+                    continue;
+                }
+            }
             Arc::make_mut(&mut st.doc).dictionaries = user.clone();
             st.bump_revision();
             if saved {

@@ -506,13 +506,19 @@ fn dictionary(ui: &mut Ui, d: &mut Dialog, lang: &str) {
 /// Compose Using: which hyphenation exception lists compose the document, applied on OK through
 /// `document.preferences`. The draft holds the document's choice; with no document open there is
 /// nothing to choose for.
+///
+/// This build loads no user dictionaries, so User Dictionary alone would compose with no
+/// exceptions: it is offered only to a document that already uses it (set through automation),
+/// so OK keeps its value.
 fn compose_using(ui: &mut Ui, d: &mut Dialog, lang: &str) {
-    const CHOICES: &[(&str, &str)] = &[("userDictionary", "User Dictionary"), ("document", "Document"), ("both", "User Dictionary and Document")];
+    const CHOICES: &[(&str, &str)] = &[("document", "Document"), ("both", "User Dictionary and Document")];
+    const WITH_USER: &[(&str, &str)] = &[("userDictionary", "User Dictionary"), ("document", "Document"), ("both", "User Dictionary and Document")];
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let label = tr("Compose Using:");
     if d.fields.contains_key("composeUsing") {
         let held = d.s("composeUsing");
-        choose_text(ui, d, "composeUsing", &label, &held, CHOICES, lang);
+        let choices = if held == "userDictionary" || d.s("composeUsing.initial") == "userDictionary" { WITH_USER } else { CHOICES };
+        choose_text(ui, d, "composeUsing", &label, &held, choices, lang);
         return;
     }
     let entries: Vec<Entry<&'static str>> = CHOICES.iter().map(|&(v, l)| Entry::new(v, tr(l))).collect();

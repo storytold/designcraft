@@ -47,8 +47,14 @@ and before the last, capitalised words). **Hyphenate** in that dialog fills the 
 breaks composition would use without exceptions.
 
 **Compose Using** (Preferences > Dictionary) picks the exceptions that compose the document:
-the document's list, the user dictionaries' or both (the default), where the document's entry for
-a word wins.
+the document's list or both lists (the default), where the document's entry for a word wins.
+This build loads no user dictionaries, so the user dictionaries' list alone (`composeUsing:
+"userDictionary"` through `document.preferences`) is offered in Preferences only to a document
+that already uses it.
+
+IDML keeps neither word list, the hyphenation exceptions nor Compose Using: saving as IDML asks
+first when the document has removed words, exceptions, or Compose Using other than both lists
+(`file.idmlLosses`).
 
 ## Dictionaries
 
@@ -87,5 +93,5 @@ there. Hyphenation doesn't use these dictionaries; it keeps its own patterns.
 | `spelling.setWords {words, list?}` / `spelling.words {list?}` | Replaces or reads the document's `added` (default) or `removed` list |
 | `hyphenation.addException {word}` | Adds a hyphenation exception; a word with no tilde is stored as `~word` |
 | `dictionary.hyphenate {word, language?}` | The word with `~` at each break composition would use without exceptions, and the `source` of the breaks |
-| `dictionary.mergeIntoDocument {}` | Copies the user dictionaries' words and exceptions into the document; the document's entries win |
-| `spelling.ignoreWord {word}` | Ignore All, for this app session |
+| `dictionary.mergeIntoDocument {}` | Copies the user dictionaries' words and exceptions into the document. The document's entries win, then the dictionaries in order (All Languages first, then the language keys alphabetically); within a dictionary, removed words beat added ones |
+| `spelling.ignoreWord {word}` | Ignore All, for this app session, unless a word list of the document removes the word |
