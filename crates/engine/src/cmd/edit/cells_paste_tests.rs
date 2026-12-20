@@ -109,6 +109,18 @@ fn copied_cells_paste_into_another_table_with_their_fills() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// A one-column copy whose last cell is empty pastes back over as many rows, so that cell's
+/// target is emptied too.
+#[test]
+fn a_one_column_copy_ending_in_an_empty_cell_keeps_its_last_row() {
+    let (mut s, _, _) = table(3, 1);
+    s.execute("table.clearCells", &json!({"row": 1, "col": 0})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 0]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    let grid = super::cells::grid_from_text(&text, 10, 10).unwrap();
+    assert_eq!(grid.len(), 2, "every copied row reads back: {text:?}");
+}
+
 /// Cut takes the range grown over merged cells, as Copy does, and empties all of it.
 #[test]
 fn cut_empties_every_cell_it_copied_and_nothing_else() {
