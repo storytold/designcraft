@@ -132,6 +132,15 @@ fn table_style_menu(
 // TABLE_STYLE_CONTROLS_END
 
 /// The Table panel on the craft framework.
+/// The Rows or Columns field's growth: `count` more rows or columns after track `last` of table `tid` in story `sid`,
+/// through `id` (`table.insertRow` or `table.insertColumn`, its track key `key` and side `side`), as one command: one
+/// Undo, and a count past the table's limits adds nothing.
+fn grow_tracks(app: &mut DesignApp, sid: &Value, tid: &Value, (id, key, side, last, count): (&str, &str, &str, usize, usize)) {
+    if let Err(e) = app.run(id, serde_json::json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": count})) {
+        app.status_error("Table", e);
+    }
+}
+
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui);
 }
@@ -463,17 +472,8 @@ mod framework {
                 app.status_error("Table", e);
             }
         }
-        // A command adds at most 1000 tracks: larger counts go in steps, each after the last.
-        if let Some((id, key, side, mut last, mut left)) = grow {
-            while left > 0 {
-                let k = left.min(1000);
-                if let Err(e) = app.run(id, json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": k})) {
-                    app.status_error("Table", e);
-                    break;
-                }
-                last += k;
-                left -= k;
-            }
+        if let Some(grow) = grow {
+            super::grow_tracks(app, &sid, &tid, grow);
         }
         for (cell, action, name) in style_dialogs {
             match action {
@@ -766,6 +766,61 @@ mod installed_action_tests {
         assert_eq!(table(&h.state().app, &made), refused);
         assert_eq!(undo_len(&h), undo);
         assert_ne!(h.state().app.ui.status, status, "the existing merged-row refusal is shown");
+    }
+
+    /// Rows past the table's limit add nothing: the final size is checked before the first step of 1000.
+    #[test]
+    fn growing_past_the_row_limit_adds_no_rows() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 500, "cols": 1})).unwrap();
+        for _ in 0..8 {
+            let last = table(&app, &made).nrows() - 1;
+            app.run(
+                "table.insertRow",
+                json!({"story": made["story"], "table": made["table"], "rows": [last, last], "where": "below", "count": 1000}),
+            )
+            .unwrap();
+        }
+        let before = table(&app, &made).nrows();
+        let grow = ("table.insertRow", "rows", "below", before - 1, designcraft_doc::MAX_TABLE_ROWS + 100 - before);
+        super::grow_tracks(&mut app, &made["story"], &made["table"], grow);
+        assert_eq!(table(&app, &made).nrows(), before, "no step was added");
+        assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
+    }
+
+    /// A table nested in a cell gets the same up-front check: the panel names it by its root story.
+    #[test]
+    fn growing_a_nested_table_past_the_row_limit_adds_no_rows() {
+        let mut app = text_app();
+        app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap();
+        // The caret is in the new table's cell, so this table nests there.
+        app.run("table.insert", json!({"rows": 500, "cols": 1})).unwrap();
+        let got = app.run("table.get", json!({})).unwrap();
+        let (sid, tid) = (got["story"].clone(), got["table"].clone());
+        let nested = |app: &DesignApp| {
+            let st = app.session.active().unwrap();
+            st.doc.story(designcraft_doc::StoryId(sid.as_u64().unwrap())).unwrap().find_table(tid.as_u64().unwrap()).unwrap().nrows()
+        };
+        for _ in 0..8 {
+            let last = nested(&app) - 1;
+            app.run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": 1000})).unwrap();
+        }
+        let before = nested(&app);
+        let grow = ("table.insertRow", "rows", "below", before - 1, designcraft_doc::MAX_TABLE_ROWS + 100 - before);
+        super::grow_tracks(&mut app, &sid, &tid, grow);
+        assert_eq!(nested(&app), before, "no step was added");
+        assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
+    }
+
+    /// A Rows count past one command's old step of 1000 is one Undo, like any other count.
+    #[test]
+    fn growing_rows_by_more_than_a_thousand_is_one_undo() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 1})).unwrap();
+        super::grow_tracks(&mut app, &made["story"], &made["table"], ("table.insertRow", "rows", "below", 1, 1500));
+        assert!(table(&app, &made).nrows() > 1000, "the rows were added: {}", app.ui.status);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(table(&app, &made).nrows(), 2, "one Undo takes back the whole growth");
     }
 
     /// The original main journey, with installed framework input and observable table state.

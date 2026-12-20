@@ -168,12 +168,13 @@ pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
     }
 }
 
-/// `count` (default 1): a whole number from 1 to 1000; anything else is refused, not clamped.
-pub(super) fn count(p: &Value, cmd: &str) -> Result<usize> {
+/// `count` (default 1): a whole number from 1 to `max`, the table's limit on that axis; anything else is refused,
+/// not clamped. Any count that fits the table is one command, so it is one Undo.
+pub(super) fn count(p: &Value, cmd: &str, max: usize) -> Result<usize> {
     let Some(v) = p.get("count") else { return Ok(1) };
     match v.as_f64() {
-        Some(n) if n.fract() == 0.0 && (1.0..=1000.0).contains(&n) => Ok(n as usize),
-        _ => Err(bad(cmd, "count: a whole number from 1 to 1000")),
+        Some(n) if n.fract() == 0.0 && n >= 1.0 && n <= max as f64 => Ok(n as usize),
+        _ => Err(bad(cmd, format!("count: a whole number from 1 to {max}"))),
     }
 }
 
