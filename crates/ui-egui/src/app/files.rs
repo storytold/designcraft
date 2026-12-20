@@ -650,6 +650,11 @@ impl DesignApp {
             self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
             self.show_warnings("Import Warnings", &file, result);
+            if matches!(cmd, "file.open" | "file.openBytes") {
+                dialogs::offer_word_list_choice(self, result);
+                // A document coming to the front checks the user dictionaries' files again.
+                dialogs::notice_missing_dictionaries(self);
+            }
         }
         r
     }
