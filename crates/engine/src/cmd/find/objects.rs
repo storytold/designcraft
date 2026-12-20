@@ -307,6 +307,14 @@ impl Attr {
     /// Sets this value's path in `v`, the field as serialized.
     fn set(&self, v: &mut Value) -> bool {
         fill_missing(v, &self.root.template(), &self.path);
+        // A field of a tagged type (a dashed stroke's pattern) belongs only to the kinds that have it.
+        if let Some((last, parent)) = self.path.split_last()
+            && last != "kind"
+            && !parent.is_empty()
+            && v.pointer(&format!("/{}", parent.join("/"))).is_some_and(|p| p.get("kind").is_some() && p.get(last).is_none())
+        {
+            return false;
+        }
         set_path(v, &self.path, &self.value)
     }
 

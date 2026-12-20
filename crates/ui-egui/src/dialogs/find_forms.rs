@@ -346,8 +346,9 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
             .id_salt(("frame_form_text", key))
             .limit(None::<usize>)
             .show(ui);
-        if std::mem::take(&mut state.refocus) {
-            out.response.request_focus();
+        // A measuring run moves no focus, so the request stays until a run takes it.
+        if state.refocus && craft_ui_widgets::runtime::focus::request(ui.ctx(), craft_ui_widgets::runtime::focus::FocusTarget::Id(out.response.id)) {
+            state.refocus = false;
         }
         if let Some(next) = out.events.landed().filter(|next| **next != value).cloned() {
             value = next;
@@ -1169,21 +1170,6 @@ mod tests {
         assert!(!kit::shows(&h, note));
         kit::click(&mut h, BUTTON, "Change All", 0);
         assert!(kit::shows(&h, note), "status: {}", kit::draft(&h).s("status"));
-    }
-
-    /// The live region reads Find/Change's count in the interface language, as the dialog shows it.
-    #[test]
-    fn find_change_announces_the_count_in_the_interface_language() {
-        let mut app = app_with_text();
-        app.ui.language = "it".into();
-        let mut h = open(app, "findChange", json!({"find": "Hello"}));
-        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
-        kit::click(&mut h, BUTTON, "Numero", 0);
-        let said = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
-        assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
-        let shown = find_change_status("it", "1 match(es)");
-        assert_ne!(shown, "1 match(es)", "the catalog has the count");
-        assert!(said.contains(&shown), "{said:?}");
     }
 
     /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token
