@@ -2829,6 +2829,8 @@ fn proportional_fitting_contains_the_selected_anchored_image() {
     app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": frame["id"]})).unwrap();
     app.run("object.fit", json!({"mode": "fillProportionally", "ids": [frame["id"]]})).unwrap();
     app.run("anchored.insert", json!({"ids": [frame["id"]], "story": story.0, "pos": 7})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [270, 36, 290, 96]})).unwrap();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": other["id"]})).unwrap();
     app.run("anchored.select", json!({"story": story.0, "index": 0})).unwrap();
 
     let object = |app: &DesignApp| app.session.doc().unwrap().doc.story(story).unwrap().objects[0].clone();
@@ -2838,6 +2840,13 @@ fn proportional_fitting_contains_the_selected_anchored_image() {
         graphic.xf.transform_rect_bbox(Rect::new(0.0, 0.0, graphic.size.0, graphic.size.1))
     };
     assert!(picture_bounds(&before.item).width() > before.item.inner_bounds().width());
+    let page_item = |app: &DesignApp| app.session.doc().unwrap().doc.item(ItemId(other["id"].as_u64().unwrap())).unwrap().clone();
+    let page_before = page_item(&app);
+    app.run("object.fit", json!({"id": other["id"], "mode": "fitContentToFrame"})).unwrap();
+    let page_after = page_item(&app);
+    assert_ne!(page_after.content, page_before.content);
+    assert_eq!(picture_bounds(&page_after), page_after.inner_bounds());
+    assert_eq!(object(&app).item.content, before.item.content);
     assert!(menu_enabled(&app, "fit.contentProportionally"));
     assert!(!menu_enabled(&app, "fit.frameToContent"));
     run_ui(&mut app, "fit.contentProportionally", &json!({})).unwrap().unwrap();

@@ -4058,6 +4058,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mode = str_param(p, "mode").unwrap_or("fitProportionally").to_string();
     if p.get("ids").is_none_or(Value::is_null)
+        && p.get("id").is_none_or(Value::is_null)
         && let Some(anchor) = s.doc()?.selection.anchored
     {
         if mode != "fitProportionally" {
