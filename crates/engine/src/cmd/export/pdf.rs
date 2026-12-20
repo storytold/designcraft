@@ -1,13 +1,16 @@
 use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
+use designcraft_doc::page_range::{PageNumbering, resolve_page_range};
 use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
-/// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
+/// The `pages` parameter: a range string of positions ("1-3,5"), a list or a number of 1-based
+/// positions. A range of section page names is turned into positions before this, by
+/// `pageNumbering` (see `settings::page_numbering`).
 pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
     Ok(match p.get("pages") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(designcraft_pdf::parse_page_range(s, page_count).map_err(|e| bad(id, e.to_string()))?),
+        Some(Value::String(s)) => Some(resolve_page_range(None, s, page_count, PageNumbering::Absolute).map_err(|e| bad(id, e.to_string()))?),
         Some(Value::Array(a)) => {
             let mut v = Vec::new();
             for x in a {
@@ -696,7 +699,7 @@ mod page_list_tests {
     }
 
     /// The same selection written two ways exported different files: `"2,2"` is one page, because
-    /// `parse_page_range` keeps the first of a repeat, while `[2, 2]` was two copies of page 2.
+    /// the range reader keeps the first of a repeat, while `[2, 2]` was two copies of page 2.
     /// The list says which pages to export, not how many times.
     #[test]
     fn a_page_named_twice_is_exported_once_either_way() {

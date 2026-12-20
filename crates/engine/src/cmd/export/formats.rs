@@ -323,6 +323,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.exportPptx";
+    let p = &super::settings::page_numbering(s, ID, p)?;
     let st = s.doc()?;
     let line_breaks = match str_param(p, "lineBreaks") {
         None | Some("keep") => designcraft_pptx::LineBreaks::Keep,

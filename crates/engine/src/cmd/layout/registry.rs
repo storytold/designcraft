@@ -1149,7 +1149,8 @@ pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Ve
             if !trimmed.eq_ignore_ascii_case("all") && trimmed.split(',').any(|part| matches!(part.trim(), "" | "-")) {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
-            let pages = designcraft_pdf::parse_page_range(trimmed, count).map_err(|e| bad(id, e.to_string()))?;
+            let pages = designcraft_doc::page_range::resolve_page_range(None, trimmed, count, designcraft_doc::page_range::PageNumbering::Absolute)
+                .map_err(|e| bad(id, e.to_string()))?;
             if pages.is_empty() {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }

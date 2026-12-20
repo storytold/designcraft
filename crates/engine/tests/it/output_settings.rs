@@ -84,3 +84,33 @@ fn a_book_of_several_chapters_exports_with_a_preset() {
     assert!(e.contains("PDF/X-4"), "the refusal names the preset: {e}");
     s.execute("book.exportPdf", &json!({"preset": "PDF/X-4", "standard": "none"})).unwrap();
 }
+
+/// Print and Export PDF read `pages` as the page box names pages with `pageNumbering: "section"`,
+/// and as positions without it (FND-OUT-S11): front matter i–iv, a section "SecA:" numbered 1–5,
+/// then an unprefixed section numbered 1–3.
+#[test]
+fn section_page_numbering_reads_ranges_as_the_page_box_names_pages() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 12, "facingPages": false})).unwrap();
+    s.execute("layout.section", &json!({"page": 1, "startNumber": 1, "style": "lowerRoman"})).unwrap();
+    s.execute("layout.section", &json!({"page": 5, "startNumber": 1, "prefix": "SecA:"})).unwrap();
+    s.execute("layout.section", &json!({"page": 10, "startNumber": 1})).unwrap();
+    // Each page its own text, so exports of different pages differ.
+    for spread in 0..12 {
+        s.execute("frame.create", &json!({"spread": spread, "rect": [72, 72, 300, 200], "content": "text", "text": format!("Page {spread}")}))
+            .unwrap();
+    }
+
+    let print = |s: &mut Session, numbering: &str| {
+        s.execute("file.print", &json!({"printer": "Office", "dryRun": true, "pageNumbering": numbering, "pages": "ii-iii"}))
+    };
+    assert_eq!(print(&mut s, "section").unwrap()["pages"], 2);
+    assert!(print(&mut s, "absolute").is_err(), "page names aren't positions");
+
+    let by_name = pdf(&mut s, json!({"pageNumbering": "section", "pages": "SecA:2-SecA:4"}));
+    assert_eq!(by_name, pdf(&mut s, json!({"pages": "6-8"})), "the section's pages, as their positions name them");
+    assert_ne!(pdf(&mut s, json!({"pageNumbering": "section", "pages": "3"})), pdf(&mut s, json!({"pages": "3"})));
+
+    let refused = s.execute("file.exportPdf", &json!({"pageNumbering": "roman"})).unwrap_err().to_string();
+    assert!(refused.contains("absolute or section"), "{refused}");
+}

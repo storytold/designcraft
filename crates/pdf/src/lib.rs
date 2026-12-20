@@ -314,8 +314,6 @@ pub enum PdfError {
     NoPages,
     #[error("page {0} does not exist")]
     BadPage(usize),
-    #[error("bad page range `{0}`")]
-    BadRange(String),
     #[error("PDF writer error: {0}")]
     Write(String),
     /// A setting this writer can't honour.
@@ -324,46 +322,6 @@ pub enum PdfError {
 }
 
 pub type Result<T> = std::result::Result<T, PdfError>;
-
-/// Parse a 1-based page range like `"1-3, 5, 8-"` into 0-based indices (`count` pages in the
-/// document). `""` / `"all"` = every page.
-pub fn parse_page_range(s: &str, count: usize) -> Result<Vec<usize>> {
-    let t = s.trim();
-    if t.is_empty() || t.eq_ignore_ascii_case("all") {
-        return Ok((0..count).collect());
-    }
-    let bad = || PdfError::BadRange(s.to_string());
-    let num = |v: &str| v.trim().parse::<usize>().map_err(|_| bad());
-    let mut out = Vec::new();
-    // The pages selected so far, for ranges that overlap (`1-9, 2-8, …`): a set, not a search.
-    let mut selected = vec![false; count];
-    for part in t.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let (a, b) = match part.split_once('-') {
-            Some((a, b)) => {
-                let a = if a.trim().is_empty() { 1 } else { num(a)? };
-                let b = if b.trim().is_empty() { count } else { num(b)? };
-                (a, b)
-            }
-            None => {
-                let v = num(part)?;
-                (v, v)
-            }
-        };
-        if a == 0 || b == 0 || a > b {
-            return Err(bad());
-        }
-        for p in a..=b {
-            if p > count {
-                return Err(PdfError::BadPage(p));
-            }
-            if let Some(new) = selected.get_mut(p - 1).filter(|s| !**s) {
-                *new = true;
-                out.push(p - 1);
-            }
-        }
-    }
-    Ok(out)
-}
 
 impl From<craft_pdf::write::WriteError> for PdfError {
     fn from(error: craft_pdf::write::WriteError) -> Self {

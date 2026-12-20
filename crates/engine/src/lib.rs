@@ -871,22 +871,14 @@ impl Session {
         }
     }
 
-    /// The page a typed page reference means: `+n` is always absolute; otherwise a section page
-    /// name (section numbering) or a position (absolute numbering, or no page has that name).
+    /// The page a typed page reference means, as one reference of a page range reads: `+n` is
+    /// always the n-th page; with section numbering, `Prefix:N`, a page name or a section (its first
+    /// page) before a position; with the absolute-numbers preference, positions only.
     pub fn resolve_page(&self, s: &str) -> Option<usize> {
+        use designcraft_doc::page_range::{PageNumbering, resolve_page_reference};
         let d = self.active()?;
-        let n = d.doc.page_count();
-        let s = s.trim();
-        let pos = |t: &str| t.parse::<usize>().ok().filter(|k| (1..=n).contains(k)).map(|k| k - 1);
-        if let Some(t) = s.strip_prefix('+') {
-            return pos(t);
-        }
-        if !self.prefs.absolute_page_numbers
-            && let Some(i) = (0..n).find(|i| d.doc.page_name(*i).eq_ignore_ascii_case(s))
-        {
-            return Some(i);
-        }
-        pos(s)
+        let numbering = if self.prefs.absolute_page_numbers { PageNumbering::Absolute } else { PageNumbering::Section };
+        resolve_page_reference(Some(&d.doc), s, d.doc.page_count(), numbering).ok().map(|pages| *pages.start())
     }
 
     pub fn active(&self) -> Option<&DocState> {
