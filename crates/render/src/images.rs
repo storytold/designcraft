@@ -175,6 +175,8 @@ pub(crate) fn load_bytes(data: &AssetData, gate: bool) -> Option<Arc<Vec<u8>>> {
     let _reserved = (gate && fits).then(|| reserve(usize::try_from(data.len()).unwrap_or(usize::MAX), data.key(), None));
     match data.load() {
         Ok(bytes) => Some(bytes),
+        // A refusal is the caller's thread scope, not the link's state: another scope may read it.
+        Err(Unavailable::Denied) => None,
         Err(why) => {
             with(|c| c.mark_unavailable(data.key(), why, generation));
             None

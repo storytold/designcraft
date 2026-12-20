@@ -126,6 +126,7 @@ enum Miss {
     Absent,
     Modified,
     TooLarge,
+    Denied,
 }
 
 /// The bytes of the first candidate file ([`candidates`]) that holds `source`'s bytes: one of
@@ -137,10 +138,12 @@ pub fn read_linked(source: &LinkedSource, trusted: Option<Fingerprint>) -> Resul
         return Err(Unavailable::TooLarge);
     }
     let mut worst = Miss::Absent;
+    let mut denied = false;
     for path in candidates(source) {
         match read_candidate(&path, source, trusted) {
             Ok(loaded) => return Ok(loaded),
             Err(Miss::Absent) => {}
+            Err(Miss::Denied) => denied = true,
             Err(miss @ Miss::TooLarge) => worst = miss,
             Err(Miss::Modified) => {
                 if !matches!(worst, Miss::TooLarge) {
@@ -149,15 +152,24 @@ pub fn read_linked(source: &LinkedSource, trusted: Option<Fingerprint>) -> Resul
             }
         }
     }
+    if denied {
+        return Err(Unavailable::Denied);
+    }
     Err(match worst {
         Miss::Absent => Unavailable::Missing,
         Miss::Modified => Unavailable::Modified,
         Miss::TooLarge => Unavailable::TooLarge,
+        Miss::Denied => Unavailable::Denied,
     })
 }
 
 fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprint>) -> Result<Loaded, Miss> {
-    let meta = crate::io::file_metadata(path).ok_or(Miss::Absent)?;
+    let meta = match crate::io::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return Err(Miss::Absent),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(Miss::Denied),
+        Err(_) => return Err(Miss::Absent),
+    };
     let found = fingerprint_from(&meta);
     if found.size > MAX_LINKED_BYTES {
         return Err(Miss::TooLarge);
@@ -171,7 +183,11 @@ fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprin
         return Err(Miss::Modified);
     }
     // At most one byte past the size: a file that grew since is caught without reading it all.
-    let bytes = crate::io::read_capped(path, source.len).map_err(|_| Miss::Absent)?;
+    let bytes = match crate::io::read_capped(path, source.len) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(Miss::Denied),
+        Err(_) => return Err(Miss::Absent),
+    };
     if bytes.len() as u64 != source.len {
         return Err(Miss::Modified);
     }
@@ -224,6 +240,18 @@ mod tests {
     fn age(path: &Path, secs: u64) {
         let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn a_link_outside_the_read_roots_is_denied_not_missing() {
+        let dir = Dir::new("denied");
+        let path = dir.0.join("a.png");
+        std::fs::write(&path, b"original").unwrap();
+        let source = source_of(&path);
+        let roots = crate::file_access::AutomationRoots::none();
+        let refused = crate::file_access::confine(Some(&roots), || read_linked(&source, None));
+        assert_eq!(refused.err(), Some(Unavailable::Denied), "the roots refused the link");
+        assert!(read_linked(&source, None).is_ok(), "outside the roots the same link reads");
     }
 
     #[test]

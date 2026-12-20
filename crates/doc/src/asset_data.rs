@@ -41,6 +41,8 @@ pub enum Unavailable {
     Modified,
     #[error("the linked file is too large to load")]
     TooLarge,
+    #[error("the linked file is not allowed to be read")]
+    Denied,
     #[error("no loader for linked files")]
     NoLoader,
 }
