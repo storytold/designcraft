@@ -3586,9 +3586,9 @@ fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count()
 }
 
 #[test]
-fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
-    // 2500 rows of 100 columns fill the cell limit: the header row fits only at the final width
-    // of 50 columns (125,050 cells), not at the old one.
+fn header_rows_added_with_a_shrink_are_checked_at_the_final_size() {
+    // 2500 rows of 100 columns fill the cell limit: a header row added with a shrink fits only
+    // at the final size, not at the old one.
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
     s.edit(|d, _| {
@@ -3604,9 +3604,15 @@ fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
     };
     let (rows, cols, _) = table(&s);
     assert_eq!(rows * cols, designcraft_doc::MAX_TABLE_CELLS);
-    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": cols / 2})).unwrap();
+    // One body row fewer: the same number of rows in the end.
+    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "bodyRows": rows - 1})).unwrap();
+    assert_eq!(table(&s), (rows, cols, 1));
+    // The old table stays out of memory: one copy of the table at a time.
+    s.execute("edit.history.clear", &json!({})).unwrap();
+    // Half the columns: 2501 rows of 50 (125,050 cells).
+    s.execute("table.options", &json!({"table": tid, "headerRows": 2, "columns": cols / 2})).unwrap();
     let (nrows, ncols, header) = table(&s);
-    assert_eq!((ncols, header), (cols / 2, 1));
+    assert_eq!((ncols, header), (cols / 2, 2));
     assert!(nrows > rows, "the header row was added");
 }
 
