@@ -273,7 +273,7 @@ fn anchor_rows(list: &Value) -> Vec<(u64, String)> {
 /// The text anchors of the document file at `path`, none when it can't be read. They are read once per version of
 /// the file (its modification time), not on every pass, so a save there or the file appearing reads them again.
 fn other_document_anchors(app: &mut DesignApp, ui: &Ui, path: &str) -> Vec<(u64, String)> {
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let modified = designcraft_engine::io::metadata(path).and_then(|m| m.modified()).ok();
     let cache = ui.make_persistent_id(("interactive-button-anchors", path, modified));
     if let Some(list) = ui.data(|d| d.get_temp::<Vec<(u64, String)>>(cache)) {
         return list;
