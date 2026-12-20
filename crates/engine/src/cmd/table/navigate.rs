@@ -214,9 +214,13 @@ pub(crate) fn extend_cells(s: &mut Session, arrow: Arrow) -> Result<Value> {
             c1: cs.range.c1.min(last_col),
         })
     });
-    // The focus is the range's corner opposite the anchor cell.
-    let mut fr = if anchor.r0 <= from.r0 { from.r1 } else { from.r0 };
-    let mut fc = if anchor.c0 <= from.c0 { from.c1 } else { from.c0 };
+    // The focus the last extension left, while nothing has changed since; otherwise the range's
+    // corner opposite the anchor cell. A merged cell widens the range on the other axis, so the
+    // corner alone would move the focus there.
+    let st = s.doc()?;
+    let held = s.cell_focus.filter(|(sel, rev, _)| *rev == st.revision && st.selection.cells == Some(*sel)).map(|(_, _, f)| f);
+    let (mut fr, mut fc) =
+        held.unwrap_or((if anchor.r0 <= from.r0 { from.r1 } else { from.r0 }, if anchor.c0 <= from.c0 { from.c1 } else { from.c0 }));
     let step = arrow.step(tb.options.direction);
     // Step until the range changes: a step inside a merged cell can leave the range as it was.
     let range = loop {
@@ -244,13 +248,16 @@ pub(crate) fn extend_cells(s: &mut Session, arrow: Arrow) -> Result<Value> {
             break range;
         }
     };
+    let cells = TableSel { story: t.story, table: c.table, range };
     let st = s.doc_mut()?;
     st.selection = Selection {
-        cells: Some(TableSel { story: t.story, table: c.table, range }),
+        cells: Some(cells),
         text: Some(TextSel { anchor: 0, focus: 0, cell: Some(CellAddr { table: c.table, row, col }), ..t }),
         ..Default::default()
     };
     st.bump_revision();
+    let rev = st.revision;
+    s.cell_focus = Some((cells, rev, (fr, fc)));
     Ok(json!({"range": range}))
 }
 

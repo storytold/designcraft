@@ -2089,6 +2089,23 @@ fn shift_arrows_grow_and_shrink_the_cell_range_from_its_anchor() {
 }
 
 #[test]
+fn reversing_an_extension_across_a_merged_cell_returns_to_the_anchor_cell() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 2})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 2], "cols": [1, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    s.execute("table.select", &json!({"rows": [1, 1], "cols": [0, 0]})).unwrap();
+    s.execute("table.toggleSelection", &json!({})).unwrap();
+    let anchor = s.doc().unwrap().selection.text.unwrap().cell.unwrap();
+    s.execute("table.extendSelection", &json!({"dir": "right"})).unwrap();
+    let wide = cell_range(&s);
+    assert!(wide.r0 < anchor.row && wide.r1 > anchor.row, "the merged cell widens the rows: {wide:?}");
+    s.execute("table.extendSelection", &json!({"dir": "left"})).unwrap();
+    let back = cell_range(&s);
+    assert_eq!((back.r0, back.r1, back.c0, back.c1), (anchor.row, anchor.row, anchor.col, anchor.col), "{back:?}");
+}
+
+#[test]
 fn row_in_frame_moves_stay_inside_the_frame_s_rows() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();

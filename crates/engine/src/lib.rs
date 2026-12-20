@@ -795,6 +795,9 @@ pub struct Session {
     /// (which is also the start of the next line): the caret, and the document revision after the
     /// move. Any other move, selection change or edit makes it stale.
     pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
+    /// The focus cell (row, column) of the cell range the last `table.extendSelection` made, with
+    /// that range and the document revision after it. Any other selection change makes it stale.
+    pub(crate) cell_focus: Option<(designcraft_doc::TableSel, u64, (usize, usize))>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
@@ -870,6 +873,7 @@ impl Session {
             text_unit: None,
             typing_format: None,
             line_end_caret: None,
+            cell_focus: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
@@ -1219,6 +1223,18 @@ impl Session {
                 let st = self.doc()?;
                 if !st.doc.stories.iter().any(|(sid, x)| story.is_none_or(|n| sid.0 == n) && x.find_table(table).is_some()) {
                     return Err(EngineError::Disabled(id.into(), format!("no table {table}")));
+                }
+                return Ok(());
+            }
+            // `story` alone names that story's first table.
+            if cmd::has_doc(self).is_ok()
+                && cmd::takes_table(spec)
+                && params.get("table").is_none()
+                && let Some(story) = cmd::table_story(params, id)?
+            {
+                let st = self.doc()?;
+                if !st.doc.story(StoryId(story)).is_some_and(|x| x.paras.iter().any(|p| p.table.is_some())) {
+                    return Err(EngineError::Disabled(id.into(), format!("no table in story {story}")));
                 }
                 return Ok(());
             }

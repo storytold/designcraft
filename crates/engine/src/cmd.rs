@@ -382,11 +382,16 @@ pub(crate) fn named_targets(spec: &CommandSpec, p: &Value) -> Option<Vec<ItemId>
     id_param(p, "id").map(|i| vec![i])
 }
 
+/// Whether the command's params document `table?`, so a call can name the table it acts on.
+pub(crate) fn takes_table(spec: &CommandSpec) -> bool {
+    spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?")
+}
+
 /// The table a call names with `table`, for a command whose params document an optional `table`.
 /// `None` when the call names no table. A `table` that is present but not a non-negative integer,
 /// `null` included, is an error. [`table_story`] reads the `story` that goes with it.
 pub(crate) fn named_table(spec: &CommandSpec, p: &Value, cmd: &str) -> Result<Option<u64>> {
-    if !spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?") {
+    if !takes_table(spec) {
         return Ok(None);
     }
     match p.get("table") {
