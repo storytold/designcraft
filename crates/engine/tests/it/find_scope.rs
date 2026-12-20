@@ -35,7 +35,8 @@ fn all_documents_finds_changes_and_steps_through_every_open_document() {
     let docs: BTreeSet<u64> = found.as_array().unwrap().iter().map(|m| m["document"].as_u64().unwrap()).collect();
     assert_eq!(docs, BTreeSet::from([0, 1]), "matches come from both documents with a match: {found}");
 
-    // Find Next goes through the first document, then the second, then stops.
+    // Find Next goes through the first document from its caret, then the second, then stops.
+    s.execute("text.select", &json!({"story": a, "anchor": 0, "focus": 0})).unwrap();
     let mut visited = Vec::new();
     loop {
         let hit = s.execute("find.next", &all(json!({}))).unwrap();
