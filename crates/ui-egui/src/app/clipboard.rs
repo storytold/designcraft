@@ -72,6 +72,12 @@ impl DesignApp {
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        // Paste Before and Paste After refuse once another app has copied since the rows or
+        // columns were copied here.
+        if matches!(id, "table.pasteBefore" | "table.pasteAfter") {
+            self.clipboard_is_elsewhere();
+            return Pasted::Params { params, dropped: Vec::new() };
+        }
         let cells = self.session.active().is_some_and(|d| d.selection.cells.is_some());
         let in_cell = self.session.active().is_some_and(|d| d.selection.text.is_some_and(|t| t.cell.is_some()));
         let text_only = self.session.prefs.paste_from_other_apps == designcraft_engine::PasteFrom::TextOnly;
@@ -189,12 +195,6 @@ impl DesignApp {
             self.session.copied_tracks = None;
         }
         elsewhere
-    }
-
-    /// Before Table › Paste Before or Paste After from a menu, the palette or a shortcut: drop the
-    /// copied rows or columns when another app has copied since, so the command refuses.
-    pub(crate) fn drop_replaced_track_copy(&mut self) {
-        self.clipboard_is_elsewhere();
     }
 
     /// Paste found nothing on the clipboard it can paste: say so on the status line, and aloud,

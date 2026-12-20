@@ -112,9 +112,6 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::table_sort_form::open(app);
         return;
     }
-    if matches!(id, "table.pasteBefore" | "table.pasteAfter") {
-        app.drop_replaced_track_copy();
-    }
     if params.is_null() && matches!(id, "table.insertRow" | "table.insertColumn") {
         crate::dialogs::open_insert_tracks(app, id == "table.insertRow");
         return;
