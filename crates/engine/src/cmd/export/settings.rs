@@ -123,7 +123,7 @@ pub fn from_params(kind: OutputKind, id: &str, v: &Value, unknown: Unknown) -> R
     check_pdf_options(id, &obj, 1)?;
     if kind == OutputKind::Print {
         let spreads = obj.get("spreads").and_then(Value::as_bool).unwrap_or(false);
-        crate::cmd::print::PageOrder::parse(&obj, spreads)?;
+        crate::cmd::print::PageOrder::parse(id, &obj, spreads)?;
         crate::cmd::print::build_job(id, &obj, String::new(), None)?;
     }
     Ok(OutputParams(m))
@@ -273,7 +273,7 @@ fn resolve(
         (None, true) => match stored {
             Stored::Book => return Err(bad(id, "useDocumentSettings needs one document; a book has several")),
             Stored::Document(doc) => match doc.settings.output.get(kind) {
-                Some(settings) => from_params(kind, id, &Value::Object(settings.0.clone()), Unknown::Refuse).map_err(|e| from_document(e, kind))?.0,
+                Some(settings) => stored_base(kind, id, &settings.0, given)?,
                 None => Map::new(),
             },
         },
@@ -285,6 +285,29 @@ fn resolve(
         }
     }
     Ok(Value::Object(merged))
+}
+
+/// The document's stored settings of `kind`, as the base `given`'s keys merge over. A stored value
+/// this build refuses (a profile that isn't installed, say) is refused only while it stays in
+/// effect: when `given`'s keys of `kind` replace or remove it, the stored settings are the base as
+/// they are, and the later merge of `given` leaves the result valid.
+fn stored_base(kind: OutputKind, id: &str, stored: &Map<String, Value>, given: &Map<String, Value>) -> Result<Map<String, Value>> {
+    let err = match from_params(kind, id, &Value::Object(stored.clone()), Unknown::Refuse) {
+        Ok(settings) => return Ok(settings.0),
+        Err(e) => e,
+    };
+    // Only `given`'s keys of `kind` merge here: its per-job keys aren't settings, and a stored key
+    // this build doesn't know stays in the trial so it is still refused.
+    let mut trial = stored.clone();
+    for (k, v) in given {
+        if k != "preset" && k != "useDocumentSettings" && keys(kind).contains(&k.as_str()) {
+            merge_setting(&mut trial, k, v);
+        }
+    }
+    match from_params(kind, id, &Value::Object(trial), Unknown::Refuse) {
+        Ok(_) => Ok(stored.clone()),
+        Err(_) => Err(from_document(err, kind)),
+    }
 }
 
 /// The explicit setting `v` at `key` over `base`, as [`merge`] does, with two forms the command reads alike made one

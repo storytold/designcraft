@@ -13,6 +13,7 @@ pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
         Some(Value::String(s)) => Some(resolve_page_range(None, s, page_count, PageNumbering::Absolute).map_err(|e| bad(id, e.to_string()))?),
         Some(Value::Array(a)) => {
             let mut v = Vec::new();
+            let mut seen = vec![false; page_count];
             for x in a {
                 let n = x
                     .as_u64()
@@ -22,7 +23,8 @@ pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
                 // A page named twice is one page, as `"2,2"` already is: the list says which
                 // pages to export, not how many times. `[2, 2]` exported two copies of page 2
                 // while `"2,2"` exported one.
-                if !v.contains(&(n - 1)) {
+                // `n` is in `1..=page_count`, checked above.
+                if !std::mem::replace(&mut seen[n - 1], true) {
                     v.push(n - 1);
                 }
             }

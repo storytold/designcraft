@@ -81,6 +81,8 @@ pub struct Unwritten {
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
     pub hyphenation_exceptions: usize,
+    /// Output settings kinds stored with the document (`pdfExport`, `print`): not written at all.
+    pub output_settings: usize,
 }
 
 impl Unwritten {
@@ -92,9 +94,14 @@ impl Unwritten {
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
-/// hyphenation exceptions belong to the document.
+/// hyphenation exceptions and stored output settings belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    let output = &d.settings.output;
+    let all = Unwritten {
+        hyphenation_exceptions: d.hyphenation_exceptions.len(),
+        output_settings: usize::from(output.pdf_export.is_some()) + usize::from(output.print.is_some()),
+        ..Unwritten::default()
+    };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),

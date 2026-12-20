@@ -211,6 +211,8 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
     let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
     let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
+    let output_settings = count("outputSettings");
+    let output_line = tr(app, "Output settings stored with the document (PDF export, print)");
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);
         if notes > 0 {
@@ -221,6 +223,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if exceptions > 0 {
             Text::new(format!("•  {exception_line}")).shade(Shade::Muted).show(ui);
+        }
+        if output_settings > 0 {
+            Text::new(format!("•  {output_line}")).shade(Shade::Muted).show(ui);
         }
         Text::new(keeps.clone()).show(ui);
         check(ui, d, "dontAskAgain", again.clone(), true);

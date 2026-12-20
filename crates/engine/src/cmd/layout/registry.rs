@@ -1146,7 +1146,7 @@ pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Ve
             if trimmed.is_empty() {
                 return Err(bad(id, "empty page range (use \"all\" or a 1-based range like \"1-5, 8\")"));
             }
-            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split(',').any(|part| matches!(part.trim(), "" | "-")) {
+            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split([',', ';']).any(|part| matches!(part.trim(), "" | "-")) {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
             let pages = designcraft_doc::page_range::resolve_page_range(None, trimmed, count, designcraft_doc::page_range::PageNumbering::Absolute)
@@ -1509,6 +1509,7 @@ mod page_index_tests {
             json!("1,,3"),
             json!("-"),
             json!("1, -"),
+            json!("1;-"),
             json!("0"),
             json!("0-2"),
             json!("4-2"),

@@ -9,6 +9,14 @@
 //! first such page at or after the range start; `Prefix:N-` stops at the end of that section.
 //! Pages come out in the order named, each once. With [`PageNumbering::Absolute`] pages are
 //! positions only (`+n` too).
+//!
+//! A prefix used by several sections names the first of them, in `Prefix:N` and alone; the later
+//! sections' pages are reached by their shown names or `+n`.
+//!
+//! Range text is read up to [`MAX_RANGE_CHARS`] characters, or up to the most that
+//! [`format_page_range`] can write for the document when that is more: its page count times the
+//! longest page name or `+n` form plus two for the `, ` between runs. So every range the writer
+//! produces reads back, however scattered the selection.
 
 use std::ops::RangeInclusive;
 
@@ -17,7 +25,8 @@ use craft_pages::print_range::{AbsoluteMarker, PageGroup, PageNames, PageResolve
 
 use crate::{Document, Section};
 
-/// The longest range text read, in characters.
+/// The longest range text read for a document whose pages take fewer characters to write, in
+/// characters.
 pub const MAX_RANGE_CHARS: usize = 10_000;
 
 /// How a range names pages.
@@ -43,15 +52,17 @@ pub enum PageRangeError {
     /// A range whose start comes after its end.
     #[error("{0}")]
     Backwards(String),
-    #[error("a page range has at most 10,000 characters")]
-    TooLong,
+    /// Text over the length limit for the document, which the variant holds.
+    #[error("a page range has at most {0} characters")]
+    TooLong(usize),
 }
 
 /// The pages `text` names (0-based) in a document of `count` pages, in the order named, each once.
 /// Trimmed empty text or `all` (any case) is every page. `doc` gives the section names; without
 /// it, or with [`PageNumbering::Absolute`], pages are positions only.
 pub fn resolve_page_range(doc: Option<&Document>, text: &str, count: usize, numbering: PageNumbering) -> Result<Vec<usize>, PageRangeError> {
-    let t = checked(text)?;
+    let names = Names::new(doc, count, numbering);
+    let t = names.checked(text, count)?;
     if t.is_empty() || t.eq_ignore_ascii_case("all") {
         return Ok((0..count).collect());
     }
@@ -65,7 +76,6 @@ pub fn resolve_page_range(doc: Option<&Document>, text: &str, count: usize, numb
     {
         return Err(PageRangeError::Bad(format!("bad page range `{part}`")));
     }
-    let names = Names::new(doc, count, numbering);
     match names.resolver(count).select(Some(t), Subset::All, false) {
         // Only empty parts (`,,`): nothing named.
         Err(RangeError::NoPages) => Ok(Vec::new()),
@@ -81,8 +91,9 @@ pub fn resolve_page_reference(
     count: usize,
     numbering: PageNumbering,
 ) -> Result<RangeInclusive<usize>, PageRangeError> {
-    let t = checked(text)?;
-    Names::new(doc, count, numbering).resolver(count).reference(t).map_err(|e| error(e, t))
+    let names = Names::new(doc, count, numbering);
+    let t = names.checked(text, count)?;
+    names.resolver(count).reference(t).map_err(|e| error(e, t))
 }
 
 /// The range text naming the 0-based `pages` of `doc` (any order, repeats allowed): sorted runs
@@ -93,14 +104,6 @@ pub fn resolve_page_reference(
 pub fn format_page_range(doc: &Document, pages: &[usize], numbering: PageNumbering) -> String {
     let count = doc.page_count();
     Names::new(Some(doc), count, numbering).resolver(count).format(pages)
-}
-
-/// `text` trimmed, unless it is over the length limit.
-fn checked(text: &str) -> Result<&str, PageRangeError> {
-    if text.chars().nth(MAX_RANGE_CHARS).is_some() {
-        return Err(PageRangeError::TooLong);
-    }
-    Ok(text.trim())
 }
 
 fn rules() -> RangeRules {
@@ -130,7 +133,9 @@ impl Names {
     }
 
     /// Each page's name ([`Document::page_name`]) and each section as a group named by its prefix,
-    /// numbered as its pages show their numbers, computed in one pass over the pages.
+    /// numbered as its pages show their numbers, computed in one pass over the pages. Sections
+    /// sharing a prefix each get a group under it; craft-pages reads a group name as the first
+    /// group with it, so the prefix names the first of those sections.
     fn sections(doc: &Document, count: usize) -> Self {
         let numbers = doc.page_numbers(count);
         let mut sections: Vec<&Section> = doc.sections.iter().filter(|s| s.start < count).collect();
@@ -155,6 +160,25 @@ impl Names {
             groups.push(PageGroup { name: sec.prefix.trim_end_matches(':').to_string(), first: sec.start, numbers: shown });
         }
         Names { labels, groups }
+    }
+
+    /// The longest range text read for a document of `count` pages: [`MAX_RANGE_CHARS`], or the
+    /// most [`format_page_range`] can write when that is more. Each page takes at most its longest
+    /// form (a name, or `+n`, which is also as long as any position) and two characters after it
+    /// (`-` or `, `).
+    fn max_chars(&self, count: usize) -> usize {
+        let plus = count.to_string().len() + 1;
+        let longest = self.labels.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(plus);
+        MAX_RANGE_CHARS.max(count.saturating_mul(longest + 2))
+    }
+
+    /// `text` trimmed, unless it is over the length limit for a document of `count` pages.
+    fn checked<'t>(&self, text: &'t str, count: usize) -> Result<&'t str, PageRangeError> {
+        let limit = self.max_chars(count);
+        if text.chars().nth(limit).is_some() {
+            return Err(PageRangeError::TooLong(limit));
+        }
+        Ok(text.trim())
     }
 
     fn resolver(&self, count: usize) -> PageResolver<'_> {
@@ -225,7 +249,15 @@ mod tests {
             assert_eq!(section(every), Ok((0..n).collect()), "{every:?}");
         }
         let long = "1,".repeat(MAX_RANGE_CHARS / 2) + "1";
-        assert_eq!(section(&long), Err(PageRangeError::TooLong));
+        assert!(matches!(section(&long), Err(PageRangeError::TooLong(_))));
+
+        // Every other page of a large document writes out longer than the small document's limit,
+        // and still reads back.
+        let big = Document::new(&NewDocument { pages: 5_000, facing_pages: false, ..NewDocument::default() });
+        let every_other: Vec<usize> = (0..big.page_count()).step_by(2).collect();
+        let text = format_page_range(&big, &every_other, PageNumbering::Absolute);
+        assert!(text.chars().count() > long.chars().count(), "{} characters", text.chars().count());
+        assert_eq!(resolve_page_range(Some(&big), &text, big.page_count(), PageNumbering::Absolute), Ok(every_other));
     }
 
     fn style() -> impl Strategy<Value = NumberStyle> {

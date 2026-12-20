@@ -85,9 +85,25 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
-    let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
+    // Each layout's name and its pages as range text, written in the numbering the dialog sends as `pageNumbering`.
+    let numbering = super::typed_page_numbering(app);
+    let layouts: Vec<(String, String)> = app
+        .session
+        .active()
+        .map(|st| {
+            st.doc
+                .layouts()
+                .into_iter()
+                .map(|l| {
+                    let pages: Vec<usize> = (l.start..l.end).collect();
+                    let text = designcraft_doc::page_range::format_page_range(&st.doc, &pages, numbering);
+                    (l.name, text)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let layout_options: Vec<(String, String)> =
-        std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
+        std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|(name, _)| (name.clone(), name.clone()))).collect();
     // Pages of several documents of a book are merged, which keeps no standard and no tags. A range the engine rejects
     // is not known to be one document's pages, so nothing is offered for it either.
     let range = book_export_range(d);
@@ -123,8 +139,8 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                             && !d.b("book")
                             && let Some(next) = picker(ui, "layout", &tr("Layout\u{2026}"), &tr("Layout\u{2026}"), &layout_options, false)
                         {
-                            let pages = match layouts.iter().find(|l| l.name == next) {
-                                Some(l) => format!("{}-{}", l.start.saturating_add(1), l.end),
+                            let pages = match layouts.iter().find(|(name, _)| *name == next) {
+                                Some((_, pages)) => pages.clone(),
                                 None => "all".to_owned(),
                             };
                             d.fields.insert("pages".into(), json!(pages));
