@@ -5026,21 +5026,27 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Some(v) = d.n("kerningIncrement").filter(|v| v.is_finite()) {
                 doc["kerningIncrement"] = json!(v.clamp(1.0, 1000.0));
             }
-            let mut adv = json!({});
-            for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
-                if let Some(v) = d.n(&format!("adv.{k}")) {
-                    adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
-                }
-            }
-            doc["advancedType"] = adv;
-            doc["overprintBlack"] = json!(d.b("overprintBlack"));
-            doc["glyphFallback"] = json!(d.b("glyphFallback"));
-            if let Some(using) = d.fields.get("composeUsing").filter(|v| v.is_string()) {
-                doc["composeUsing"] = using.clone();
-            }
+            type_and_word_list_preferences(&d, &mut doc);
             app.run("document.preferences", doc)
         }
         _ => confirm_part5(app, d),
+    }
+}
+
+/// Preferences' Advanced Type, Appearance of Black, glyph fallback and Compose Using, into the
+/// `document.preferences` parameters.
+fn type_and_word_list_preferences(d: &Dialog, doc: &mut Value) {
+    let mut adv = json!({});
+    for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
+        if let Some(v) = d.n(&format!("adv.{k}")) {
+            adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
+        }
+    }
+    doc["advancedType"] = adv;
+    doc["overprintBlack"] = json!(d.b("overprintBlack"));
+    doc["glyphFallback"] = json!(d.b("glyphFallback"));
+    if let Some(using) = d.fields.get("composeUsing").filter(|v| v.is_string()) {
+        doc["composeUsing"] = using.clone();
     }
 }
 
