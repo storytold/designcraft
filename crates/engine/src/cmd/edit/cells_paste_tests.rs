@@ -70,7 +70,10 @@ fn a_grid_that_does_not_fit_changes_nothing() {
     // Two columns from the last column; two rows from the last row.
     for (r, c) in [(0, 2), (2, 0)] {
         select(&mut s, r, c);
-        assert!(s.execute("edit.paste", &json!({"text": "a\tb\nc\td\n"})).is_err(), "{r},{c}");
+        let refused = s.execute("edit.paste", &json!({"text": "a\tb\nc\td\n"})).unwrap_err();
+        // Told to the user as it is: the grid's real size, not a parameter error.
+        assert!(matches!(refused, crate::EngineError::Other(_)), "{r},{c}: {refused:?}");
+        assert!(refused.to_string().contains("needs 2 rows and 2 columns"), "{r},{c}: {refused}");
         assert_eq!(texts(&tbl(&s, sid, tid)), before);
     }
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "a refused paste makes no undo step");
