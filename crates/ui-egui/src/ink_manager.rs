@@ -598,8 +598,8 @@ mod tests {
             }
             steps(h, 2);
         }
-        fn focused(h: &Harness<'_, Fixture>) -> Option<String> {
-            h.query_by(|node| node.is_focused()).and_then(|node| node.label())
+        fn focused(h: &Harness<'_, Fixture>, name: impl Fn(&str) -> bool) -> bool {
+            h.query_by(|node| node.is_focused() && node.label().is_some_and(|label| name(&label))).is_some()
         }
 
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -624,21 +624,18 @@ mod tests {
         );
         steps(&mut h, 3);
 
-        let mut seen = Vec::new();
-        while focused(&h).as_deref() != Some("Cyan") {
-            assert!(seen.len() < 12, "Tab reaches the first row: {seen:?}");
+        for tabs in 0.. {
+            if focused(&h, |name| name == "Cyan") {
+                break;
+            }
+            assert!(tabs < 12, "Tab reaches the first row");
             key(&mut h, Key::Tab);
-            seen.push(focused(&h));
         }
         key(&mut h, Key::ArrowRight);
-        assert_eq!(focused(&h).as_deref(), Some("Print plate: Cyan"), "Right moves from the row into its toggle");
+        assert!(focused(&h, |name| name == "Print plate: Cyan"), "Right moves from the row into its toggle");
         key(&mut h, Key::ArrowRight);
-        assert_eq!(focused(&h).as_deref(), Some("Neutral Density: Cyan"), "Right moves on into its density field");
+        assert!(focused(&h, |name| name == "Neutral Density: Cyan"), "Right moves on into its density field");
         key(&mut h, Key::Tab);
-        let after = focused(&h);
-        assert!(
-            after.as_deref().is_some_and(|name| !name.contains("Cyan") && !name.contains("Gold")),
-            "Tab leaves the table from the field: {after:?}"
-        );
+        assert!(focused(&h, |name| !name.contains("Cyan") && !name.contains("Gold")), "Tab leaves the table from the field for a control under it");
     }
 }
