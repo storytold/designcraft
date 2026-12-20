@@ -520,7 +520,14 @@ fn stored_font_settings(app: &DesignApp) -> FontPickerSettings {
     s.names_in_english = prefs.show_font_names_in_english;
     s.preview = FONT_PREVIEW_SIZES[usize::from(app.ui.font_preview_size).min(FONT_PREVIEW_SIZES.len() - 1)];
     s.sample_text = Some(app.ui.font_sample.clone());
+    // The interface language's fonts list first, as a group under the recent fonts ([`picker_language`]).
+    s.language_fonts_first = true;
     s
+}
+
+/// The interface language as the BCP 47 code the font picker reads (`app.ui.language` is empty for English).
+fn picker_language(lang: &str) -> &str {
+    if lang.is_empty() { "en" } else { lang }
 }
 
 /// Stores what `s` changed of [`stored_font_settings`]: preferences through `prefs.set`, the sample in the window's state.
@@ -755,7 +762,8 @@ enum FontFieldPicked {
 /// A font field: the shared font picker over the fonts the active document sees (its own ahead of the shared ones), in
 /// `at` or in the flow. A family installed in two technologies lists as `"<family> (TT)"` and `"<family> (OTF)"`, and a
 /// pick stores that name, which the fonts resolve within its technology. Its list has the filter chips with the sets
-/// Recently Added, Installed Fonts, Added Fonts and Document Fonts ([`font_sets`]), the format icons, the sample texts
+/// Recently Added, Installed Fonts, Added Fonts and Document Fonts ([`font_sets`]), the interface language's fonts as a
+/// group under the recent fonts, the format icons, the sample texts
 /// of [`FONT_SAMPLES`] and the selected text as its preview. Returns what was picked, and the settings when the pass
 /// changed them (stars, recent fonts, the sample text and size), for the caller to store.
 fn show_font_field(
@@ -809,7 +817,8 @@ fn show_font_field(
         .distinct_duplicates(true)
         .sets(&sets)
         .sample_texts(&samples)
-        .preview_text(&sample);
+        .preview_text(&sample)
+        .ui_language(picker_language(lang));
     if !spec.rows.is_empty() {
         picker = picker.host(&groups);
     }
