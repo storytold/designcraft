@@ -653,12 +653,21 @@ mod framework {
             selected.filter(|&at| tree[at].structural()).and_then(|at| tree[at].element).map_or(TagTarget::Nothing, TagTarget::Element)
         };
         let move_params = selected.map(|at| moves(&tree, at)).unwrap_or_default();
-        // Key focus goes back to the control an action left (its id changed with the edit); a move the edit made
-        // impossible hands it to the moved row. A request that has not landed after a few passes is dropped.
+        // Key focus goes back to the control an action left (its id changed with the edit). A Move Up or Move Down the
+        // edit made impossible hands it to the other one, else to the moved row. A request that has not landed after a
+        // few passes is dropped.
         let tries = draft.refocus.map_or(0, |(_, tries)| tries);
         let wants = match draft.refocus.map(|(r, _)| r).filter(|_| editable) {
             Some(Refocus::Action(key)) if MOVES.iter().position(|(k, ..)| *k == key).is_some_and(|i| move_params[i].is_none()) => {
-                draft.selected.map(Refocus::Row)
+                let other = match key {
+                    "move-up" => Some(1),
+                    "move-down" => Some(0),
+                    _ => None,
+                };
+                match other.filter(|&i| move_params[i].is_some()) {
+                    Some(i) => Some(Refocus::Action(MOVES[i].0)),
+                    None => draft.selected.map(Refocus::Row),
+                }
             }
             other => other,
         };
@@ -4264,6 +4273,28 @@ mod ui223_tags_xml_workflow_tests {
             assert_eq!(h.state().app.session.active().unwrap().doc.item(id).unwrap().xml_tag, "Body");
         }
         no_replay(&mut h);
+    }
+
+    #[test]
+    fn a_move_that_reaches_the_top_hands_key_focus_to_the_other_move() {
+        use egui_kittest::kittest::NodeT as _;
+        let mut app = app();
+        let (_, upper) = frame(&mut app, "Upper", 72.0);
+        let (_, lower) = frame(&mut app, "Lower", 240.0);
+        app.run("xml.tag", json!({"tag":"Body","ids":[upper.0, lower.0]})).unwrap();
+        app.run("selection.set", json!({"ids":[]})).unwrap();
+        let name = structure_name(&mut app, lower);
+        let mut h = fixture(app);
+        let row = structure_row(&h, &name);
+        click_rect(&mut h, row.rect);
+        let up = node(&h, "Button", "Move Up");
+        tab_to(&mut h, up.id);
+        key(&mut h, Key::Enter);
+        let first = h.state_mut().app.session.execute("xml.structure", &json!({})).unwrap()["elements"][0]["id"].clone();
+        assert_eq!(first, json!(lower.0), "the row moved to the top");
+        assert!(node(&h, "Button", "Move Up").facts.as_ref().is_some_and(|facts| facts.disabled));
+        let focused = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, name).accesskit_node().is_focused();
+        assert!(focused("Move Down"), "key focus is not lost when the pressed move turns off");
     }
 
     #[test]
