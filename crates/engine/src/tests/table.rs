@@ -3395,3 +3395,44 @@ fn converting_a_table_to_text_keeps_its_anchored_objects() {
     assert_eq!(after[0].0, None, "in the story's own text");
     assert_eq!(after[0].1, before[0].1, "as the same item");
 }
+
+/// An image whose caption is an object anchored in a table caption keeps that caption when the
+/// table caption moves to the other side of the table.
+#[test]
+fn an_image_keeps_its_caption_object_when_the_table_caption_moves() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let (image, caption) = s
+        .edit(|d, _| {
+            let lid = d.default_layer();
+            // The caption: an anchored text frame in the table caption's paragraph.
+            let rect = designcraft_geom::Rect::new(0.0, 0.0, 60.0, 20.0);
+            let (caption, _) = d.add_text_frame(doc::SpreadRef::Doc(0), rect, lid, "Figure", doc::ParaFormat::default())?;
+            let cap = d.item(caption).cloned().ok_or(doc::DocError::Invalid("no caption frame".into()))?;
+            if let Some(sp) = d.spread_mut(doc::SpreadRef::Doc(0)) {
+                sp.items.retain(|i| i.id != caption);
+            }
+            // The image, anchored before the table, captioned by that frame.
+            let image = doc::ItemId(d.alloc());
+            let mut img = doc::Item::new(image, lid, doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+            img.content = doc::Content::Graphic(crate::cmd::table::cell_graphic(
+                doc::AssetId(999),
+                (60.0, 20.0),
+                designcraft_geom::Affine::IDENTITY,
+                doc::Fitting::FitProportionally,
+            ));
+            let st = d.story_mut(doc::StoryId(sid)).ok_or(doc::DocError::NoStory(doc::StoryId(sid)))?;
+            let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+            st.insert_object(at, doc::AnchoredObject { item: cap, position: Default::default(), caption_id: None });
+            st.insert_object(0, doc::AnchoredObject { item: img, position: Default::default(), caption_id: Some(caption) });
+            Ok((image, caption))
+        })
+        .unwrap();
+    check(&s);
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let img = st.objects.iter().find(|o| o.item.id == image).expect("the image is still anchored");
+    assert_eq!(img.caption_id, Some(caption), "the image keeps its caption object");
+}
