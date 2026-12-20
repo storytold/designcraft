@@ -264,19 +264,13 @@ impl Writer {
             return Ok(());
         }
         for c in s.chars() {
-            let m = self.next.take().or(self.mode);
-            let start = self.out.text.len();
-            match m {
-                Some(Mode::Upper) => self.out.text.extend(c.to_uppercase()),
-                Some(Mode::Lower) => self.out.text.extend(c.to_lowercase()),
-                None => self.out.text.push(c),
-            }
-            // A case mapping adds at most a few characters, so the check after it allocates at
-            // most that much past the budget.
-            if self.used() > self.room {
-                self.out.text.truncate(start);
-                return Err(over(self.room));
-            }
+            let mapped: Vec<char> = match self.next.take().or(self.mode) {
+                Some(Mode::Upper) => c.to_uppercase().collect(),
+                Some(Mode::Lower) => c.to_lowercase().collect(),
+                None => vec![c],
+            };
+            self.fits(mapped.iter().map(|m| m.len_utf8()).sum())?;
+            self.out.text.extend(mapped);
         }
         Ok(())
     }

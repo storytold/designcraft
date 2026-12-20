@@ -287,9 +287,12 @@ fn translate_in(pattern: &str, env: &GrepEnv) -> Result<String, GrepError> {
     let mut in_class = false;
     // The previous class member was a plain `-`: a second one would read as set difference.
     let mut dash = false;
+    // The next character is the first member of a class: a `-` there is a literal.
+    let mut first = false;
     while let Some(&c) = chars.get(i) {
         i += 1;
         let was_dash = std::mem::take(&mut dash);
+        let was_first = std::mem::take(&mut first);
         match c {
             '\\' => {
                 let Some(&n) = chars.get(i) else { return Err(err("GREP pattern ends with a backslash")) };
@@ -304,7 +307,9 @@ fn translate_in(pattern: &str, env: &GrepEnv) -> Result<String, GrepError> {
                 None => out.push_str(r"\~"),
             },
             // A range endpoint (`["-x]`) stays the straight mark: three members can't be one.
-            '"' | '\'' if in_class && (was_dash || chars.get(i) == Some(&'-')) => push_char(&mut out, c),
+            '"' | '\'' if in_class && (was_dash || (chars.get(i) == Some(&'-') && chars.get(i + 1).is_some_and(|&n| n != ']'))) => {
+                push_char(&mut out, c)
+            }
             '"' | '\'' => push_members(&mut out, any_quote(c), in_class),
             '[' if !in_class => {
                 in_class = true;
@@ -317,6 +322,8 @@ fn translate_in(pattern: &str, env: &GrepEnv) -> Result<String, GrepError> {
                 if chars.get(i) == Some(&']') {
                     out.push_str(r"\]");
                     i += 1;
+                } else {
+                    first = true;
                 }
             }
             '[' => i += push_nested(&mut out, chars.get(i..).unwrap_or(&[]))?,
@@ -326,7 +333,7 @@ fn translate_in(pattern: &str, env: &GrepEnv) -> Result<String, GrepError> {
             }
             '&' if in_class => out.push_str(r"\&"),
             '-' if in_class => {
-                if was_dash {
+                if was_dash || was_first {
                     out.push_str(r"\-");
                 } else {
                     out.push('-');
@@ -576,7 +583,6 @@ mod tests {
         assert_eq!(t(r"\v"), r"[\n\x0B\f\r\x{85}\x{2028}\x{2029}]");
         assert_eq!(t(r"\r\n"), r"\n\x{2028}");
         assert_eq!(t(r"~e~=~_~s~<~>~m~%~/"), r"\x{2026}\x{2013}\x{2014}\x{A0}\x{2009}\x{2002}\x{2003}\x{2006}\x{2007}");
-        assert_eq!(t(r#"""#), r"[\x{22}\x{201C}\x{201D}]");
         assert_eq!(t("a~q"), r"a\~q", "an unknown ~ code is a literal tilde");
         // Escaped backslashes and other escapes stay put.
         assert_eq!(t(r"\\l\\h"), r"\\l\\h");

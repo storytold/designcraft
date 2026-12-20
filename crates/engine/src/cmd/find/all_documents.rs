@@ -61,11 +61,15 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let one = one_document(p);
     let first_only = super::bool_or(p, "first", false);
     let start = s.doc()?.uid;
-    // Which documents have a match, decided before any changes.
+    // The request itself is checked against the active document (a glyph Change needs its
+    // `changeGlyph`), whether or not any document has a match.
+    glyph::params(&s.doc()?.doc, p, true)?;
+    // Which documents have a match, decided before any changes. Another document whose fonts
+    // can't resolve the glyph has none.
     let mut todo = Vec::new();
     let mut searchable = false;
     for st in s.documents() {
-        let found = has_match(&st.doc, p)?;
+        let found = if st.uid == start { has_match(&st.doc, p)? } else { has_match(&st.doc, p).unwrap_or(None) };
         searchable |= found.is_some();
         if found == Some(true) {
             todo.push(st.uid);
@@ -126,7 +130,8 @@ pub(super) fn next_document(s: &mut Session, p: &Value, docs_left: &mut Vec<u64>
     while !docs_left.is_empty() {
         let uid = docs_left.remove(0);
         let Some(i) = s.documents().iter().position(|st| st.uid == uid) else { continue };
-        let found = s.documents().get(i).map(|st| has_match(&st.doc, p)).transpose()?.flatten();
+        // A document whose fonts can't resolve the glyph has no match.
+        let found = s.documents().get(i).and_then(|st| has_match(&st.doc, p).ok()).flatten();
         if found != Some(true) {
             continue;
         }
