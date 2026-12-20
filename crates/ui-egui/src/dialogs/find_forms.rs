@@ -1,4 +1,4 @@
-//! Framework forms of Find/Change (Text, GREP and Object, with the Find and Change Format Settings over it), Find/Replace
+//! Framework forms of Find/Change (Text, GREP, Glyph and Object, with the Find and Change Format Settings over it), Find/Replace
 //! Font and User Dictionary. They edit the drafts and run the commands the native bodies do: the buttons that act at once
 //! (Find Next, Change, Change All, Count, Add, Remove) call the same engine commands, and OK, Cancel and Done go through
 //! the host's `confirm` and `cancel`.
@@ -69,29 +69,24 @@ fn heading(ui: &mut Ui, text: &str) {
 fn find_change(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let modes = [Entry::new("text".to_owned(), tr("Text")), Entry::new("grep".to_owned(), tr("GREP")), Entry::new("object".to_owned(), tr("Object"))];
+    let modes = [
+        Entry::new("text".to_owned(), tr("Text")),
+        Entry::new("grep".to_owned(), tr("GREP")),
+        Entry::new("glyph".to_owned(), tr("Glyph")),
+        Entry::new("object".to_owned(), tr("Object")),
+    ];
     Stack::new().id_salt("find_change").fill_width().show(ui, |ui, _| {
-        let mode = if d.b("objectMode") {
-            "object"
-        } else if d.b("grep") {
-            "grep"
-        } else {
-            "text"
-        };
+        let mode = super::find_mode(d);
         let out = Segmented::new(tr("Find/Change"), Bind::given(mode.to_owned()), &modes).id_salt("find_change_mode").show(ui);
-        if let Some(next) = out.events.committed().cloned().filter(|next| next != mode) {
-            let object = next == "object";
-            if d.set_field("objectMode", json!(object)) {
-                app.session.reset_find_scope();
-            }
-            if !object {
-                d.fields.insert("grep".into(), json!(next == "grep"));
-            }
+        if let Some(next) = out.events.committed().cloned().filter(|next| next != mode)
+            && d.set_field("mode", json!(next))
+        {
+            app.session.reset_find_scope();
         }
-        if d.b("objectMode") {
-            object_page(app, ui, d, &lang);
-        } else {
-            text_page(app, ui, d, &lang);
+        match super::find_mode(d) {
+            "object" => object_page(app, ui, d, &lang),
+            "glyph" => super::find_glyph::glyph_page(app, ui, d, &lang),
+            _ => text_page(app, ui, d, &lang),
         }
         if d.fields.get(FORMAT_EDIT).is_some_and(Value::is_object) {
             format_settings(app, ui, d);
@@ -172,17 +167,30 @@ pub(super) fn find_change_status(lang: &str, status: &str) -> String {
     crate::i18n::tr(lang, status).to_string()
 }
 
+/// Find/Change's Search picker, for text, GREP and glyph searches: a change of domain lets go of the bounds a Selection
+/// search keeps.
+pub(super) fn scope_field(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let scopes: Vec<(String, String)> = [("allDocuments", "All Documents"), ("document", "Document"), ("story", "Story"), ("selection", "Selection")]
+        .iter()
+        .map(|(value, caption)| ((*value).to_owned(), tr(caption)))
+        .collect();
+    field(ui, &tr("Search:"), "scope", |ui| {
+        if let Some(next) = picker(ui, "scope", &tr("Search:"), &d.s("scope"), &scopes, false)
+            && d.set_field("scope", json!(next))
+        {
+            app.session.reset_find_scope();
+        }
+    });
+}
+
 /// Find/Change › Text and GREP.
 fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let (find_formatted, change_formatted) = (super::format_set(d, FIND_FORMAT), super::format_set(d, CHANGE_FORMAT));
-    let scopes: Vec<(String, String)> = [("document", "Document"), ("story", "Story"), ("selection", "Selection")]
-        .iter()
-        .map(|(value, caption)| ((*value).to_owned(), tr(caption)))
-        .collect();
     let find_help = find_formatted.then(|| tr("With a Find Format, only text that has it is found; with nothing in Find what, all text that has it"));
     let change_help = change_formatted.then(|| tr("With a Change Format and nothing in Change to, the found text stays and is only formatted"));
-    let grep = d.b("grep");
+    let grep = super::find_mode(d) == "grep";
     FieldGroup::new(tr("Find/Change")).id_salt("find_text").show(ui, |ui, _| {
         for (caption, key, help, find_field) in [("Find what:", "find", &find_help, true), ("Change to:", "change", &change_help, false)] {
             let mut f = Field::new(tr(caption)).id_salt(("find_field", key));
@@ -198,22 +206,16 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
                 find_text_field(ui, d, key, &tr(caption), lang, mode);
             });
         }
-        field(ui, &tr("Search:"), "scope", |ui| {
-            if let Some(next) = picker(ui, "scope", &tr("Search:"), &d.s("scope"), &scopes, false)
-                && d.set_field("scope", json!(next))
-            {
-                app.session.reset_find_scope();
-            }
-        });
+        scope_field(app, ui, d, lang);
     });
     Row::new().id_salt("find_options").show(ui, |ui, _| {
         // The box shows the mode's default until it is changed, and goes on following the mode.
         let unset = d.fields.get("caseSensitive").and_then(serde_json::Value::as_bool).is_none();
         if unset {
-            d.fields.insert("caseSensitive".into(), json!(d.b("grep")));
+            d.fields.insert("caseSensitive".into(), json!(grep));
         }
         super::frame_forms::check(ui, d, "caseSensitive", &tr("Case sensitive"), true);
-        if unset && d.b("caseSensitive") == d.b("grep") {
+        if unset && d.b("caseSensitive") == grep {
             d.fields.remove("caseSensitive");
         }
         super::frame_forms::check(ui, d, "wholeWord", &tr("Whole word"), true);
@@ -950,7 +952,7 @@ mod tests {
         kit::type_and_commit(&mut h, "Find what:", 0, "hello");
         kit::click(&mut h, BUTTON, "Count", 0);
         assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
-        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grep".into(), json!(true));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("mode".into(), json!("grep"));
         h.run();
         kit::click(&mut h, BUTTON, "Count", 0);
         assert_eq!(kit::draft(&h).s("status"), "0 match(es)");
@@ -959,13 +961,13 @@ mod tests {
     /// A request that sends `caseSensitive: null` leaves the mode's default in charge, and the box says so.
     #[test]
     fn find_change_null_case_sensitive_shows_the_grep_default() {
-        let h = open(app_with_text(), "findChange", json!({"grep": true, "caseSensitive": null}));
+        let h = open(app_with_text(), "findChange", json!({"mode": "grep", "caseSensitive": null}));
         let case = h.get_by_role_and_label(Role::CheckBox, "Case sensitive");
         assert_eq!(case.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     }
 
     /// Regression: Find/Change in the framework host runs the same find and change commands as the native window, and its
-    /// Text/GREP/Object switch keeps `grep` and `objectMode` as before.
+    /// Text/GREP/Glyph/Object switch sets its `mode`.
     #[test]
     fn find_change_runs_count_and_change_all_and_switches_modes() {
         let mut h = open(app_with_text(), "findChange", json!({}));
@@ -983,11 +985,45 @@ mod tests {
         let left = h.state_mut().run("find.find", json!({"find": "world", "scope": "document"})).unwrap();
         assert_eq!(left.as_array().map(Vec::len), Some(0), "the text was changed");
         kit::click(&mut h, RADIO, "GREP", 0);
-        assert!(kit::draft(&h).b("grep") && !kit::draft(&h).b("objectMode"));
+        assert_eq!(kit::draft(&h).s("mode"), "grep");
         kit::click(&mut h, RADIO, "Object", 0);
-        assert!(kit::draft(&h).b("objectMode"));
+        assert_eq!(kit::draft(&h).s("mode"), "object");
         kit::click(&mut h, BUTTON, "Find All", 0);
         assert!(kit::draft(&h).s("status").ends_with("found"), "{}", kit::draft(&h).s("status"));
+    }
+
+    /// The Glyphs panel beside the dialogs, as in the window.
+    fn glyphs_and_dialogs(app: &mut DesignApp, ui: &mut Ui) {
+        crate::panels::glyphs::show(app, ui);
+        crate::dialogs::show(app, ui.ctx());
+    }
+
+    /// A glyph loaded from the Glyphs panel's cell menu opens Find/Change on the Glyph page, and Find Next selects that
+    /// character, set in that font, in the text.
+    #[test]
+    fn find_change_glyph_loaded_from_the_glyphs_panel_is_found() {
+        let mut app = kit::app(1, false);
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello world"})).unwrap();
+        let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+        app.run("text.select", json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        let at = app.session.active().unwrap().doc.story(sid).unwrap().text.find('w').unwrap();
+        let mut h = kit::panel_harness(app, egui::vec2(1000.0, 900.0), glyphs_and_dialogs);
+        let cell = h
+            .query_all_by(|n| n.accesskit_node().role() == Role::GridCell && n.accesskit_node().label().is_some_and(|l| l.ends_with("U+0077")))
+            .next()
+            .expect("the panel's grid names the cell of w")
+            .rect()
+            .center();
+        kit::event(&mut h, egui::Event::PointerMoved(cell));
+        for pressed in [true, false] {
+            kit::event(&mut h, egui::Event::PointerButton { pos: cell, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        }
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::MenuItem], "Load Glyph In Find", 0);
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("findChange"));
+        kit::click(&mut h, BUTTON, "Find Next", 0);
+        let selected = h.state().session.active().and_then(|st| st.selection.text).expect("Find Next selects text");
+        assert_eq!((selected.story, selected.range()), (sid, at..at + 'w'.len_utf8()), "{}", kit::draft(&h).s("status"));
     }
 
     /// Regression: Find Format Settings opens over Find/Change; OK makes its choices the Find Format, and Escape drops
