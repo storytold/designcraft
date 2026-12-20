@@ -299,9 +299,12 @@ pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
     Stack::new().id_salt("char_basic").fill_width().show(ui, |ui, _| {
         FieldGroup::new(tr(lang, "Basic Character Formats")).id_salt("char_basic_fields").show(ui, |ui, _| {
             field(ui, &tr(lang, "Font Family:"), "font_family", |ui| {
-                // A style that leaves the family unset lists a blank row first.
-                let rows: Vec<HostFontRow> =
-                    if cf.sparse { vec![HostFontRow::face(String::new(), sparse_clear_label(lang), None)] } else { Vec::new() };
+                // A style that leaves the family unset lists a blank row first, kept while searching (#3317).
+                let rows: Vec<HostFontRow> = if cf.sparse {
+                    vec![HostFontRow::face(String::new(), sparse_clear_label(lang), None).kept_while_searching()]
+                } else {
+                    Vec::new()
+                };
                 let current_row = (cf.sparse && family.is_empty()).then_some("");
                 Row::new().id_salt("char_font_family_row").show(ui, |ui, _| {
                     let label = tr(lang, "Font Family:");
