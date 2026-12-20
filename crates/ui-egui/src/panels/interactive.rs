@@ -114,12 +114,12 @@ mod framework {
     use crate::DesignApp;
     use craft_theme::ControlSize;
     use craft_theme::Srgba;
-    use craft_ui_widgets::buttons::Button;
+    use craft_ui_widgets::buttons::{Button, Link};
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
     use craft_ui_widgets::display::{Divider, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::primitives::{HAlign, IconSpec};
+    use craft_ui_widgets::primitives::{HAlign, IconSpec, Wrap};
     use craft_ui_widgets::runtime::focus::FocusRequest;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::text::TextField;
@@ -480,8 +480,8 @@ mod framework {
             if self.structural() { format!("<{}>", self.tag) } else { format!("<{}> {}", self.tag, self.text) }
         }
 
-        /// The accessible name: the painted text and the object or element the row stands for, so rows whose text
-        /// starts alike stay apart.
+        /// The row's shown and accessible name: the tag and text and the object or element the row stands for, so
+        /// rows whose text starts alike stay apart.
         fn name(&self, lang: &str) -> String {
             match self.frame {
                 Some(frame) => format!("{} {} (Object {frame})", tr(lang, "Structure"), self.painted()),
@@ -733,23 +733,15 @@ mod framework {
                     }
                     let key = row.key();
                     let on = key.is_some() && key == draft.selected;
-                    // The selected row is marked by a glyph as well as by its highlight.
-                    let painted = if on { format!("• {}", row.painted()) } else { row.painted() };
-                    let name = row.name(&lang);
+                    // The selected row is marked by a glyph as well as by its selected state. The whole name wraps
+                    // rather than elides: two elements whose previews start alike stay apart.
+                    let name = if on { format!("• {}", row.name(&lang)) } else { row.name(&lang) };
                     let enabled = editable && pass.current(app) && tags_editable(ui);
                     let focus = enabled && key.is_some() && wants == key.map(Refocus::Row);
-                    let button = Button::new(name.clone())
-                        .painted(painted)
-                        .id(structure_id.with(&row.raw))
-                        .enabled(enabled)
-                        .size(ControlSize::Sm)
-                        .variant(Variant::GHOST)
-                        .align(HAlign::Start)
-                        .sizing(Sizing::FillWidth)
-                        .selected(on)
-                        .tooltip(name);
-                    let button = if focus { button.request_focus(FocusRequest::Take) } else { button };
-                    let out = button.show(ui);
+                    let link =
+                        Link::new(name).id(structure_id.with(&row.raw)).wrap(Wrap::Wrap).sizing(Sizing::FillWidth).enabled(enabled).selected(on);
+                    let link = if focus { link.request_focus(FocusRequest::Take) } else { link };
+                    let out = link.show(ui);
                     if focus && out.has_focus() {
                         refocus = None;
                     }
@@ -3941,21 +3933,21 @@ mod ui223_tags_xml_workflow_tests {
         let b = structure_name(&mut app, lower);
         assert_ne!(a, b);
         let mut h = fixture(app);
-        let an = node(&h, "Button", &a);
-        let bn = node(&h, "Button", &b);
+        let an = node(&h, "Link", &a);
+        let bn = node(&h, "Link", &b);
         assert_ne!(an.id, bn.id);
         assert!(an.rect.top() < bn.rect.top());
         for n in [&an, &bn] {
-            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "a structure row fits the narrow real parent");
+            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "full genuine wrapped link fits the narrow real parent");
         }
-        // Rows paint their tag and text; the full names, which keep the two apart, are their accessible names.
-        assert!(painted(&h).iter().filter(|p| p.starts_with("<Body> word")).count() >= 2);
+        assert!(painted(&h).contains(&a));
+        assert!(painted(&h).contains(&b));
         let before = undo(&h);
         tab_to(&mut h, an.id);
         key(&mut h, Key::Enter);
         last(&h, "selection.set", json!({"ids":[upper.0]}));
         assert_eq!(undo(&h), before);
-        let bn = node(&h, "Button", &b);
+        let bn = node(&h, "Link", &b);
         tab_to(&mut h, bn.id);
         key(&mut h, Key::Space);
         last(&h, "selection.set", json!({"ids":[lower.0]}));
@@ -4158,14 +4150,14 @@ mod ui223_tags_xml_workflow_tests {
         app.run("selection.set", json!({"ids":[]})).unwrap();
         let name = structure_name(&mut app, id);
         let mut h = fixture(app);
-        let held = node(&h, "Button", &name);
+        let held = node(&h, "Link", &name);
         pointer(&mut h, held.rect, true);
         h.state_mut().app.run("text.select", json!({"story":sid.0,"anchor":40,"focus":43})).unwrap();
         h.state_mut().app.run("text.insert", json!({"text":"new"})).unwrap();
         h.state_mut().app.run("selection.set", json!({"ids":[]})).unwrap();
         idle(&mut h, 2);
         assert_eq!(structure_name(&mut h.state_mut().app, id), name, "a preview is not a semantic identity");
-        let fresh = node(&h, "Button", &name);
+        let fresh = node(&h, "Link", &name);
         assert_ne!(held.id, fresh.id);
         let before = (journal(&h), undo(&h));
         pointer(&mut h, fresh.rect, false);
