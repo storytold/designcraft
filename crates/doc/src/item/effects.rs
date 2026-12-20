@@ -281,7 +281,7 @@ impl GradientFeather {
     /// `start + (end - start) * t^N` with `N = ln 0.5 / ln midpoint`, as InDesign's midpoint (and a
     /// PDF exponential function) shape it.
     pub fn stops(&self) -> Vec<(f32, f32)> {
-        let m = f64::from(self.midpoint).clamp(0.01, 0.99);
+        let m = if self.midpoint.is_finite() { f64::from(self.midpoint).clamp(0.01, 0.99) } else { 0.5 };
         if (m - 0.5).abs() < 1e-3 {
             return vec![(0.0, self.start), (1.0, self.end)];
         }
@@ -346,6 +346,7 @@ impl Effects {
         e.angle = finite("gradientFeather.angle", e.angle)?;
         e.start = opacity("gradientFeather.start", e.start)?;
         e.end = opacity("gradientFeather.end", e.end)?;
+        e.midpoint = opacity("gradientFeather.midpoint", e.midpoint)?;
         if let Some(v) = &mut e.vector {
             for c in v.iter_mut() {
                 *c = finite("gradientFeather.vector", *c)?;
@@ -404,5 +405,20 @@ mod gradient_feather_tests {
         assert!(s.windows(2).all(|w| w[1].0 >= w[0].0 && (w[1].1 - w[0].1).abs() <= 1.0 / 32.0 + 1e-6));
         let straight = GradientFeather { on: true, ..Default::default() };
         assert_eq!(straight.stops(), vec![(0.0, 1.0), (1.0, 0.0)]);
+    }
+
+    #[test]
+    fn sanitized_validates_gradient_feather_midpoint() {
+        let fx_with =
+            |midpoint: f32| super::Effects { gradient_feather: GradientFeather { on: true, midpoint, ..Default::default() }, ..Default::default() };
+        assert_eq!(fx_with(0.87).sanitized().unwrap().gradient_feather.midpoint, 0.87);
+        assert_eq!(fx_with(-0.5).sanitized().unwrap().gradient_feather.midpoint, 0.0);
+        assert_eq!(fx_with(2.5).sanitized().unwrap().gradient_feather.midpoint, 1.0);
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let err = fx_with(bad).sanitized().unwrap_err();
+            assert!(err.contains("gradientFeather.midpoint"), "{bad}: {err}");
+        }
+        let nan_stops = GradientFeather { on: true, midpoint: f32::NAN, ..Default::default() }.stops();
+        assert_eq!(nan_stops, vec![(0.0, 1.0), (1.0, 0.0)]);
     }
 }

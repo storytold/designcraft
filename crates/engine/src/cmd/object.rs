@@ -3107,6 +3107,7 @@ fn sanitize_effects(e: &mut designcraft_doc::Effects) -> Result<()> {
     ang(&mut gf.angle)?;
     op(&mut gf.start)?;
     op(&mut gf.end)?;
+    op(&mut gf.midpoint)?;
     Ok(())
 }
 
@@ -9290,9 +9291,20 @@ mod effects_command_tests {
         let og = s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.outer_glow.clone();
         assert_eq!((og.opacity, og.spread, og.size), (1.0, 100.0, 0.0));
         assert_eq!(og.mode, designcraft_color::BlendMode::Screen);
+        s.execute("object.effects", &json!({"ids": [id], "effects": {"gradientFeather": {"on": true, "midpoint": 0.87}}})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint - 0.87).abs() < 1e-6);
+        s.execute("object.effects", &json!({"ids": [id], "effects": {"gradientFeather": {"midpoint": 2.5}}})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint, 1.0);
+        s.execute("object.effects", &json!({"ids": [id], "effects": {"gradientFeather": {"midpoint": -0.5}}})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint, 0.0);
         let before = s.doc().unwrap().doc.clone();
-        for bad in [json!({"effects": {"dropShadow": {"distance": "far"}}}), json!({"effects": 5}), json!({"blend": "loud"}), json!({"opacity": "x"})]
-        {
+        for bad in [
+            json!({"effects": {"dropShadow": {"distance": "far"}}}),
+            json!({"effects": {"gradientFeather": {"midpoint": 1e100}}}),
+            json!({"effects": 5}),
+            json!({"blend": "loud"}),
+            json!({"opacity": "x"}),
+        ] {
             let mut p = bad.clone();
             p["ids"] = json!([id]);
             assert!(s.execute("object.effects", &p).is_err(), "{bad}");

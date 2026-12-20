@@ -4847,20 +4847,22 @@ fn gradient_and_directional_feathers_round_trip() {
             angle: 0.0,
             start: 0.75,
             end: 0.25,
-            midpoint: 0.5,
+            midpoint: 0.87,
             vector: Some([50.0, 60.0, 110.0, 60.0]),
         },
         directional_feather: DirectionalFeather { on: true, widths: [1.0, 2.0, 3.0, 4.0] },
         ..Default::default()
     };
     let radial = designcraft_doc::Effects {
-        gradient_feather: GradientFeather { on: true, radial: true, angle: 30.0, start: 0.0, end: 1.0, midpoint: 0.5, vector: None },
+        gradient_feather: GradientFeather { on: true, radial: true, angle: 30.0, start: 0.0, end: 1.0, midpoint: 0.25, vector: None },
         ..Default::default()
     };
     add(&mut d, linear.clone());
     add(&mut d, radial.clone());
     add(&mut d, designcraft_doc::Effects::default());
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let (bytes, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let back = import_idml(&bytes).unwrap();
     let effects: Vec<_> = back.spreads[0].items.iter().map(|i| i.effects.clone()).collect();
     assert_eq!(effects, [linear, radial, designcraft_doc::Effects::default()]);
 }
@@ -7341,4 +7343,52 @@ fn imports_gradient_feather_midpoint() {
     };
     assert!((fx(r#" Midpoint="87""#).midpoint - 0.87).abs() < 1e-6);
     assert_eq!(fx("").midpoint, 0.5, "no Midpoint is a straight ramp");
+}
+
+#[test]
+fn gradient_feather_midpoint_ignores_invalid_stops_and_clamps_location() {
+    let from_stops = |stops: &str| {
+        let d = feather_fixture(&format!(
+            r#"<TransparencySetting>
+                 <GradientFeatherSetting Applied="true" Type="Linear" Angle="90" Length="100" GradientStart="10 120">
+                   {stops}
+                 </GradientFeatherSetting>
+               </TransparencySetting>"#
+        ));
+        d.spreads[0].items[0].effects.gradient_feather.clone()
+    };
+    // Invalid stops (missing or non-finite Opacity) are dropped before midpoint selection.
+    let gf = from_stops(
+        r#"<OpacityGradientStop Self="s0" Opacity="100" Location="0" Midpoint="50"/>
+           <OpacityGradientStop Self="s1" Opacity="0" Location="80" Midpoint="87"/>
+           <OpacityGradientStop Self="s2" Location="100" Midpoint="20"/>
+           <OpacityGradientStop Self="s3" Opacity="NaN" Location="100" Midpoint="30"/>"#,
+    );
+    assert!((gf.midpoint - 0.87).abs() < 1e-6, "{gf:?}");
+
+    // Unclamped locations clamp to 100 before comparison, keeping the last stop in document order.
+    let clamped = from_stops(
+        r#"<OpacityGradientStop Self="s0" Opacity="100" Location="0" Midpoint="50"/>
+           <OpacityGradientStop Self="s1" Opacity="10" Location="150" Midpoint="20"/>
+           <OpacityGradientStop Self="s2" Opacity="0" Location="120" Midpoint="73"/>"#,
+    );
+    assert!((clamped.midpoint - 0.73).abs() < 1e-6, "{clamped:?}");
+}
+
+#[test]
+fn gradient_feather_export_writes_midpoint_attribute() {
+    use designcraft_doc::{GradientFeather, Item, ItemId};
+    use std::io::Read;
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(10.0, 10.0, 110.0, 110.0)));
+    it.effects.gradient_feather = GradientFeather { on: true, midpoint: 0.87, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let (bytes, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut spread_xml = String::new();
+    let spread_name = zip.file_names().filter_map(|n| n.ok()).find(|n| n.starts_with("Spreads/")).unwrap().to_string();
+    zip.by_name(&spread_name).unwrap().read_to_string(&mut spread_xml).unwrap();
+    assert!(spread_xml.contains(r#"Midpoint="87""#), "{spread_xml}");
 }
