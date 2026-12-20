@@ -1666,6 +1666,100 @@ fn gap_tool_drag_moves_entire_column_and_shift_moves_adjacent_pair() {
     assert_eq!((bb(&s, a).x1, bb(&s, b).x0, bb(&s, c).x1, bb(&s, d).x0), (210.0, 230.0, 210.0, 230.0));
 }
 
+#[test]
+fn gap_tool_shift_toggle_snaps_against_snapshot_not_previous_preview() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+    let shift = Mods { shift: true, ..Default::default() };
+    let v = ViewInfo::at_zoom(1.0);
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    for on_release in [true, false] {
+        let mut s = session();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+        let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+        let layout = s.layout();
+        let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+        s.set_tool("gap");
+
+        // Drag right by 18 without Shift (live preview moves all 4 edges to 218/238), then add
+        // Shift either on release or on a follow-up drag. Snapping must see the restored snapshot's
+        // lower edges (200/220) and snap the upper left edge 218 -> 220 (delta = 20), not 218 -> 218.
+        let p0 = at(210.0, 150.0);
+        let p1 = at(228.0, 150.0);
+        s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+        if !on_release {
+            s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y).with_mods(shift), v).unwrap();
+        }
+        s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
+        assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (200.0, 220.0), "lower row restored (on_release={on_release})");
+        assert_eq!(
+            (bb(&s, a).x1, bb(&s, b).x0),
+            (220.0, 240.0),
+            "upper row should snap to snapshot's 220 edge, not transient preview's 218 (on_release={on_release})"
+        );
+    }
+}
+
+#[test]
+fn gap_tool_release_after_document_switch_leaves_other_document_interaction_intact() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+    let shift = Mods { shift: true, ..Default::default() };
+    let v = ViewInfo::at_zoom(1.0);
+    let mut s = Session::new();
+
+    // Document A (index 0) and Document B (index 1), each with a 2×2 grid.
+    let make_grid = |s: &mut Session| {
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+        let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+        (a, b, c, d)
+    };
+    let (a0, b0, c0, d0) = make_grid(&mut s);
+    let (a1, b1, _, _) = make_grid(&mut s);
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    // Start a full-column GapTool drag in Document A.
+    s.set_active(0);
+    s.set_tool("gap");
+    let layout_a = s.layout();
+    let at_a = |x: f64, y: f64| layout_a.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at_a(210.0, 150.0);
+    let p1 = at_a(230.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+
+    // Switch to Document B and open a separate interaction with its own preview on B.
+    s.set_active(1);
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [a1], "dx": 5.0, "dy": 0.0})).unwrap();
+    let b_before = (bb(&s, a1).x1, bb(&s, b1).x0);
+    assert_eq!(b_before, (205.0, 220.0));
+
+    // Releasing Document A's drag with Shift toggled while Document B is active must neither
+    // overwrite Document B's preview nor commit Document B's interaction.
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
+    assert_eq!((bb(&s, a1).x1, bb(&s, b1).x0), b_before, "Document B preview must stay intact");
+    s.cancel_interaction();
+
+    // Switching A -> B -> A without releasing on B still lets A's drag refresh Shift and commit.
+    s.set_active(0);
+    s.cancel_interaction();
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    s.set_active(1);
+    s.set_active(0);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+    assert_eq!((bb(&s, c0).x1, bb(&s, d0).x0), (200.0, 220.0));
+}
+
 /// Parameters reach commands from the control channel, MCP and scripts as any JSON value.
 /// Commands that add a key to their parameters (`q["fixedLayout"] = …`) panicked on an array.
 #[test]

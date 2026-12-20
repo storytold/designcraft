@@ -774,6 +774,9 @@ pub struct GapTool {
     start: Option<(designcraft_doc::SpreadRef, designcraft_geom::Affine, Point)>,
     gap_full: Option<GapDrag>,
     gap_local: Option<GapDrag>,
+    /// Pre-drag document snapshot so snapping always matches the geometry `Session::preview`
+    /// restores before applying `gap.move` (including when Shift toggles mid-drag or on release).
+    snapshot: Option<designcraft_doc::Document>,
     drag_shift: bool,
     active: bool,
     /// Last hovered canvas point and Shift state (for the gap highlight overlay).
@@ -807,8 +810,20 @@ impl GapTool {
             } else {
                 Rect::new(gap.cross_lo, gap.a + raw, gap.cross_hi, gap.z + raw)
             };
+            let snap_cx = ToolContext {
+                doc: self.snapshot.as_ref().unwrap_or(cx.doc),
+                selection: cx.selection,
+                cache: cx.cache,
+                layout: cx.layout,
+                zoom: cx.zoom,
+                layer: cx.layer,
+                snap: cx.snap,
+                unit: cx.unit,
+                stroke_in_front: cx.stroke_in_front,
+                loaded: cx.loaded,
+            };
             let hit = crate::snap::snap(
-                cx,
+                &snap_cx,
                 crate::SnapRequest {
                     spread: sr,
                     gesture: crate::Gesture::Resize,
@@ -859,6 +874,7 @@ impl Tool for GapTool {
                 self.start = None;
                 self.gap_full = None;
                 self.gap_local = None;
+                self.snapshot = None;
                 self.drag_shift = ev.mods.shift;
                 self.hover = Some((ev.pos, ev.mods.shift));
                 if let Some((sr, p)) = cx.layout.spread_at(ev.pos)
@@ -880,6 +896,7 @@ impl Tool for GapTool {
                         return vec![];
                     }
                     self.active = true;
+                    self.snapshot = Some(cx.doc.clone());
                     out.push(Action::Begin("Move Gap".into()));
                 }
                 let params = self.preview_params(cx, sr, xf, p, ev);
@@ -898,6 +915,7 @@ impl Tool for GapTool {
                 self.start = None;
                 self.gap_full = None;
                 self.gap_local = None;
+                self.snapshot = None;
                 self.guides.clear();
                 self.hover = Some((ev.pos, ev.mods.shift));
                 if std::mem::take(&mut self.active) {
@@ -953,6 +971,7 @@ impl Tool for GapTool {
             self.start = None;
             self.gap_full = None;
             self.gap_local = None;
+            self.snapshot = None;
             self.guides.clear();
         }
         self.hover = None;

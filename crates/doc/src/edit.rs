@@ -54,13 +54,19 @@ impl Gap {
         if self.vertical { Rect::new(self.a, self.cross_lo, self.z, self.cross_hi) } else { Rect::new(self.cross_lo, self.a, self.cross_hi, self.z) }
     }
 
-    /// Joint `(min_delta, max_delta)` range along the gap's axis so every resized item keeps at
+    /// Joint `(min_delta, max_delta)` range along the gap's axis so every scaled item keeps at
     /// least a 1 pt span (or its current span if already narrower) and aligned edges stay aligned.
+    /// Zero-span targets (such as a vertical line on a vertical gap) translate rather than scale
+    /// and impose no minimum-size clamp.
     pub fn delta_bounds(&self, doc: &Document) -> (f64, f64) {
         let mut min_delta = f64::NEG_INFINITY;
         for id in &self.before {
             if let Some(it) = doc.item(*id) {
                 let b = it.bounds();
+                let span = if self.vertical { b.width() } else { b.height() };
+                if span <= 1e-9 {
+                    continue;
+                }
                 let limit = if self.vertical { b.x0 + 1.0 - b.x1 } else { b.y0 + 1.0 - b.y1 };
                 if limit.is_finite() {
                     min_delta = min_delta.max(limit.min(0.0));
@@ -71,6 +77,10 @@ impl Gap {
         for id in &self.after {
             if let Some(it) = doc.item(*id) {
                 let b = it.bounds();
+                let span = if self.vertical { b.width() } else { b.height() };
+                if span <= 1e-9 {
+                    continue;
+                }
                 let limit = if self.vertical { b.x1 - 1.0 - b.x0 } else { b.y1 - 1.0 - b.y0 };
                 if limit.is_finite() {
                     max_delta = max_delta.min(limit.max(0.0));
@@ -844,17 +854,7 @@ impl Document {
             Some(Gap { vertical, a, z, cross_lo, cross_hi, before, after })
         };
         match (side(true), side(false)) {
-            (Some(v), Some(h)) => {
-                let v_two = !v.before.is_empty() && !v.after.is_empty();
-                let h_two = !h.before.is_empty() && !h.after.is_empty();
-                Some(if v_two != h_two {
-                    if v_two { v } else { h }
-                } else if v.z - v.a <= h.z - h.a {
-                    v
-                } else {
-                    h
-                })
-            }
+            (Some(v), Some(h)) => Some(if v.z - v.a <= h.z - h.a { v } else { h }),
             (v, h) => v.or(h),
         }
     }
@@ -1523,5 +1523,18 @@ mod placed_item_tests {
         let thin = d.find_gap(SpreadRef::Doc(0), Point::new(450.2, 150.0)).expect("hairline gap");
         assert_eq!(thin.before, vec![left]);
         assert_eq!(thin.after, vec![right]);
+
+        // A narrower one-sided gap against the page edge beats a wider two-sided gap on the other
+        // axis, preserving axis selection for both full and adjacent-only queries.
+        let mut narrow_margin = Document::new(&Default::default());
+        rect(&mut narrow_margin, Rect::new(0.0, 0.0, 50.0, 500.0));
+        rect(&mut narrow_margin, Rect::new(400.0, 0.0, 450.0, 500.0));
+        let body = rect(&mut narrow_margin, Rect::new(100.0, 20.0, 350.0, 300.0));
+        for adjacent_only in [false, true] {
+            let g = narrow_margin.find_gap_in(SpreadRef::Doc(0), Point::new(225.0, 10.0), adjacent_only).expect("top margin gap");
+            assert!(!g.vertical, "narrower 20pt page-edge gap should beat 350pt two-sided gap (adjacent_only={adjacent_only})");
+            assert!(g.before.is_empty());
+            assert_eq!(g.after, vec![body]);
+        }
     }
 }

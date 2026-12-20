@@ -79,6 +79,7 @@ impl Session {
         self.tool_doc = self.active().map(|d| d.uid);
         self.temp_tool = None;
         self.refused_gesture = false;
+        self.tool_interaction = None;
         if matches!(self.tool.id(), "selection" | "directSelection") {
             self.last_selection_tool = self.tool.id();
         }
@@ -146,12 +147,20 @@ impl Session {
     }
 
     fn settle_selection_interaction_of(&mut self, uid: u64) {
+        let mut settled_id = None;
         if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && is_selection_interaction(st)
             && let Some(it) = st.interaction.take()
-            && let Some((c, p)) = it.preview
         {
-            self.journal.push((c, p));
+            settled_id = Some(it.id);
+            if let Some((c, p)) = it.preview {
+                self.journal.push((c, p));
+            }
+        }
+        if let Some(id) = settled_id
+            && self.tool_interaction == Some((uid, id))
+        {
+            self.tool_interaction = None;
         }
     }
 
@@ -370,6 +379,13 @@ impl Session {
         self.with_ctx(view, |_, cx| designcraft_tools::text_caret(cx)).flatten()
     }
 
+    fn active_matches_tool_interaction(&self) -> bool {
+        let Some((uid, id)) = self.tool_interaction else {
+            return true;
+        };
+        self.active().is_some_and(|st| st.uid == uid && st.interaction.as_ref().is_some_and(|it| it.id == id))
+    }
+
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
         for a in actions {
             match a {
@@ -377,9 +393,21 @@ impl Session {
                 // A refused gesture leaves the open interaction alone until it ends.
                 Action::Preview(..) if self.refused_gesture => {}
                 Action::Commit | Action::Cancel if self.refused_gesture => self.refused_gesture = false,
+                // A gesture started in another document or interaction must not mutate or commit
+                // the active document's interaction.
+                Action::Preview(..) if !self.active_matches_tool_interaction() => {}
+                Action::Commit | Action::Cancel if !self.active_matches_tool_interaction() => {
+                    self.tool_interaction = None;
+                }
                 Action::Preview(cmd, p) => self.preview(&cmd, p)?,
-                Action::Commit => self.commit_interaction()?,
-                Action::Cancel => self.cancel_interaction(),
+                Action::Commit => {
+                    self.tool_interaction = None;
+                    self.commit_interaction()?;
+                }
+                Action::Cancel => {
+                    self.tool_interaction = None;
+                    self.cancel_interaction();
+                }
                 Action::Exec(cmd, p) => {
                     self.execute(&cmd, &p)?;
                 }
@@ -409,6 +437,7 @@ impl Session {
         }
         let r = self.open_interaction(label, true);
         self.refused_gesture = r.is_err();
+        self.tool_interaction = r.as_ref().ok().and_then(|_| self.active().and_then(|st| st.interaction.as_ref().map(|it| (st.uid, it.id))));
         r
     }
 

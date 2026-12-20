@@ -583,6 +583,9 @@ pub struct Session {
     /// The tool's gesture began while another interaction (a dialog's preview) was open, so its
     /// Begin was refused: its previews, commit and cancel are dropped until it ends.
     pub(crate) refused_gesture: bool,
+    /// `(doc_uid, interaction_id)` opened by the active tool gesture (`Action::Begin`), so later
+    /// `Preview`/`Commit`/`Cancel` actions never act on another document's or dialog's interaction.
+    pub(crate) tool_interaction: Option<(u64, u64)>,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
     pub journal: Vec<(String, Value)>,
@@ -677,6 +680,7 @@ impl Session {
             tool_doc: None,
             temp_tool: None,
             refused_gesture: false,
+            tool_interaction: None,
             last_selection_tool: "selection",
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]

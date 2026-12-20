@@ -3784,22 +3784,28 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
             for id in ids {
                 let Some(it) = d.item_mut(*id) else { continue };
                 let b = it.bounds();
-                let mut to = b;
-                match (gap.vertical, is_before) {
-                    (true, true) => to.x1 = (b.x1 + delta).max(b.x0 + b.width().min(1.0)),
-                    (true, false) => to.x0 = (b.x0 + delta).min(b.x1 - b.width().min(1.0)),
-                    (false, true) => to.y1 = (b.y1 + delta).max(b.y0 + b.height().min(1.0)),
-                    (false, false) => to.y0 = (b.y0 + delta).min(b.y1 - b.height().min(1.0)),
-                }
-                let m = Affine::translate((to.x0, to.y0))
-                    * Affine::scale_non_uniform(to.width() / b.width().max(1e-9), to.height() / b.height().max(1e-9))
-                    * Affine::translate((-b.x0, -b.y0));
+                let span = if gap.vertical { b.width() } else { b.height() };
+                let (m, changed) = if span <= 1e-9 {
+                    let tr = if gap.vertical { Affine::translate((delta, 0.0)) } else { Affine::translate((0.0, delta)) };
+                    (tr, delta != 0.0)
+                } else {
+                    let mut to = b;
+                    match (gap.vertical, is_before) {
+                        (true, true) => to.x1 = (b.x1 + delta).max(b.x0 + b.width().min(1.0)),
+                        (true, false) => to.x0 = (b.x0 + delta).min(b.x1 - b.width().min(1.0)),
+                        (false, true) => to.y1 = (b.y1 + delta).max(b.y0 + b.height().min(1.0)),
+                        (false, false) => to.y0 = (b.y0 + delta).min(b.y1 - b.height().min(1.0)),
+                    }
+                    let (sx, sy) = if gap.vertical { (to.width() / b.width(), 1.0) } else { (1.0, to.height() / b.height()) };
+                    let m = Affine::translate((to.x0, to.y0)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-b.x0, -b.y0));
+                    (m, to != b)
+                };
                 if matches!(it.content, Content::Group { .. }) {
                     it.xf = m * it.xf;
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
-                    if to != b {
+                    if changed {
                         refit(it);
                     }
                 }
@@ -6973,6 +6979,36 @@ mod gap_tests {
         assert_eq!((bb(&s, a).x1, bb(&s, c).x1), (219.0, 219.0), "left column stays aligned");
         assert_eq!((bb(&s, b).x0, bb(&s, d).x0), (239.0, 239.0), "right column stays aligned");
         assert!((bb(&s, d).width() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn moving_a_gap_translates_zero_width_targets_on_both_sides() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let v_before = s.execute("line.create", &json!({"a": [200, 220], "b": [200, 320]})).unwrap()["id"].as_u64().unwrap();
+        let v_after = s.execute("line.create", &json!({"a": [220, 220], "b": [220, 320]})).unwrap()["id"].as_u64().unwrap();
+        // Horizontal line on the before side has zero cross-axis height and must still scale cleanly along X.
+        let h_before = s.execute("line.create", &json!({"a": [100, 340], "b": [200, 340]})).unwrap()["id"].as_u64().unwrap();
+        let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds();
+
+        // Positive delta: vertical lines on both before and after sides translate with the frames
+        // instead of stalling at X=200 or clamping positive movement to 0.
+        let r = s.execute("gap.move", &json!({"at": [210, 150], "delta": 10})).unwrap();
+        assert_eq!(r["changed"].as_u64(), Some(5));
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
+        assert_eq!((bb(&s, v_before).x0, bb(&s, v_before).x1), (210.0, 210.0), "before vertical line translates +10");
+        assert_eq!((bb(&s, v_after).x0, bb(&s, v_after).x1), (230.0, 230.0), "after vertical line translates +10");
+        assert_eq!((bb(&s, h_before).x0, bb(&s, h_before).x1, bb(&s, h_before).y0), (100.0, 210.0, 340.0));
+
+        // Negative delta: zero-width before target does not clamp negative movement to 0.
+        let r = s.execute("gap.move", &json!({"at": [220, 150], "delta": -15})).unwrap();
+        assert_eq!(r["changed"].as_u64(), Some(5));
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (195.0, 215.0));
+        assert_eq!((bb(&s, v_before).x0, bb(&s, v_before).x1), (195.0, 195.0), "before vertical line translates -15");
+        assert_eq!((bb(&s, v_after).x0, bb(&s, v_after).x1), (215.0, 215.0), "after vertical line translates -15");
+        assert_eq!((bb(&s, h_before).x0, bb(&s, h_before).x1), (100.0, 195.0));
     }
 }
 
