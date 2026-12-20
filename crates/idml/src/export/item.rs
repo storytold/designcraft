@@ -413,7 +413,7 @@ impl<'a> Ex<'a> {
         // Object › Image Color Settings, on raster images only: the intent when the image has its
         // own, and the profile when it names one. Document Default and Embedded write nothing, as
         // the IDML spelling of those choices is not confirmed.
-        let color = g.color.as_deref().filter(|_| !is_eps && !is_pdf);
+        let color = g.color.as_ref().filter(|_| !is_eps && !is_pdf);
         if let Some(intent) = color.and_then(|c| c.intent) {
             el.set("ImageRenderingIntent", rendering_intent_out(intent));
         }

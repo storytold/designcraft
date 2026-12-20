@@ -633,7 +633,7 @@ fn image_colour_settings_survive_a_round_trip() {
     ];
     let colors = |d: &Document| {
         let mut v: Vec<(f64, Option<ImageColor>)> =
-            d.spreads[0].items.iter().filter_map(|i| i.graphic().map(|g| (i.xf.translation().x, g.color.as_deref().cloned()))).collect();
+            d.spreads[0].items.iter().filter_map(|i| i.graphic().map(|g| (i.xf.translation().x, g.color.clone()))).collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.into_iter().map(|(_, c)| c).collect::<Vec<_>>()
     };

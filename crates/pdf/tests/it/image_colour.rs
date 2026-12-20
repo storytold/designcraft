@@ -44,7 +44,7 @@ fn doc_with_image(color: ImageColor) -> Document {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
-        color: Some(Arc::new(color)),
+        color: Some(color),
     });
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     d

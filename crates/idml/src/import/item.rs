@@ -510,7 +510,7 @@ impl<'r> Importer<'r> {
                 // over the graphic's own object style when it names one.
                 wrap,
                 fill: Default::default(),
-                color: color.clone().map(Arc::new),
+                color: color.clone(),
             })
         };
         let mut data = model.contents().unwrap_or_default();

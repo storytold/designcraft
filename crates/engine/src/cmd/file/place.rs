@@ -6,8 +6,6 @@ use super::bytes::{base64_decode, from_bytes};
 use super::{
     Affine, Asset, AssetId, Content, Graphic, Item, ItemId, PdfCrop, Rect, Result, Selection, Session, Shape, Value, bad, json, ok, shapes, str_param,
 };
-use std::sync::Arc;
-
 use designcraft_color::cms::{self, Policy};
 use designcraft_doc::{ImageColor, ImageProfile};
 use designcraft_images::colour::ImageKind;
@@ -183,7 +181,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             let fill = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
             let xf = in_place_of(it, (bw, bh)).unwrap_or(fill);
             validate_placement((bw, bh), r, xf, "file.place")?;
-            it.content = Content::Graphic(Graphic { color: color.clone().map(Arc::new), ..replacing_graphic(it, aid, (bw, bh), xf) });
+            it.content = Content::Graphic(Graphic { color: color.clone(), ..replacing_graphic(it, aid, (bw, bh), xf) });
             fid
         } else {
             let sp = d.spread(spread).ok_or_else(|| bad("file.place", "no such spread"))?;
@@ -210,7 +208,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
-                color: color.clone().map(Arc::new),
+                color: color.clone(),
             });
             d.insert_item(spread, it, None)?;
             id
@@ -686,7 +684,7 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
-            color: color.clone().map(Arc::new),
+            color: color.clone(),
         });
         let id = if let Some(fid) = frame {
             let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
@@ -823,7 +821,7 @@ fn insert_grid_image(
         clip: None,
         wrap: Default::default(),
         fill: Default::default(),
-        color: asset_policy_color(d, asset).map(Arc::new),
+        color: asset_policy_color(d, asset),
     });
     d.insert_item(spread, item, None)?;
     Ok(id)
