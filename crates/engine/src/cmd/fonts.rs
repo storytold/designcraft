@@ -1,12 +1,13 @@
 //! Type › Find/Replace Font: the fonts a document uses (missing ones flagged) and replacing one
 //! font with another everywhere — local formatting and style definitions. Type › Reload Fonts:
-//! the fonts installed, edited or removed since they were read.
+//! the fonts installed, edited or removed since they were read. DesignCraft's own fonts folder
+//! (`<settings folder>/Fonts`, `font.appFolder`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use designcraft_doc::{CharAttrs, Document, Story, Styles};
-use designcraft_fonts::FontSource;
+use designcraft_fonts::{FamilyEntry, FamilySource, FontDb, FontFormat, FontGroup, FontSource};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
@@ -14,9 +15,10 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "font.list", "Fonts in Document", [], None, "{} → [{family, style, characters, inStylesOnly (true when only paragraph, character or composite styles no text uses name it; characters 0), missing, styleMissing, source: bundled|installed|document|added (null when missing), matchStatus: exact|styleSubstitute|missing, resolvedFamily, resolvedStyle, replacementFamily, replacementStyle, fsType, restrictedLicence, bitmapOnly, noSubsetting, editable, previewPrint (the OS/2 fsType embedding bits of the face that sets the text and what they mean; null when missing or the face has no OS/2 table)}] (missing first)", has_doc, |s, _| {
+        cmd!(query "font.list", "Fonts in Document", [], None, "{} → [{family, style, characters, inStylesOnly (true when only paragraph, character or composite styles no text uses name it; characters 0), missing, styleMissing, source: bundled|installed|app|document|added (null when missing), format: truetype|opentype|variable|color (the family's, as font.families gives it; null when missing), matchStatus: exact|styleSubstitute|missing, resolvedFamily, resolvedStyle, replacementFamily, replacementStyle, fsType, restrictedLicence, bitmapOnly, noSubsetting, editable, previewPrint (the OS/2 fsType embedding bits of the face that sets the text and what they mean; null when missing or the face has no OS/2 table)}] (missing first)", has_doc, |s, _| {
             Ok(Value::Array(list(&s.doc()?.doc)))
         }),
+        cmd!(query "font.families", "Font Families", [], None, "{source?: [installed|store|app|bundled|added|document], query?} → [{family (the name a pick stores; with ` (TT)` or ` (OTF)` for a duplicate), label (the name the Font menu shows), group: western|japanese|chineseSimplified|chineseTraditional|korean, styles (how many), format: truetype|opentype|variable|color (of its Regular face, else its first), sources: [installed|store|app|bundled|added|document] (a font store face counts as installed, store and added; an app fonts folder face as installed, app and added), duplicate: TT|OTF|null (a family installed in both technologies as two fonts lists once per technology), added (when its newest font file was added, Unix seconds; null without a file), documentOnly (only the document's own fonts have it)}] the families the active document sees (the shared fonts without a document), in Font menu order. `source` keeps families with a face of any source listed; `query` keeps those the Font menu's search finds", always, families),
         cmd!(
             "font.replace",
             "Find/Replace Font…",
@@ -35,7 +37,37 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             reload
         ),
+        cmd!(
+            query "font.appFolder",
+            "App Fonts Folder",
+            [],
+            None,
+            "{} → {path (DesignCraft's own fonts folder, <settings folder>/Fonts, whose fonts every document can use: copy fonts there, then font.reload; null when there is none), exists, available (false in the browser, which has no folder)}",
+            always,
+            |_, _| Ok(app_folder())
+        ),
     ]
+}
+
+/// `font.appFolder`: where DesignCraft's own fonts folder is, whether it exists yet, and whether
+/// this build has one at all.
+fn app_folder() -> Value {
+    let path = crate::profile::app_fonts_folder();
+    // The app's own folder, wherever an agent's roots are: whether it exists isn't one of its files.
+    let exists = path.as_deref().is_some_and(|p| crate::file_access::unconfined(|| crate::io::is_dir(p)));
+    let available = path.is_some();
+    json!({"path": path.map(|p| p.to_string_lossy().into_owned()), "exists": exists, "available": available})
+}
+
+/// `font.list`'s name for where a face came from.
+fn source_name(source: &FontSource) -> &'static str {
+    match source {
+        FontSource::Bundled => "bundled",
+        FontSource::Installed(_) => "installed",
+        FontSource::App(_) => "app",
+        FontSource::Document(_) | FontSource::DocumentContents(_) => "document",
+        FontSource::Memory => "added",
+    }
 }
 
 /// Fonts installed, edited or removed while the app runs (#328, #547): the font database reads
@@ -70,6 +102,8 @@ pub(super) struct UsedFont {
     pub missing: bool,
     pub style_missing: bool,
     pub source: Option<&'static str>,
+    /// The family's format (see `font.families`); None when missing.
+    pub format: Option<&'static str>,
     pub match_status: &'static str,
     pub resolved_family: String,
     pub resolved_style: String,
@@ -198,12 +232,8 @@ pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
             let replacement = db.replacement_face(&family, &style, &characters);
             let fs_type = (!missing).then(|| resolved.fs_type()).flatten();
             let bit = |mask: u16| fs_type.map(|t| t & mask != 0);
-            let source = (!missing).then(|| match db.face(&family, &style).source {
-                FontSource::Bundled => "bundled",
-                FontSource::Installed(_) => "installed",
-                FontSource::Document(_) | FontSource::DocumentContents(_) => "document",
-                FontSource::Memory => "added",
-            });
+            let source = (!missing).then(|| source_name(&db.face(&family, &style).source));
+            let format = (!missing).then(|| db.family_format(&family)).flatten().map(format_name);
             UsedFont {
                 family,
                 style,
@@ -211,6 +241,7 @@ pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
                 missing,
                 style_missing,
                 source,
+                format,
                 match_status: if missing {
                     "missing"
                 } else if style_missing {
@@ -233,6 +264,61 @@ pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
         .collect();
     out.sort_by_key(|font| !(font.missing || font.style_missing));
     out
+}
+
+/// The families the active document sees, as `font.families` describes them.
+fn families(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "font.families";
+    let sources: Vec<FamilySource> = match p.get("source") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(names)) => names
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .and_then(FamilySource::from_name)
+                    .ok_or_else(|| bad(ID, format!("unknown source {name}: use installed, store, app, bundled, added or document")))
+            })
+            .collect::<Result<_>>()?,
+        Some(_) => return Err(bad(ID, "`source` is a list of sources")),
+    };
+    let query = str_param(p, "query").unwrap_or("");
+    let scope = s.doc().map_or(0, |st| st.doc.font_scope);
+    let entries = FontDb::global().scoped(scope).family_entries(s.prefs.show_font_names_in_english);
+    let kept = |e: &&FamilyEntry| (sources.is_empty() || sources.iter().any(|source| e.has_source(*source))) && e.matches(query);
+    Ok(Value::Array(entries.iter().filter(kept).map(family_json).collect()))
+}
+
+fn family_json(e: &FamilyEntry) -> Value {
+    json!({
+        "family": e.family,
+        "label": e.label,
+        "group": group_name(e.group),
+        "styles": e.styles,
+        "format": format_name(e.format),
+        "sources": e.sources.iter().map(|source| source.name()).collect::<Vec<_>>(),
+        "duplicate": e.duplicate.map(|t| t.suffix()),
+        "added": e.added,
+        "documentOnly": e.document_only,
+    })
+}
+
+fn format_name(format: FontFormat) -> &'static str {
+    match format {
+        FontFormat::TrueType => "truetype",
+        FontFormat::OpenType => "opentype",
+        FontFormat::Variable => "variable",
+        FontFormat::Color => "color",
+    }
+}
+
+fn group_name(group: FontGroup) -> &'static str {
+    match group {
+        FontGroup::Western => "western",
+        FontGroup::Japanese => "japanese",
+        FontGroup::ChineseSimplified => "chineseSimplified",
+        FontGroup::ChineseTraditional => "chineseTraditional",
+        FontGroup::Korean => "korean",
+    }
 }
 
 /// Replace the font in a sparse attribute set (only where the family is set); `effective` is the

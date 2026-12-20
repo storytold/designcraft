@@ -12,13 +12,15 @@ use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
 
+use craft_font_catalog::{Catalog, ScopeId};
+
 use crate::group::{FamilyInfo, FontGroup};
 
 impl FontSource {
     /// The font file, if the face was loaded from one.
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
-            FontSource::Installed(p) | FontSource::Document(p) => Some(p),
+            FontSource::Installed(p) | FontSource::App(p) | FontSource::Document(p) => Some(p),
             FontSource::Bundled | FontSource::Memory | FontSource::DocumentContents(_) => None,
         }
     }
@@ -74,11 +76,15 @@ impl std::fmt::Debug for FontFace {
 }
 
 /// Process-wide font database: the fonts every document shares (bundled, installed, added), and
-/// each open document's own fonts under its scope (see [`FontDb::scoped`]).
+/// each open document's own fonts under its scope (see [`FontDb::scoped`]). The installed fonts
+/// come from a [`Catalog`] (the process's for [`FontDb::global`]), which also lists the bundled
+/// faces and each document's own fonts for the font picker.
 pub struct FontDb {
     faces: RwLock<Vec<Arc<FontFace>>>,
     /// Each open document's fonts (its `Document Fonts` folder), by scope.
     scopes: RwLock<HashMap<u32, Arc<[Arc<FontFace>]>>>,
+    /// The catalog scope each document scope's fonts are listed under ([`ScopedFonts::catalog_view`]).
+    catalog_scopes: RwLock<HashMap<u32, ScopeId>>,
     /// The document font files read, by path: (length, modification time, faces). A document
     /// opened again finds its unchanged files here instead of reading them again.
     #[cfg(not(target_arch = "wasm32"))]
@@ -86,29 +92,31 @@ pub struct FontDb {
     /// Variable font instances (`Style {wght:650}`), made on first use, by base face and style.
     instances: RwLock<HashMap<(u32, String), Arc<FontFace>>>,
     outlines: Mutex<HashMap<(u32, u32), Arc<BezPath>>>,
+    /// The installed fonts (scanned on the first lookup that needs them, or ahead of time by
+    /// [`FontDb::scan_in_background`]), the bundled faces and the documents' own fonts.
+    catalog: Arc<Catalog>,
+    /// The font store's `.staging` folders under the folders the catalog scans: files the store is
+    /// still installing, or left by an interrupted install, which are not installed fonts.
     #[cfg(not(target_arch = "wasm32"))]
-    catalog: RwLock<Vec<CatalogEntry>>,
-    /// Each installed font file read into the shared fonts, with its (length, modification time)
-    /// when it was read: [`FontDb::reload_fonts`] reads again the files that changed since.
+    staging: Vec<std::path::PathBuf>,
+    /// The folders this database adds to the catalog's own, DesignCraft's fonts folder among them.
+    app_dirs: RwLock<system::AppDirs>,
+    /// Each installed font file read into the shared fonts, with the catalog's revision of it when
+    /// it was read: [`FontDb::reload_fonts`] reads again the files that changed since.
     #[cfg(not(target_arch = "wasm32"))]
-    installed_files: Mutex<HashMap<std::path::PathBuf, FileStamp>>,
+    installed_files: Mutex<HashMap<std::path::PathBuf, Option<u64>>>,
     /// Styles already looked for in the catalog, by canonical family name, because the loaded
     /// faces lack them. Cached misses share read access and compare normalized styles without
     /// allocating. A rescan clears these attempts (see [`FontDb::load_cataloged_style`]).
     #[cfg(not(target_arch = "wasm32"))]
     styles_tried: RwLock<HashMap<String, Vec<String>>>,
-    /// The folders the system font scan reads ([`system_font_dirs`] for [`FontDb::global`]: the
-    /// platform's font folders, the suite's font store and, on macOS, the Office fonts folder).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    font_dirs: Vec<std::path::PathBuf>,
-    /// Lists the font files outside `font_dirs` that the system font scan reads too, asked again by
-    /// each scan ([`platform_font_files`] for [`FontDb::global`]).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    font_files: fn() -> Vec<std::path::PathBuf>,
-    /// Set once the font folders have been scanned. Lookups by family name wait for the first
-    /// scan, so what they find doesn't depend on what ran before them.
+    /// The font menu group and native family name of installed faces, read from their files on
+    /// first use, by (path, face index), with the file's revision then.
     #[cfg(not(target_arch = "wasm32"))]
-    cataloged: std::sync::OnceLock<()>,
+    groups: Mutex<HashMap<(std::path::PathBuf, u32), (Option<u64>, FontGroup, Option<String>)>>,
+    /// Held by [`FontDb::during_initial_catalog`] while its test runs: the first scan waits.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    initial: RwLock<()>,
     /// System fallback state: enabled, and characters no system font covers.
     #[cfg(not(target_arch = "wasm32"))]
     sys: Mutex<SysFallback>,
@@ -117,16 +125,9 @@ pub struct FontDb {
     fallback_snapshot_hook: Mutex<Option<FallbackSnapshotHook>>,
 }
 
-/// The font files outside the font folders that the platform has available, which
-/// [`FontDb::global`]'s scan reads too: on macOS, those CoreText's font manager lists, such as the
-/// fonts font services and font managers register from their own folders; on Windows, those
-/// DirectWrite's collection and GDI hold and the full paths the registry lists, such as fonts
-/// programs install into their own folders. None elsewhere.
-#[cfg(target_os = "macos")]
-use crate::mac_fonts::available_font_files as platform_font_files;
-
 mod db;
 mod document;
+mod entries;
 mod face;
 mod fallback;
 mod names;
@@ -134,7 +135,8 @@ mod outline;
 mod scoped;
 mod system;
 
-pub use document::is_document_font_name;
+pub use document::{is_document_font_name, is_unsupported_document_font_name};
+pub use entries::{FamilyEntry, FamilySource, Technology};
 #[cfg(test)]
 pub(crate) use face::last_resort_face;
 pub use face::{
@@ -152,13 +154,9 @@ pub use fallback::sans_by_name;
 pub use names::{base_style, same_style};
 use outline::FlipPen;
 pub use scoped::ScopedFonts;
-#[cfg(all(not(target_arch = "wasm32"), test))]
-use system::file_face_names;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use system::font_dirs_in;
-#[cfg(not(target_arch = "wasm32"))]
-use system::{CatalogEntry, FileStamp};
-pub use system::{ReloadedFonts, system_font_dirs};
+pub use system::{ReloadedFonts, file_added, system_font_dirs};
 
 impl FlipPen {
     /// Room for one more path element. A glyph that expands past [`outline::MAX_OUTLINE_ELEMENTS`]

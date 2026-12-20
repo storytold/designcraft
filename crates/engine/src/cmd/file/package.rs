@@ -7,6 +7,7 @@ use std::io::Read;
 
 use designcraft_fonts::{
     DOCUMENT_FONTS_FOLDER, DocumentFonts, FontDb, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES, MAX_DOCUMENT_FONTS_TOTAL, is_document_font_name,
+    is_unsupported_document_font_name,
 };
 
 use super::bytes::base64_decode;
@@ -66,16 +67,17 @@ fn beside_document(document: &str, path: &str) -> bool {
 }
 
 /// The fonts a folder handed over gives a document: those in a `Document Fonts` folder (any case)
-/// when there is one among `paths`, else every font file (the `Document Fonts` folder itself was
-/// chosen).
+/// when one among `paths` holds a font a document can use, else every font file (the `Document
+/// Fonts` folder itself was chosen). Fonts in a format document fonts can't use are among them,
+/// for the note that skips them.
 fn folder_fonts<'a>(paths: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a str> {
     let in_folder = |p: &&str| {
         let p = parts(p);
         p.len() >= 2 && p.get(p.len() - 2).is_some_and(|f| f.eq_ignore_ascii_case(DOCUMENT_FONTS_FOLDER))
     };
-    let fonts = paths.filter(|p| is_document_font_name(p) && !parts(p).last().is_some_and(|n| n.starts_with("._")));
-    let named: Vec<&str> = fonts.clone().filter(in_folder).collect();
-    if named.is_empty() { fonts.collect() } else { named }
+    let fonts =
+        paths.filter(|p| (is_document_font_name(p) || is_unsupported_document_font_name(p)) && !parts(p).last().is_some_and(|n| n.starts_with("._")));
+    if fonts.clone().any(|p| is_document_font_name(p) && in_folder(&p)) { fonts.filter(in_folder).collect() } else { fonts.collect() }
 }
 
 /// The `files` parameter: `[{path, base64}]` → (path, base64), at most [`MAX_PACKAGE_FILES`],
@@ -173,7 +175,13 @@ pub(super) fn load_document_fonts(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let chosen = folder_fonts(files.iter().map(|(p, _)| *p));
-    let fonts: Vec<(String, Vec<u8>)> = files.iter().filter(|(p, _)| chosen.contains(p)).map(|(p, b)| ((*p).to_string(), base64_decode(b))).collect();
+    // A font in a format document fonts can't use is handed on undecoded: only its name is noted.
+    let fonts: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .filter(|(p, _)| chosen.contains(p))
+        .map(|(p, b)| ((*p).to_string(), if is_document_font_name(p) { base64_decode(b) } else { Vec::new() }))
+        .collect();
+    // Fonts that can't be used alone fail below, with the note that names each.
     if fonts.is_empty() {
         return Err(bad(ID, format!("no font files (.ttf, .otf, .ttc, .otc) in the folder or its {DOCUMENT_FONTS_FOLDER} folder")));
     }

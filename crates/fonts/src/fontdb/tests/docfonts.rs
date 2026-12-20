@@ -113,6 +113,32 @@ fn damaged_oversized_and_other_files_are_skipped() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// Fonts in a format document fonts can't use are named in the notes, from a folder and from files
+/// handed over alike; other kinds of file are not.
+#[test]
+fn fonts_in_formats_document_fonts_cant_use_are_noted_and_other_files_are_not() {
+    let folder = temp_dir("unsupported");
+    write_font(&folder, "good.ttf", "DocFont Unsupported", &['u']);
+    for name in ["x.pfb", "y.woff2", "z.txt"] {
+        std::fs::write(folder.join(name), b"not read").unwrap();
+    }
+    let handed: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|e| (format!("{DOCUMENT_FONTS_FOLDER}/{}", e.file_name().to_string_lossy()), std::fs::read(e.path()).unwrap()))
+        .collect();
+
+    let db = FontDb::with_font_dirs(vec![]);
+    for r in [db.load_document_fonts(&folder, &|_| Ok(())), db.load_document_font_files(handed)] {
+        assert!(db.scoped(r.scope).has_family("DocFont Unsupported"), "the font loads");
+        for name in ["x.pfb", "y.woff2"] {
+            assert!(r.skipped.iter().any(|s| s.contains(name)), "{name}: {:?}", r.skipped);
+        }
+        assert!(!r.skipped.iter().any(|s| s.contains("z.txt")), "{:?}", r.skipped);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_number_of_files_read_is_capped() {
     let folder = temp_dir("cap");
@@ -296,4 +322,17 @@ fn document_fonts_keep_the_installed_wws_styles_that_share_a_typographic_style()
     assert!(bold.covers('b') && matches!(bold.source, FontSource::Installed(_)), "{:?}", bold.source);
     assert!(fonts.face(WWS_FAMILY, "Light").covers('l'));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A document's own family lists in its scope as the document's alone, and not in the shared fonts.
+#[test]
+fn a_documents_own_family_lists_only_in_its_scope() {
+    const FAMILY: &str = "Entries Own Serif";
+    let db = FontDb::with_font_dirs(vec![]);
+    db.set_system_fallback(false);
+    let r = db.load_document_font_files(vec![("Own.ttf".into(), font_with(FAMILY, &['a']).unwrap())]);
+    assert!(r.faces > 0, "{:?}", r.skipped);
+    let own = db.scoped(r.scope).family_entries(true).into_iter().find(|e| e.family == FAMILY);
+    assert!(own.is_some_and(|e| e.document_only), "the document's own family");
+    assert!(!db.scoped(0).family_entries(true).iter().any(|e| e.family == FAMILY), "not a shared family");
 }

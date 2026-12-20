@@ -11,8 +11,6 @@ mod features;
 mod fontdb;
 mod group;
 mod kind;
-#[cfg(target_os = "macos")]
-mod mac_fonts;
 pub mod psname;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -20,8 +18,9 @@ mod vertical;
 
 pub use features::{FontFeatures, font_features};
 pub use fontdb::{
-    DOCUMENT_FONTS_FOLDER, DocumentFonts, FALLBACK_FAMILY, FaceRef, FontDb, FontFace, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES,
-    MAX_DOCUMENT_FONTS_TOTAL, ReloadedFonts, ScopedFonts, base_style, bundled, is_document_font_name, same_style, sans_by_name, system_font_dirs,
+    DOCUMENT_FONTS_FOLDER, DocumentFonts, FALLBACK_FAMILY, FaceRef, FamilyEntry, FamilySource, FontDb, FontFace, FontSource, MAX_DOCUMENT_FONT_BYTES,
+    MAX_DOCUMENT_FONT_FILES, MAX_DOCUMENT_FONTS_TOTAL, ReloadedFonts, ScopedFonts, Technology, base_style, bundled, file_added,
+    is_document_font_name, is_unsupported_document_font_name, same_style, sans_by_name, system_font_dirs,
 };
 pub use group::{FamilyInfo, FontGroup, sort_for_menu};
 pub use harfrust::Feature;

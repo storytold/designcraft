@@ -334,6 +334,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         // The desktop app looks beside the file it opens: Open… does it all there.
         "app.openPackageFolder" if app.services.pick_folder.is_none() => return run_ui(app, "app.openDialog", &json!({})),
         "app.openPackageFolder" => app.pick_folder("package"),
+        "app.openAppFontsFolder" => open_app_fonts_folder(app),
         "app.openRecent" => {
             let index = p.get("index").cloned().unwrap_or(Value::Null);
             let path = index.as_u64().and_then(|i| usize::try_from(i).ok()).and_then(|i| app.session.prefs.recent_files.get(i)).cloned();
@@ -1565,6 +1566,42 @@ fn open_link(app: &mut DesignApp, p: &Value, reveal: bool) -> Result<Value, Stri
     let open = app.services.open_path.as_mut().ok_or_else(|| format!("{cmd}: files can't be opened with the system's opener here"))?;
     open(&file, reveal)?;
     Ok(json!({"path": file.to_string_lossy()}))
+}
+
+/// Why Type › Open App Fonts Folder… is disabled in the browser, for its tooltip.
+pub(crate) const NO_APP_FONTS_FOLDER: &str = "The browser version has no app fonts folder. Add fonts to the document instead.";
+
+/// Whether Type › Open App Fonts Folder… can run: DesignCraft has its own fonts folder here (not
+/// in a browser) and the system's file manager can show it.
+pub(crate) fn app_fonts_folder_enabled(app: &DesignApp) -> bool {
+    app.services.open_path.is_some() && designcraft_engine::profile::app_fonts_folder().is_some()
+}
+
+/// The tooltip a disabled menu row shows, saying why it is disabled: in the browser, Type › Open
+/// App Fonts Folder…'s.
+pub(crate) fn disabled_reason(id: &str) -> Option<&'static str> {
+    (cfg!(target_arch = "wasm32") && id == "app.openAppFontsFolder").then_some(NO_APP_FONTS_FOLDER)
+}
+
+/// `app.openAppFontsFolder`: make DesignCraft's own fonts folder if it is missing, then show it in
+/// the system's file manager → {path}.
+fn open_app_fonts_folder(app: &mut DesignApp) -> Result<Value, String> {
+    let lang = app.ui.language.clone();
+    let Some(dir) = designcraft_engine::profile::app_fonts_folder() else {
+        return Err(if cfg!(target_arch = "wasm32") {
+            crate::i18n::tr(&lang, NO_APP_FONTS_FOLDER).to_owned()
+        } else {
+            "app.openAppFontsFolder: there is no settings folder, so no app fonts folder".into()
+        });
+    };
+    // Inside the settings folder: an agent's request is refused here, as its other writes there are.
+    #[cfg(not(target_arch = "wasm32"))]
+    designcraft_engine::io::create_dir_all(&dir)
+        .map_err(|e| crate::i18n::tr(&lang, "Couldn't create the app fonts folder: {error}").replace("{error}", &e))?;
+    let open =
+        app.services.open_path.as_mut().ok_or_else(|| "app.openAppFontsFolder: folders can't be shown with the system's opener here".to_string())?;
+    open(&dir, false)?;
+    Ok(json!({"path": dir.to_string_lossy()}))
 }
 
 /// The bars and panels workspace `name` starts with, or comes back to with Reset: what a custom

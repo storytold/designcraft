@@ -2,8 +2,6 @@
 
 pub mod cell_stroke;
 pub mod conditions;
-mod font_menu;
-pub use font_menu::{FontMenu, FontPick, SAMPLES as FONT_SAMPLES, font_menu_header, font_menu_list};
 pub mod datamerge;
 pub mod flattener;
 pub mod glyphs;
@@ -36,6 +34,12 @@ use designcraft_doc::{Content, StrokeAlign, WrapMode};
 use designcraft_geom::Rect;
 use egui::vec2;
 use serde_json::{Value, json};
+
+use craft_font_manager::picker::{
+    FamilySet, FilterLayout, FontFilters, FontPicker, FontPickerSettings, FontPreviewSize, FormatMarks, HostFontGroup, HostFontRow, SampleText,
+};
+
+use designcraft_fonts::{FamilyEntry, FamilySource};
 
 use crate::DesignApp;
 use crate::theme::Tokens;
@@ -454,8 +458,411 @@ pub fn swatch_picker(
     Some(resp)
 }
 
-/// A font family combo box `size` big showing `current` by its menu name, with the Font menu
-/// ([`font_menu_header`]) as its menu.
+/// A font picked in a font field: the family, and the style when one of its style rows was picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontPick {
+    pub family: String,
+    pub style: Option<String>,
+}
+
+/// The sample texts the font fields' lists can preview (the first is the text selection's own).
+pub const FONT_SAMPLES: [(&str, &str); 5] = [
+    ("selected", "Selected Text"),
+    ("sample", "Sample"),
+    ("pairs", "Aa Bb Cc"),
+    ("pangram", "The quick brown fox jumps over the lazy dog"),
+    ("digits", "0123456789"),
+];
+
+/// The sample sizes `UiState::font_preview_size` (0–2) keeps.
+const FONT_PREVIEW_SIZES: [FontPreviewSize; 3] = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large];
+
+/// How long a font file counts as Recently Added.
+#[cfg(not(target_arch = "wasm32"))]
+const ADDED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+/// The most characters of the selected text the lists preview.
+const PREVIEW_CHARS: usize = 60;
+
+/// What the font fields keep between passes, shared by every field: settings a dialog's field changed while it could
+/// only read the app (stored by [`flush_font_settings`]), the list's filters, the selected text of the last pass
+/// that read it, and the last pass that drew a dialog's field.
+#[derive(Clone, Default)]
+struct FontFieldMemory {
+    pending: Option<FontPickerSettings>,
+    filters: FontFilters,
+    selected: Option<(u64, Option<String>)>,
+    dialog_shown: Option<u64>,
+}
+
+fn font_field_memory_id() -> egui::Id {
+    egui::Id::unique("designcraft_font_fields")
+}
+
+fn font_field_memory(ctx: &egui::Context) -> FontFieldMemory {
+    ctx.data(|d| d.get_temp(font_field_memory_id())).unwrap_or_default()
+}
+
+fn edit_font_field_memory(ctx: &egui::Context, edit: impl FnOnce(&mut FontFieldMemory)) {
+    let mut m = font_field_memory(ctx);
+    edit(&mut m);
+    ctx.data_mut(|d| d.insert_temp(font_field_memory_id(), m));
+}
+
+/// The picker settings the app keeps: favourites, recent fonts and Show Font Names in English in the engine
+/// preferences, the sample text and size in the window's state.
+fn stored_font_settings(app: &DesignApp) -> FontPickerSettings {
+    let prefs = &app.session.prefs;
+    // `FontPickerSettings` is non-exhaustive: start from its default and set what the app keeps.
+    let mut s = FontPickerSettings::default();
+    s.favorites = prefs.favorite_fonts.clone();
+    s.recent = prefs.recent_fonts.clone();
+    s.names_in_english = prefs.show_font_names_in_english;
+    s.preview = FONT_PREVIEW_SIZES[usize::from(app.ui.font_preview_size).min(FONT_PREVIEW_SIZES.len() - 1)];
+    s.sample_text = Some(app.ui.font_sample.clone());
+    // The interface language's fonts list first, as a group under the recent fonts ([`picker_language`]).
+    s.language_fonts_first = true;
+    s
+}
+
+/// The interface language as the BCP 47 code the font picker reads (`app.ui.language` is empty for English).
+fn picker_language(lang: &str) -> &str {
+    if lang.is_empty() { "en" } else { lang }
+}
+
+/// Stores what `s` changed of [`stored_font_settings`]: preferences through `prefs.set`, the sample in the window's state.
+fn store_font_settings(app: &mut DesignApp, s: &FontPickerSettings) {
+    if s.favorites != app.session.prefs.favorite_fonts {
+        let _ = app.run("prefs.set", json!({ "favoriteFonts": s.favorites }));
+    }
+    if s.recent != app.session.prefs.recent_fonts {
+        let _ = app.run("prefs.set", json!({ "recentFonts": s.recent }));
+    }
+    if s.names_in_english != app.session.prefs.show_font_names_in_english {
+        let _ = app.run("prefs.set", json!({ "showFontNamesInEnglish": s.names_in_english }));
+    }
+    if let Some(i) = FONT_PREVIEW_SIZES.iter().position(|p| *p == s.preview) {
+        app.ui.font_preview_size = i as u8;
+    }
+    if let Some(key) = s.sample_text.as_ref().filter(|k| FONT_SAMPLES.iter().any(|(sample, _)| sample == k)) {
+        app.ui.font_sample.clone_from(key);
+    }
+}
+
+/// Stores the settings a dialog's font field changed (stars, recent fonts, the sample text and size). Each font field
+/// that can change the app calls it; the window calls it once a pass, so a change made in a dialog is kept even when no
+/// other font field is shown.
+pub fn flush_font_settings(app: &mut DesignApp, ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    let (mut pending, mut dialog) = (None, false);
+    edit_font_field_memory(ctx, |m| {
+        pending = m.pending.take();
+        dialog = m.dialog_shown == Some(frame);
+    });
+    if let Some(s) = pending {
+        store_font_settings(app, &s);
+    }
+    // A dialog's field can't read the selected text it previews: read it here for the next pass, drawn again when it
+    // changed.
+    if dialog {
+        let selected = |ctx: &egui::Context| font_field_memory(ctx).selected.and_then(|(_, text)| text);
+        let before = selected(ctx);
+        note_selected_text(app, ctx);
+        if selected(ctx) != before {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// The selected text as the lists preview it: its lines joined, at most [`PREVIEW_CHARS`] characters; `None` when blank.
+fn preview_line(text: &str) -> Option<String> {
+    let joined = text.split(['\n', '\r', '\u{2028}', '\u{2029}']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    let line: String = joined.chars().take(PREVIEW_CHARS).collect();
+    (!line.is_empty()).then_some(line)
+}
+
+/// Reads the selected text for the lists' previews, once a pass.
+fn note_selected_text(app: &mut DesignApp, ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    if font_field_memory(ctx).selected.as_ref().is_some_and(|(read, _)| *read == frame) {
+        return;
+    }
+    let text = text_attrs(app).and_then(|a| a["selectedText"].as_str().and_then(preview_line));
+    edit_font_field_memory(ctx, |m| m.selected = Some((frame, text)));
+}
+
+/// The families the font fields' sets and Type › Document Installed Fonts list, read from
+/// [`designcraft_fonts::ScopedFonts::family_entries`], so they hold the families `font.families {source: [..]}` returns.
+pub struct FontSets {
+    /// The font scope they were read for.
+    scope: u32,
+    /// Every family the document sees, in Font menu order.
+    entries: Vec<FamilyEntry>,
+    /// Families with a font file added (created, else last modified) within [`ADDED_WITHIN`].
+    recently_added: Vec<String>,
+    /// Families with an installed face: the system's, the font store's or the app fonts folder's.
+    installed: Vec<String>,
+    /// Families with a face from the font store or the app fonts folder, or added while the app runs.
+    added: Vec<String>,
+    /// The document's own families.
+    document: Vec<String>,
+    /// When the first family leaves Recently Added, its newest file then older than [`ADDED_WITHIN`].
+    #[cfg(not(target_arch = "wasm32"))]
+    recent_until: Option<std::time::SystemTime>,
+}
+
+impl FontSets {
+    fn of(scope: u32, entries: Vec<FamilyEntry>) -> FontSets {
+        let names = |keep: &dyn Fn(&FamilyEntry) -> bool| entries.iter().filter(|e| keep(e)).map(|e| e.family.clone()).collect::<Vec<_>>();
+        FontSets {
+            scope,
+            recently_added: names(&|e| added_recently(e.added)),
+            installed: names(&|e| e.has_source(FamilySource::Installed)),
+            added: names(&|e| e.has_source(FamilySource::Added)),
+            document: names(&|e| e.has_source(FamilySource::Document)),
+            #[cfg(not(target_arch = "wasm32"))]
+            recent_until: entries
+                .iter()
+                .filter(|e| added_recently(e.added))
+                .filter_map(|e| e.added)
+                .min()
+                .map(|at| std::time::UNIX_EPOCH + std::time::Duration::from_secs(at) + ADDED_WITHIN),
+            entries,
+        }
+    }
+
+    /// The active document's own families, in Font menu order.
+    pub fn document_families(&self) -> impl Iterator<Item = &FamilyEntry> {
+        self.entries.iter().filter(|e| e.has_source(FamilySource::Document))
+    }
+
+    /// Is Recently Added still as it was read (no family in it has grown too old since)?
+    fn current(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.recent_until.is_none_or(|until| std::time::SystemTime::now() < until)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            true
+        }
+    }
+}
+
+/// Was a file added at `added` (seconds since the Unix epoch) within [`ADDED_WITHIN`]? The web's fonts have no files.
+fn added_recently(added: Option<u64>) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(at) = added else { return false };
+        // A date in the future is not an age.
+        (std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)).elapsed().is_ok_and(|age| age < ADDED_WITHIN)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = added;
+        false
+    }
+}
+
+/// What [`FontSets`] are read for: the font scope, the catalog generation and Show Font Names in English.
+type FontSetsKey = (u32, u64, bool);
+
+/// The font sets read last, the newest last, for a few keys (switching back to a document finds its sets): each with
+/// the key it was read for, the sets last read for it (`None` before the first read ends) and whether a background read
+/// for it runs.
+type FontSetsCache = Vec<(FontSetsKey, Option<std::sync::Arc<FontSets>>, bool)>;
+
+/// How many keys' font sets [`FontSetsCache`] keeps.
+const FONT_SETS_KEPT: usize = 8;
+
+static FONT_SETS: std::sync::Mutex<FontSetsCache> = std::sync::Mutex::new(Vec::new());
+
+fn lock_font_sets() -> std::sync::MutexGuard<'static, FontSetsCache> {
+    FONT_SETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keep `sets` as the newest for `key`, with whether a read for it runs. While one runs the sets read before stay.
+fn store_font_sets(cache: &mut FontSetsCache, key: FontSetsKey, sets: Option<std::sync::Arc<FontSets>>, reading: bool) {
+    let before = cache.iter().position(|(of, ..)| *of == key).map(|at| cache.remove(at).1);
+    cache.push((key, sets.or(before.flatten()), reading));
+    if cache.len() > FONT_SETS_KEPT {
+        cache.remove(0);
+    }
+}
+
+fn font_sets_key(app: &DesignApp) -> FontSetsKey {
+    let generation = fonts(app).catalog_view().map_or_else(|| craft_font_catalog::Catalog::global().generation(), |v| v.generation());
+    (font_scope(app), generation, app.session.prefs.show_font_names_in_english)
+}
+
+/// The font sets of the active document's fonts. Reading them reads every font file's date, so on the desktop it is done
+/// on a background thread when the scope, the catalog or the language of the names changes, or a family has grown too
+/// old for Recently Added, and this is `None` until it ends (then `ctx` repaints). The web's fonts have no files, so it
+/// reads them here.
+pub fn font_sets(app: &DesignApp, ctx: &egui::Context) -> Option<std::sync::Arc<FontSets>> {
+    let key = font_sets_key(app);
+    let mut cache = lock_font_sets();
+    match cache.iter().find(|(of, ..)| *of == key) {
+        Some((_, Some(sets), false)) if sets.current() => return Some(sets.clone()),
+        Some((.., true)) => return None,
+        _ => {}
+    }
+    let read = move || std::sync::Arc::new(FontSets::of(key.0, designcraft_fonts::FontDb::global().scoped(key.0).family_entries(key.2)));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        let sets = read();
+        store_font_sets(&mut cache, key, Some(sets.clone()), false);
+        Some(sets)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        store_font_sets(&mut cache, key, None, true);
+        drop(cache);
+        let finish = move |sets: std::sync::Arc<FontSets>| store_font_sets(&mut lock_font_sets(), key, Some(sets), false);
+        let ctx = ctx.clone();
+        let job = move || {
+            finish(read());
+            ctx.request_repaint();
+        };
+        if std::thread::Builder::new().name("font-sets".into()).spawn(job).is_ok() {
+            return None;
+        }
+        // Without a thread to spare they are read here.
+        let sets = read();
+        finish(sets.clone());
+        Some(sets)
+    }
+}
+
+/// The font sets a font field shows while [`font_sets`] reads new ones: the newest read for `scope`, else the newest.
+fn last_font_sets(scope: u32) -> Option<std::sync::Arc<FontSets>> {
+    let cache = lock_font_sets();
+    let done = || cache.iter().rev().filter_map(|(_, sets, _)| sets.clone());
+    done().find(|sets| sets.scope == scope).or_else(|| done().next())
+}
+
+/// What a font field shows besides its family.
+struct FontFieldSpec<'a> {
+    label: String,
+    current: &'a str,
+    /// The field's own rows above the families (a dialog's blank, the parent's font).
+    rows: &'a [HostFontRow],
+    /// The key of the row of `rows` the field shows instead of a family.
+    current_row: Option<&'a str>,
+    enabled: bool,
+}
+
+/// What a font field picked: a family, or one of its own rows.
+enum FontFieldPicked {
+    Family(FontPick),
+    Row(String),
+}
+
+/// A font field: the shared font picker over the fonts the active document sees (its own ahead of the shared ones), in
+/// `at` or in the flow. A family installed in two technologies lists as `"<family> (TT)"` and `"<family> (OTF)"`, and a
+/// pick stores that name, which the fonts resolve within its technology. Its list has the filter chips with the sets
+/// Recently Added, Installed Fonts, Added Fonts and Document Fonts ([`font_sets`]), the interface language's fonts as a
+/// group under the recent fonts, the format icons, the sample texts
+/// of [`FONT_SAMPLES`] and the selected text as its preview. Returns what was picked, and the settings when the pass
+/// changed them (stars, recent fonts, the sample text and size), for the caller to store.
+fn show_font_field(
+    app: &DesignApp,
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    at: Option<egui::Rect>,
+    spec: FontFieldSpec<'_>,
+) -> (Option<FontFieldPicked>, Option<FontPickerSettings>) {
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
+    let lang = &app.ui.language;
+    let ctx = ui.ctx().clone();
+    let memory = font_field_memory(&ctx);
+    let before = memory.pending.clone().unwrap_or_else(|| stored_font_settings(app));
+    let mut settings = before.clone();
+    let mut filters = memory.filters.clone();
+    let fonts = fonts(app);
+    let catalog = craft_font_catalog::Catalog::global();
+    let view = fonts.catalog_view();
+    // While new sets are read the last ones show, and Document Fonts waits for its document's.
+    let scope = font_scope(app);
+    let read = font_sets(app, &ctx);
+    let ready = read.is_some();
+    let shown = read.or_else(|| last_font_sets(scope));
+    let set = |of: fn(&FontSets) -> &[String]| shown.as_deref().map_or(&[][..], of);
+    let document = shown.as_deref().filter(|s| s.scope == scope).map_or(&[][..], |s| s.document.as_slice());
+    let sets = [
+        FamilySet::new("recentlyAdded", crate::i18n::tr(lang, "Recently Added").to_owned(), set(|s| s.recently_added.as_slice())),
+        FamilySet::new("installed", crate::i18n::tr(lang, "Installed Fonts").to_owned(), set(|s| s.installed.as_slice())),
+        FamilySet::new("added", crate::i18n::tr(lang, "Added Fonts").to_owned(), set(|s| s.added.as_slice())),
+        FamilySet::new("document", crate::i18n::tr(lang, "Document Fonts").to_owned(), document)
+            .enabled(!ready || !document.is_empty())
+            .hint(crate::i18n::tr(lang, "This document has no fonts of its own").to_owned()),
+    ];
+    let sample = memory.selected.and_then(|(_, text)| text).unwrap_or_else(|| crate::i18n::tr(lang, "Sample").to_owned());
+    let labels: Vec<String> = FONT_SAMPLES.iter().map(|(_, label)| crate::i18n::tr(lang, label).to_owned()).collect();
+    let samples: Vec<SampleText<'_>> = FONT_SAMPLES
+        .iter()
+        .zip(&labels)
+        .map(|((key, _), label)| SampleText::new(key, label.clone(), if *key == "selected" { sample.as_str() } else { label.as_str() }))
+        .collect();
+    let groups = [HostFontGroup::new(None, spec.rows)];
+    let value = if spec.current.is_empty() { craft_behavior::Mixed::Mixed } else { craft_behavior::Mixed::Same(spec.current.to_owned()) };
+    let mut picker = FontPicker::new(spec.label, Bind::given(value), catalog)
+        .id(id)
+        .settings(Bind::bound(&mut settings))
+        .filters(Bind::bound(&mut filters))
+        .filter_layout(FilterLayout::Chips)
+        .format_marks(FormatMarks::Icons)
+        .color_format(true)
+        .distinct_duplicates(true)
+        .sets(&sets)
+        .sample_texts(&samples)
+        .preview_text(&sample)
+        .ui_language(picker_language(lang));
+    if !spec.rows.is_empty() {
+        picker = picker.host(&groups);
+    }
+    if let Some(row) = spec.current_row {
+        picker = picker.current_host(row.to_owned());
+    }
+    if let Some(view) = &view {
+        picker = picker.view(view);
+    }
+    // The picker is disabled until the catalog is ready; only a field that is off for its own reason says so.
+    if !spec.enabled {
+        picker = picker.enabled(false);
+    }
+    let out = match at {
+        Some(at) => picker.show_at(ui, at),
+        None => picker.show(ui),
+    };
+    edit_font_field_memory(&ctx, |m| m.filters = filters);
+    let picked = match (out.host_picked, out.picked) {
+        (Some(row), _) => Some(FontFieldPicked::Row(row)),
+        // A family row's own pick takes the family's Regular style ([`pick_style`]), as a pick always has.
+        (None, Some(family)) => Some(FontFieldPicked::Family(FontPick { family, style: out.picked_style.filter(|_| out.style_row_picked) })),
+        (None, None) => None,
+    };
+    (picked, (settings != before).then_some(settings))
+}
+
+/// [`show_font_field`] for a field that changes the text: settings it changed are stored at once.
+fn font_field(app: &mut DesignApp, ui: &mut egui::Ui, id: egui::Id, current: &str, at: egui::Rect) -> Option<FontPick> {
+    flush_font_settings(app, ui.ctx());
+    note_selected_text(app, ui.ctx());
+    let label = crate::i18n::tr(&app.ui.language, "Font Family").to_owned();
+    let spec = FontFieldSpec { label, current, rows: &[], current_row: None, enabled: true };
+    let (picked, changed) = show_font_field(app, ui, id, Some(at), spec);
+    if let Some(s) = changed {
+        store_font_settings(app, &s);
+    }
+    match picked {
+        Some(FontFieldPicked::Family(pick)) => Some(pick),
+        Some(FontFieldPicked::Row(_)) | None => None,
+    }
+}
+
+/// A font family field `size` big in the flow showing `current`, whose list is the shared font picker's.
 /// Returns the font picked.
 pub fn font_combo(
     app: &mut DesignApp,
@@ -464,28 +871,51 @@ pub fn font_combo(
     current: &str,
     size: egui::Vec2,
 ) -> Option<FontPick> {
-    font_menu::framework::combo(app, ui, id_salt, current, size)
+    let id = ui.make_persistent_id(("font_combo", id_salt));
+    let at = craft_ui_widgets::layout::place_in_flow(ui, size);
+    font_field(app, ui, id, current, at)
 }
 
-/// The Font menu ([`font_menu_header`]) in a menu under `field` (a font field the caller draws in
-/// `ui`), which screen readers hear as a combo box with the current family as its value. Returns
-/// the font picked.
-pub fn font_popup(
-    app: &mut DesignApp,
+/// The font family field in the place of `field` (a field the caller laid out), showing `current`. Screen readers hear
+/// it as a combo box named "Font Family" with the current family as its value. Returns the font picked.
+pub fn font_popup(app: &mut DesignApp, ui: &mut egui::Ui, field: &egui::Response, current: &str) -> Option<FontPick> {
+    font_field(app, ui, field.id.with("font_popup"), current, field.rect)
+}
+
+/// What a dialog's font family field picked: a family (with its style when one of its style rows was picked), or one of
+/// the field's own rows, by its key.
+pub enum DialogFontPick {
+    Family(FontPick),
+    Row(String),
+}
+
+/// A dialog's font family field named `label` in the flow, showing `current`, or of `own` = (rows, current row) the row
+/// keyed by the current row. The rows are the field's own entries listed above the families (a blank, the parent's
+/// font). Stars, recent fonts and the sample settings it changes are stored by [`flush_font_settings`], as a dialog
+/// draws with the app read-only.
+pub fn dialog_font_field(
+    app: &DesignApp,
     ui: &mut egui::Ui,
-    field: &egui::Response,
-    menu: &[designcraft_fonts::FamilyInfo],
+    salt: &str,
+    label: &str,
     current: &str,
-) -> Option<FontPick> {
-    let shown = if current.is_empty() { "—".to_string() } else { font_label(app, menu, current) };
-    field.widget_info(|| {
-        let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
-        info.enabled = true;
-        info.current_text_value = Some(shown.clone());
-        info.label = Some(crate::i18n::tr(&app.ui.language, "Font Family").to_owned());
-        info
+    (rows, current_row): (&[HostFontRow], Option<&str>),
+    enabled: bool,
+) -> Option<DialogFontPick> {
+    let id = ui.make_persistent_id(("dialog_font_field", salt));
+    let spec = FontFieldSpec { label: label.to_owned(), current, rows, current_row, enabled };
+    let (picked, changed) = show_font_field(app, ui, id, None, spec);
+    let frame = ui.ctx().cumulative_frame_nr();
+    edit_font_field_memory(ui.ctx(), |m| {
+        m.dialog_shown = Some(frame);
+        if let Some(s) = changed {
+            m.pending = Some(s);
+        }
     });
-    font_menu::framework::popup(app, ui, field, menu, current)
+    picked.map(|p| match p {
+        FontFieldPicked::Family(pick) => DialogFontPick::Family(pick),
+        FontFieldPicked::Row(key) => DialogFontPick::Row(key),
+    })
 }
 
 /// The style a pick sets: the one picked, else the family's Regular (else its first).
@@ -503,16 +933,16 @@ pub fn apply_font(app: &mut DesignApp, pick: &FontPick) {
     let _ = app.run("type.char", json!({"attrs": {"fontFamily": pick.family, "fontStyle": style}}));
 }
 
-/// The text's font family field: the Font menu's field, applied to the text.
+/// The text's font family field: the font field, applied to the text.
 pub fn font_family_picker(app: &mut DesignApp, ui: &mut egui::Ui, current: &str, width: f32) {
     let id = ui.scope_id().with("font_family");
     let (at, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
     font_family_field(app, ui, id, current, at);
 }
 
-/// The Font menu's field in `at`, with `id`, showing `current`, applied to the text when a font is picked.
+/// The font field in `at`, with `id`, showing `current`, applied to the text when a font is picked.
 pub fn font_family_field(app: &mut DesignApp, ui: &mut egui::Ui, id: egui::Id, current: &str, at: egui::Rect) {
-    if let Some(pick) = font_menu::framework::combo_at(app, ui, id, current, at) {
+    if let Some(pick) = font_field(app, ui, id, current, at) {
         apply_font(app, &pick);
     }
 }

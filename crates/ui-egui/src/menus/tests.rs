@@ -2685,7 +2685,9 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
     ];
     let arrangement = ["docking", "dockingHidden", "floating"];
     let mut failed = Vec::new();
-    for (id, ..) in quick_commands().filter(|(id, ..)| UI_COMMANDS.iter().any(|c| c.0 == *id)) {
+    // Open App Fonts Folder… needs the app's settings folder and the system's file manager; the test host has neither.
+    let needs_the_os = ["app.openAppFontsFolder"];
+    for (id, ..) in quick_commands().filter(|(id, ..)| UI_COMMANDS.iter().any(|c| c.0 == *id) && !needs_the_os.contains(id)) {
         let mut errors = Vec::new();
         for (i, context) in contexts.iter().enumerate() {
             let mut app = setup(i);
@@ -2981,6 +2983,8 @@ fn the_type_menu_follows_indesigns_order() {
         "Create Outlines",
         "Find/Replace Font…",
         "Reload Fonts",
+        "Open App Fonts Folder…",
+        "Document Installed Fonts >",
         "Change Case >",
         "-",
         "Type on a Path >",
@@ -4136,6 +4140,52 @@ fn open_recent_lists_the_files_then_clear() {
     assert_eq!(labels, ["b.idml app.openRecent {\"index\":0}", "a.designcraft app.openRecent {\"index\":1}", "-"]);
     assert!(menu_enabled(&app, "file.clearRecent"));
     assert!(menu_enabled(&app, "app.openRecent"));
+}
+
+/// Type › Open App Fonts Folder… is disabled in the menus where it can't run: here there is no system file manager to
+/// show the folder in.
+#[test]
+fn open_app_fonts_folder_is_disabled_without_a_file_manager() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    assert!(app.services.open_path.is_none());
+    assert!(!menu_enabled(&app, "app.openAppFontsFolder"));
+}
+
+/// Type › Document Installed Fonts lists the active document's own family; choosing it sets the selected text's family,
+/// and one undo puts the text's family back.
+#[test]
+fn document_installed_fonts_applies_a_document_family_in_one_undo_step() {
+    const FAMILY: &str = "Menu Document Own Serif";
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 5})).unwrap();
+    let font = designcraft_fonts::testing::font_with(FAMILY, &['H', 'e', 'l', 'o']).unwrap();
+    let file = json!({"path": "Document Fonts/Own.ttf", "base64": designcraft_engine::cmd::base64_encode(&font)});
+    app.run("font.loadDocumentFonts", json!({"files": [file]})).unwrap();
+    let family = |app: &mut DesignApp| crate::panels::text_attrs(app).map(|a| a["chars"]["fontFamily"].clone());
+    let before = family(&mut app);
+    assert!(before.is_some() && before != Some(json!(FAMILY)), "{before:?}");
+    let sub = menu_bar_submenu(&menu_tree(), super::tree::DOCUMENT_FONTS).expect("Type › Document Installed Fonts");
+    let mut h = open_menu(&mut app, vec![("Type", vec![sub])], egui::vec2(600.0, 400.0));
+    let head = h.query_by_label("Document Installed Fonts").expect("the submenu row").rect();
+    // The document's families are read in the background; the submenu opens once they are.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let row = loop {
+        h.hover_at(head.center());
+        h.run_steps(4);
+        if let Some(row) = shown_rect(&h, Role::MenuItem, FAMILY) {
+            break row;
+        }
+        assert!(std::time::Instant::now() < deadline, "the document's family is listed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    click(&mut h, row.center());
+    drop(h);
+    assert_eq!(family(&mut app), Some(json!(FAMILY)), "choosing the row sets the text's family");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(family(&mut app), before, "one undo puts the family back");
 }
 
 /// A recent file that is gone says so in an alert (and the start screen still lists it).

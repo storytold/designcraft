@@ -179,7 +179,10 @@ mod framework {
                 Item::Sub(name, children) => {
                     let sub = format!("{path}/{name}");
                     let shown = crate::i18n::tr(lang, name).to_owned();
-                    let _ = Menu::submenu_row(ui, shown, |ui, _| {
+                    // Type › Document Installed Fonts is disabled without a document, and while its families are read.
+                    let document_fonts = (sub == menus::DOCUMENT_FONTS).then(|| menus::document_font_items(app, ui.ctx()));
+                    let enabled = document_fonts.as_ref().is_none_or(Option::is_some);
+                    let _ = Menu::submenu_row_enabled(ui, shown, enabled, |ui, _| {
                         if sub == menus::OPEN_RECENT {
                             for recent in menus::recent_items(app) {
                                 match recent {
@@ -204,6 +207,9 @@ mod framework {
                                 }
                             }
                         }
+                        if let Some(Some(items)) = &document_fonts {
+                            document_font_rows(app, ui, items, asks);
+                        }
                         rows(app, ui, children, &sub, asks);
                     });
                 }
@@ -217,7 +223,11 @@ mod framework {
                         }
                         _ => crate::i18n::tr(lang, label).to_owned(),
                     };
-                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_enabled(app, id));
+                    let enabled = menus::menu_enabled(app, id);
+                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(enabled);
+                    if !enabled && let Some(reason) = menus::run::disabled_reason(id) {
+                        row = row.disabled_reason(crate::i18n::tr(lang, reason).to_owned());
+                    }
                     // A command that is not a toggle has no mark.
                     if let Some(on) = menus::checked(app, id, params) {
                         row = row.check(on);
@@ -232,6 +242,24 @@ mod framework {
             }
         }
         hidden
+    }
+
+    /// Type › Document Installed Fonts' rows, `items`: the document's own families (names not translated), enabled
+    /// when `type.char` is, or one disabled "No Document Fonts" row.
+    fn document_font_rows(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], asks: Asks<'_>) {
+        if items.is_empty() {
+            let _ = MenuItem::new(crate::i18n::tr(&app.ui.language, menus::NO_DOCUMENT_FONTS).to_owned()).enabled(false).show(ui);
+            return;
+        }
+        let enabled = menus::menu_enabled(app, "type.char");
+        for it in items {
+            if let Item::Cmd { label, id, params, .. } = it {
+                let row = MenuItem::new(menus::row_label(label)).id_salt(("document font", label)).enabled(enabled);
+                if row.show(ui).ran {
+                    asks.borrow_mut().push(Ask::Command(id.clone(), params.clone()));
+                }
+            }
+        }
     }
 
     /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).

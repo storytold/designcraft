@@ -32,6 +32,18 @@ pub(super) static BUNDLED: &[&[u8]] = &[
 pub(super) enum FontBytes {
     Static(&'static [u8]),
     Owned(Arc<Vec<u8>>),
+    /// Bytes the font catalog loaded, shared with it while any face of the file is held.
+    Shared(Arc<[u8]>),
+}
+
+impl FontBytes {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        match self {
+            FontBytes::Static(b) => b,
+            FontBytes::Owned(v) => v.as_slice(),
+            FontBytes::Shared(b) => b,
+        }
+    }
 }
 
 /// Where a face's font came from.
@@ -44,6 +56,9 @@ pub enum FontSource {
     /// An installed font file (the system's or the user's font folders, or one the platform
     /// lists outside them).
     Installed(std::path::PathBuf),
+    /// A font file in DesignCraft's own fonts folder ([`FontDb::set_app_fonts_dir`]): installed
+    /// for DesignCraft alone, and available to every document like the installed fonts.
+    App(std::path::PathBuf),
     /// A font file in a document's `Document Fonts` folder ([`FontDb::load_document_fonts`]).
     Document(std::path::PathBuf),
     /// A font of a `Document Fonts` folder handed over as its contents (a browser's folder or a
@@ -65,7 +80,8 @@ pub const MAX_DOCUMENT_FONT_BYTES: u64 = 256 << 20;
 pub const MAX_DOCUMENT_FONTS_TOTAL: u64 = 512 << 20;
 
 /// What [`FontDb::load_document_fonts`] did: the scope the document looks its fonts up in (0 when
-/// the folder gave none), the faces in it, and a note for each file skipped.
+/// the folder gave none), the faces in it, and a note for each file skipped (font files in a
+/// format document fonts can't use included; other kinds of file are ignored without one).
 #[derive(Debug, Default)]
 pub struct DocumentFonts {
     pub scope: u32,
@@ -133,10 +149,7 @@ pub struct FaceRef(pub(crate) &'static FontFace);
 
 impl FontFace {
     pub fn data(&self) -> &[u8] {
-        match &self.bytes {
-            FontBytes::Static(b) => b,
-            FontBytes::Owned(v) => v.as_slice(),
-        }
+        self.bytes.as_slice()
     }
 
     pub fn skrifa(&self) -> Option<skrifa::FontRef<'_>> {
@@ -437,10 +450,7 @@ pub(super) fn make_face(
     style: String,
     coords: Vec<([u8; 4], f32)>,
 ) -> Option<FontFace> {
-    let data: &[u8] = match &bytes {
-        FontBytes::Static(b) => b,
-        FontBytes::Owned(v) => v.as_slice(),
-    };
+    let data: &[u8] = bytes.as_slice();
     let f = skrifa::FontRef::from_index(data, index).ok()?;
     let settings: Vec<(skrifa::Tag, f32)> = coords.iter().map(|(t, v)| (skrifa::Tag::new(t), *v)).collect();
     let location = if coords.is_empty() { Location::default() } else { f.axes().location(settings.iter().copied()) };

@@ -250,9 +250,15 @@ pub(super) fn menu_items(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], pat
             Item::Sub(name, children) => {
                 let sub = format!("{path}/{name}");
                 let label = row_label(crate::i18n::tr(&app.ui.language, name));
-                let _ = Menu::submenu_row_enabled(ui, label, true, |ui, _| {
+                // Type › Document Installed Fonts is disabled without a document, and while its families are read.
+                let document_fonts = (sub == DOCUMENT_FONTS).then(|| document_font_items(app, ui.ctx()));
+                let enabled = document_fonts.as_ref().is_none_or(Option::is_some);
+                let _ = Menu::submenu_row_enabled(ui, label, enabled, |ui, _| {
                     if sub == OPEN_RECENT {
                         recent_menu_items(app, ui, pick);
+                    }
+                    if let Some(Some(items)) = &document_fonts {
+                        document_font_rows(app, ui, items, pick);
                     }
                     hidden += menu_items(app, ui, children, &sub, pick);
                 });
@@ -280,7 +286,11 @@ fn command_row(app: &DesignApp, ui: &mut egui::Ui, label: &str, id: &str, params
         "window.resetWorkspace" => format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace)),
         _ => crate::i18n::tr(lang, label).to_owned(),
     };
-    let mut row = MenuItem::new(row_label(&label)).enabled(menu_enabled(app, id));
+    let enabled = menu_enabled(app, id);
+    let mut row = MenuItem::new(row_label(&label)).enabled(enabled);
+    if !enabled && let Some(reason) = super::run::disabled_reason(id) {
+        row = row.disabled_reason(crate::i18n::tr(lang, reason).to_owned());
+    }
     if let Some(on) = checked(app, id, params) {
         // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
         row = if matches!(id, "window.theme" | "window.appearanceMode") { row.radio_mark(on) } else { row.check(on) };
@@ -338,6 +348,56 @@ fn recent_menu_items(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick>
                 Divider::horizontal().show(ui);
             }
             Item::Sub(..) => {}
+        }
+    }
+}
+
+/// Type › Document Installed Fonts, whose rows are the active document's own families.
+pub const DOCUMENT_FONTS: &str = "Type/Document Installed Fonts";
+
+/// The disabled row Type › Document Installed Fonts holds when the document has no fonts of its own.
+pub const NO_DOCUMENT_FONTS: &str = "No Document Fonts";
+
+/// Type › Document Installed Fonts' rows: the active document's own families in Font menu order, each named as the Font
+/// menu names it and setting the text's font to the family's Regular style (else its first) through `type.char`, as a
+/// Font menu pick does. Empty when the document has no fonts of its own; `None` without a document, and while its
+/// families are read in the background (the submenu is then disabled; `ctx` repaints when the read ends).
+pub fn document_font_items(app: &DesignApp, ctx: &egui::Context) -> Option<Vec<Item>> {
+    app.session.active()?;
+    if crate::panels::font_scope(app) == 0 {
+        return Some(Vec::new());
+    }
+    let sets = crate::panels::font_sets(app, ctx)?;
+    let items = sets
+        .document_families()
+        .map(|e| {
+            let style = crate::panels::pick_style(app, &crate::panels::FontPick { family: e.family.clone(), style: None });
+            Item::Cmd {
+                label: e.label.clone(),
+                id: "type.char".into(),
+                params: json!({"attrs": {"fontFamily": e.family, "fontStyle": style}}),
+                shortcut: None,
+            }
+        })
+        .collect();
+    Some(items)
+}
+
+/// The rows of Type › Document Installed Fonts, `items` ([`document_font_items`]): family names (not translated),
+/// enabled when `type.char` is, or the one disabled row [`NO_DOCUMENT_FONTS`].
+fn document_font_rows(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], pick: &mut Option<Pick>) {
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::menu::MenuItem;
+    if items.is_empty() {
+        let _ = MenuItem::new(row_label(crate::i18n::tr(&app.ui.language, NO_DOCUMENT_FONTS))).enabled(false).show(ui);
+        return;
+    }
+    let enabled = menu_enabled(app, "type.char");
+    for it in items {
+        if let Item::Cmd { label, id, params, .. } = it
+            && MenuItem::new(row_label(label)).enabled(enabled).show(ui).ran
+        {
+            *pick = Some(Pick::Run(id.clone(), params.clone()));
         }
     }
 }

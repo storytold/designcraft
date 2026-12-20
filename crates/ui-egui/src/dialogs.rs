@@ -5767,12 +5767,10 @@ const NUMBER_STYLES: [(&str, &str); 9] = [
 ];
 
 /// What the Bullets and Numbering section offers besides the paragraph's attributes: the
-/// document's character styles, the font families for the bullet, the fonts, and the scope those
-/// families were read in.
-pub(crate) fn list_parts(app: &DesignApp) -> (Vec<String>, Vec<String>, designcraft_fonts::ScopedFonts<'static>, u32) {
+/// document's character styles, the fonts the active document sees, and their font scope.
+pub(crate) fn list_parts(app: &DesignApp) -> (Vec<String>, designcraft_fonts::ScopedFonts<'static>, u32) {
     let styles = app.session.active().map(|s| s.doc.styles.character.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
-    let families = crate::panels::font_menu(app).into_iter().map(|f| f.family).collect();
-    (styles, families, crate::panels::fonts(app), crate::panels::font_scope(app))
+    (styles, crate::panels::fonts(app), crate::panels::font_scope(app))
 }
 
 /// Preferences with no document open: the Units & Increments new documents start with, as

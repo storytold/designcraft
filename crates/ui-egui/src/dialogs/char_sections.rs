@@ -7,7 +7,9 @@
 use super::frame_forms::{field, message};
 use super::{CharFields, Dialog};
 use crate::DesignApp;
+use crate::panels::DialogFontPick;
 use craft_behavior::Mixed;
+use craft_font_manager::picker::HostFontRow;
 use craft_ui_widgets::buttons::{Button, ToggleButton};
 use craft_ui_widgets::choice::{Checkbox, Segmented};
 use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
@@ -278,8 +280,6 @@ fn swatch(
 pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields) {
     let lang = app.ui.language.as_str();
     let fonts = crate::panels::fonts(app);
-    let english = app.session.prefs.show_font_names_in_english;
-    let menu = crate::panels::font_menu(app);
     let family = cf.get(d, "fontFamily").as_str().unwrap_or("").to_owned();
     let style = cf.get(d, "fontStyle").as_str().unwrap_or("").to_owned();
     let kerning = [(json!({"kind": "metrics"}), "Metrics"), (json!({"kind": "optical"}), "Optical"), (json!({"kind": "none"}), "0")]
@@ -299,26 +299,29 @@ pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
     Stack::new().id_salt("char_basic").fill_width().show(ui, |ui, _| {
         FieldGroup::new(tr(lang, "Basic Character Formats")).id_salt("char_basic_fields").show(ui, |ui, _| {
             field(ui, &tr(lang, "Font Family:"), "font_family", |ui| {
-                let mut entries: Vec<Entry<String>> = Vec::new();
-                if cf.sparse {
-                    entries.push(Entry::new(String::new(), sparse_clear_label(lang)).closed_label(BLANK));
-                }
-                entries.extend(menu.iter().map(|f| Entry::new(f.family.clone(), f.label(english).to_owned())));
+                // A style that leaves the family unset lists a blank row first, kept while searching (#3317).
+                let rows: Vec<HostFontRow> = if cf.sparse {
+                    vec![HostFontRow::face(String::new(), sparse_clear_label(lang), None).kept_while_searching()]
+                } else {
+                    Vec::new()
+                };
+                let current_row = (cf.sparse && family.is_empty()).then_some("");
                 Row::new().id_salt("char_font_family_row").show(ui, |ui, _| {
-                    let mut select = Select::new(tr(lang, "Font Family:"), Bind::given(family.clone()), &entries)
-                        .searchable()
-                        .no_matches(tr(lang, "No fonts match"))
-                        .keeps_name(true)
-                        .id_salt("char_font_family");
-                    if cf.sparse {
-                        select = select.search_kept(String::is_empty);
+                    let label = tr(lang, "Font Family:");
+                    match crate::panels::dialog_font_field(app, ui, "char_font_family", &label, &family, (&rows, current_row), true) {
+                        Some(DialogFontPick::Row(_)) => cf.set(d, "fontFamily", Value::Null),
+                        Some(DialogFontPick::Family(pick)) => {
+                            if pick.family != family {
+                                cf.set(d, "fontFamily", json!(pick.family));
+                            }
+                            if let Some(style) = pick.style {
+                                cf.set(d, "fontStyle", json!(style));
+                            }
+                        }
+                        None => {}
                     }
-                    let out = select.show(ui);
-                    if let Some(picked) = out.events.committed().cloned().filter(|picked| *picked != family) {
-                        cf.set(d, "fontFamily", if picked.is_empty() { Value::Null } else { json!(picked) });
-                    }
-                    // Opening a virtualized font list reveals the selected family and scrolls row 0
-                    // (`— (Clear)`) out of view, so offer a direct Clear button while a family is set.
+                    // The list opens at the selected family, with the blank row scrolled out of view, so a set family
+                    // also has a Clear button.
                     if cf.sparse && !family.is_empty() && Button::new(tr(lang, "Clear")).id_salt("char_font_family_clear").show(ui).clicked() {
                         cf.set(d, "fontFamily", Value::Null);
                     }

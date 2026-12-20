@@ -38,11 +38,10 @@ fn paragraph_local(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
     let section = d.s("section");
     let a = Attrs::new("p.", &pv);
     let char_styles: Vec<String> = doc.styles.character.iter().map(|c| c.name.clone()).collect();
-    // What the Bullets and Numbering section offers besides the attributes: the families, the fonts and the paragraph's font.
-    let (list_styles, families, fonts, _) =
-        if section == "bullets" { super::list_parts(app) } else { (Vec::new(), Vec::new(), crate::panels::fonts(app), 0) };
+    // What the Bullets and Numbering section offers besides the attributes: the character styles, the fonts and the paragraph's font.
+    let (list_styles, fonts, _) = if section == "bullets" { super::list_parts(app) } else { (Vec::new(), crate::panels::fonts(app), 0) };
     let (family, style) = (d.s("family"), d.s("style"));
-    let bullets = Bullets { char_styles: &list_styles, families: &families, fonts: &fonts, family: &family, style: &style };
+    let bullets = Bullets { app: &*app, char_styles: &list_styles, fonts: &fonts, family: &family, style: &style };
     Stack::new().id_salt("paragraph_local").fill_width().show(ui, |ui, _| match section.as_str() {
         "span" => span_columns(lang, ui, d, &a, &doc),
         "keep" => keep_options(lang, ui, d, &a),
@@ -426,11 +425,11 @@ pub(super) fn grep_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, ch
 // ---------------------------------------------------------------------------------------------------------------------
 // Bullets and Numbering
 
-/// What the Bullets and Numbering section offers besides the paragraph's attributes: the document's character styles, the
-/// font families for the bullet, the fonts, and the paragraph's font (the bullet's when it has none of its own).
+/// What the Bullets and Numbering section offers besides the paragraph's attributes: the app (for the bullet's font
+/// field), the document's character styles, the fonts, and the paragraph's font (the bullet's when it has none of its own).
 pub(super) struct Bullets<'a> {
+    pub(super) app: &'a crate::DesignApp,
     pub(super) char_styles: &'a [String],
-    pub(super) families: &'a [String],
     pub(super) fonts: &'a designcraft_fonts::ScopedFonts<'static>,
     pub(super) family: &'a str,
     pub(super) style: &'a str,
@@ -568,14 +567,20 @@ fn tab_position(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, units: Unit)
 fn bullet_font(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, bullets: &Bullets) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let font = a.get(d, "bulletFont").as_str().unwrap_or("").to_owned();
-    let inherit = tr("(Paragraph Font)");
-    let mut captions = vec![inherit];
-    captions.extend(bullets.families.iter().cloned());
-    let at = if font.is_empty() { Some(0) } else { bullets.families.iter().position(|f| *f == font).map(|p| p + 1) };
+    // The field's own row above the families: the paragraph's font.
+    let rows = [craft_font_manager::picker::HostFontRow::face(String::new(), tr("(Paragraph Font)"), None)];
+    let current_row = font.is_empty().then_some("");
     field(ui, &tr("Font Family:"), "bulletFont", |ui| {
-        if let Some(picked) = select_at(ui, "bullet_font", &tr("Font Family:"), &captions, at, Some(font.clone()), true) {
-            let family = if picked == 0 { String::new() } else { bullets.families[picked - 1].clone() };
-            let style = if picked == 0 { String::new() } else { bullets.fonts.styles(&family).into_iter().next().unwrap_or_default() };
+        let label = tr("Font Family:");
+        let picked = match crate::panels::dialog_font_field(bullets.app, ui, "bullet_font", &label, &font, (&rows, current_row), true) {
+            Some(crate::panels::DialogFontPick::Row(_)) => Some((String::new(), String::new())),
+            Some(crate::panels::DialogFontPick::Family(pick)) => {
+                let style = pick.style.unwrap_or_else(|| bullets.fonts.styles(&pick.family).into_iter().next().unwrap_or_default());
+                Some((pick.family, style))
+            }
+            None => None,
+        };
+        if let Some((family, style)) = picked {
             a.set(d, "bulletFont", json!(family));
             a.set(d, "bulletFontStyle", json!(style));
         }

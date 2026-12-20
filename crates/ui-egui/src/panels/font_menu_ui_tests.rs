@@ -1,6 +1,6 @@
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::test_window::{self, Window, click_at};
@@ -49,28 +49,71 @@ fn field(h: &Harness<'static, Window>, family: &str) -> egui::Rect {
     *fields(h, family).first().unwrap_or_else(|| panic!("a font field shows {family}"))
 }
 
-/// The text in the focused search field.
+/// The text in the focused font field: what was typed to search.
 fn search(h: &Harness<'static, Window>) -> String {
-    h.get_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).value().unwrap_or_default()
+    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.is_focused()).value().unwrap_or_default()
+}
+
+/// Whether a font field has the keyboard.
+fn field_focused(h: &Harness<'static, Window>) -> bool {
+    h.query_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.is_focused()).is_some()
+}
+
+/// Whether a font list is open: its family rows each have a favourite star.
+fn list_open(h: &Harness<'static, Window>) -> bool {
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Favorite "))).next().is_some()
+}
+
+/// The open list's topmost row named `name` (a family, or a style of an opened family): the list is a tree of
+/// families with their styles.
+fn row<S>(h: &Harness<'_, S>, name: &str) -> Option<egui::Rect> {
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().as_deref() == Some(name))
+        .map(|n| n.rect())
+        .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+}
+
+/// The open font list's area.
+fn list_area<S>(h: &Harness<'_, S>) -> Option<egui::Rect> {
+    h.query_by(|n| n.role() == egui::accesskit::Role::ListBox && n.label().as_deref() == Some("Fonts")).map(|n| n.rect())
+}
+
+/// [`row`] scrolled fully into the open list's view with the mouse wheel: the list draws only the rows in view.
+fn scrolled_to<S>(h: &mut Harness<'_, S>, name: &str) -> Option<egui::Rect> {
+    for _ in 0..60 {
+        let list = list_area(h)?;
+        if let Some(at) = row(h, name).filter(|at| list.contains_rect(*at)) {
+            return Some(at);
+        }
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    row(h, name)
 }
 
 fn family(h: &mut Harness<'static, Window>) -> String {
     h.state_mut().app.run("type.selectionAttrs", json!({})).unwrap()["chars"]["fontFamily"].as_str().unwrap().to_string()
 }
 
-/// Run the menu until the filters' font kinds are read (it says Loading fonts… meanwhile).
+/// Run the list until the filters' font information is read (it says so meanwhile).
 fn settle(h: &mut Harness<'static, Window>) {
     for _ in 0..3000 {
-        if h.query_by_label("Loading fonts…").is_none() {
+        if h.query_by_label("Font information is loading.").is_none() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
         h.run_steps(1);
     }
-    panic!("the font kinds were never read");
+    panic!("the font information was never read");
 }
 
-/// Open the Control bar's font menu (showing `family`) and search for `query`.
+/// Open the Control bar's font list (its field showing `family`) and search for `query`.
 fn open_menu(h: &mut Harness<'static, Window>, family: &str, query: &str) {
     let at = field(h, family);
     click_at(h, at.center());
@@ -85,19 +128,16 @@ fn a_family_opens_to_its_styles_and_a_style_is_picked() {
     let (mut h, _) = typing();
     let serif = designcraft_fonts::DEFAULT_FAMILY;
     open_menu(&mut h, serif, "serif 4");
-    // The arrow before the name opens the family; the menu stays open.
+    // The disclosure before the name opens the family; the list stays open.
     {
-        let at = h.get_by_label("Show Styles").rect().center();
+        let at = h.get_by_label(&format!("Expand {serif}")).rect().center();
         click_at(&mut h, at);
     }
-    assert!(h.query_by_label("Bold Italic").is_some(), "its styles are listed");
-    {
-        let at = h.get_by_label("Bold Italic").rect().center();
-        click_at(&mut h, at);
-    }
+    let style = scrolled_to(&mut h, "Bold Italic").expect("its styles are listed");
+    click_at(&mut h, style.center());
     let attrs = h.state_mut().app.run("type.selectionAttrs", json!({})).unwrap();
     assert_eq!((attrs["chars"]["fontFamily"].as_str(), attrs["chars"]["fontStyle"].as_str()), (Some(serif), Some("Bold Italic")));
-    assert!(!h.ctx.text_edit_focused(), "picking closes the menu");
+    assert!(!list_open(&h), "picking closes the list");
 }
 
 #[test]
@@ -105,136 +145,211 @@ fn picked_fonts_come_first_as_recently_used() {
     let (mut h, _) = typing();
     open_menu(&mut h, designcraft_fonts::DEFAULT_FAMILY, "source sans");
     {
-        let at = h.get_by_label("Source Sans 3").rect().center();
+        let at = row(&h, "Source Sans 3").expect("Source Sans 3 is listed").center();
         click_at(&mut h, at);
     }
     assert_eq!(h.state().app.session.prefs.recent_fonts, ["Source Sans 3"]);
-    // Reopened without a search: Source Sans 3 is listed at the top, and again in its place (on
-    // screen too when few fonts are installed).
+    // Reopened without a search: Source Sans 3 is the list's first row.
     open_menu(&mut h, "Source Sans 3", "");
-    let recent = h.query_all_by_label("Source Sans 3").map(|n| n.rect()).min_by(|a, b| a.min.y.total_cmp(&b.min.y)).expect("Source Sans 3 is listed");
-    let search = h.get_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).rect();
-    assert!(recent.min.y > search.max.y && recent.min.y - search.max.y < 80.0, "the first row, under the filters: {recent:?} vs {search:?}");
+    let first = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
+        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .and_then(|n| n.accesskit_node().label());
+    assert_eq!(first.as_deref(), Some("Source Sans 3"), "the first row");
+}
+
+/// In a Japanese interface a font field lists the Japanese fonts first, above the other families, although the one
+/// here sorts last by name.
+#[test]
+fn a_japanese_interface_lists_the_japanese_fonts_first() {
+    use designcraft_fonts::testing::{font_with, with_code_pages};
+    // English names only, so the list needs no CJK glyphs; the JIS code page makes it a Japanese font.
+    const FAMILY: &str = "Zz DC Japanese Interface Test";
+    // A Latin family that sorts before it and is not the current one, whose row the list may keep out of order.
+    const LATIN: &str = "Source Sans 3";
+    let latin: Vec<char> = ('A'..='Z').chain('a'..='z').collect();
+    designcraft_fonts::FontDb::global().add_font(with_code_pages(font_with(FAMILY, &latin).unwrap(), 1 << 17, 0).unwrap());
+    let (mut h, _) = typing();
+    h.state_mut().app.ui.language = "ja".into();
+    h.run_steps(2);
+    open_menu(&mut h, designcraft_fonts::DEFAULT_FAMILY, "");
+    settle(&mut h);
+    let list = list_area(&h).expect("the list is open");
+    let wheel = |h: &mut Harness<'static, Window>, dy: f32| {
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    };
+    // The list opens at the current family; read its families in order from the top, scrolling down, as it draws only
+    // the rows in view.
+    for _ in 0..10 {
+        wheel(&mut h, 10_000.0);
+    }
+    let mut order: Vec<String> = Vec::new();
+    for _ in 0..400 {
+        let mut rows: Vec<(f32, String)> = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
+            .filter(|n| list.contains_rect(n.rect()))
+            .filter_map(|n| Some((n.rect().min.y, n.accesskit_node().label()?)))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, family) in rows {
+            if !order.contains(&family) {
+                order.push(family);
+            }
+        }
+        if order.iter().any(|f| f == FAMILY) && order.iter().any(|f| f == LATIN) {
+            break;
+        }
+        wheel(&mut h, -40.0);
+    }
+    let at = |family: &str| order.iter().position(|f| f == family);
+    assert!(at(FAMILY).is_some_and(|jp| at(LATIN).is_some_and(|latin| jp < latin)), "the Japanese font lists above {LATIN}: {order:?}");
 }
 
 #[test]
 fn the_class_filter_and_similar_fonts_narrow_the_list() {
     let (mut h, _) = typing();
-    open_menu(&mut h, designcraft_fonts::DEFAULT_FAMILY, "");
+    let serif = designcraft_fonts::DEFAULT_FAMILY;
+    open_menu(&mut h, serif, "");
     {
-        let at = h.get_by(|n| n.label().is_some_and(|l| l.starts_with("All Classes"))).rect().center();
-        click_at(&mut h, at);
-    }
-    {
-        let at = h.get_by_label("Monospaced").rect().center();
+        let at = h.get_by_label("Monospace").rect().center();
         click_at(&mut h, at);
     }
     settle(&mut h);
-    assert!(h.query_by_label("JetBrains Mono").is_some(), "a monospaced family is listed");
-    assert!(h.query_by_label(designcraft_fonts::DEFAULT_FAMILY).is_none(), "a serif isn't");
-    // Back to all classes, then fonts like the serif: it leads, other serifs follow, no sans.
+    assert!(row(&h, "JetBrains Mono").is_some(), "a monospaced family is listed");
+    assert!(row(&h, serif).is_none(), "a serif isn't");
+    // Back to every class, then fonts like the serif: it leads, other serifs follow, no sans.
     {
-        let at = h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Monospaced ▾"))).rect().center();
-        click_at(&mut h, at);
-    }
-    {
-        let at = h.get_by_label("All Classes").rect().center();
+        let at = h.get_by_label("Any Kind").rect().center();
         click_at(&mut h, at);
     }
     h.event(egui::Event::Text("serif 4".into()));
     h.run_steps(4);
-    let row = h.get_by_label(designcraft_fonts::DEFAULT_FAMILY).rect();
-    h.hover_at(row.center());
+    let at = row(&h, serif).expect("the serif is listed");
+    h.hover_at(at.center());
     h.run_steps(2);
     {
-        let at = h.get_by_label("Show Similar Fonts").rect().center();
+        let at = h.get_by_label(&format!("Show fonts similar to {serif}")).rect().center();
         click_at(&mut h, at);
     }
-    assert!(h.query_by_label(&format!("Similar to {}", designcraft_fonts::DEFAULT_FAMILY)).is_some());
-    assert!(h.query_by_label("Source Sans 3").is_none() && h.query_by_label("JetBrains Mono").is_none(), "other classes aren't similar");
-    assert!(h.query_by_label(designcraft_fonts::DEFAULT_FAMILY).is_some());
+    settle(&mut h);
+    assert!(h.query_by_label(&format!("≈ {serif}")).is_some(), "the list says what it is similar to");
+    assert!(row(&h, "Source Sans 3").is_none() && row(&h, "JetBrains Mono").is_none(), "other classes aren't similar");
+    assert!(row(&h, serif).is_some());
 }
 
 #[test]
 fn every_font_field_reports_as_a_combo_box_showing_the_family() {
     let (h, _) = typing();
     let shown = fields(&h, designcraft_fonts::DEFAULT_FAMILY);
-    // The Control bar's, and the hand-drawn ones (Properties, the Contextual Task Bar).
+    // The Control bar's, and the hand-placed ones (Properties, the Contextual Task Bar).
     assert!(shown.len() >= 2, "{shown:?}");
 }
 
 #[test]
 fn typing_in_the_font_menu_searches_and_never_reaches_the_story() {
     let (mut h, story) = typing();
+    let serif = designcraft_fonts::DEFAULT_FAMILY;
     let before = story_text(&mut h, story);
-    let at = field(&h, designcraft_fonts::DEFAULT_FAMILY);
+    let at = field(&h, serif);
     click_at(&mut h, at.center());
-    assert!(h.ctx.text_edit_focused(), "the search field takes the keyboard when the menu opens");
+    assert!(field_focused(&h) && list_open(&h), "the field takes the keyboard and opens its list");
     h.event(egui::Event::Text("source sans".into()));
     h.run_steps(4);
     assert_eq!(search(&h), "source sans");
     assert_eq!(story_text(&mut h, story), before, "the typing went to the search, not the story");
-    assert!(h.query_by_label("Source Sans 3").is_some(), "a match is listed");
-    assert!(h.query_by_label(designcraft_fonts::DEFAULT_FAMILY).is_none(), "families that don't match aren't");
-    // ↓ and Return pick the first match and close the menu.
+    assert!(row(&h, "Source Sans 3").is_some(), "a match is listed");
+    assert!(row(&h, serif).is_none(), "families that don't match aren't");
+    // ↓ and Return pick the match and close the list.
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert_eq!(family(&mut h), "Source Sans 3");
     assert_eq!(story_text(&mut h, story), before);
-    assert!(!h.ctx.text_edit_focused(), "the menu closed");
-    // Reopened, the search starts empty.
+    assert!(!list_open(&h), "the list closed");
+    // Reopened, the list holds every family again.
     let at = field(&h, "Source Sans 3");
     click_at(&mut h, at.center());
-    assert_eq!(search(&h), "", "the search starts empty");
+    assert!(
+        h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().is_some_and(|l| !l.to_lowercase().contains("source sans")))
+            .next()
+            .is_some(),
+        "the search starts over"
+    );
     // A click on a family picks it.
     h.event(egui::Event::Text("serif 4".into()));
     h.run_steps(4);
-    let row = h.get_by_label(designcraft_fonts::DEFAULT_FAMILY).rect();
-    click_at(&mut h, row.center());
-    assert_eq!(family(&mut h), designcraft_fonts::DEFAULT_FAMILY);
-    // Escape closes the menu and leaves the text as it was.
-    let at = field(&h, designcraft_fonts::DEFAULT_FAMILY);
+    assert_eq!(search(&h), "serif 4", "typing replaces the family shown");
+    let at = row(&h, serif).expect("the serif is listed");
     click_at(&mut h, at.center());
-    // A star marks a favourite and keeps the menu open.
+    assert_eq!(family(&mut h), serif);
+    // A star marks a favourite and keeps the list open.
+    let at = field(&h, serif);
+    click_at(&mut h, at.center());
     h.event(egui::Event::Text("serif 4".into()));
     h.run_steps(4);
-    let row = h.get_by_label(designcraft_fonts::DEFAULT_FAMILY).rect();
-    click_at(&mut h, row.min + vec2(10.0, 12.0));
-    assert!(h.state().app.session.prefs.favorite_fonts.iter().any(|f| f == designcraft_fonts::DEFAULT_FAMILY));
-    assert_eq!(search(&h), "serif 4", "the menu stays open");
+    {
+        let at = h.get_by_label(&format!("Favorite {serif}")).rect().center();
+        click_at(&mut h, at);
+    }
+    assert!(h.state().app.session.prefs.favorite_fonts.iter().any(|f| f == serif));
+    assert!(list_open(&h), "the list stays open");
+    assert_eq!(search(&h), "serif 4", "the search stays");
+    // Escape closes the list and leaves the text as it was.
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
-    assert!(!h.ctx.text_edit_focused(), "the menu closed");
+    assert!(!list_open(&h), "the list closed");
     assert_eq!(story_text(&mut h, story), before);
+    assert_eq!(family(&mut h), serif);
     assert!(h.state().app.session.active().unwrap().selection.text.is_some(), "the text is still selected");
 }
 
-/// Opens the font menu of the field at `at`, clicks its search field, types, checks the menu
-/// stays open and lists only the matches, then picks the first with ↓ and Return.
+/// Opens the font list of the field at `at`, types, checks the list lists only the matches, then picks the first with ↓
+/// and Return.
 fn search_in_menu(h: &mut Harness<'static, Window>, at: egui::Rect, what: &str) {
     click_at(h, at.center());
-    let field = h.query_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).map(|n| n.rect());
-    let field = field.unwrap_or_else(|| panic!("{what}: the menu opens with the search field focused"));
-    click_at(h, field.center());
-    assert!(h.ctx.text_edit_focused(), "{what}: a click on the search field keeps the menu open");
+    assert!(field_focused(h) && list_open(h), "{what}: the field takes the keyboard and opens its list");
     h.event(egui::Event::Text("SOURCE SA".into()));
     h.run_steps(4);
     assert_eq!(search(h), "SOURCE SA", "{what}: the typing went to the search");
-    assert!(h.query_by_label("Source Sans 3").is_some(), "{what}: a match is listed");
-    assert!(h.query_by_label(designcraft_fonts::DEFAULT_FAMILY).is_none(), "{what}: families that don't match aren't");
+    assert!(row(h, "Source Sans 3").is_some(), "{what}: a match is listed");
+    assert!(row(h, designcraft_fonts::DEFAULT_FAMILY).is_none(), "{what}: families that don't match aren't");
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert!(!h.ctx.text_edit_focused(), "{what}: the menu closed");
+    assert!(!list_open(h), "{what}: the list closed");
 }
 
-/// A font popup hangs from its field, rather than expanding its search row across the work surface.
+/// The font list's filter chips.
+const FILTER_CHIPS: [&str; 12] = [
+    "Show favorite fonts",
+    "Recently Added",
+    "Any Kind",
+    "Serif",
+    "Slab Serif",
+    "Sans Serif",
+    "Script",
+    "Monospace",
+    "Handwritten",
+    "Blackletter",
+    "Decorative",
+    "Show variable fonts",
+];
+
+/// A font list hangs from its field, rather than spreading across the work surface.
 #[test]
 fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
-    let (mut h, _) = typing_on("Essentials", vec2(1440.0, 900.0), true);
+    let size = vec2(1440.0, 900.0);
+    let (mut h, _) = typing_on("Essentials", size, true);
     h.state_mut().app.ui.control_bar = true;
     h.run_steps(4);
     let family = designcraft_fonts::DEFAULT_FAMILY;
@@ -244,17 +359,27 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
     for at in anchors {
         click_at(&mut h, at.center());
         h.run_steps(4);
-        let input = h.get_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).rect();
-        assert!(h.query_by_label("Search fonts").is_some(), "the open picker exposes its search field");
-        geometry.push((at, input));
+        let list = list_area(&h).expect("the list opened");
+        let rows = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
+            .map(|n| n.rect())
+            .filter(|r| list.contains(r.center()))
+            .reduce(|a, b| a.union(b))
+            .expect("the open list shows its rows");
+        // The list hangs under its filters, whose chips can be wider than the rows.
+        let filters = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| FILTER_CHIPS.contains(&l.as_str())))
+            .map(|n| n.rect())
+            .reduce(|a, b| a.union(b))
+            .expect("the filters are shown");
+        geometry.push((at, rows.union(filters)));
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
-        assert!(h.query_by_label("Search fonts").is_none(), "Escape removes the font picker search field");
-        assert!(!h.ctx.text_edit_focused(), "Escape leaves no text edit focused");
+        assert!(!list_open(&h), "Escape closes the list");
     }
-    for (at, input) in &geometry {
-        assert!(input.width() >= 350.0 && input.width() <= 600.0, "the search fits a main-sized dropdown: {geometry:?}");
-        assert!(input.left() <= at.center().x && input.right() >= at.center().x, "the popup stays on its field: {geometry:?}");
+    for (at, popup) in &geometry {
+        assert!(popup.width() >= 350.0 && popup.width() <= size.x / 2.0, "the list stays a dropdown's width: {geometry:?}");
+        assert!(popup.left() <= at.center().x && popup.right() >= at.center().x, "the list stays on its field: {geometry:?}");
     }
 }
 
@@ -320,103 +445,66 @@ fn font_fields_in_panels_and_dialogs_search() {
         h.run_steps(4);
         let at = *fields(&h, shown).first().unwrap_or_else(|| panic!("{what}: the font field is shown"));
         search_in_menu(&mut h, at, what);
-        assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.clone()), dialog_id, "{what}: Return in the menu leaves the dialog open");
+        assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.clone()), dialog_id, "{what}: Return in the list leaves the dialog open");
         assert!(!fields(&h, "Source Sans 3").is_empty(), "{what}: the field shows the family picked");
-        // Escape closes the menu only.
+        // Escape closes the list only.
         let at = fields(&h, "Source Sans 3")[0];
         click_at(&mut h, at.center());
-        assert!(h.ctx.text_edit_focused(), "{what}: the menu opened");
+        assert!(list_open(&h), "{what}: the list opened");
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
-        assert!(!h.ctx.text_edit_focused(), "{what}: Escape closed the menu");
-        assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.clone()), dialog_id, "{what}: Escape in the menu leaves the dialog open");
+        assert!(!list_open(&h), "{what}: Escape closed the list");
+        assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.clone()), dialog_id, "{what}: Escape in the list leaves the dialog open");
     }
 }
 
-/// The font rows the open menu shows under its search field `search`: how many, and the bottom
-/// of the lowest.
-fn rows_shown(h: &Harness<'static, Window>, search: egui::Rect) -> (usize, f32) {
-    let families: Vec<String> = crate::panels::font_menu(&h.state().app).iter().map(|f| f.label(true).to_string()).collect();
-    let rows: Vec<egui::Rect> = h
-        .query_all_by(|n| {
-            // A row of the Font menu is a button; a row of a dialog's family list (a combo box's) is an option.
-            matches!(n.role(), egui::accesskit::Role::Button | egui::accesskit::Role::ListBoxOption)
-                && n.label().is_some_and(|l| families.contains(&l))
-        })
-        .map(|n| n.rect())
-        .filter(|r| r.min.y > search.max.y)
-        .collect();
-    // A dialog's family list keeps rows past its ends that are cut off, and which of them it keeps follows where the list was
-    // scrolled to (to the current family when it opened, to the top once a search is cleared): only the rows that show whole
-    // count, as the rows the menu shows.
-    let list = h
-        .query_all_by(|n| n.role() == egui::accesskit::Role::ListBox)
-        .map(|n| n.rect())
-        .filter(|r| r.min.y > search.min.y)
-        .min_by(|a, b| a.min.y.total_cmp(&b.min.y));
-    let rows: Vec<egui::Rect> = match list {
-        Some(list) => {
-            let in_list: Vec<egui::Rect> =
-                rows.into_iter().filter(|r| r.height() > 0.0 && r.min.y >= list.min.y - 0.5 && r.max.y <= list.max.y + 0.5).collect();
-            let full = in_list.iter().map(|r| r.height()).fold(0.0_f32, f32::max);
-            // AccessKit clips scrolled-out and partial edge rows into `list`, shrinking their height.
-            in_list.into_iter().filter(|r| r.height() >= full - 0.5).collect()
-        }
-        None => rows,
-    };
-    // How far the menu reaches: a dialog's list ends where its box does (the whole rows in it stop short of that by however far
-    // the list is scrolled, which differs between the menu as it opened and after a cleared search); the Font menu's rows end where it does.
-    let bottom = list.map_or_else(|| rows.iter().map(|r| r.max.y).fold(f32::MIN, f32::max), |list| list.max.y);
-    (rows.len(), bottom)
-}
-
-/// Opens the font menu of the field at `at`, searches for a font that doesn't exist and clears
-/// the search: the menu grows back to the rows it showed, with the search field where it was.
-/// The menu lists every family by its English name: the test UI has no CJK font for a system
-/// CJK family's native name.
-fn menu_regrows_after_a_search_with_no_matches(h: &mut Harness<'static, Window>, at: egui::Rect, what: &str) {
-    h.state_mut().app.session.prefs.show_font_names_in_english = true;
-    click_at(h, at.center());
-    h.run_steps(4);
-    let focused = |h: &Harness<'static, Window>| h.query_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).map(|n| n.rect());
-    let field = focused(h).unwrap_or_else(|| panic!("{what}: the menu opens with the search field focused"));
-    let (count, bottom) = rows_shown(h, field);
-    assert!(count > 1, "{what}: the menu lists the fonts: {count}");
-
-    let query = "zzqqxxnomatch";
-    h.event(egui::Event::Text(query.into()));
-    h.run_steps(4);
-    assert!(h.query_by_label("No fonts match").is_some(), "{what}: nothing matches");
-    assert_eq!(rows_shown(h, field).0, 0, "{what}: no rows while nothing matches");
-
-    for _ in query.chars() {
-        h.key_press(egui::Key::Backspace);
-    }
-    h.run_steps(4);
-    assert_eq!(search(h), "", "{what}: the search is cleared");
-    let again = focused(h).unwrap_or_else(|| panic!("{what}: the menu is still open"));
-    assert!((again.min.y - field.min.y).abs() < 0.5, "{what}: the search field stays at {}, not {}", field.min.y, again.min.y);
-    let (count_again, bottom_again) = rows_shown(h, again);
-    assert_eq!(count_again, count, "{what}: the menu shows as many rows as before the search");
-    assert!((bottom_again - bottom).abs() < 1.0, "{what}: the menu grows back to {bottom}, not {bottom_again}");
-}
-
-#[test]
-fn the_font_field_menu_grows_back_after_a_search_with_no_matches() {
+/// The text's font after opening `family` to its styles in the Control bar's font list and picking its named instance
+/// SemiBold: (family, style).
+fn pick_named_instance(family: &str) -> (Option<String>, Option<String>) {
     let (mut h, _) = typing();
-    let at = field(&h, designcraft_fonts::DEFAULT_FAMILY);
-    menu_regrows_after_a_search_with_no_matches(&mut h, at, "Control bar");
+    open_menu(&mut h, designcraft_fonts::DEFAULT_FAMILY, family);
+    let at = h.get_by_label(&format!("Expand {family}")).rect().center();
+    click_at(&mut h, at);
+    let at = scrolled_to(&mut h, "SemiBold").expect("the named instance is listed");
+    click_at(&mut h, at.center());
+    let attrs = h.state_mut().app.run("type.selectionAttrs", json!({})).unwrap();
+    let attr = |key: &str| attrs["chars"][key].as_str().map(str::to_owned);
+    (attr("fontFamily"), attr("fontStyle"))
 }
 
-/// Paragraph Style Options › Basic Character Formats' Font Family combo box. The CJK style
-/// fields' combo box hosts the same menu the same way.
+/// Catalogs the font file at `path` as an installed font, without loading it.
+fn catalog_installed(path: &std::path::Path) {
+    craft_font_catalog::Catalog::global().add_file(path, craft_font_catalog::Source::App, &craft_font_catalog::Limits::default()).unwrap();
+}
+
 #[test]
-fn the_style_dialog_font_menu_grows_back_after_a_search_with_no_matches() {
+#[ignore = "requires the pinned Bricolage fixture; see docs/testing-variable-fonts.md"]
+fn cold_family_menu_contains_named_instances() {
+    let path = std::path::PathBuf::from(std::env::var_os("DESIGNCRAFT_TEST_VARIABLE_FONT").expect("set DESIGNCRAFT_TEST_VARIABLE_FONT"));
+    let family = "Bricolage Grotesque";
+    // Catalogued from its file, not loaded: the list reads its named instances from the catalog.
+    catalog_installed(&path);
+    assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
+}
+
+#[test]
+fn family_menu_selects_a_synthetic_named_instance() {
+    let family = "Synthetic Menu Wiring";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::variable_font(family).unwrap());
+    assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
+}
+
+#[test]
+fn a_catalogued_font_not_yet_loaded_offers_its_named_instances() {
+    let dir = tempfile::tempdir().unwrap();
+    let family = "Synthetic Unloaded Menu";
+    let path = dir.path().join("variable.ttf");
+    std::fs::write(&path, designcraft_fonts::testing::variable_font(family).unwrap()).unwrap();
+    // Catalogued from its file, never loaded by the font database: its styles are its default style alone.
+    catalog_installed(&path);
     let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    let mut h = test_window::open(app, vec2(1440.0, 900.0));
-    let section = json!({"name": designcraft_doc::BASIC_PARAGRAPH, "section": "chars"});
-    h.state_mut().app.ui.dialog = Some(crate::dialogs::Dialog::new("paragraphStyleOptions", section));
-    h.run_steps(4);
-    let at = *fields(&h, designcraft_fonts::DEFAULT_FAMILY).first().expect("the dialog's font field is shown");
-    menu_regrows_after_a_search_with_no_matches(&mut h, at, "Paragraph Style Options");
+    assert_eq!(crate::panels::fonts(&app).styles(family), ["Regular"], "the font is catalogued but not loaded");
+    assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
+    // The style fields list it too.
+    assert!(crate::panels::fonts(&app).styles(family).iter().any(|s| s == "SemiBold"), "the font's styles list the instance");
 }

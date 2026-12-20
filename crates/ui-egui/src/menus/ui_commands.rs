@@ -25,6 +25,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{} — in a browser: choose a package folder (a document with its Document Fonts folder, as File › Package writes it) and open its document with those fonts (file.openPackage). A zipped package opens with Open…",
     ),
+    (
+        "app.openAppFontsFolder",
+        "Open App Fonts Folder…",
+        None,
+        "{} — make DesignCraft's own fonts folder (<settings folder>/Fonts) if missing and show it in the file manager; the browser version has none (font.appFolder gives the path headless)",
+    ),
     ("app.openRecent", "Open Recent File", None, "{index} — file.openRecent, with an alert when the file can't be opened"),
     (
         "app.placeDialog",
