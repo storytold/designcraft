@@ -37,10 +37,18 @@ pub struct NumberStarts {
 /// Counters of named lists, by list name.
 pub type ListCounters = HashMap<String, ListCounter>;
 
+/// Nesting depth past which tables inside cells add nothing to the numbering.
+const NESTED_TABLES: usize = 32;
+
 /// Calls `visit` with the cell's index (`row * columns + column`) and attributes for every
-/// paragraph a named list numbers in the owner cells of `table`, in row-major order. Covered cells
-/// hold no text of their own, and a header row counts once however often it repeats.
+/// paragraph a named list numbers in the owner cells of `table`, in row-major order, including the
+/// paragraphs of tables nested in a cell, at their anchor paragraphs. Covered cells hold no text of
+/// their own, and a header row counts once however often it repeats.
 pub fn visit_cell_list_paras(doc: &Document, table: &Table, visit: &mut dyn FnMut(usize, &ParaProps)) {
+    visit_table_list_paras(doc, table, 0, visit);
+}
+
+fn visit_table_list_paras(doc: &Document, table: &Table, depth: usize, visit: &mut dyn FnMut(usize, &ParaProps)) {
     let (nr, nc) = (table.nrows(), table.ncols());
     let owners = table.owners();
     for i in 0..nr * nc {
@@ -48,16 +56,27 @@ pub fn visit_cell_list_paras(doc: &Document, table: &Table, visit: &mut dyn FnMu
             continue;
         }
         let Some(cell) = table.cells.get(i) else { continue };
-        let ranges = cell.text.para_ranges();
-        let deleted = cell.text.deleted_paras(&ranges);
-        for (k, (para, range)) in cell.text.paras.iter().zip(&ranges).enumerate() {
-            if range.is_empty() || deleted.get(k).copied().unwrap_or(false) {
-                continue;
-            }
-            let (pp, _) = doc.styles.resolve_para(para);
-            if pp.list_type == ListType::Numbers && !pp.list_name.is_empty() {
-                visit(i, &pp);
-            }
+        visit_text_list_paras(doc, &cell.text, depth, &mut |pp| visit(i, pp));
+    }
+}
+
+/// The named-list paragraphs of a cell's text in story order, each followed by those of the table
+/// it anchors. Composing skips deleted paragraphs, with their tables.
+fn visit_text_list_paras(doc: &Document, text: &Story, depth: usize, visit: &mut dyn FnMut(&ParaProps)) {
+    let ranges = text.para_ranges();
+    let deleted = text.deleted_paras(&ranges);
+    for (k, (para, range)) in text.paras.iter().zip(&ranges).enumerate() {
+        if range.is_empty() || deleted.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        let (pp, _) = doc.styles.resolve_para(para);
+        if pp.list_type == ListType::Numbers && !pp.list_name.is_empty() {
+            visit(&pp);
+        }
+        if depth < NESTED_TABLES
+            && let Some(nested) = text.para_table(k)
+        {
+            visit_table_list_paras(doc, nested, depth + 1, &mut |_, pp| visit(pp));
         }
     }
 }
@@ -184,7 +203,9 @@ impl crate::Document {
             let ranges = st.para_ranges();
             let deleted = st.deleted_paras(&ranges);
             for (k, (p, r)) in st.paras.iter().zip(&ranges).enumerate() {
-                if r.is_empty() {
+                // A paragraph a tracked deletion removes from the layout numbers nothing, and
+                // neither do its table's cells.
+                if r.is_empty() || deleted.get(k).copied().unwrap_or(false) {
                     continue;
                 }
                 let (pp, _) = self.styles.resolve_para(p);
@@ -195,9 +216,8 @@ impl crate::Document {
                     n.advance(&pp);
                     touched.insert(i);
                 }
-                // The table's cells number on from its anchor paragraph, unless a tracked
-                // deletion removes that paragraph from the layout.
-                if let Some(table) = st.para_table(k).filter(|_| !deleted.get(k).copied().unwrap_or(false)) {
+                // The table's cells number on from its anchor paragraph.
+                if let Some(table) = st.para_table(k) {
                     visit_cell_list_paras(self, table, &mut |_, cp| {
                         if let Ok(i) = names.binary_search(&cp.list_name.as_str())
                             && let Some(n) = counters.get_mut(i)
@@ -336,5 +356,37 @@ mod tests {
         let n = d.number_starts();
         let pp = ParaProps { list_type: ListType::Numbers, list_name: "Tables".into(), ..ParaProps::default() };
         assert_eq!(n.list(b, "Tables").advance(&pp), 3, "the story after the table goes on from its two numbered cells");
+    }
+
+    #[test]
+    fn a_nested_tables_items_count_in_the_cell_that_holds_it() {
+        let d = Document::new(&NewDocument::default());
+        let para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("Steps".into()), ..Default::default() };
+        let mut inner = crate::Table::new(7, 1, 1, 0, 0, 50.0);
+        let cell = inner.cell_mut(0, 0).unwrap();
+        cell.text.insert(0, "x");
+        cell.text.paras[0].para = para.clone();
+        // The outer first cell: an item, the nested table (one item), another item.
+        let mut outer = crate::Table::new(5, 2, 1, 0, 0, 100.0);
+        let text = &mut outer.cell_mut(0, 0).unwrap().text;
+        text.insert(0, "a\nb");
+        text.insert_table(2, inner);
+        let at_table = (0..text.paras.len()).find(|&k| text.para_table(k).is_some());
+        for (k, p) in text.paras.iter_mut().enumerate() {
+            p.para = if Some(k) == at_table { ParaAttrs::default() } else { para.clone() };
+        }
+        let cell = outer.cell_mut(1, 0).unwrap();
+        cell.text.insert(0, "c");
+        cell.text.paras[0].para = para.clone();
+        let mut counters = super::ListCounters::new();
+        let starts = super::cell_list_starts(&d, &outer, &mut counters, &|_| ListCounter::default());
+        let pp = ParaProps { list_type: ListType::Numbers, list_name: "Steps".into(), ..ParaProps::default() };
+        let mut first = starts[0].as_ref().and_then(|s| s.get("Steps")).cloned().unwrap_or_default();
+        let mut second = starts[1].as_ref().and_then(|s| s.get("Steps")).cloned().unwrap_or_default();
+        assert_eq!(
+            second.advance(&pp) - first.advance(&pp),
+            3,
+            "the second cell goes on after the first cell's two items and its nested table's item"
+        );
     }
 }
