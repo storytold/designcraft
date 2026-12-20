@@ -493,7 +493,7 @@ struct FontFieldMemory {
 }
 
 fn font_field_memory_id() -> egui::Id {
-    egui::Id::new("designcraft_font_fields")
+    egui::Id::unique("designcraft_font_fields")
 }
 
 fn font_field_memory(ctx: &egui::Context) -> FontFieldMemory {

@@ -376,7 +376,7 @@ fn pick_named_instance(h: &mut Harness<'static, (crate::DesignApp, Option<crate:
     h.run_steps(3);
     h.get_by_label(&format!("Expand {family}")).click();
     h.run_steps(3);
-    h.query_all_by_label("SemiBold").find(|n| n.role() == egui::accesskit::Role::ListBoxOption).expect("the named instance is listed").click();
+    h.query_all_by_label("SemiBold").find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption).expect("the named instance is listed").click();
     h.run_steps(3);
 }
 
