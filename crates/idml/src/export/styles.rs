@@ -553,15 +553,14 @@ pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
 }
 
 /// A style's `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint`: its own value, else the one of the stroke
-/// `base` it sets on every side. An inherited false is left out.
+/// `base` it sets on every side. A false is written too, so it overrides a parent style's true; a flag the style
+/// leaves unset is left out.
 fn set_stroke_overprints(el: &mut El, prefix: &str, base: Option<&designcraft_doc::CellStroke>, attrs: &designcraft_doc::CellStrokeAttrs) {
     let flags =
         [(attrs.overprint, base.map(|b| b.overprint), "StrokeOverprint"), (attrs.gap_overprint, base.map(|b| b.gap_overprint), "StrokeGapOverprint")];
-    for (own, inherited, key) in flags {
-        match own.or(inherited) {
-            Some(true) => el.set(&format!("{prefix}{key}"), "true"),
-            Some(false) if own.is_some() => el.set(&format!("{prefix}{key}"), "false"),
-            _ => {}
+    for (own, from_base, key) in flags {
+        if let Some(on) = own.or(from_base) {
+            el.set(&format!("{prefix}{key}"), if on { "true" } else { "false" });
         }
     }
 }
