@@ -4,7 +4,7 @@
 use designcraft_doc::Document;
 use serde_json::{Value, json};
 
-use super::{Domain, Search, bad, change_request, document_targets, glyph, replacement, search, target_text};
+use super::{Domain, Search, bad, change_clipboard, change_request, check_clip_depths, document_targets, glyph, replacement, search, target_text};
 use crate::{Result, Session};
 
 /// Whether `p` searches all open documents.
@@ -67,12 +67,13 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let start = s.doc()?.uid;
     // The request itself is checked against the active document (a glyph Change needs its
     // `changeGlyph`, Change to must parse), whether or not any document has a match.
-    {
+    let clip = {
         let active = &s.doc()?.doc;
         let rewritten = glyph::params(active, p, true)?;
         let rp = rewritten.as_ref().unwrap_or(p);
-        replacement(rp, search(rp, active)?.re.is_some())?;
-    }
+        let rep = replacement(rp, search(rp, active)?.re.is_some())?;
+        change_clipboard(s, p, &rep)?
+    };
     // Which documents have a match, decided before any changes. Another document whose fonts
     // can't resolve the glyph has none.
     let mut todo = Vec::new();
@@ -86,6 +87,7 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("find.change", format!("`{}` has an unfinished edit; finish or cancel it first", st.title())));
             }
             change_request(&st.doc, p)?;
+            check_clip_depths(&st.doc, p, &clip)?;
             todo.push(st.uid);
             // `first` changes only this document, so the others needn't take the request.
             if first_only {

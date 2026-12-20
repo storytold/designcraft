@@ -144,6 +144,24 @@ fn a_clipboard_change_that_would_nest_tables_too_deep_is_refused() {
     assert_eq!(serde_json::to_value(story(&s, sid)).unwrap(), before, "the refused change changed nothing");
 }
 
+/// All Documents: a later document whose match would nest the copy too deep refuses the Change
+/// before an earlier document changes.
+#[test]
+fn an_all_documents_clipboard_change_too_deep_in_a_later_document_changes_none() {
+    let (mut s, host) = session("Host x");
+    paste_a_copied_nested_table(&mut s, host);
+    s.execute("file.new", &json!({})).unwrap();
+    let deep = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 760], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": deep.0, "anchor": 0})).unwrap();
+    let chain: Vec<u64> = (0..7).map(|_| s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    type_in_cell(&mut s, deep, chain[6], 1, "x");
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    let before = serde_json::to_value(story(&s, host)).unwrap();
+    let err = s.execute("find.change", &json!({"find": "x", "change": "^c", "scope": "allDocuments"})).unwrap_err().to_string();
+    assert!(err.contains("tables nest at most 8 deep"), "{err}");
+    assert_eq!(serde_json::to_value(story(&s, host)).unwrap(), before, "the first document is left as it was");
+}
+
 #[test]
 fn a_clipboard_change_in_a_footnote_leaves_the_tables_out() {
     let (mut s, host) = session("Host");

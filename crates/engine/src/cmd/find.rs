@@ -848,6 +848,27 @@ fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
     Ok(rewritten)
 }
 
+/// Refuses a Change in `d` whose formatted clipboard copy in `clip` would nest tables too deep in
+/// a target it goes into, before `d` is edited: the check [`change`] makes target by target, run
+/// for every document of an All Documents Change before the first one changes.
+fn check_clip_depths(d: &Document, p: &Value, clip: &ChangeClip) -> Result<()> {
+    let Some((slice, _)) = clip.slice.as_ref().filter(|(sl, _)| sl.table_tree_depth() > 0) else { return Ok(()) };
+    let rewritten = glyph::params(d, p, true)?;
+    let p = rewritten.as_ref().unwrap_or(p);
+    let re = search(p, d)?;
+    let grep = bool_or(p, "grep", false) && re.re.is_some();
+    let rep = replacement(p, re.re.is_some())?;
+    let first_only = bool_or(p, "first", false);
+    for (sid, cell, r) in document_targets(d) {
+        let text = target_text(d, sid, cell, &r)?;
+        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, MAX_CHANGE_BYTES)?;
+        if edits.iter().any(|(_, e)| !e.clip_at.is_empty()) {
+            super::edit::check_paste_depth(d, sid, cell, slice, "find.change")?;
+        }
+    }
+    Ok(())
+}
+
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
     // Change All in every document; Change (`found`) acts on the active one's selection.
     if all_documents::requested(p) && !bool_or(p, "found", false) {
