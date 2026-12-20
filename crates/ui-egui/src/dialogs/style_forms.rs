@@ -1345,7 +1345,8 @@ fn comparison_column(ui: &mut Ui, lang: &str, side: &str, lines: &[(String, Stri
         for (label, value, differ) in lines {
             let shown = format!("{}{label}: {value}", if *differ { "≠ " } else { "" });
             // Styled text draws its spans; its label is only the accessible name, which a plain Text would draw.
-            let text = Text::styled(vec![craft_ui_widgets::primitives::Span::new(shown)]).label(format!("{side} {label} {value}"));
+            let span = craft_ui_widgets::primitives::Span::new(shown);
+            let text = Text::styled(vec![if *differ { span.strong() } else { span }]).label(format!("{side} {label} {value}"));
             let text = if *differ { text.role(craft_ui_widgets::style::TypeRole::BodyStrong).description(differs.clone()) } else { text };
             text.show(ui);
         }
@@ -1863,8 +1864,8 @@ pub(crate) mod tests {
         app
     }
 
-    /// The comparison pane draws "Label: value", with "≠ " before a differing line, and names each line "{side} {label}
-    /// {value}" for assistive technology.
+    /// The comparison pane draws "Label: value", a differing line strong with "≠ " before it, and names each line
+    /// "{side} {label} {value}" for assistive technology.
     #[test]
     fn load_styles_comparison_draws_labelled_values_and_marks_differences() {
         let mut app = app_of();
@@ -1879,16 +1880,15 @@ pub(crate) mod tests {
             }),
         ));
         let h = open(app);
-        let painted: Vec<String> = h
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.job.text.clone()) } else { None })
-            .collect();
+        let galleys: Vec<_> =
+            h.output().shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.clone()) } else { None }).collect();
+        let painted: Vec<String> = galleys.iter().map(|g| g.job.text.clone()).collect();
+        let face = |text: &str| galleys.iter().find(|g| g.job.text == text).and_then(|g| g.job.sections.first()).map(|s| s.format.font_id.clone());
         let (size, leading) = (crate::dialogs::setting_label("en", "size"), crate::dialogs::setting_label("en", "leading"));
         assert!(painted.contains(&format!("≠ {size}: 30")), "a differing line is drawn marked: {painted:?}");
         assert!(painted.contains(&format!("{leading}: 14")), "an equal line is drawn unmarked: {painted:?}");
         assert!(!painted.iter().any(|t| t.starts_with("Incoming ")), "no line is drawn as its accessible name: {painted:?}");
+        assert_ne!(face(&format!("≠ {size}: 30")), face(&format!("{leading}: 14")), "a differing line is drawn in the strong face");
         assert!(shows(&h, &format!("Incoming {size} 30")) && shows(&h, &format!("Existing {size} 12")), "each line is named by side");
     }
 
