@@ -116,3 +116,13 @@ fn hostile_attributes_are_refused_or_escaped_and_export_stays_well_formed() {
     assert_eq!(story.attr("note"), Some(hostile.replace('\u{1}', "").as_str()), "{x}");
     assert_eq!(story.attr("long"), None);
 }
+
+#[test]
+fn xml_import_fills_a_story_wrapped_in_an_element() {
+    let mut s = session();
+    let story = tagged(&mut s, 72.0, "Story", "Old");
+    s.execute("xml.newElement", &json!({"wrap": [{"item": story}]})).unwrap();
+    let out = s.execute("file.importXml", &json!({"text": "<Root><Story>Updated</Story></Root>"})).unwrap();
+    assert_eq!(out["unmatched"], json!(0));
+    assert!(export(&mut s).contains("Updated"));
+}
