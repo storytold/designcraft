@@ -1,5 +1,6 @@
 //! Image Color Settings: how the source profile choice reads a placed raster's pixels.
 use designcraft_color::cms::{self, Cms, ColorSettings};
+use designcraft_images::CmykRaster;
 use designcraft_images::colour::{DisplayColour, Pixels, SourceChoice, named_profile, to_display_rgba_as};
 use image::{Rgba, RgbaImage};
 
@@ -27,4 +28,23 @@ fn colour_management_off_ignores_the_embedded_profile() {
     assert_ne!(on, PX, "the embedded profile applies");
     let off = Cms::new(&ColorSettings { enabled: false, ..ColorSettings::default() }).unwrap();
     assert_eq!(shown(Some(&icc), &SourceChoice::Embedded, &off), PX);
+}
+
+/// With colour management off, an assigned profile is ignored too, for RGB and CMYK pixels.
+#[test]
+fn colour_management_off_ignores_an_assigned_profile() {
+    // The effective settings with colour management off: sRGB and Device CMYK.
+    let off = Cms::new(&ColorSettings { enabled: false, cmyk: cms::DEVICE_CMYK.into(), ..ColorSettings::default() }).unwrap();
+    let adobe = SourceChoice::named(cms::ADOBE_RGB).unwrap();
+    assert_ne!(shown(None, &adobe, &Cms::default()), PX, "the assigned profile applies");
+    assert_eq!(shown(None, &adobe, &off), shown(None, &SourceChoice::Default, &off));
+
+    let ink = |choice: &SourceChoice, cms: &Cms| {
+        let raster = CmykRaster { width: 1, height: 1, cmyk: vec![255, 40, 0, 0], alpha: None };
+        to_display_rgba_as(Pixels::Cmyk(raster), None, choice, &DisplayColour::of(cms), None).unwrap().get_pixel(0, 0).0
+    };
+    let press = SourceChoice::named(cms::GENERIC_CMYK).unwrap();
+    let device = Cms::new(&ColorSettings { cmyk: cms::DEVICE_CMYK.into(), ..ColorSettings::default() }).unwrap();
+    assert_ne!(ink(&press, &device), ink(&SourceChoice::Default, &device), "the assigned profile applies");
+    assert_eq!(ink(&press, &off), ink(&SourceChoice::Default, &off));
 }

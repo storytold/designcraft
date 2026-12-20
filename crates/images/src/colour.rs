@@ -134,7 +134,8 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
 
 /// Straight RGBA8 in display sRGB, the pixels read with `choice` and converted with `intent`
 /// (`None`: the display's image intent). With colour management off (`display` ignores embedded
-/// profiles), [`SourceChoice::Embedded`] reads as [`SourceChoice::Default`]. `None` only when a
+/// profiles), [`SourceChoice::Embedded`] and [`SourceChoice::Profile`] read as
+/// [`SourceChoice::Default`]. `None` only when a
 /// CMYK raster's buffers don't match its size or the output can't be allocated.
 pub fn to_display_rgba_as(
     px: Pixels,
@@ -148,8 +149,9 @@ pub fn to_display_rgba_as(
     // document default.
     let chosen = |space: ColorSpace| -> Option<Arc<Transform>> {
         match choice {
+            // Colour management off ignores every profile; the graphic keeps its choice.
             SourceChoice::Default => None,
-            SourceChoice::Embedded if display.ignore_embedded => None,
+            SourceChoice::Embedded | SourceChoice::Profile(_) if display.ignore_embedded => None,
             SourceChoice::Embedded => embedded_icc.and_then(|icc| to_srgb(&parse(icc, space)?, options)),
             SourceChoice::Profile(p) if p.color_space == space => to_srgb(p, options),
             SourceChoice::Profile(p) => {
