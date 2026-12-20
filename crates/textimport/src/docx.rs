@@ -524,17 +524,18 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             text.clear();
         }
     };
+    // One cursor over the runs, as characters come in order: a lookup from the first run for each
+    // character makes a paragraph that changes format every few characters quadratic to import.
+    let mut run_i = 0usize;
+    let mut run_start = 0usize;
     for (at, c) in p.text.char_indices() {
-        let run = p
-            .runs
-            .iter()
-            .scan(0usize, |offset, r| {
-                let range = *offset..offset.saturating_add(r.len);
-                *offset = range.end;
-                Some((range, r))
-            })
-            .find(|(range, _)| range.contains(&at))
-            .map(|(_, r)| r);
+        while let Some(r) = p.runs.get(run_i)
+            && at >= run_start.saturating_add(r.len)
+        {
+            run_start = run_start.saturating_add(r.len);
+            run_i = run_i.saturating_add(1);
+        }
+        let run = p.runs.get(run_i);
 
         if run.is_some_and(|r| r.props.del.is_some()) {
             if c == craft_wordmodel::para::OBJ {

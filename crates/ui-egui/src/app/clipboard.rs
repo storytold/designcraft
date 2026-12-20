@@ -185,10 +185,12 @@ impl DesignApp {
         self.services.clipboard_own.as_mut().is_some_and(|own| own().is_none())
     }
 
-    /// Paste found nothing on the clipboard it can paste: say so on the status line.
+    /// Paste found nothing on the clipboard it can paste: say so on the status line, and aloud,
+    /// as the refusal happens away from the keyboard focus.
     pub(super) fn nothing_to_paste(&mut self) -> Result<Value, String> {
         let e = crate::i18n::tr(&self.ui.language, "The clipboard holds nothing DesignCraft can paste.").to_string();
         self.status(e.clone());
+        self.ui.status_announce = Some(e.clone());
         Err(e)
     }
 
