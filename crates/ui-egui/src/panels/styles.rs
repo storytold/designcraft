@@ -456,9 +456,9 @@ pub(crate) mod framework {
     }
 
     /// The row that last had the key focus inside the list `list` (`shown`: the rows it drew, `list_focus`: its own
-    /// focus id). A screen reader's Focus and the focus coming back from a dialog land on a row without moving the
-    /// selection's lead, so the panel menu's group items follow this row. It lapses when the list itself takes the
-    /// focus, when the lead moves or when the row is no longer shown (`shows`).
+    /// node, focused with no row). A screen reader's Focus and the focus coming back from a dialog land on a row
+    /// without moving the selection's lead, so the panel menu's group items follow this row. It lapses when the list
+    /// itself takes the focus, when the lead moves or when the row is no longer shown (`shows`).
     pub(in crate::panels) fn focused_row(
         ctx: &egui::Context,
         (list, list_focus): (egui::Id, egui::Id),
@@ -467,7 +467,8 @@ pub(crate) mod framework {
         shows: impl Fn(&StyleRow) -> bool,
     ) -> Option<StyleRow> {
         let id = list.with("focused-row");
-        let focus = ctx.memory(|m| m.focused());
+        // The node assistive technology was told has the focus: the list's focused row, not the list's own id.
+        let focus = craft_ui_widgets::runtime::access::focused_node(ctx);
         if let Some(row) = focus.and_then(|f| shown.iter().find(|row| row.id == f)) {
             ctx.data_mut(|d| d.insert_temp(id, (row.key.clone(), lead.cloned())));
         } else if focus == Some(list_focus) {
