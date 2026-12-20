@@ -597,6 +597,18 @@ mod tests {
         assert_eq!(shared, Some([true, true, false, false, false, false]), "the Stroke panel reads the bar's choice");
     }
 
+    /// Text that is no number runs nothing, and Enter puts the field's value back (spec Behaviour 23).
+    #[test]
+    fn refused_text_runs_nothing_and_the_field_shows_its_value_again() {
+        let (app, _) = table_app(3, 2);
+        let mut h = harness(app);
+        let before = undo_depth(&h);
+        let ran = commit(&mut h, "Rows", "x");
+        assert!(ran.is_empty(), "nothing runs: {ran:?}");
+        assert_eq!(undo_depth(&h), before, "no undo step");
+        assert_eq!(value(&h, "Rows"), "3", "the field shows the real count again");
+    }
+
     #[test]
     fn a_committed_field_is_one_undo_step_and_an_equal_value_is_none() {
         let (app, made) = table_app(3, 2);
