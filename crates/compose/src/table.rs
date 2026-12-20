@@ -1882,19 +1882,31 @@ pub struct FoundCell<'a> {
     pub frame: usize,
     pub frag: &'a TableFrag,
     pub cell: &'a PlacedCell,
-    /// Moves the fragment's and the cell's own coordinates into frame inner space. Zero for a
-    /// cell of a table in the frame's text; for a cell of a nested table, where its container
-    /// cell's text sits in the frame.
-    pub offset: designcraft_geom::kurbo::Vec2,
+    /// Maps the fragment's and the cell's own coordinates (its table's container space) into
+    /// frame inner space. The identity for a cell of a table in the frame's text; for a cell of
+    /// a nested table, the product of its container cells' [`PlacedCell::text_xf`], so it turns
+    /// with turned container text.
+    pub xf: Affine,
     /// The part of the frame where the cell shows: `None` for a cell of a table in the frame's
-    /// text, else the intersection of the container cells' rectangles (frame inner space).
+    /// text, else the intersection of the container cells' rectangles (frame inner space). Text
+    /// turns only in quarter turns, so each rectangle stays axis-aligned in the frame.
     pub clip: Option<Rect>,
 }
 
 impl FoundCell<'_> {
     /// Where the cell's text sits in frame inner space.
     pub fn origin(&self) -> Point {
-        self.cell.origin + self.offset
+        self.xf * self.cell.origin
+    }
+
+    /// The cell's composed text space → frame inner space.
+    pub fn text_xf(&self) -> Affine {
+        self.xf * self.cell.text_xf()
+    }
+
+    /// The cell's rectangle in frame inner space.
+    pub fn rect(&self) -> Rect {
+        self.xf.transform_rect_bbox(self.cell.rect)
     }
 
     /// Does part of the cell lie outside the container cells that show it (a nested table wider
@@ -1902,7 +1914,7 @@ impl FoundCell<'_> {
     pub fn is_clipped(&self) -> bool {
         const EPS: f64 = 1e-6;
         self.clip.is_some_and(|k| {
-            let r = self.cell.rect + self.offset;
+            let r = self.rect();
             r.x0 < k.x0 - EPS || r.x1 > k.x1 + EPS || r.y0 < k.y0 - EPS || r.y1 > k.y1 + EPS
         })
     }
@@ -1913,12 +1925,7 @@ impl FoundCell<'_> {
 pub fn find_cell_placed(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<FoundCell<'_>> {
     let mut found = None;
     for (fi, ft) in cs.frames.iter().enumerate() {
-        if search_cell(
-            ft,
-            (table, row, col),
-            Within { frame: fi, offset: designcraft_geom::kurbo::Vec2::ZERO, clip: None, depth: 0, repeated: false },
-            &mut found,
-        ) {
+        if search_cell(ft, (table, row, col), Within { frame: fi, xf: Affine::IDENTITY, clip: None, depth: 0, repeated: false }, &mut found) {
             break;
         }
     }
@@ -1929,21 +1936,30 @@ pub fn find_cell_placed(cs: &ComposedStory, table: u64, row: usize, col: usize) 
 #[derive(Clone, Copy)]
 struct Within {
     frame: usize,
-    offset: designcraft_geom::kurbo::Vec2,
+    /// The frame text's space → frame inner space.
+    xf: Affine,
     clip: Option<Rect>,
     depth: usize,
     /// A container cell is a repeated header or footer cell, so every cell in it is too.
     repeated: bool,
 }
 
+/// The placement of the text nested in cell `c`, whose table sits at `xf` with `clip` (see
+/// [`FoundCell`]): the cell's text space → frame inner space, and the part of the frame where
+/// that text shows.
+fn nested_in(c: &PlacedCell, xf: Affine, clip: Option<Rect>) -> (Affine, Option<Rect>) {
+    let shown = xf.transform_rect_bbox(c.rect);
+    (xf * c.text_xf(), Some(clip.map_or(shown, |k| k.intersect(shown))))
+}
+
 /// Depth-first search of `ft`'s tables for a cell; true once a non-repeated placement is found.
 fn search_cell<'a>(ft: &'a crate::FrameText, (table, row, col): (u64, usize, usize), at: Within, found: &mut Option<FoundCell<'a>>) -> bool {
-    let Within { frame, offset, clip, depth, repeated } = at;
+    let Within { frame, xf, clip, depth, repeated } = at;
     for t in &ft.tables {
         if t.table == table
             && let Some(cell) = t.cell(row, col)
         {
-            let hit = FoundCell { frame, frag: t, cell, offset, clip };
+            let hit = FoundCell { frame, frag: t, cell, xf, clip };
             if !cell.repeated && !repeated {
                 *found = Some(hit);
                 return true;
@@ -1955,9 +1971,8 @@ fn search_cell<'a>(ft: &'a crate::FrameText, (table, row, col): (u64, usize, usi
         }
         for c in &t.cells {
             let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
-            let shown = c.rect + offset;
-            let clip = Some(clip.map_or(shown, |k| k.intersect(shown)));
-            let at = Within { frame, offset: offset + c.origin.to_vec2(), clip, depth: depth + 1, repeated: repeated || c.repeated };
+            let (xf, clip) = nested_in(c, xf, clip);
+            let at = Within { frame, xf, clip, depth: depth + 1, repeated: repeated || c.repeated };
             if search_cell(inner, (table, row, col), at, found) {
                 return true;
             }
@@ -1966,35 +1981,41 @@ fn search_cell<'a>(ft: &'a crate::FrameText, (table, row, col): (u64, usize, usi
     false
 }
 
-/// Every fragment of table `table` in `ft`, nested ones included, each with the offset into
-/// frame inner space and the part of the frame where it shows (see [`FoundCell`]).
-pub fn table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, designcraft_geom::kurbo::Vec2, Option<Rect>)> {
+/// Every fragment of table `table` in `ft`, nested ones included, each with the map from its
+/// own coordinates into frame inner space and the part of the frame where it shows (see
+/// [`FoundCell`]).
+pub fn placed_table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, Affine, Option<Rect>)> {
     fn walk<'a>(
         ft: &'a crate::FrameText,
         table: u64,
-        offset: designcraft_geom::kurbo::Vec2,
+        xf: Affine,
         clip: Option<Rect>,
         depth: usize,
-        out: &mut Vec<(&'a TableFrag, designcraft_geom::kurbo::Vec2, Option<Rect>)>,
+        out: &mut Vec<(&'a TableFrag, Affine, Option<Rect>)>,
     ) {
         for t in &ft.tables {
             if t.table == table {
-                out.push((t, offset, clip));
+                out.push((t, xf, clip));
             }
             if depth >= designcraft_doc::TABLE_LOOKUP_DEPTH {
                 continue;
             }
             for c in &t.cells {
                 let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
-                let shown = c.rect + offset;
-                let clip = Some(clip.map_or(shown, |k| k.intersect(shown)));
-                walk(inner, table, offset + c.origin.to_vec2(), clip, depth + 1, out);
+                let (xf, clip) = nested_in(c, xf, clip);
+                walk(inner, table, xf, clip, depth + 1, out);
             }
         }
     }
     let mut out = Vec::new();
-    walk(ft, table, designcraft_geom::kurbo::Vec2::ZERO, None, 0, &mut out);
+    walk(ft, table, Affine::IDENTITY, None, 0, &mut out);
     out
+}
+
+/// [`placed_table_frags`] with only the translation of each fragment's map. It is exact for a
+/// fragment no turned container text holds; [`placed_table_frags`] places every fragment.
+pub fn table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, designcraft_geom::kurbo::Vec2, Option<Rect>)> {
+    placed_table_frags(ft, table).into_iter().map(|(t, xf, clip)| (t, xf.translation(), clip)).collect()
 }
 
 /// Frame index and placed cell for a cell address (the first, non-repeated occurrence), also
@@ -2012,7 +2033,7 @@ pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Opti
 pub fn cell_caret(cs: &ComposedStory, table: u64, row: usize, col: usize, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
     let f = find_cell_placed(cs, table, row, col)?;
     let (x, bl, a, d) = text_caret(&f.cell.text, pos);
-    let p = f.cell.text_xf() * Point::new(x, bl) + f.offset;
+    let p = f.text_xf() * Point::new(x, bl);
     Some((f.frame, p.x, p.y, a, d))
 }
 
@@ -2789,6 +2810,32 @@ mod height_tests {
         assert!(!find_cell_placed(&cs, 78, 0, 0).unwrap().is_clipped());
         let (_, x, baseline, ..) = cell_caret(&cs, 78, 0, 0, 0).unwrap();
         assert!(container.contains(Point::new(x, baseline)), "caret ({x}, {baseline}) outside {container:?}");
+    }
+
+    /// A table nested in a cell whose text is turned 90 turns with that text: its cells are hit
+    /// and get their caret where they are drawn.
+    #[test]
+    fn a_table_nested_in_turned_text_is_found_where_it_is_drawn() {
+        let mut inner = Table::new(78, 1, 2, 0, 0, 40.0);
+        inner.cells[0] = text_cell("a", 4.0);
+        inner.cells[1] = text_cell("b", 4.0);
+        let mut outer = single_table(text_cell("x", 4.0));
+        outer.cells[0].rotation = 90.0;
+        outer.cells[0].text.insert_table(0, inner);
+        let cs = compose_table(outer, 400.0);
+        let container = cs.frames[0].tables[0].cell(0, 0).unwrap();
+        let nested = &container.text.frames[0].tables[0];
+        let drawn = |c: usize| container.text_xf().transform_rect_bbox(nested.cell(0, c).unwrap().rect);
+        let (a, b) = (drawn(0), drawn(1));
+        assert!(a.center().y < b.center().y, "the nested row runs down the turned cell");
+        assert!(container.rect.contains(a.center()) && container.rect.contains(b.center()), "{a:?} {b:?} outside {:?}", container.rect);
+        let at = |p: Point| hit_cell(&cs, 0, p).map(|(t, r, c, _)| (t, r, c));
+        assert_eq!(at(a.center()), Some((78, 0, 0)));
+        assert_eq!(at(b.center()), Some((78, 0, 1)));
+        assert!(!find_cell_placed(&cs, 78, 0, 1).unwrap().is_clipped(), "the nested cell shows whole");
+        let (_, x, baseline, ..) = cell_caret(&cs, 78, 0, 1, 0).unwrap();
+        let caret = Point::new(x, baseline);
+        assert!(container.rect.contains(caret) && b.contains(caret), "caret {caret:?} outside {b:?}");
     }
 
     /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its

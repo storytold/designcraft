@@ -23,10 +23,10 @@ pub(super) fn draw_text_selection(
         for ft in &cs.frames {
             let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
             let m = a * doc.text_xf(it);
-            for (t, off, clip) in compose::table_frags(ft, sel.table) {
+            for (t, place, clip) in compose::placed_table_frags(ft, sel.table) {
                 // A nested table's cells show only inside their container cells.
                 let painter = &clipped(painter, xf, m, clip);
-                let m = m * designcraft_geom::Affine::translate(off);
+                let m = m * place;
                 for c in t.cells.iter().filter(|c| selected.binary_search(&(c.row, c.col)).is_ok()) {
                     tint_cells(painter, xf, m, c.rect);
                 }
@@ -178,8 +178,9 @@ fn draw_cell_selection(
     // Footnote text or a cell: its composed story and where it sits in the frame.
     let found = match cell.footnote_id() {
         Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone(), None, false)),
-        None => compose::find_cell_placed(cs, cell.table, cell.row, cell.col)
-            .map(|f| (f.frame, Affine::translate(f.offset) * f.cell.text_xf(), f.cell.text.clone(), f.clip, f.is_clipped())),
+        None => {
+            compose::find_cell_placed(cs, cell.table, cell.row, cell.col).map(|f| (f.frame, f.text_xf(), f.cell.text.clone(), f.clip, f.is_clipped()))
+        }
     };
     let Some((fi, place, text, clip, hidden)) = found else { return };
     announce_hidden_cell(app, painter.ctx(), ts.story, cell, hidden);

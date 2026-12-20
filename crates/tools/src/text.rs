@@ -498,7 +498,7 @@ fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<TextSeg> {
         let m = text_canvas_xf(cx, cs.frames.get(f.frame)?.frame)?;
         let (top, bottom) = f.cell.caret_line(pos);
         // A cell of a nested table shows only inside its container cells.
-        return Some(TextSeg { a: top + f.offset, b: bottom + f.offset, m, clip: f.clip });
+        return Some(TextSeg { a: f.xf * top, b: f.xf * bottom, m, clip: f.clip });
     }
     let (fi, x, bl, asc, desc) = match ts.cell {
         Some(c) => compose::note_caret(&cs, c.footnote_id()?, pos)?,
@@ -541,8 +541,7 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<TextSeg> {
         Some(c) => {
             let found = match c.footnote_id() {
                 Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone(), None)),
-                None => compose::find_cell_placed(&cs, c.table, c.row, c.col)
-                    .map(|f| (f.frame, Affine::translate(f.offset) * f.cell.text_xf(), f.cell.text.clone(), f.clip)),
+                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| (f.frame, f.text_xf(), f.cell.text.clone(), f.clip)),
             };
             if let Some((fi, place, text, clip)) = found
                 && let Some(m) = cs.frames.get(fi).and_then(|ft| text_canvas_xf(cx, ft.frame))
