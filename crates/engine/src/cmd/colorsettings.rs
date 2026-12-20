@@ -314,15 +314,15 @@ mod tests {
     fn convert_without_a_document_ignores_another_sessions_document() {
         use designcraft_color::cms;
         let _settings = crate::colormgmt::lock_settings();
-        let green = json!({"color": {"model": "rgb", "r": 0.0, "g": 1.0, "b": 0.0}, "to": "lab"});
+        let cyan = json!({"color": {"model": "cmyk", "c": 0.6, "m": 0.1, "y": 0.0, "k": 0.0}, "to": "rgb"});
         let mut fresh = Session::new();
-        let working = fresh.execute("color.convert", &green).unwrap();
+        let working = fresh.execute("color.convert", &cyan).unwrap();
         let mut other = Session::new();
         other.execute("file.new", &json!({})).unwrap();
-        let tag = if cms::working().rgb == cms::ADOBE_RGB { cms::SRGB } else { cms::ADOBE_RGB };
-        other.execute("color.assignProfiles", &json!({"rgb": tag})).unwrap();
-        let tagged = other.execute("color.convert", &green).unwrap();
-        assert_ne!(tagged, working, "the tagged document converts through its own RGB profile");
-        assert_eq!(fresh.execute("color.convert", &green).unwrap(), working);
+        let tag = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        other.execute("color.assignProfiles", &json!({"cmyk": tag})).unwrap();
+        let tagged = other.execute("color.convert", &cyan).unwrap();
+        assert_ne!(tagged, working, "the tagged document converts through its own CMYK profile");
+        assert_eq!(fresh.execute("color.convert", &cyan).unwrap(), working);
     }
 }
