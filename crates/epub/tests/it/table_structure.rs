@@ -1,6 +1,6 @@
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
-use designcraft_doc::{CaptionPosition, Document, ParaFormat, SpreadRef, Story, StoryId, Table};
+use designcraft_doc::{CaptionPosition, Document, ParaFormat, SpreadRef, Story, StoryId, Table, TextDirection};
 use designcraft_epub::story_html;
 
 #[test]
@@ -34,4 +34,44 @@ fn header_columns_and_captions_export_as_table_structure() {
     assert!(Some(caption_open) < inside.find("Table 1"), "inside its caption element:\n{html}");
     assert_eq!(html.matches("Table 1").count(), 1, "and not also at its story place:\n{html}");
     assert!(html.find("After") > Some(close), "the paragraph after the table stays where it is:\n{html}");
+}
+
+/// A story whose table runs right to left, its first cell holding "Rome" and, if given, a nested table.
+fn right_to_left_table(nested: Option<Table>) -> (Document, StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 400.0), lid, "Before\n", ParaFormat::default()).unwrap();
+    let mut t = Table::new(1, 1, 2, 0, 0, 200.0);
+    t.options.direction = TextDirection::RightToLeft;
+    let mut text = Story::with_text(StoryId(0), "Rome", ParaFormat::default());
+    if let Some(inner) = nested {
+        let end = text.len();
+        text.insert_table(end, inner);
+    }
+    t.cell_mut(0, 0).unwrap().text = text;
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, t);
+    (d, sid)
+}
+
+#[test]
+fn a_left_to_right_table_nested_in_a_right_to_left_one_says_so() {
+    let mut inner = Table::new(2, 1, 2, 0, 0, 100.0);
+    inner.cell_mut(0, 0).unwrap().text = Story::with_text(StoryId(0), "Inner", ParaFormat::default());
+    let (d, sid) = right_to_left_table(Some(inner));
+    let html = story_html(&d, sid);
+    let opens: Vec<&str> = html.match_indices("<table").map(|(i, _)| &html[i..i + html[i..].find('>').unwrap()]).collect();
+    let [outer, inner] = opens[..] else { panic!("two tables:\n{html}") };
+    assert!(outer.contains("dir=\"rtl\""), "{html}");
+    assert!(inner.contains("dir=\"ltr\""), "the nested table doesn't take its parent's direction:\n{html}");
+}
+
+#[test]
+fn left_to_right_paragraphs_in_a_right_to_left_table_say_so() {
+    let (d, sid) = right_to_left_table(None);
+    let html = story_html(&d, sid);
+    let cell = html.find("Rome").unwrap_or_else(|| panic!("the cell text:\n{html}"));
+    let open = html[..cell].rfind("<p").unwrap_or_else(|| panic!("a paragraph holds the cell text:\n{html}"));
+    assert!(html[open..cell].contains("dir=\"ltr\""), "the table's direction doesn't change its paragraphs':\n{html}");
 }
