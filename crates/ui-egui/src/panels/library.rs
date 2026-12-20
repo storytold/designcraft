@@ -777,8 +777,10 @@ pub(crate) fn with_saved_book(
     }
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let book = app.session.book.as_ref().map(|b| b.path.clone());
+    let held = book_mark(app);
+    let book = held.as_ref().map(|(path, _)| path.clone());
     let name = book.as_deref().map(book_stem).unwrap_or_default();
+    let asked = question.to_string();
     app.ask_confirm(
         Bound::App,
         &tr("Save Changes to the Book?"),
@@ -789,6 +791,10 @@ pub(crate) fn with_saved_book(
             // The answer is about the book that was asked about, not one opened meanwhile.
             if app.session.book.as_ref().map(|b| b.path.clone()) != book {
                 return Ok(serde_json::Value::Null);
+            }
+            // Don't Save drops the changes the question was about, not ones made since: ask again.
+            if !save && book_mark(app) != held {
+                return with_saved_book(app, &asked, then);
             }
             if save { save_book(app, false, Some(Box::new(move |app: &mut DesignApp| then(app, false)))) } else { then(app, true) }
         },
@@ -891,7 +897,8 @@ fn add_documents(app: &mut DesignApp, paths: Vec<String>) -> Result<serde_json::
             *natives_before = 0;
         }
     }
-    convert_next(app, base, converts, 0, skipped)
+    let book = app.session.book.as_ref().map(|b| b.path.clone());
+    convert_next(app, book, base, converts, 0, skipped)
 }
 
 /// The file name of `path`, as the status line names a file.
@@ -900,9 +907,11 @@ fn file_name(path: &str) -> String {
 }
 
 /// Asks for the name of the next interchange file's converted copy and adds it at its place;
-/// Cancel skips the file. `added` converted copies are in the book so far.
+/// Cancel skips the file. `added` converted copies are in the book so far. `book` is the book the files
+/// were chosen for: once another is open, the rest of the queue is dropped.
 fn convert_next(
     app: &mut DesignApp,
+    book: Option<String>,
     base: usize,
     mut queue: std::collections::VecDeque<(String, usize)>,
     added: usize,
@@ -915,10 +924,12 @@ fn convert_next(
         }
         return Ok(serde_json::Value::Null);
     };
+    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+        return book_changed(app, "Add Document…");
+    }
     let folder = std::path::Path::new(&path).parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
     let name = format!("{}.designcraft", book_stem(&path));
-    let (rest, mut passed, cancelled_name) = (queue.clone(), skipped.clone(), file_name(&path));
-    let book = app.session.book.as_ref().map(|b| b.path.clone());
+    let (rest, mut passed, cancelled_name, cancelled_book) = (queue.clone(), skipped.clone(), file_name(&path), book.clone());
     app.ask_save_in(
         &name,
         folder,
@@ -930,18 +941,18 @@ fn convert_next(
             // The save dialog has already asked before replacing an existing file.
             let at = base + natives_before + added;
             match app.run("book.add", json!({"path": path, "convertTo": to, "at": at, "overwrite": true})) {
-                Ok(_) => convert_next(app, base, queue, added + 1, skipped),
+                Ok(_) => convert_next(app, book, base, queue, added + 1, skipped),
                 // The rest are still offered; the summary names this file with why it wasn't added.
                 Err(e) => {
                     let mut skipped = skipped;
                     skipped.push(format!("{} ({e})", file_name(&path)));
-                    convert_next(app, base, queue, added, skipped)
+                    convert_next(app, book, base, queue, added, skipped)
                 }
             }
         },
         move |app| {
             passed.push(cancelled_name);
-            let _ = convert_next(app, base, rest, added, passed);
+            let _ = convert_next(app, cancelled_book, base, rest, added, passed);
         },
     )
 }
