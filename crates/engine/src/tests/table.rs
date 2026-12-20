@@ -3132,3 +3132,22 @@ fn a_return_at_a_captions_outer_end_types_past_it() {
     assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
     check(&s);
 }
+
+#[test]
+fn table_layout_places_a_nested_table_inside_its_container_cell() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let rect = |v: &Value| -> Vec<f64> { v["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect() };
+    let outer_out = s.execute("table.layout", &json!({"story": sid, "table": outer})).unwrap();
+    let host = outer_out["cells"].as_array().unwrap().iter().find(|c| c["row"] == 0 && c["col"] == 0).map(rect).unwrap();
+    let out = s.execute("table.layout", &json!({"story": sid, "table": inner})).unwrap();
+    let cells = out["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 4, "every nested cell is placed: {out}");
+    let e = 0.01;
+    for c in cells.iter().map(rect) {
+        assert!(c[2] > 0.0 && c[3] > 0.0);
+        assert!(
+            c[0] >= host[0] - e && c[1] >= host[1] - e && c[0] + c[2] <= host[0] + host[2] + e && c[1] + c[3] <= host[1] + host[3] + e,
+            "nested cell {c:?} inside its container cell {host:?}"
+        );
+    }
+}
