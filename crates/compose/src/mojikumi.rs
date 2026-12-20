@@ -85,6 +85,14 @@ fn own_width(g: &Glyph, letter_space: f64) -> f64 {
     (g.adv - g.track - spacing).max(0.0)
 }
 
+/// A character grid tracking grows: one set full-width. InDesign (observed black-box) grows kana,
+/// ideographs, full-width forms and the symbols a Japanese face sets full-width (※ … ① ★ ○ → Ⅱ),
+/// and leaves Latin letters, half-width kana and the dash U+2014. The symbols here are the ones
+/// mojikumi sets as ideographs, the leaders and the arrows.
+fn grid_tracked(c: char) -> bool {
+    crate::upright_in_vertical(c) || rules::class(c) == IDEOGRAPH || matches!(c, '…' | '‥' | '\u{2190}'..='\u{2193}')
+}
+
 /// Grid tracking in a frame grid (InDesign, observed black-box): each full-width CJK character's
 /// em grows by the grid's character aki `aki`, and its advance by the same share of it (a
 /// half-width bracket by half), with the glyph centred in the room. A tate-chu-yoko group is one
@@ -102,23 +110,26 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
             if !(unit > 0.0 && unit.is_finite() && cluster.iter().any(eligible)) {
                 continue;
             }
-            // The group takes the room once, after its last glyph, and every glyph moves by the
-            // same half of it: they turn about one centre, which stays in the middle of the cell.
+            // The group takes the room once, in equal shares of its glyphs' advances as they
+            // share its em, and every glyph ends up moved by the same half of it: they turn about
+            // one centre, which stays in the middle of the cell.
             // A negative aki may close cells up, never turn an advance backwards: not the em's,
-            // and not what tracking has left of the advance that takes it.
-            let aki = aki.max(-0.9 * unit.min(cluster[end - start - 1].adv.max(0.0)));
-            for g in cluster.iter_mut() {
+            // and not what spacing has left of the group's advance.
+            let advance: f64 = cluster.iter().map(|g| g.adv).sum();
+            let aki = aki.max(-0.9 * unit.min(advance.max(0.0)));
+            let share = aki / cluster.len() as f64;
+            for (k, g) in cluster.iter_mut().enumerate() {
                 g.moji.grid_aki = aki;
-                g.dx += aki / 2.0;
+                g.adv += share;
+                g.dx += aki / 2.0 - k as f64 * share;
             }
-            cluster[end - start - 1].adv += aki;
             cluster[0].moji.body += aki;
             continue;
         }
         for i in 0..cluster.len() {
             let g = &mut cluster[i];
             let unit = em(g);
-            if !(eligible(g) && !is_mark(g) && crate::upright_in_vertical(g.ch) && unit > 0.0 && unit.is_finite()) {
+            if !(eligible(g) && !is_mark(g) && grid_tracked(g.ch) && unit > 0.0 && unit.is_finite()) {
                 continue;
             }
             // A negative aki may close cells up, never turn an advance backwards: not the em's,
@@ -161,18 +172,23 @@ pub fn grid_edges(glyphs: &mut [Glyph], letter_space: f64) {
             glyphs[end - 1].moji.end -= own / 2.0;
             continue;
         }
-        for i in start..end {
+        // What grid tracking added to glyph `i`'s width; a mark has its base's em and no width
+        // of its own.
+        let own = |i: usize| {
             let g = &glyphs[i];
             let unit = em(g);
-            // A mark has its base's em and no width of its own to give back.
-            if g.moji.grid_aki == 0.0 || unit <= 0.0 || is_mark(g) {
-                continue;
-            }
             let own = (own_width(g, letter_space) - g.moji.gap).max(0.0) * g.moji.grid_aki / unit;
-            if own.is_finite() {
-                glyphs[start].moji.start -= own / 2.0;
-                glyphs[i..end].iter_mut().for_each(|g| g.moji.end -= own / 2.0);
-            }
+            (g.moji.grid_aki != 0.0 && unit > 0.0 && !is_mark(g) && own.is_finite()).then_some(own)
+        };
+        // The cluster's first grown glyph has the half that falls before a line, its last the
+        // half after one.
+        let first = (start..end).find_map(own);
+        let last = (start..end).rev().find_map(|i| own(i).map(|o| (i, o)));
+        if let Some(first) = first {
+            glyphs[start].moji.start -= first / 2.0;
+        }
+        if let Some((i, last)) = last {
+            glyphs[i..end].iter_mut().for_each(|g| g.moji.end -= last / 2.0);
         }
     }
 }

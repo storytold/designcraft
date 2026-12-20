@@ -476,7 +476,21 @@ mod grid_tracking {
     /// [`line_in`] after `edit` of the story.
     fn line_with(text: &str, rect: Rect, grid: bool, on: bool, set: &str, vertical: bool, edit: impl FnOnce(&mut Story)) -> Vec<Vec<PlacedGlyph>> {
         // ◌́ is a mark without an advance, in its base's cluster.
-        let glyphs = [('漢', '‰'), ('字', '‰'), ('（', '‰'), ('A', 'A'), ('１', '‰'), ('２', '‰'), ('1', '1'), ('2', '2'), ('\u{301}', '\u{301}')];
+        let glyphs = [
+            ('漢', '‰'),
+            ('字', '‰'),
+            ('（', '‰'),
+            ('A', 'A'),
+            ('１', '‰'),
+            ('２', '‰'),
+            ('1', '1'),
+            ('2', '2'),
+            ('\u{301}', '\u{301}'),
+            ('※', '‰'),
+            ('…', '‰'),
+            ('→', '‰'),
+            ('—', '‰'),
+        ];
         let font = designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap();
         designcraft_fonts::FontDb::global().add_font(font);
         let para = ParaAttrs { cjk_grid_tracking: Some(on), ..Default::default() };
@@ -602,6 +616,71 @@ mod grid_tracking {
             assert!(close(next, kanji), "{digits}: the next character is at {next}, after a kanji at {kanji}");
             assert!(close(on[0] - off[0], kanji_moved), "{digits}: the group moved {}, a kanji {kanji_moved}", on[0] - off[0]);
         }
+    }
+
+    /// The symbols a Japanese face sets full-width are tracked as ideographs are, and the dash
+    /// U+2014 is left as Latin is (InDesign, observed black-box in both directions with ※ … ① ★ ○
+    /// → Ⅱ, the dash, half-width kana and A between kanji).
+    #[test]
+    fn full_width_symbols_are_tracked_and_the_dash_is_not() {
+        for vertical in [false, true] {
+            // How far grid tracking moves the character after `c`.
+            let moved = |c: char| {
+                let next = |on: bool| {
+                    line(&format!("漢{c}字漢"), 300.0, true, on, "Nothing", vertical)[0]
+                        .iter()
+                        .find(|g| g.rendered_char == '字')
+                        .map(|g| g.x)
+                        .unwrap()
+                };
+                next(true) - next(false)
+            };
+            let (kanji, latin) = (moved('漢'), moved('A'));
+            assert!(kanji > latin + 0.01, "vertical {vertical}: {kanji} {latin}");
+            for c in ['※', '…', '→'] {
+                // As a kanji where the stand-in glyph is as wide as one: turned in a vertical line
+                // it is wider, and takes more.
+                let ok = if vertical { moved(c) > kanji - 0.01 } else { close(moved(c), kanji) };
+                assert!(ok, "vertical {vertical}, {c}: {} after it, {kanji} after a kanji", moved(c));
+            }
+            assert!(close(moved('—'), latin), "vertical {vertical}: {} after the dash, {latin} after A", moved('—'));
+        }
+    }
+
+    /// A group closes up by a negative aki as a kanji in its place does, with negative letter
+    /// spacing too: the bound that keeps an advance forwards is the group's advance, not one of
+    /// its glyphs', which share the em.
+    #[test]
+    fn a_tate_chu_yoko_group_closes_up_as_one_character() {
+        let tall = Rect::new(0.0, 0.0, 400.0, 300.0);
+        // How far grid tracking moves the character after the second one.
+        let moved = |text: &str, group: Option<std::ops::Range<usize>>| {
+            let next = |on: bool| {
+                let l = line_with(text, tall, true, on, "Nothing", true, |st| {
+                    st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -2.0, ..Default::default() });
+                    st.format_paras(0..text.len(), |p| p.para.letter_space_desired = Some(-0.5));
+                    if let Some(group) = group.clone() {
+                        st.format_chars(group, |f| f.over.tate_chu_yoko = Some(true));
+                    }
+                });
+                l[0].iter().rfind(|g| g.rendered_char == '字').map(|g| g.x).unwrap()
+            };
+            next(true) - next(false)
+        };
+        let kanji = moved("漢漢字漢", None);
+        assert!(kanji < 0.0, "the cells close up: {kanji}");
+        for digits in ["１２", "12"] {
+            let group = moved(&format!("漢{digits}字漢"), Some(3..3 + digits.len()));
+            assert!(close(group, kanji), "{digits}: after the group {group}, after a kanji {kanji}");
+        }
+        // The group's glyphs share what it closes up by: with an aki larger than one's share of
+        // the em, none goes backwards.
+        let l = line_with("漢121字漢", tall, true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -6.0, ..Default::default() });
+            st.format_chars(3..6, |f| f.over.tate_chu_yoko = Some(true));
+        });
+        let group: Vec<f64> = l[0].iter().filter(|g| g.tcy.is_some()).map(|g| g.adv).collect();
+        assert!(group.len() == 3 && group.iter().all(|a| *a > 0.0), "{group:?}");
     }
 
     /// A line's last character gives its half back with a mark after it too: the mark ends the
