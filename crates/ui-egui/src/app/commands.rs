@@ -82,12 +82,7 @@ impl DesignApp {
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
-            // A Start Row change from a shortcut happens away from focus: say it in the status bar.
-            Ok(v) => {
-                if let Some(msg) = row_start_message(id, &params, v) {
-                    self.status(crate::i18n::tr(&self.ui.language, msg));
-                }
-            }
+            Ok(v) => self.row_start_notice(id, &params, v),
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
@@ -158,6 +153,13 @@ impl DesignApp {
     pub fn select_tool(&mut self, id: &str) {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
+    }
+
+    /// A Start Row change from a shortcut happens away from focus: say it in the status bar.
+    fn row_start_notice(&mut self, id: &str, params: &Value, result: &Value) {
+        if let Some(msg) = row_start_message(id, params, result) {
+            self.status(crate::i18n::tr(&self.ui.language, msg));
+        }
     }
 }
 
