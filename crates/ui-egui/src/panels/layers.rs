@@ -874,6 +874,7 @@ mod framework {
                 // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
                 CollectionEvent::Activate(LayerKey::Layer(id)) if list_select::applies(ctx) => {
                     if picks.after.items.iter().filter(|key| is_layer(key)).count() > 1 {
+                        list_select::select_one_to_apply(ctx, &panel.language);
                         reported.status = Some(list_select::SELECT_ONE_TO_APPLY);
                     } else {
                         reported.commands.push(("app.layerOptionsDialog", json!({"id": id.0})));
@@ -1127,7 +1128,10 @@ mod framework {
         let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
         let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
         let actions = [
-            FooterAction::new(IconSpec::svg(crate::icons::id("trash")), tr("Delete Layer")),
+            FooterAction::new(
+                IconSpec::svg(crate::icons::id("trash")),
+                if picked.len() > 1 { tr("Delete {n} Layers").replace("{n}", &picked.len().to_string()) } else { tr("Delete Layer") },
+            ),
             FooterAction::new(IconSpec::svg(crate::icons::id("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
         ];
         let (bar, _) = FooterBar::actions(actions).id_salt("layers_footer").show_footer_leading(ui, |ui, _| {
@@ -1162,13 +1166,9 @@ mod framework {
         let over = panel.selected_ids();
         let lists = &mut app.ui.lists;
         let picked = lists.layers.of(panel.identity);
-        if picked.is_empty() {
-            lists.layers_active = None;
-        } else if lists.layers_over != over || lists.layers_active.is_some_and(|active| active != panel.active) {
+        let base = lists.layer_picks.entry(panel.identity).or_default();
+        if !picked.is_empty() && (base.over != over || base.active.is_some_and(|active| active != panel.active)) {
             picked.clear();
-            lists.layers_active = None;
-        } else if lists.layers_active.is_none() {
-            lists.layers_active = Some(panel.active);
         }
         picked.settle(|id| panel.doc.layer(*id).is_some());
         let mut selection = shown_selection(&panel, &lines, picked, memory.lead);
@@ -1200,9 +1200,9 @@ mod framework {
                 };
                 *picked.bound() =
                     Selection::new(kept.items.iter().filter_map(id).collect(), kept.lead.as_ref().and_then(id), kept.anchor.as_ref().and_then(id));
-                app.ui.lists.layers_over = over;
                 // The pick's own `layer.activate` makes its lead the active layer.
-                app.ui.lists.layers_active = picked.lead().copied();
+                let active = picked.lead().copied();
+                app.ui.lists.layer_picks.insert(panel.identity, crate::list_select::LayerPick { over, active });
             } else {
                 picked.clear();
             }
@@ -1784,7 +1784,7 @@ mod framework_tests {
 
         pick_both(&mut h);
         let before = doc(&h).layers.len();
-        let at = center(&h, "Delete Layer");
+        let at = center(&h, "Delete 2 Layers");
         click_at(&mut h, at);
         assert!(doc(&h).layer(art).is_none() && doc(&h).layer(ink).is_none(), "both picked layers go");
         assert!(doc(&h).item(a).is_some(), "the layer that was not picked stays with its object");

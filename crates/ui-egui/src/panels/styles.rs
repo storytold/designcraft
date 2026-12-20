@@ -48,7 +48,7 @@ mod framework {
 
     use super::{StyleRow, object_style_of_selection, selection_overrides_styles};
     use crate::DesignApp;
-    use crate::list_select::{NameSelect, SELECT_BY_NAME, SELECT_ONE_TO_APPLY, applies, multi};
+    use crate::list_select::{NameSelect, SELECT_BY_NAME, applies, multi};
     use crate::theme::Tokens;
 
     /// The reason Delete is off while several style rows are selected.
@@ -352,7 +352,7 @@ mod framework {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
                             } else if out.activation_clicks == 0 && store.len() > 1 {
-                                acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
+                                acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
                             }
@@ -598,7 +598,7 @@ mod framework {
                                     acts.push(Act::ObjectOptions(n.clone()));
                                 }
                             } else if out.activation_clicks == 0 && store.len() > 1 {
-                                acts.push(Act::Status(tr(SELECT_ONE_TO_APPLY)));
+                                acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else if selected {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }

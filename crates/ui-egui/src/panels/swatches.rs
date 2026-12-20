@@ -504,7 +504,7 @@ mod framework {
         thumbnail,
     };
     use crate::i18n::tr;
-    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, SELECT_ONE_TO_APPLY, applies, multi};
+    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, applies, multi};
     use crate::theme::Tokens;
     use crate::{DesignApp, icons};
     use craft_behavior::{Axis, DisplayOrder, EditEvent, ItemSource, Metrics, NumberCodec, PartKey, PointerButton, PressPhase, Sense};
@@ -1020,7 +1020,7 @@ mod framework {
                         actions.push(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
                     } else if out.activation_clicks == 0 && several {
                         // Enter with several rows selected: which one to apply is unclear.
-                        app.status(tr(&lang, SELECT_ONE_TO_APPLY));
+                        app.status(crate::list_select::select_one_to_apply(ui.ctx(), &lang));
                     } else {
                         let stroke = app.ui.stroke_front;
                         let _ = crate::panels::apply_swatch(app, stroke, name, None);

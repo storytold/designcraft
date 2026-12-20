@@ -1,10 +1,11 @@
-//! The selection of the list panels (styles, swatches, layers): several rows per document, kept in the order the user
-//! picked them, and select-by-name (typed letters pick a row while the list is armed).
+//! The selection of the list panels (styles, swatches, layers): several rows per document, each document keeping its
+//! own, in the order the user picked them, and select-by-name (typed letters pick a row while the list is armed).
 //!
 //! A panel adopts it in four steps: show its list through [`multi`], bind the list to
 //! `store.of(doc).bound()`, call [`ListSelection::settle`] right after the list, and build its commands from
 //! [`ListSelection::keys`] or [`ListSelection::targets`].
 
+use std::collections::HashMap;
 use std::hash::Hash;
 
 use craft_behavior::Selection;
@@ -29,7 +30,7 @@ pub const SELECT_ONE_TO_APPLY: &str = "Select one item to apply it.";
 /// A document as the panels tell them apart: `(uid, identity_epoch)`.
 pub type DocKey = (u64, u64);
 
-/// The rows one list has selected, for the document last picked in.
+/// The rows one list has selected, per document.
 #[derive(Clone, Debug)]
 pub struct ListSelection<K> {
     /// The document `selection` and `order` belong to: the one the panel shows.
@@ -37,18 +38,19 @@ pub struct ListSelection<K> {
     selection: Selection<K>,
     /// The selected keys in the order the user picked them.
     order: Vec<K>,
-    /// The selection of the document last picked in, while the panel shows another one where nothing is picked.
-    kept: Option<(DocKey, Selection<K>, Vec<K>)>,
+    /// The selections of the other documents picked in, while the panel shows another one. A closed document's entry
+    /// is never shown again: a reopened document has a new uid.
+    kept: Vec<(DocKey, Selection<K>, Vec<K>)>,
 }
 
 impl<K> Default for ListSelection<K> {
     fn default() -> Self {
-        ListSelection { doc: None, selection: Selection::default(), order: Vec::new(), kept: None }
+        ListSelection { doc: None, selection: Selection::default(), order: Vec::new(), kept: Vec::new() }
     }
 }
 
 impl<K: Clone + Eq + Hash> ListSelection<K> {
-    /// The selection in `doc`: empty unless `doc` is the document last picked in.
+    /// The selection in `doc`: what was picked there, empty for a document nothing was picked in.
     pub fn of(&mut self, doc: DocKey) -> &mut Self {
         if self.doc == Some(doc) {
             return self;
@@ -56,15 +58,15 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
         if let Some(shown) = self.doc
             && !self.selection.items.is_empty()
         {
-            self.kept = Some((shown, std::mem::take(&mut self.selection), std::mem::take(&mut self.order)));
+            self.kept.push((shown, std::mem::take(&mut self.selection), std::mem::take(&mut self.order)));
         }
-        match self.kept.take() {
-            Some((kept, selection, order)) if kept == doc => {
+        match self.kept.iter().position(|(kept, ..)| *kept == doc) {
+            Some(at) => {
+                let (_, selection, order) = self.kept.swap_remove(at);
                 self.selection = selection;
                 self.order = order;
             }
-            other => {
-                self.kept = other;
+            None => {
                 self.selection = Selection::default();
                 self.order.clear();
             }
@@ -127,7 +129,6 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
         let (anchor, lead) = (unique.first().cloned(), unique.last().cloned());
         self.order = unique.clone();
         self.selection = Selection::new(unique, lead, anchor);
-        self.drop_kept();
     }
 
     pub fn clear(&mut self) {
@@ -153,15 +154,14 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
         if self.contains(row) { self.order.iter().filter_map(kind).collect() } else { kind(row).into_iter().collect() }
     }
 
-    /// The keys of `doc` in pick order, also when they are kept while the panel last showed another document; none for
-    /// any other document. For reports, without switching documents.
+    /// The keys of `doc` in pick order, also when they are kept while the panel last showed another document. For
+    /// reports, without switching documents.
     pub fn keys_of(&self, doc: Option<DocKey>) -> &[K] {
-        match (doc, &self.kept) {
-            (None, _) => &[],
-            (Some(_), _) if self.doc == doc && !self.order.is_empty() => &self.order,
-            (Some(doc), Some((kept, _, order))) if *kept == doc => order,
-            _ => &[],
+        let Some(doc) = doc else { return &[] };
+        if self.doc == Some(doc) {
+            return &self.order;
         }
+        self.kept.iter().find(|(kept, ..)| *kept == doc).map_or(&[], |(_, _, order)| order.as_slice())
     }
 
     /// The pick order after the list changed the items: keys still selected keep their place, new ones follow in the
@@ -181,16 +181,6 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
         if self.selection.anchor.as_ref().is_some_and(|anchor| !items.contains(anchor)) {
             self.selection.anchor = last;
         }
-        if !self.order.is_empty() {
-            self.drop_kept();
-        }
-    }
-
-    /// A pick in the shown document replaces the entry kept for another one.
-    fn drop_kept(&mut self) {
-        if self.kept.as_ref().is_some_and(|(kept, ..)| Some(*kept) != self.doc) {
-            self.kept = None;
-        }
     }
 }
 
@@ -201,12 +191,18 @@ pub struct ListSelections {
     pub character_styles: ListSelection<StyleRow>,
     pub object_styles: ListSelection<String>,
     pub swatches: ListSelection<RowKey>,
-    /// Layer rows only. The object selection they were picked over is in `layers_over`.
+    /// Layer rows only. What they were picked over, per document, is in `layer_picks`.
     pub layers: ListSelection<LayerId>,
-    /// The engine's object selection when the layer rows were picked: the Layers list shows them until it changes.
-    pub layers_over: Vec<u64>,
-    /// The active layer once the pick's activation ran: the picked rows go when it changes.
-    pub layers_active: Option<LayerId>,
+    pub layer_picks: HashMap<DocKey, LayerPick>,
+}
+
+/// What a document's picked layer rows were picked over: the Layers list shows them until either changes.
+#[derive(Clone, Debug, Default)]
+pub struct LayerPick {
+    /// The engine's object selection at the pick.
+    pub over: Vec<u64>,
+    /// The active layer the pick made: its lead.
+    pub active: Option<LayerId>,
 }
 
 impl ListSelections {
@@ -380,6 +376,13 @@ pub fn naming(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<egui::Id>(armed_memory())).is_some_and(|list| focus::has(ctx, list))
 }
 
+/// Enter with several rows selected applies nothing: the status line's text, also announced.
+pub fn select_one_to_apply(ctx: &egui::Context, lang: &str) -> String {
+    let text = crate::i18n::tr(lang, SELECT_ONE_TO_APPLY);
+    craft_ui_widgets::contract::announce(ctx, text, Politeness::Polite);
+    text.to_owned()
+}
+
 /// The list settings every adopting panel uses: several rows, arrows select, type-ahead only while armed.
 pub fn multi<'a, K: Clone + Eq + Hash + Send + Sync + 'static>(list: List<'a, K>, names: &NameSelect) -> List<'a, K> {
     list.select(SelectMode::Multi).arrows_select(true).type_ahead(names.armed())
@@ -412,7 +415,7 @@ mod tests {
         assert_eq!(list.keys().len(), 3);
 
         assert!(list.of(B).is_empty());
-        assert!(list.of(A).contains(&"a"), "the document's selection returns while no other document picked");
+        assert!(list.of(A).contains(&"a"), "the document's selection returns");
 
         list.settle(|key| *key != "a");
         assert!(!list.contains(&"a"));
@@ -420,6 +423,7 @@ mod tests {
 
         list.of(B).bound().apply(SelectionChange::Toggle("x"));
         list.settle(|_| true);
-        assert!(list.of(A).is_empty(), "a pick in another document replaces the entry");
+        assert!(list.of(A).contains(&"b"), "a pick in another document leaves this one's");
+        assert!(list.of(B).contains(&"x"), "and each document keeps its own");
     }
 }
