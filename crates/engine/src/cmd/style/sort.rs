@@ -7,7 +7,7 @@ use designcraft_doc::{
 };
 
 use super::{Result, Session, Value, bad, json, str_param};
-use crate::cmd::table::{rename_cell_style, rename_table_style};
+use crate::cmd::table::{check_renames_no_loop, rename_cell_style, rename_table_style};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -111,8 +111,17 @@ pub(super) fn group_table_styles(s: &mut Session, p: &Value) -> Result<Value> {
     let taken = move |d: &Document, x: &str| {
         if cell { d.styles.cell.iter().any(|c| c.name == x) } else { d.styles.table.iter().any(|t| t.name == x) }
     };
+    let catalog = move |d: &Document| -> Vec<(String, Option<String>)> {
+        if cell {
+            d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect()
+        } else {
+            d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect()
+        }
+    };
     s.edit(|d, _| {
+        let before = catalog(d);
         let mut renamed = serde_json::Map::new();
+        let mut moves = Vec::new();
         for n in &names {
             if is_built_in(kind, n) {
                 return Err(bad(ID, format!("`{n}` is built in")));
@@ -127,6 +136,9 @@ pub(super) fn group_table_styles(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(ID, format!("`{n}` has no name outside its group")));
             }
             if to != *n {
+                if to.starts_with('[') {
+                    return Err(bad(ID, format!("`{n}` can't move to `{to}`: a name starting with `[` reads as a built-in style")));
+                }
                 let to = Styles::unique_name(|x| taken(d, x), &to);
                 if cell {
                     rename_cell_style(d, n, &to);
@@ -134,8 +146,10 @@ pub(super) fn group_table_styles(s: &mut Session, p: &Value) -> Result<Value> {
                     rename_table_style(d, n, &to);
                 }
                 renamed.insert(n.clone(), json!(to));
+                moves.push((n.clone(), to));
             }
         }
+        check_renames_no_loop(ID, &moves, &before, &catalog(d))?;
         Ok(json!({"renamed": renamed}))
     })
 }
