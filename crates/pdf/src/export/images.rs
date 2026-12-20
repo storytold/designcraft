@@ -1842,15 +1842,16 @@ mod recompress_tests {
         let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
         let mut jpg = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
-        // 10 000 x 20 000 px in the frame header: the pass-through reads only the headers.
+        // 16 000 x 16 000 px in the frame header (krilla refuses a side past 16 384): the
+        // pass-through reads only the headers.
         let sof = jpg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
-        jpg[sof + 5..sof + 9].copy_from_slice(&[0x4E, 0x20, 0x27, 0x10]);
+        jpg[sof + 5..sof + 9].copy_from_slice(&[0x3E, 0x80, 0x3E, 0x80]);
         let px = jpeg_upright_px(&jpg).unwrap();
-        assert_eq!(px, (10_000, 20_000));
+        assert_eq!(px, (16_000, 16_000));
         let gray = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 300.0, above_ppi: 450.0, ..Default::default() };
         let settings = crate::CompressionSettings { gray, ..Default::default() };
-        // 10 000 px over 1 200 pt: 600 ppi, which Gray would downsample past the scratch limit.
-        let c = compression(&settings, 1_200.0);
+        // 16 000 px over 1 600 pt: 720 ppi, which Gray would downsample past the scratch limit.
+        let c = compression(&settings, 1_600.0);
         assert!(c.sized_plan(Class::Gray, px, true).1, "Gray would skip downsampling");
         let colour = ImageColour { own: OwnProfile::Untagged, intent: None };
         let mode = RasterMode { interpolate: false, tag_rgb: false };
