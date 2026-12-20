@@ -816,7 +816,7 @@ pub fn use_settings_dictionaries(settings: Option<std::path::PathBuf>) {
 /// `dictionary.hyphenate`: the breaks composition finds in a word on its own, without hyphenation
 /// exceptions or paragraph limits.
 fn hyphenate(s: &mut Session, p: &Value) -> Result<Value> {
-    use designcraft_compose::hyphen::{Lang, Source, word_breaks_in};
+    use designcraft_compose::hyphen::{Lang, Source, installed_breaks, installed_language, word_breaks_in};
     let word = exception_word(str_param(p, "word").unwrap_or(""));
     if word.is_empty() {
         return Err(bad("dictionary.hyphenate", "missing word"));
@@ -827,14 +827,22 @@ fn hyphenate(s: &mut Session, p: &Value) -> Result<Value> {
             s.doc().map_or_else(|_| "English: USA".to_owned(), |st| st.doc.styles.resolve_para(&designcraft_doc::ParaFormat::default()).1.language)
         }
     };
-    let (breaks, source) = Lang::for_language(&language).map_or((Vec::new(), Source::None), |lang| word_breaks_in(&word, lang));
-    let source = match source {
-        _ if breaks.is_empty() => "none",
-        Source::Patterns => "patterns",
-        Source::Dictionary => "dictionary",
-        Source::Heuristic => "heuristic",
-        Source::None => "none",
+    // Installed hyphenation first, then the bundled patterns or dictionary, then the heuristic.
+    let installed = installed_language(&language).and_then(|lang| installed_breaks(&word, lang));
+    let (breaks, source) = match installed {
+        Some(breaks) => (breaks, "installed"),
+        None => {
+            let (breaks, source) = Lang::for_language(&language).map_or((Vec::new(), Source::None), |lang| word_breaks_in(&word, lang));
+            let source = match source {
+                Source::Patterns => "patterns",
+                Source::Dictionary => "dictionary",
+                Source::Heuristic => "heuristic",
+                Source::None => "none",
+            };
+            (breaks, source)
+        }
     };
+    let source = if breaks.is_empty() { "none" } else { source };
     let mut marked = String::with_capacity(word.len() + breaks.len());
     for (i, c) in word.chars().enumerate() {
         if breaks.contains(&i) {

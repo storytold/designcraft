@@ -7672,11 +7672,21 @@ fn runs_plain_english(story: &designcraft_doc::Story) -> bool {
     story.runs().all(|(_, f)| f.over.language.as_deref().is_none_or(is_english) && f.style == designcraft_doc::story::NO_CHAR_STYLE)
 }
 
-/// The runs of a paragraph that hyphenate other than its default: each byte range with its
-/// hyphenator (None: not hyphenated) and its word-list key ([`designcraft_doc::language_key`],
-/// `*` for a language without one). The last entry covers everything (English, with the
-/// paragraph's key), so text in no run before it hyphenates as English.
-type RunLanguages = Vec<(Range<usize>, Option<hyphen::Lang>, String)>;
+/// How one run of a paragraph hyphenates.
+struct RunLanguage {
+    range: Range<usize>,
+    /// Its bundled hyphenator (None: none bundled).
+    lang: Option<hyphen::Lang>,
+    /// Its word-list key ([`designcraft_doc::language_key`], `*` for a language without one).
+    key: String,
+    /// Its proofing language, when installed hyphenation serves it ([`installed_hyphenation_for`]).
+    installed: Option<craft_proof::ProofLang>,
+}
+
+/// The runs of a paragraph that hyphenate other than its default. A run hyphenates when it has a
+/// bundled hyphenator or installed hyphenation. The last entry covers everything (English, with
+/// the paragraph's key), so text in no run before it hyphenates as English.
+type RunLanguages = Vec<RunLanguage>;
 
 /// The [`RunLanguages`] of paragraph `prange`. English runs are listed only when `per_language`
 /// asks for each run's key (the user dictionaries' exceptions differ by language); otherwise the
@@ -7693,7 +7703,7 @@ fn foreign_ranges(
     let key = |language: &str| {
         if per_language { designcraft_doc::language_key(language).unwrap_or_else(|| "*".to_owned()) } else { "*".to_owned() }
     };
-    let rest = (0..usize::MAX, Some(hyphen::Lang::English), key(&base.language));
+    let rest = RunLanguage { range: 0..usize::MAX, lang: Some(hyphen::Lang::English), key: key(&base.language), installed: None };
     if !per_language && is_english(&base.language) && *plain_english.get_or_init(|| runs_plain_english(story)) {
         return vec![rest];
     }
@@ -7702,13 +7712,39 @@ fn foreign_ranges(
         .filter(|(r, _)| r.start < prange.end && r.end > prange.start)
         .map(|(r, f)| (r, doc.styles.resolve_char(base, f).language.clone()))
         .filter(|(_, l)| per_language || !is_english(l))
-        .map(|(r, l)| {
-            let lang = if is_english(&l) { Some(hyphen::Lang::English) } else { hyphen::Lang::for_language(&l) };
-            (r, lang, key(&l))
+        .map(|(range, l)| {
+            let (lang, installed) =
+                if is_english(&l) { (Some(hyphen::Lang::English), None) } else { (hyphen::Lang::for_language(&l), installed_hyphenation_for(&l)) };
+            RunLanguage { range, lang, key: key(&l), installed }
         })
         .collect();
     runs.push(rest);
     runs
+}
+
+/// The proofing language of text in `language` when installed hyphenation serves it, each language
+/// looked up once until the installed hyphenation changes.
+fn installed_hyphenation_for(language: &str) -> Option<craft_proof::ProofLang> {
+    type Served = (u64, std::collections::BTreeMap<craft_proof::ProofLang, bool>);
+    static SERVED: Mutex<Served> = Mutex::new((0, std::collections::BTreeMap::new()));
+    let lang = hyphen::installed_language(language)?;
+    let generation = hyphen::installed_hyphenation_generation();
+    {
+        let mut served = SERVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if served.0 != generation {
+            *served = (generation, std::collections::BTreeMap::new());
+        }
+        if let Some(&has) = served.1.get(&lang) {
+            return has.then_some(lang);
+        }
+    }
+    // Looks in the folders: outside the lock.
+    let has = hyphen::has_installed(lang);
+    let mut served = SERVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if served.0 == generation {
+        served.1.insert(lang, has);
+    }
+    has.then_some(lang)
 }
 
 /// The hyphenation exceptions a story composes with, per run language key
@@ -7797,12 +7833,42 @@ fn cached_hyphen_points(lim: &hyphen::Limits, lang: hyphen::Lang, word: &str) ->
     pts
 }
 
+/// Installed-hyphenation points of `word` in `lang` with the limits applied (`limits_lang` decides
+/// elision, as for pattern points); None when the installed hyphenation takes none of it. The
+/// unrestricted points are remembered per word until the installed hyphenation changes.
+fn cached_installed_points(lim: &hyphen::Limits, lang: craft_proof::ProofLang, limits_lang: hyphen::Lang, word: &str) -> Option<Arc<[usize]>> {
+    type Words = HashMap<(craft_proof::ProofLang, Box<str>), Option<Arc<[usize]>>>;
+    static CACHE: Mutex<Option<(u64, Words)>> = Mutex::new(None);
+    let generation = hyphen::installed_hyphenation_generation();
+    let word_key = (lang, Box::<str>::from(word));
+    let known = {
+        let guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().filter(|c| c.0 == generation).and_then(|c| c.1.get(&word_key).cloned())
+    };
+    let pts = match known {
+        Some(pts) => pts,
+        None => {
+            let pts: Option<Arc<[usize]>> = hyphen::installed_breaks(word, lang).map(Into::into);
+            let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cache = guard.get_or_insert_with(|| (generation, HashMap::new()));
+            if cache.0 != generation || cache.1.len() > 100_000 {
+                *cache = (generation, HashMap::new());
+            }
+            cache.1.insert(word_key, pts.clone());
+            pts
+        }
+    }?;
+    let chars: Vec<char> = word.chars().collect();
+    let allowed = hyphen::within_limits(&chars, lim, limits_lang);
+    Some(pts.iter().copied().filter(|&p| allowed(p)).collect())
+}
+
 fn hyphenation_points(
     text: &str,
     glyphs: &[Glyph],
     pp: &ParaProps,
     exceptions: &HyphenExceptions<'_>,
-    foreign: &[(Range<usize>, Option<hyphen::Lang>, String)],
+    foreign: &[RunLanguage],
     korean: bool,
 ) -> Vec<u8> {
     let mut out = vec![0; glyphs.len()];
@@ -7858,22 +7924,31 @@ fn hyphenation_points(
             }
             // Do not hyphenate the paragraph's last word unless allowed.
             let is_last_word = !pp.hyph_last_word && glyphs[j..].iter().all(|g| !g.is_letter());
-            let (lang, key) =
-                foreign.iter().find(|(r, _, _)| r.contains(&a)).map_or((Some(hyphen::Lang::English), "*"), |(_, l, k)| (*l, k.as_str()));
-            if !is_last_word && let Some(lang) = lang {
+            let (lang, key, installed) = foreign
+                .iter()
+                .find(|r| r.range.contains(&a))
+                .map_or((Some(hyphen::Lang::English), "*", None), |r| (r.lang, r.key.as_str(), r.installed));
+            if !is_last_word && (lang.is_some() || installed.is_some()) {
+                // Elision and the limits follow the bundled hyphenator; a language with only
+                // installed hyphenation counts its letters as English does.
+                let limits_lang = lang.unwrap_or(hyphen::Lang::English);
                 // The exceptions for the run's language (Compose Using decides which lists).
                 let exceptions = exceptions.for_key(key);
                 let user = (!exceptions.is_empty()).then(|| exceptions.get(&word.to_lowercase())).flatten();
-                // Pattern points all rank 1; exception points carry their own ranks.
+                // Installed and pattern points all rank 1; exception points carry their own ranks.
                 let (cached, ranked): (Arc<[usize]>, Vec<(usize, u8)>) = match user {
-                    // Exceptions win over the patterns and the built-in list, with the paragraph
-                    // limits applied to them as to pattern points.
+                    // Exceptions win over installed hyphenation, the patterns and the built-in
+                    // list, with the paragraph limits applied to them as to pattern points.
                     Some(v) => {
                         let chars: Vec<char> = word.chars().collect();
-                        let allowed = hyphen::within_limits(&chars, &lim, lang);
+                        let allowed = hyphen::within_limits(&chars, &lim, limits_lang);
                         (Arc::from([]), v.iter().copied().filter(|&(p, _)| allowed(p)).collect())
                     }
-                    None => (cached_hyphen_points(&lim, lang, word), Vec::new()),
+                    // Then installed hyphenation, then the bundled patterns or dictionary.
+                    None => match installed.and_then(|l| cached_installed_points(&lim, l, limits_lang, word)) {
+                        Some(points) => (points, Vec::new()),
+                        None => (lang.map_or_else(|| Arc::from([]), |lang| cached_hyphen_points(&lim, lang, word)), Vec::new()),
+                    },
                 };
                 if !cached.is_empty() || !ranked.is_empty() {
                     // char index p → byte → the last glyph of the cluster that ends at that byte.
