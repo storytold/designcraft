@@ -2079,6 +2079,9 @@ mod load_styles_tests {
         let d = h.state().app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.fields["paragraph"][4]["on"], false);
         assert_eq!(d.fields["paragraph"][0], 1, "what is no style row stays as it is");
+        // With a row ticked again, OK reaches the load, which can't read the file.
+        let button = h.get_by_label("Select All").rect().center();
+        test_window::click_at(&mut h, button);
         assert!(dialogs::confirm(&mut h.state_mut().app).is_err(), "there is no file `x`");
     }
 
