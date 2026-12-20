@@ -363,7 +363,8 @@ pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
     let pdf = Pdf::new(bytes.to_vec()).map_err(|_| invalid())?;
     let root = pdf.xref().root_id();
     let catalog = pdf.xref().get::<Dict<'_>>(root).ok_or_else(invalid)?;
-    // Groups the export itself starts hidden (a Hidden Until Triggered button's) stay hidden.
+    // The export's own Show/Hide groups that start hidden (a Hidden Until Triggered button's) stay
+    // hidden; a placed file's hidden layers follow the choice made for them (the marker).
     let off: HashSet<ObjectIdentifier> = match catalog.get::<Dict<'_>>(b"OCProperties").and_then(|p| p.get::<Dict<'_>>(b"D")) {
         Some(config) => references(&config, b"OFF")?.into_iter().collect(),
         None => HashSet::new(),
@@ -378,7 +379,10 @@ pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
         // Resource-only OCGs without a catalog configuration are visible by default.
         let hidden = if dict.contains_key(MARKER) { dict.get::<bool>(MARKER).ok_or_else(invalid)? } else { false };
         let id = dict.obj_id().ok_or_else(invalid)?;
-        groups.push((id, hidden || off.contains(&id)));
+        let own = dict
+            .get::<craft_pdf::syntax::object::String<'_>>(b"Name")
+            .is_some_and(|name| name.as_bytes().starts_with(crate::forms::actions::SHOW_GROUP_PREFIX.as_bytes()));
+        groups.push((id, hidden || (own && off.contains(&id))));
         changes.push((id, edited(&dict, &[(MARKER, b"")])?));
     }
     if groups.is_empty() {

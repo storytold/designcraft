@@ -31,9 +31,12 @@ const EVENT_KEYS: [(&str, &[ButtonEvent]); 6] = [
     ("Bl", &[ButtonEvent::Blur]),
 ];
 
+/// The start of every Show/Hide group's name.
+pub(crate) const SHOW_GROUP_PREFIX: &str = "dc-show:";
+
 /// The name of the optional content group that shows and hides item `id`.
 pub(crate) fn show_group_name(id: ItemId) -> String {
-    format!("dc-show:{id}")
+    format!("{SHOW_GROUP_PREFIX}{id}")
 }
 
 /// Whether `it` is a button (a form field's events belong to the field).
@@ -413,7 +416,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
     {
         for r in list.iter().filter_map(Object::as_ref) {
             if let Some(name) = file.dict(&Object::Ref(r)).and_then(|g| g.get(b"Name").and_then(Object::as_string).map(PdfString::to_text))
-                && name.starts_with("dc-show:")
+                && name.starts_with(SHOW_GROUP_PREFIX)
             {
                 groups.entry(name).or_insert(r);
             }
