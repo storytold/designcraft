@@ -891,7 +891,20 @@ impl Session {
     /// document that was saved stays saved.
     pub(crate) fn sync_user_dictionaries(&mut self) {
         let user = &self.user_dictionaries;
-        for st in self.docs.iter_mut().filter(|st| st.doc.dictionaries.generation != user.generation) {
+        for st in self.docs.iter_mut() {
+            // A data-merge preview's unfilled template gets them too, since ending the preview
+            // puts it back. A template that is the saved document stays the saved document.
+            if let Some(stash) = st.preview_stash.as_mut().filter(|d| d.dictionaries.generation != user.generation) {
+                let stash_saved = Arc::ptr_eq(stash, &st.saved_doc);
+                Arc::make_mut(stash).dictionaries = user.clone();
+                if stash_saved {
+                    st.saved_doc = stash.clone();
+                    st.saved_revision = next_revision();
+                }
+            }
+            if st.doc.dictionaries.generation == user.generation {
+                continue;
+            }
             let saved = !st.is_dirty();
             // An open interaction's snapshot gets them too, else a preview or cancel brings the
             // old ones back. A snapshot of the saved document stays the saved document, and one
