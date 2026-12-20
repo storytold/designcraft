@@ -168,6 +168,7 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     let settings = dir.join("Settings.idml");
     let e = s.execute("file.saveAs", &json!({"path": settings.to_string_lossy()})).unwrap_err();
     assert!(e.to_string().starts_with(super::bytes::LOSSY_IDML_SAVE), "{e}");
+    assert!(e.to_string().contains("output settings") && !e.to_string().contains("editorial"), "names only the losses it has: {e}");
     assert!(!settings.exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
 }
