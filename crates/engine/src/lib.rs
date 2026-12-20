@@ -759,9 +759,9 @@ pub struct Session {
     pub loaded_queue: std::collections::VecDeque<LoadedGraphic>,
     pub(crate) untitled: u32,
     /// Transforms applied to the current selection, oldest first (Transform Again / Sequence
-    /// Again), with the selection they were applied to and whether the last one came from a
-    /// tool interaction (its previews replace each other).
-    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
+    /// Again), with the selection they were applied to and the `(doc_uid, interaction_id)` of the
+    /// open interaction whose preview recorded the last entry, if any.
+    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, Option<(u64, u64)>),
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -1112,11 +1112,10 @@ impl Session {
         // Most commands retain all existing success passes. The typed opt-in is used only
         // by combined numbering: a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
+        let doc_changed = !before.as_ref().is_some_and(|(uid, doc, _)| self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(doc, &st.doc)));
         let run_success_passes = match spec.success_passes {
             cmd::SuccessPasses::Always => true,
-            cmd::SuccessPasses::IfDocumentChanged(_) => {
-                !before.as_ref().is_some_and(|(uid, doc, _)| self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(doc, &st.doc)))
-            }
+            cmd::SuccessPasses::IfDocumentChanged(_) => doc_changed,
         };
         if run_success_passes {
             // Undo, redo or deleting layers can take the active layer away: new objects would land on
@@ -1126,7 +1125,7 @@ impl Session {
             {
                 st.active_layer = st.doc.working_layer();
             }
-            self.record_transform(id, params);
+            self.record_transform(id, params, doc_changed);
             // A stabilized Entire Book TOC ran these passes on each candidate already.
             if !stabilized_toc {
                 self.layout_after_edit(spec, before.as_ref());
@@ -1407,14 +1406,17 @@ impl Session {
     }
 
     /// Remember a move/rotate/scale/shear/flip for Transform Again.
-    fn record_transform(&mut self, id: &str, params: &Value) {
+    fn record_transform(&mut self, id: &str, params: &Value, doc_changed: bool) {
+        let owner = self.active().and_then(|st| st.interaction.as_ref().map(|it| (st.uid, it.id)));
         // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
         // is not what it commits.
-        if id == "transform.resize" && self.active().is_some_and(|st| st.interaction.is_some()) {
+        if id == "transform.resize"
+            && let Some(owner) = owner
+        {
             let (list, _, was_live) = &mut self.transforms;
-            if *was_live && list.last().is_some_and(|l| l.0 == "transform.shear") {
+            if *was_live == Some(owner) && list.last().is_some_and(|l| l.0 == "transform.shear") {
                 list.pop();
-                *was_live = false;
+                *was_live = None;
             }
             return;
         }
@@ -1422,8 +1424,16 @@ impl Session {
             return;
         }
         let Some(st) = self.active() else { return };
+        if !doc_changed {
+            // A lock-skipped no-op must not replace Transform Again history; inside an interaction
+            // whose preview was just reset to the starting snapshot, drop its superseded entry.
+            if owner.is_some() && self.transforms.2 == owner {
+                self.transforms.0.pop();
+                self.transforms.2 = None;
+            }
+            return;
+        }
         let sel = st.selection.items.clone();
-        let live = st.interaction.is_some();
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
@@ -1439,11 +1449,11 @@ impl Session {
         if *on != sel {
             list.clear();
             *on = sel;
-        } else if *was_live && live && list.last().is_some_and(|l| l.0 == id) {
+        } else if owner.is_some() && *was_live == owner && list.last().is_some_and(|l| l.0 == id) {
             list.pop();
         }
         list.push((id.to_string(), p));
-        *was_live = live;
+        *was_live = owner;
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

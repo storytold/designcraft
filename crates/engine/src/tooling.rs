@@ -434,7 +434,9 @@ impl Session {
     /// Apply `cmd` on top of the interaction's snapshot (replacing the previous preview).
     pub fn preview(&mut self, cmd: &str, params: Value) -> Result<()> {
         let st = self.doc_mut()?;
+        let uid = st.uid;
         let Some(it) = st.interaction.clone() else { return Err(EngineError::Other("no interaction".into())) };
+        let owner = (uid, it.id);
         st.doc = it.doc.clone();
         st.selection = it.selection.clone();
         // A preview that fails or changes nothing shows the snapshot under the snapshot's
@@ -460,15 +462,16 @@ impl Session {
             self.journal.pop();
         } else {
             // A failed preview restored the starting snapshot: drop any earlier preview's pending
-            // journal and Transform Again records so release does not publish a discarded edit.
+            // journal and Transform Again records owned by this interaction so release does not
+            // publish a discarded edit.
             if let Some(st) = self.active_mut()
                 && let Some(i) = st.interaction.as_mut()
             {
                 i.preview = None;
             }
-            if self.transforms.2 {
+            if self.transforms.2 == Some(owner) {
                 self.transforms.0.pop();
-                self.transforms.2 = false;
+                self.transforms.2 = None;
             }
         }
         r.map(|_| ())
@@ -476,7 +479,9 @@ impl Session {
 
     pub fn commit_interaction(&mut self) -> Result<()> {
         let st = self.doc_mut()?;
+        let uid = st.uid;
         let Some(it) = st.interaction.take() else { return Ok(()) };
+        let owner = (uid, it.id);
         if !Arc::ptr_eq(&it.doc, &st.doc) {
             // Previews skip the live caption refresh, so the committed change brings captions up
             // to date here, in the same undo step, and auto-sizes the caption frames it changed.
@@ -500,7 +505,9 @@ impl Session {
             self.journal.push((c, p));
         }
         // The interaction's last preview is the transform to repeat; the next one starts afresh.
-        self.transforms.2 = false;
+        if self.transforms.2 == Some(owner) {
+            self.transforms.2 = None;
+        }
         Ok(())
     }
 
@@ -508,14 +515,15 @@ impl Session {
         if let Some(st) = self.active_mut()
             && let Some(it) = st.interaction.take()
         {
+            let owner = (st.uid, it.id);
             // Nothing changed: the document goes back to the state and revision it began with.
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
-            if self.transforms.2 {
+            if self.transforms.2 == Some(owner) {
                 self.transforms.0.pop();
-                self.transforms.2 = false;
+                self.transforms.2 = None;
             }
         }
     }
@@ -528,10 +536,15 @@ impl Session {
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
             && let Some(it) = st.interaction.take()
         {
+            let owner = (uid, it.id);
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
+            if self.transforms.2 == Some(owner) {
+                self.transforms.0.pop();
+                self.transforms.2 = None;
+            }
         }
     }
 }

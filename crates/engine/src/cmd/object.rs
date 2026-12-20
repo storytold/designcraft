@@ -1716,7 +1716,8 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
             ids
         };
         let mut flex_before: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
-        let mut moved_flex: Vec<ItemId> = Vec::new();
+        let mut flex_orig_xf: HashMap<ItemId, Affine> = HashMap::new();
+        let mut moved_flex: Vec<(ItemId, ItemId)> = Vec::new();
         let mut moved: Vec<u64> = Vec::new();
         for id in &ids {
             let loc = d.find(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
@@ -1730,7 +1731,8 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
                 flex_before
                     .entry(cid)
                     .or_insert_with(|| d.item(cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default());
-                moved_flex.push(*id);
+                flex_orig_xf.entry(*id).or_insert_with(|| d.item(*id).map_or(Affine::IDENTITY, |it| it.xf));
+                moved_flex.push((*id, cid));
             }
             if let Some(target) = to
                 && !copy
@@ -1755,15 +1757,34 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
             it.xf = Affine::translate(v) * it.xf;
             moved.push(id.0);
         }
-        // An object dragged inside a Flex Layout takes the place it was dropped on; if the
-        // container's order didn't change, Flex Layout would silently put it back.
+        // An object dragged inside a Flex Layout takes the place it was dropped on; if a
+        // container's order didn't change, restore its children (Flex Layout would put them back)
+        // and refuse only when nothing else in the selection moved.
         if !moved_flex.is_empty() {
-            for id in &moved_flex {
+            for (id, _) in &moved_flex {
                 super::flex::drop_in_container(d, *id);
             }
-            for (cid, before) in &flex_before {
-                let after: Vec<ItemId> = d.item(*cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default();
-                if after == *before {
+            let unchanged: HashSet<ItemId> = flex_before
+                .iter()
+                .filter_map(|(cid, before)| {
+                    let after: Vec<ItemId> = d.item(*cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default();
+                    (after == *before).then_some(*cid)
+                })
+                .collect();
+            if !unchanged.is_empty() {
+                let mut reverted: HashSet<u64> = HashSet::new();
+                for (id, cid) in &moved_flex {
+                    if unchanged.contains(cid) {
+                        if let Some(&old_xf) = flex_orig_xf.get(id)
+                            && let Some(it) = d.item_mut(*id)
+                        {
+                            it.xf = old_xf;
+                        }
+                        reverted.insert(id.0);
+                    }
+                }
+                moved.retain(|id| !reverted.contains(id));
+                if moved.is_empty() {
                     return Err(bad(
                         ID,
                         "objects in a Flex Layout are positioned by their container; drag past another object to reorder or edit the Flex Layout settings",
@@ -10227,5 +10248,102 @@ mod transform_guard_tests {
         assert!(s.execute("transform.again", &json!({"individually": true, "ids": [free, a]})).is_err());
         assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "refused Transform Again Individually must roll back earlier targets");
         assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn mixed_flex_move_moves_free_and_reordered_targets_without_blocking() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let mut a_ids = Vec::new();
+        for x in [0.0, 110.0] {
+            a_ids.push(s.execute("frame.create", &json!({"rect": [x, 0.0, x + 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap());
+        }
+        s.execute("selection.set", &json!({"ids": a_ids})).unwrap();
+        let c_a = s.execute("flex.add", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        let mut b_ids = Vec::new();
+        for x in [0.0, 500.0] {
+            b_ids.push(s.execute("frame.create", &json!({"rect": [x, 100.0, x + 100.0, 150.0]})).unwrap()["id"].as_u64().unwrap());
+        }
+        s.execute("selection.set", &json!({"ids": b_ids})).unwrap();
+        let c_b = s.execute("flex.add", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        let free = s.execute("frame.create", &json!({"rect": [300, 200, 360, 250]})).unwrap()["id"].as_u64().unwrap();
+        let locked = s.execute("frame.create", &json!({"rect": [400, 200, 460, 250]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.lock", &json!({"ids": [locked]})).unwrap();
+
+        // Mixed selection with a free object: small move moves the free object while the flex child stays put.
+        let child_before = s.doc().unwrap().doc.item(ItemId(a_ids[0])).unwrap().bounds();
+        let r = s.execute("transform.move", &json!({"ids": [a_ids[0], free], "dx": 15, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [free]}));
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(a_ids[0])).unwrap().bounds(), child_before);
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 315.0).abs() < 1e-6);
+
+        // Drag preview on the mixed selection also succeeds on every pointer step.
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [a_ids[0], free], "dx": 10, "dy": 0})).unwrap();
+        s.commit_interaction().unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 325.0).abs() < 1e-6);
+
+        // Moving a flex child with only a locked companion still refuses since nothing can move.
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("transform.move", &json!({"ids": [a_ids[0], locked], "dx": 10, "dy": 0})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+
+        // Multiple flex containers: if one reorders while the second keeps its order, succeed and report only the reordered child.
+        let b_before = s.doc().unwrap().doc.item(ItemId(b_ids[0])).unwrap().bounds();
+        let r = s.execute("transform.move", &json!({"ids": [a_ids[0], b_ids[0]], "dx": 200, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [a_ids[0]]}));
+        let order_a: Vec<u64> = s.doc().unwrap().doc.item(ItemId(c_a)).unwrap().children().iter().map(|c| c.id.0).collect();
+        let order_b: Vec<u64> = s.doc().unwrap().doc.item(ItemId(c_b)).unwrap().children().iter().map(|c| c.id.0).collect();
+        assert_eq!(order_a, [a_ids[1], a_ids[0]]);
+        assert_eq!(order_b, b_ids);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(b_ids[0])).unwrap().bounds(), b_before);
+    }
+
+    #[test]
+    fn failed_preview_in_other_document_keeps_first_documents_transform_again() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [a], "dx": 25, "dy": 0})).unwrap();
+
+        // Open a second document, start its own interaction, and trigger a failing preview.
+        s.execute("file.new", &json!({})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        assert!(s.preview("transform.move", json!({"ids": [999_999], "dx": 5, "dy": 0})).is_err());
+        s.cancel_interaction();
+
+        // Back on document A, committing keeps its Transform Again record intact.
+        s.set_active(0);
+        s.commit_interaction().unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(a)).unwrap().bounds().x0 - 35.0).abs() < 1e-6);
+        s.execute("transform.again", &json!({"ids": [a]})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(a)).unwrap().bounds().x0 - 60.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lock_skipped_transform_does_not_overwrite_transform_again() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        let layer = s.execute("layer.new", &json!({"name": "Locked"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": layer})).unwrap();
+        let layer_locked = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.set", &json!({"id": layer, "locked": true})).unwrap();
+
+        // Apply a real move, then attempt a lock-skipped move and rotate.
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("transform.move", &json!({"ids": [free], "dx": 30, "dy": 0})).unwrap();
+        s.execute("transform.move", &json!({"ids": [layer_locked], "dx": 200, "dy": 0})).unwrap();
+        s.execute("transform.rotate", &json!({"ids": [layer_locked], "angle": 45})).unwrap();
+
+        // Transform Again must still repeat the applied +30 move, not the skipped commands.
+        s.execute("transform.again", &json!({"ids": [free]})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 70.0).abs() < 1e-6);
     }
 }
