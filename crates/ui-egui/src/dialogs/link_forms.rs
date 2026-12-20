@@ -72,19 +72,59 @@ pub(crate) fn warning_dialog(uid: u64, problems: &LinkProblems, offer_search: bo
 /// document's links are missing or modified, holds `d` and asks first. `Some` is the confirm's
 /// answer while it asks; `None` lets the output go ahead (no problem, `d` already checked, or the
 /// statuses still being checked: the export's own warnings report what it finds).
-/// The statuses are the engine's as the files are now: the links worker's last rows lag behind
-/// an edit or a file changed since they were made. While the open's check still has a file to
-/// look at, the worker's rows for the document as it is now are used, when it has them.
+/// The statuses are those of the files as they are now ([`current_rows`]): the links worker's
+/// last rows lag behind an edit or a file changed since they were made. Those rows decide only
+/// when the files don't answer in time.
 pub(crate) fn hold_output(app: &mut DesignApp, d: &Dialog) -> Option<Result<Value, String>> {
     if d.b(CHECKED) {
         return None;
     }
     let uid = app.session.active()?.uid;
-    let rows = app.session.execute("links.list", &json!({})).ok()?;
-    let problems = LinkProblems::from_rows(rows.as_array()?).or_else(|| app.link_problems(uid)).filter(|problems| !problems.is_empty())?;
+    let problems = current_rows(app)
+        .and_then(|rows| LinkProblems::from_rows(&rows))
+        .or_else(|| app.link_problems(uid))
+        .filter(|problems| !problems.is_empty())?;
     app.link_open.held_output = Some(d.clone());
     app.ui.dialog = Some(Dialog::new(OUTPUT, Value::Object(fields(uid, &problems))));
     Some(Ok(Value::Null))
+}
+
+/// How long OK waits for the files before output. A share that doesn't answer holds the UI this
+/// long at most; the check goes on alone and is told to stop before its next file.
+#[cfg(not(target_arch = "wasm32"))]
+const OUTPUT_CHECK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The active document's link rows with its files asked now, on a thread of their own (see
+/// [`crate::links_worker`] for why not on this one); `None` when they don't answer within
+/// [`OUTPUT_CHECK_WAIT`].
+#[cfg(not(target_arch = "wasm32"))]
+fn current_rows(app: &DesignApp) -> Option<Vec<Value>> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let st = app.session.active()?;
+    if !st.doc.assets.values().any(|a| a.link.is_some()) && !st.doc.stories.values().any(|s| s.file_link.is_some()) {
+        return Some(Vec::new());
+    }
+    let (doc, cache, document) = (Arc::clone(&st.doc), Arc::clone(&app.session.cache), st.path.as_ref().map(std::path::PathBuf::from));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    std::thread::Builder::new()
+        .name("designcraft-output-links".into())
+        .spawn(move || {
+            let mut checks = designcraft_engine::cmd::LinkListChecks::default();
+            let _ = tx.send(designcraft_engine::cmd::list_document_links(&doc, &cache, document.as_deref(), &mut checks, &stopped));
+        })
+        .ok()?;
+    let rows = rx.recv_timeout(OUTPUT_CHECK_WAIT).ok().flatten();
+    stop.store(true, Ordering::Relaxed);
+    rows
+}
+
+/// On the web no file is asked: the rows are the engine's.
+#[cfg(target_arch = "wasm32")]
+fn current_rows(app: &mut DesignApp) -> Option<Vec<Value>> {
+    app.session.execute("links.list", &json!({})).ok()?.as_array().cloned()
 }
 
 fn names(d: &Dialog, key: &str) -> Vec<String> {
