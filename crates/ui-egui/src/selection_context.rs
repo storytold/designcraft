@@ -7,6 +7,8 @@ use designcraft_doc::StoryId;
 /// says whether cells are selected rather than only the caret placed in a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TableContext {
+    /// The document's uid and identity epoch: story and table ids repeat across documents.
+    pub doc: (u64, u64),
     pub story: StoryId,
     pub table: u64,
     pub cells: bool,
@@ -14,16 +16,28 @@ pub(crate) struct TableContext {
 
 /// The table context of the active document's selection: cells selected, or text (caret or range) in a cell that is
 /// not footnote text. The tool plays no part, and a caret next to an inline table is not in it. The Page tool's own
-/// mode is the Control bar's concern, not this one's.
+/// mode is the Control bar's concern, not this one's. A selection naming a table the document no longer holds is in no
+/// table, so the bar falls back to the mode of the rest of the selection.
 pub(crate) fn table_context(app: &crate::DesignApp) -> Option<TableContext> {
-    let selection = &app.session.active()?.selection;
-    if let Some(cells) = selection.cells {
-        return Some(TableContext { story: cells.story, table: cells.table, cells: true });
+    let st = app.session.active()?;
+    let doc = (st.uid, st.identity_epoch);
+    let found = if let Some(cells) = st.selection.cells {
+        TableContext { doc, story: cells.story, table: cells.table, cells: true }
+    } else {
+        let text = st.selection.text?;
+        // Footnote text is addressed as a cell too, but isn't in a table.
+        let cell = text.cell.filter(|c| c.footnote_id().is_none())?;
+        TableContext { doc, story: text.story, table: cell.table, cells: false }
+    };
+    st.doc.story(found.story)?.find_table(found.table)?;
+    Some(found)
+}
+
+impl TableContext {
+    /// What a mode choice is kept for: this table of this document.
+    pub(crate) fn key(&self) -> ((u64, u64), StoryId, u64) {
+        (self.doc, self.story, self.table)
     }
-    let text = selection.text?;
-    // Footnote text is addressed as a cell too, but isn't in a table.
-    let cell = text.cell.filter(|c| c.footnote_id().is_none())?;
-    Some(TableContext { story: text.story, table: cell.table, cells: false })
 }
 
 /// The controls the Control panel shows for the selection: the Page tool's own; in a table, the mode chosen for that
@@ -35,7 +49,7 @@ pub(crate) fn control_bar_mode(app: &crate::DesignApp) -> ControlBarMode {
     }
     if let Some(t) = table_context(app) {
         let table = match app.ui.control_bar_table_choice {
-            Some((story, table, choice)) if story == t.story && table == t.table => choice,
+            Some((key, choice)) if key == t.key() => choice,
             _ => t.cells,
         };
         return if table { ControlBarMode::Table } else { ControlBarMode::Text };
@@ -47,8 +61,8 @@ pub(crate) fn control_bar_mode(app: &crate::DesignApp) -> ControlBarMode {
 /// Drops the mode chosen for a table once the selection is no longer in that table, so coming back to it, or to
 /// another table, starts again from the selection.
 pub(crate) fn settle_table_choice(app: &mut crate::DesignApp) {
-    let Some((story, table, _)) = app.ui.control_bar_table_choice else { return };
-    if !table_context(app).is_some_and(|t| t.story == story && t.table == table) {
+    let Some((key, _)) = app.ui.control_bar_table_choice else { return };
+    if !table_context(app).is_some_and(|t| t.key() == key) {
         app.ui.control_bar_table_choice = None;
     }
 }

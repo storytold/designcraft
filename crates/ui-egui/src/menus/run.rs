@@ -1403,7 +1403,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                             "window.controlBarMode: the table controls show only while the insertion point or a cell selection is in a table".into(),
                         ));
                     };
-                    app.ui.control_bar_table_choice = Some((t.story, t.table, true));
+                    app.ui.control_bar_table_choice = Some((t.key(), true));
                     app.ui.control_bar_mode_chosen = true;
                     return Some(Ok(json!({"mode": "table"})));
                 }
@@ -1413,7 +1413,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if p.get("mode").is_some_and(|m| !m.is_null())
                 && let Some(t) = table
             {
-                app.ui.control_bar_table_choice = Some((t.story, t.table, false));
+                app.ui.control_bar_table_choice = Some((t.key(), false));
             }
             app.ui.control_bar_para_mode = next;
             app.ui.control_bar_mode_chosen = true;

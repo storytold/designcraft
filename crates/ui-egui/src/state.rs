@@ -550,10 +550,11 @@ pub struct UiState {
     /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
-    /// The mode the user chose with the mode strip for one table: (story, table, true for the Table Formatting
-    /// Controls, false for the text controls). Session state; cleared when the selection leaves that table.
+    /// The mode the user chose with the mode strip for one table: ((document uid, epoch), story, table) and true for
+    /// the Table Formatting Controls, false for the text controls. Session state; cleared when the selection leaves
+    /// that table.
     #[serde(skip)]
-    pub control_bar_table_choice: Option<(designcraft_doc::StoryId, u64, bool)>,
+    pub control_bar_table_choice: Option<(((u64, u64), designcraft_doc::StoryId, u64), bool)>,
     /// The mode the Control panel showed on its last pass, so a change made by the selection is announced once.
     #[serde(skip)]
     pub control_bar_last_mode: Option<ControlBarMode>,

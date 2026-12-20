@@ -524,6 +524,7 @@ mod tests {
         app.run("table.setRowHeight", json!({"story": story, "table": id, "rows": [1, 1], "height": 30})).unwrap();
         app.run("table.setCell", json!({"story": story, "table": id, "rows": [0, 0], "cols": [0, 0], "insets": {"left": 9}})).unwrap();
         app.run("table.setCell", json!({"story": story, "table": id, "rows": [0, 0], "cols": [0, 0], "vj": "center"})).unwrap();
+        app.run("table.setCell", json!({"story": story, "table": id, "rows": [0, 0], "cols": [0, 0], "rotation": 90})).unwrap();
         select(&mut h, &made, [0, 1], [0, 1]);
 
         assert!(value(&h, "Row Height").is_empty(), "differing row heights show blank");
@@ -531,6 +532,9 @@ mod tests {
         assert!(!value(&h, "Top Inset").is_empty(), "a shared side shows its value");
         for label in ["Align Top", "Align Center", "Align Bottom", "Justify Vertically"] {
             assert!(!on(&h, label, Role::Button), "{label} is not pressed over mixed alignment");
+        }
+        for label in ["Rotate Text 0°", "Rotate Text 90°", "Rotate Text 180°", "Rotate Text 270°"] {
+            assert!(!on(&h, label, Role::Button), "{label} is not pressed over mixed rotation");
         }
 
         let outside = table(&h, &made);
