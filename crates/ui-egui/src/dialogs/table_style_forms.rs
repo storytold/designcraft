@@ -89,6 +89,8 @@ fn stroke_value(s: &designcraft_doc::CellStroke) -> Map<String, Value> {
     v.insert("type".into(), serde_json::to_value(s.kind.clone()).unwrap_or(Value::Null));
     v.insert("gapColor".into(), json!(s.gap_color));
     v.insert("gapTint".into(), json!(s.gap_tint));
+    v.insert("overprint".into(), json!(s.overprint));
+    v.insert("gapOverprint".into(), json!(s.gap_overprint));
     v
 }
 
@@ -135,8 +137,11 @@ fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&design
         line(ui, &tr(app, note));
         return;
     }
-    let shown = Value::Object(stroke_shown(d, own, key));
-    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &shown, true, None) {
+    // The overprint flags go along with an edit but are not offered here: without the keys the fields leave them out.
+    let mut shown = stroke_shown(d, own, key);
+    shown.remove("overprint");
+    shown.remove("gapOverprint");
+    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &Value::Object(shown), true, None) {
         let mut edits = d.fields.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
         edits.insert(attribute.into(), value);
         d.fields.insert(key.into(), Value::Object(edits));
