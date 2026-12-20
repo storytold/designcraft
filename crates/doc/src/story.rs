@@ -546,12 +546,13 @@ impl Story {
             self.paras[pi].table = first.or(last).map(|(_, id)| id);
             claims.extend(first.into_iter().chain(last));
         }
-        // When only the last paragraph's text survives, it stays the caption it was (rejecting a
-        // return typed before a caption gives the caption back).
-        if let Some(id) = self.paras.get(pi + removed).and_then(|p| p.caption_of).filter(|_| removed > 0)
+        // When only the last paragraph's text survives, it stays the caption it was, or stays no
+        // caption (rejecting a return typed before a caption gives the caption back).
+        if removed > 0
+            && let Some(last) = self.paras.get(pi + removed).map(|p| p.caption_of)
             && self.para_ranges().get(pi).is_some_and(|r| r.start == a)
         {
-            self.paras[pi].caption_of = Some(id);
+            self.paras[pi].caption_of = last;
         }
         self.paras.drain(pi + 1..pi + 1 + removed);
         self.text.replace_range(a..b, "");

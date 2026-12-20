@@ -2151,3 +2151,27 @@ fn a_moved_table_leaves_no_stale_caption_link() {
     }
     check(&s);
 }
+
+#[test]
+fn deleting_a_whole_caption_paragraph_leaves_the_paragraph_after_it_uncaptioned() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let end = st.para_ranges()[st.caption_paras(tid)[0]].end;
+    s.execute("text.select", &json!({"story": sid, "anchor": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap\nBody"})).unwrap();
+
+    // The caption paragraph with its return, so only the paragraph after it is left.
+    let st = story(&s);
+    let r = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    s.execute("text.select", &json!({"story": sid, "anchor": r.start, "focus": r.end + 1})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+
+    let st = story(&s);
+    let ranges = st.para_ranges();
+    let body = (0..st.paras.len()).find(|&i| &st.text[ranges[i].clone()] == "Body").expect("the paragraph after the caption stays");
+    assert_eq!(st.paras[body].caption_of, None, "the paragraph after the caption does not become the caption");
+    check(&s);
+}
