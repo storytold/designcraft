@@ -433,6 +433,49 @@ fn deleting_a_cell_style_keeps_the_look_of_a_replacement_based_on_it_through_ano
     assert_eq!(look(&cell(&s, 1)), on_m, "the cell on the middle style, now based on the replacement, keeps its look");
 }
 
+/// A table with a 3 pt border and a cell in its top row on "Child" (based on "Parent"), whose
+/// paragraphs are on "Body"; "R" sets a top stroke and the paragraph style "Head".
+fn child_cell_and_replacement() -> (Session, u64, u64) {
+    let (mut s, sid, table) = table_session();
+    s.execute("table.options", &json!({"table": table, "border": {"weight": 3}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Parent", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Child", "basedOn": "Parent", "tint": 0.5})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "R", "strokes": {"top": {"weight": 0.5}}, "paragraphStyle": "Head"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Child", "table": table, "row": 0, "col": 0})).unwrap();
+    s.execute("table.select", &json!({"story": sid, "table": table, "row": 0, "col": 0})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+    (s, sid, table)
+}
+
+#[test]
+fn deleting_a_cell_style_leaves_a_child_cell_edge_to_the_table_border() {
+    let (mut s, sid, table) = child_cell_and_replacement();
+    let cell = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    let before = cell(&s);
+    s.execute("style.cell.delete", &json!({"name": "Parent", "replaceWith": "R"})).unwrap();
+    let after = cell(&s);
+    assert_eq!(
+        (after.border_overrides[0], after.stroke_defined[0], after.strokes[0].weight),
+        (before.border_overrides[0], before.stroke_defined[0], before.strokes[0].weight),
+        "the replacement's top stroke doesn't take the child cell's edge from the table border"
+    );
+}
+
+#[test]
+fn deleting_a_cell_style_keeps_a_child_cell_paragraph_style() {
+    let (mut s, sid, table) = child_cell_and_replacement();
+    let paragraphs = |s: &Session| {
+        let t = &s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table];
+        t.cell(0, 0).unwrap().text.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>()
+    };
+    let before = paragraphs(&s);
+    assert!(before.iter().all(|p| p == "Body"), "{before:?}");
+    s.execute("style.cell.delete", &json!({"name": "Parent", "replaceWith": "R"})).unwrap();
+    assert_eq!(paragraphs(&s), before, "the replacement's paragraph style doesn't reach the child cell");
+}
+
 #[test]
 fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
     let mut s = Session::new();
