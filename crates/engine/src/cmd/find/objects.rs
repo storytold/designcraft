@@ -417,6 +417,9 @@ fn set_effect_on(fx: &mut Effects, name: &str, on: bool) {
     }
 }
 
+/// The kinds [`Criteria::kind_of`] tells apart.
+const KINDS: [&str; 5] = ["text", "graphic", "shape", "line", "group"];
+
 /// The criteria of `find.objects`, `find.nextObject` and `find.changeObjects`.
 pub(super) struct Criteria {
     fill: Option<String>,
@@ -435,6 +438,13 @@ pub(super) struct Criteria {
 impl Criteria {
     pub(super) fn parse(d: &Document, p: &Value, cmd: &str) -> Result<Criteria> {
         let owned = |k: &str| str_param(p, k).map(str::to_string);
+        // Kinds are a fixed list, so an unknown one is a mistake; a layer or object style the
+        // document lacks just matches nothing.
+        if let Some(kind) = str_param(p, "kind")
+            && !KINDS.contains(&kind)
+        {
+            return Err(bad(cmd, format!("kind `{kind}` isn't an object kind; use {}", KINDS.join(", "))));
+        }
         Ok(Criteria {
             fill: owned("fill"),
             stroke: owned("stroke"),
