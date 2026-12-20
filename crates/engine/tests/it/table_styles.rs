@@ -317,6 +317,53 @@ fn delete_without_preserve_formatting_keeps_the_look_of_cells_whose_link_was_bro
 }
 
 #[test]
+fn deleting_a_cell_style_keeps_the_look_of_cells_on_its_children() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Parent", "fill": "[Black]", "tint": 0.25, "insets": 9, "paragraphStyle": "Heading"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Child", "basedOn": "Parent", "vj": "center"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Child", "table": table, "row": 1, "col": 0})).unwrap();
+    let cell = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(1, 0).unwrap().clone();
+    let paragraphs = |c: &Cell| c.text.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>();
+    let before = cell(&s);
+    assert!(paragraphs(&before).iter().all(|p| p == "Heading"));
+
+    s.execute("style.cell.delete", &json!({"name": "Parent"})).unwrap();
+    let after = cell(&s);
+    assert_eq!((&after.fill, after.insets, after.vj), (&before.fill, before.insets, before.vj), "the cell keeps its look");
+    assert_eq!(paragraphs(&after), paragraphs(&before), "the cell keeps its paragraph style");
+    assert_eq!(after.style, "Child");
+}
+
+#[test]
+fn deleting_a_table_style_keeps_the_look_of_tables_on_its_children() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "tint": 0.25})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Parent", "body": "Body", "spaceBefore": 6})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Child", "basedOn": "Parent", "spaceAfter": 4})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Child", "table": table})).unwrap();
+    let t = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].as_ref().clone();
+    let before = t(&s);
+    assert_ne!(before.cell(1, 0).unwrap().fill, Cell::default().fill);
+
+    s.execute("style.table.delete", &json!({"name": "Parent"})).unwrap();
+    let after = t(&s);
+    assert_eq!((after.options.space_before, after.options.space_after), (before.options.space_before, before.options.space_after));
+    assert_eq!(after.cell(1, 0).unwrap().fill, before.cell(1, 0).unwrap().fill, "the body cells keep their look");
+    assert_eq!(after.style, "Child");
+}
+
+#[test]
 fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
