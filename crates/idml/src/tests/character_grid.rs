@@ -97,12 +97,13 @@ fn only_a_frame_grid_story_has_a_grid() {
 fn hostile_grids_import_in_range() {
     let g = grid_of(&grid_doc(
         "FrameGridType",
-        r#"<GridDataInformation PointSize="NaN" CharacterAki="-1e300" LineAki="1e300" HorizontalScale="0" VerticalScale="-5" LineAlignment="Sideways" CharacterAlignment="Up"/>"#,
+        r#"<GridDataInformation PointSize="NaN" CharacterAki="-1e300" LineAki="1e300" HorizontalScale="0" VerticalScale="-5" LineAlignment="Sideways" GridAlignment="Sideways" CharacterAlignment="Up" FontStyle="$ID/Nothing"/>"#,
     ))
     .unwrap();
     assert_eq!(g, g.sanitized());
     assert!(g.row_pitch(false) > 0.0 && g.row_pitch(true) > 0.0, "{g:?}");
     assert_eq!((g.format.line_alignment, g.format.character_alignment), (L::default(), A::EmCenter), "unknown values keep the defaults");
+    assert_eq!((g.format.grid_alignment, g.format.font_style.as_deref()), (FrameGrid::default().format.grid_alignment, None), "{g:?}");
 }
 
 #[test]

@@ -616,6 +616,10 @@ impl<'r> Importer<'r> {
     /// level of nested tables and notes.
     #[inline(never)]
     fn read_frame_grid(&mut self, st: &mut Story, source: &craft_idml::model::Story) {
+        // A cell's or a note's text (built under the `StoryId(0)` placeholder) is in its story's grid.
+        if st.id.0 == 0 {
+            return;
+        }
         if source.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
             return;
         }
@@ -667,12 +671,20 @@ impl<'r> Importer<'r> {
                 let family = f.split('\t').next().unwrap_or(&f).trim_matches(['\n', '\r']);
                 if self.composite_names.contains_key(family.trim()) { self.grid_composite_font(family.trim()) } else { names::font_family_in(family) }
             });
-            g.format.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
+            // "Nothing" is no style, as on text.
+            g.format.font_style = gd.prop("FontStyle").filter(|s| !matches!(s.trim(), "" | "Nothing" | "$ID/Nothing"));
             if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {
                 g.format.line_alignment = v;
             }
-            if let Some(v) = gd.get("GridAlignment") {
-                g.format.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
+            // `None` is no alignment; a value we don't know keeps the default, as the other two do.
+            match gd.get("GridAlignment").map(str::trim) {
+                Some("None") => g.format.grid_alignment = None,
+                Some(v) => {
+                    if let Some(r) = crate::cjk::grid_character_alignment_in(v) {
+                        g.format.grid_alignment = Some(r);
+                    }
+                }
+                None => {}
             }
             if let Some(v) = gd.get("CharacterAlignment").and_then(crate::cjk::grid_character_alignment_in) {
                 g.format.character_alignment = v;
