@@ -286,7 +286,7 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         Some(Value::String(s)) => Some(s.clone()),
         Some(v) => return Err(format!("`toggle`: an ink name, not {v}")),
     };
-    if toggle.is_some() && (p.get("plate").is_some() || p.get("hide").is_some()) {
+    if toggle.is_some() && (p.get("plate").is_some() || p.get("hide").is_some() || p.get("on") == Some(&Value::Bool(false))) {
         return Err("give `toggle` alone".into());
     }
     let mut sep = app.ui.separations.clone().unwrap_or_default();

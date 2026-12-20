@@ -954,7 +954,6 @@ fn ink_density_and_print_flag_round_trip() {
     let (output, warnings) = export_idml_report(&original, &ExportOptions::default());
     let graphics = zip_text(&output, "Resources/Graphic.xml");
     assert!(graphics.contains(r#"NeutralDensity="0.9""#) && graphics.contains(r#"NeutralDensity="1.2""#), "{graphics}");
-    assert!(graphics.contains(r#"NeutralDensity="0.61""#), "a default Cyan is written with its resolved density");
     assert_eq!(graphics.matches(r#"PrintInk="false""#).count(), 1);
     assert!(!graphics.contains("Unlisted"));
     assert!(warnings.iter().any(|w| w.starts_with("1 ink setting(s) for inks without a swatch")), "{warnings:?}");

@@ -71,7 +71,7 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
         .as_array()
         .map(|a| {
             a.iter()
-                .filter(|i| !all_process && !i["process"].as_bool().unwrap_or(false))
+                .filter(|i| !all_process && i["kind"] == "spot" && !i["process"].as_bool().unwrap_or(false))
                 .filter_map(|i| i["name"].as_str())
                 .map(|n| json!(n))
                 .collect()

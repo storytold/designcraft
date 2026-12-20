@@ -78,9 +78,30 @@ pub(crate) fn idml_ink_densities(doc: &Document) -> std::collections::BTreeMap<S
     designcraft_pdf::inks::ink_list(doc).into_iter().filter_map(|i| i.neutral_density.map(|d| (i.name, d))).collect()
 }
 
+/// Drops imported densities equal to the ink's default as the Ink Manager computes it (through the
+/// working CMYK space), which the IDML reader can only approximate for spots not defined in CMYK.
+fn drop_default_densities(d: &mut Document) {
+    for ink in designcraft_pdf::inks::ink_list(d) {
+        let typed = d.inks.settings(&ink.name).and_then(|s| s.neutral_density);
+        if let (Some(t), Some(def)) = (typed, ink.default_neutral_density)
+            && (t - def).abs() <= 0.0005
+        {
+            d.inks.set(&ink.name, |s| s.neutral_density = None);
+        }
+    }
+}
+
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
 /// write it).
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    // Every IDML write gives inks the densities the Ink Manager shows.
+    let with_densities;
+    let opts = if opts.ink_densities.is_empty() {
+        with_densities = designcraft_idml::ExportOptions { ink_densities: idml_ink_densities(doc), ..opts.clone() };
+        &with_densities
+    } else {
+        opts
+    };
     let (doc, unread) = with_recorded_boxes(doc);
     let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
@@ -230,6 +251,7 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
     let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(font_scope, family, style, gid);
     let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?.document;
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
+    drop_default_densities(&mut d);
     Ok(d)
 }
 
@@ -418,6 +440,7 @@ fn import_within(
     }
     #[cfg(not(target_arch = "wasm32"))]
     resolve_pdf_crops(&mut document, &crop_sizes.borrow());
+    drop_default_densities(&mut document);
     #[cfg(target_arch = "wasm32")]
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]

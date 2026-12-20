@@ -150,6 +150,6 @@ fn malformed_ink_neutral_densities_are_ignored() {
             r#"<Ink Self="Ink/Brand" Name="Brand" NeutralDensity="{bad}"/><Ink Self="Ink/$ID/Process Cyan" Name="$ID/Process Cyan" NeutralDensity="{bad}"/>"#
         );
         let imported = import_on_a_small_stack(with_inks(&inks)).unwrap();
-        assert!(imported.document.inks.is_empty(), "NeutralDensity {bad:?} was kept: {:?}", imported.document.inks);
+        assert!(imported.document.inks.inks.is_empty(), "NeutralDensity {bad:?} was kept: {:?}", imported.document.inks);
     }
 }

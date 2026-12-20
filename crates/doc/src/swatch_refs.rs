@@ -324,6 +324,10 @@ impl Document {
         if from == to {
             return;
         }
+        // The renamed ink's settings replace any kept under the new name (a placed graphic's ink).
+        if self.inks.inks.iter().any(|s| s.name == from) && !crate::is_process_ink(from) && !crate::is_process_ink(to) {
+            self.inks.inks.retain(|s| s.name != to);
+        }
         let rename = |v: &mut String| {
             if v == from {
                 *v = to.to_string();
