@@ -393,6 +393,64 @@ mod tests {
         assert_eq!(err, Some(Unavailable::Missing), "unconfined, the link is missing");
     }
 
+    /// Cached bytes from a candidate this scope may not read are read again from an allowed
+    /// candidate that holds them: the recorded candidate alone does not deny the link.
+    #[test]
+    fn an_allowed_candidate_serves_when_the_cached_source_is_denied() {
+        install();
+        let dir = Dir::new("fallback");
+        let absolute = dir.0.join("absolute");
+        let relative = dir.0.join("relative");
+        std::fs::create_dir_all(&absolute).unwrap();
+        std::fs::create_dir_all(&relative).unwrap();
+        let far = absolute.join("a.png");
+        let near = relative.join("a.png");
+        std::fs::write(&far, b"original").unwrap();
+        std::fs::write(&near, b"original").unwrap();
+        let mut source = source_of(&near);
+        source.path = far.to_string_lossy().into_owned();
+        source.relative = Some("a.png".into());
+        source.document = Some(relative.join("doc.designcraft"));
+        let nearby_roots = crate::file_access::AutomationRoots::new(&[relative.as_path()], &[]).unwrap().unwrap();
+        let far_roots = crate::file_access::AutomationRoots::new(&[absolute.as_path()], &[]).unwrap().unwrap();
+        let data = AssetData::linked(source.clone());
+        let loaded = crate::file_access::confine(Some(&nearby_roots), || data.load());
+        assert!(loaded.is_ok(), "the allowed relative copy serves: {:?}", loaded.err());
+        let (resident, bytes) = crate::file_access::confine(Some(&far_roots), || (data.resident(), data.load().map(|b| b.to_vec()).ok()));
+        assert!(resident.is_none(), "the relative copy's bytes are not used under these roots");
+        assert_eq!(bytes.as_deref(), Some(b"original".as_slice()), "the allowed absolute candidate is read again");
+        let (resident, output) =
+            crate::file_access::confine(Some(&far_roots), || (data.resident(), data.load_for_output().map(|(b, m)| (b.to_vec(), m)).ok()));
+        assert!(resident.is_some(), "bytes now read from the allowed candidate are kept");
+        assert_eq!(output, Some((b"original".to_vec(), false)));
+    }
+
+    /// A refusal cached for a dangling link is forgotten when the links change (the link target
+    /// now lies inside the roots).
+    #[cfg(unix)]
+    #[test]
+    fn a_repaired_link_is_read_after_the_links_change() {
+        install();
+        let dir = Dir::new("repaired");
+        let roots = crate::file_access::AutomationRoots::new(&[dir.0.as_path()], &[]).unwrap().unwrap();
+        let link = dir.0.join("link.png");
+        let target = dir.0.join("real.png");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let source =
+            LinkedSource { path: link.to_string_lossy().into_owned(), relative: None, document: None, len: 8, fingerprint: None, hash: None };
+        let data = AssetData::linked(source);
+        let (allowed, cached) = crate::file_access::confine(Some(&roots), || (data.readable(), data.readable_cached()));
+        assert!(!allowed, "the dangling link is refused");
+        assert_eq!(cached, Some(false), "the refusal is remembered for this scope");
+        std::fs::write(&target, b"original").unwrap();
+        designcraft_doc::asset_data::links_changed();
+        let (cached, allowed, bytes) =
+            crate::file_access::confine(Some(&roots), || (data.readable_cached(), data.readable(), data.load().ok().map(|b| b.to_vec())));
+        assert_eq!(cached, None, "a changed link generation has no stale refusal");
+        assert!(allowed, "the repaired link is inside the roots");
+        assert_eq!(bytes.as_deref(), Some(b"original".as_slice()));
+    }
+
     #[test]
     fn content_hashes_are_sha256_hex() {
         assert_eq!(content_hash(b"abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

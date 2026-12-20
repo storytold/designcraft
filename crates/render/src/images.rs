@@ -668,6 +668,8 @@ mod background {
         level: Option<u8>,
         /// The thread scope in force when the decode was asked for.
         scope: Option<Arc<dyn designcraft_doc::thread_scope::Scope>>,
+        /// The read scope in force when the decode was asked for ([`designcraft_doc::asset_data::read_scope`]).
+        read_scope: u64,
     }
 
     impl Job {
@@ -680,6 +682,8 @@ mod background {
     struct Done {
         key: (SourceKey, u32),
         level: Option<u8>,
+        /// The read scope the decode ran in: another scope's permission check is not skipped.
+        read_scope: u64,
         at: Instant,
         /// The cache's epoch then: a record of a decode into a cache emptied since doesn't count.
         epoch: u64,
@@ -692,15 +696,16 @@ mod background {
     }
 
     impl Done {
-        /// Whether this is `key` at `level` decoded into the cache of `epoch`.
-        fn is_of(&self, key: (SourceKey, u32), level: Option<u8>, epoch: u64) -> bool {
-            self.key == key && self.level == level && self.epoch == epoch
+        /// Whether this is `key` at `level` decoded in read scope `read_scope` into the cache
+        /// of `epoch`.
+        fn is_of(&self, key: (SourceKey, u32), level: Option<u8>, read_scope: u64, epoch: u64) -> bool {
+            self.key == key && self.level == level && self.read_scope == read_scope && self.epoch == epoch
         }
 
         /// Whether this is `key` at `level`, finished too recently to decode in the background
-        /// again (into the cache of `epoch`).
-        fn is_recent(&self, key: (SourceKey, u32), level: Option<u8>, epoch: u64) -> bool {
-            self.is_of(key, level, epoch) && self.at.elapsed() < RECENT
+        /// again (into the cache of `epoch`, in read scope `read_scope`).
+        fn is_recent(&self, key: (SourceKey, u32), level: Option<u8>, read_scope: u64, epoch: u64) -> bool {
+            self.is_of(key, level, read_scope, epoch) && self.at.elapsed() < RECENT
         }
     }
 
@@ -736,7 +741,8 @@ mod background {
 
     /// Ask for a background decode of `want`, whose level is `level` when its size is known.
     pub(super) fn queue(want: Want, level: Option<u8>) -> Queued {
-        let job = Job { want, level, scope: designcraft_doc::thread_scope::current() };
+        let read_scope = designcraft_doc::asset_data::read_scope();
+        let job = Job { want, level, scope: designcraft_doc::thread_scope::current(), read_scope };
         let key = job.key();
         let epoch = super::epoch();
         let mut q = lock();
@@ -745,7 +751,7 @@ mod background {
             return Queued::Yes;
         }
         let q = &mut *q;
-        if let Some(d) = q.done.iter_mut().find(|d| d.is_recent(key, level, epoch)) {
+        if let Some(d) = q.done.iter_mut().find(|d| d.is_recent(key, level, read_scope, epoch)) {
             if !d.rewoken
                 && let Some(at) = d.at.checked_add(RECENT)
             {
@@ -818,17 +824,17 @@ mod background {
 
     impl Drop for Busy<'_> {
         fn drop(&mut self) {
-            let (key, level, epoch) = (self.0.key(), self.0.level, super::epoch());
+            let (key, level, read_scope, epoch) = (self.0.key(), self.0.level, self.0.read_scope, super::epoch());
             let mut q = lock();
             q.busy.retain(|k| *k != key);
-            // This decode replaces the earlier records of the image at this level.
+            // This decode replaces the earlier records of the image at this level and scope.
             let mut rewoken = false;
             q.done.retain(|d| {
-                let earlier = d.is_of(key, level, epoch);
+                let earlier = d.is_of(key, level, read_scope, epoch);
                 rewoken |= earlier && (d.woken || d.rewoken);
                 !earlier
             });
-            q.done.push_back(Done { key, level, at: Instant::now(), epoch, woken: false, rewoken });
+            q.done.push_back(Done { key, level, read_scope, at: Instant::now(), epoch, woken: false, rewoken });
             while q.done.len() > 64 {
                 q.done.pop_front();
             }
@@ -912,13 +918,14 @@ mod background {
         fn a_finished_decode_counts_only_for_its_own_image() {
             let bytes = designcraft_doc::AssetData::embedded(vec![1u8]);
             let key = (bytes.key(), 0);
-            let done = Done { key, level: Some(1), at: Instant::now(), epoch: 3, woken: false, rewoken: false };
-            assert!(done.is_recent(key, Some(1), 3));
-            assert!(!done.is_recent(key, Some(2), 3), "another level");
-            assert!(!done.is_recent((key.0, 1), Some(1), 3), "another page");
-            assert!(!done.is_recent(key, Some(1), 4), "the cache was emptied since");
+            let done = Done { key, level: Some(1), read_scope: 7, at: Instant::now(), epoch: 3, woken: false, rewoken: false };
+            assert!(done.is_recent(key, Some(1), 7, 3));
+            assert!(!done.is_recent(key, Some(1), 8, 3), "another read scope checks again");
+            assert!(!done.is_recent(key, Some(2), 7, 3), "another level");
+            assert!(!done.is_recent((key.0, 1), Some(1), 7, 3), "another page");
+            assert!(!done.is_recent(key, Some(1), 7, 4), "the cache was emptied since");
             let other = designcraft_doc::AssetData::embedded(vec![1u8]);
-            assert!(!done.is_recent((other.key(), 0), Some(1), 3), "other bytes");
+            assert!(!done.is_recent((other.key(), 0), Some(1), 7, 3), "other bytes");
         }
     }
 }
