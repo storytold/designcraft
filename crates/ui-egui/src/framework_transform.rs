@@ -225,6 +225,7 @@ pub(crate) struct Number<'a> {
     enabled: bool,
     derived: bool,
     edit_target: Option<egui::Id>,
+    revert_refused: bool,
 }
 
 /// The presets row that empties a field that may be unset (`Number::ignore`).
@@ -233,7 +234,19 @@ const IGNORE: u32 = 0;
 impl<'a> Number<'a> {
     /// A field named `label` over `value` (`None` shows the blank), counting `quantity`.
     pub(crate) fn new(label: &'a str, value: Option<f64>, quantity: Quantity) -> Self {
-        Number { label, value, quantity, range: None, step: None, presets: &[], ignore: None, enabled: true, derived: false, edit_target: None }
+        Number {
+            label,
+            value,
+            quantity,
+            range: None,
+            step: None,
+            presets: &[],
+            ignore: None,
+            enabled: true,
+            derived: false,
+            edit_target: None,
+            revert_refused: false,
+        }
     }
 
     /// The range a committed value stays in (in points for a length).
@@ -275,6 +288,13 @@ impl<'a> Number<'a> {
     /// Whether the value is derived (automatic leading): it shows in parentheses until the person types a value.
     pub(crate) fn derived(mut self, on: bool) -> Self {
         self.derived = on;
+        self
+    }
+
+    /// Enter over text that is no number puts the value back instead of keeping the text. Only the framework's number
+    /// field has this; a length in a unit it has no kind for (picas, ciceros) keeps the text until focus leaves.
+    pub(crate) fn revert_refused(mut self) -> Self {
+        self.revert_refused = true;
         self
     }
 }
@@ -398,7 +418,7 @@ fn measure_step(ui: &mut egui::Ui, id: egui::Id, unit: Unit) -> Option<f64> {
 /// The number field `n` at `at` (or in the flow when `None`), with the id `id`: `Some(Some(v))` when it committed
 /// `v`, `Some(None)` when a field that may be unset (`Number::ignore`) was emptied or its Ignore row picked.
 pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n: Number<'_>) -> Option<Option<f64>> {
-    let Number { label, value, quantity, range, step, presets, ignore, enabled, derived, edit_target } = n;
+    let Number { label, value, quantity, range, step, presets, ignore, enabled, derived, edit_target, revert_refused } = n;
     let clamp = |v: f64| range.as_ref().map_or(v, |r| v.clamp(*r.start(), *r.end()));
     // A length the framework's field cannot spell in the app's way: a unit it has no kind for, or points, where the app
     // reads every unit it knows ("13Q", "5mm", "2H") and the framework's length field has no kind for Q or H. A points
@@ -443,6 +463,9 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
     }
     if !rows.is_empty() {
         field = field.presets(&rows);
+    }
+    if revert_refused {
+        field = field.cancel_rejected_submit();
     }
     let out = match at {
         Some(at) => field.show_at(ui, at),
@@ -655,6 +678,11 @@ pub(crate) fn button(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, label: &
         Some(at) => field.show_at(ui, at),
         None => field.show(ui),
     }
+}
+
+/// The width [`caption`] takes to show the whole of `text`.
+pub(crate) fn caption_width(ui: &egui::Ui, text: &str) -> f32 {
+    Text::new(text.to_owned()).measure_in(ui, craft_behavior::Proposal::Ideal).x.ceil()
 }
 
 /// Text in the panel's caption look at `at` (or in the flow).
