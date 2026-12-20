@@ -1987,6 +1987,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     r
 }
 
+mod others;
 mod size;
 #[cfg(test)]
 mod tests;
