@@ -5,6 +5,13 @@ pub(super) fn transparent(it: &designcraft_doc::Item) -> bool {
     it.involves_transparency()
 }
 
+/// Image Color Settings for an image rendered here. Its pixels are display sRGB, so in a
+/// document whose RGB space is another profile they are read as sRGB, not with that profile.
+fn rendered_colour(d: &designcraft_doc::Document) -> Option<designcraft_doc::ImageColor> {
+    (!designcraft_color::cms::for_document(&d.color_profiles).rgb_is_srgb())
+        .then(|| designcraft_doc::ImageColor { profile: designcraft_doc::ImageProfile::Named(designcraft_color::cms::SRGB.into()), intent: None })
+}
+
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
 /// involve transparency are rasterised whole. Works on a copy of the document made for export.
@@ -51,7 +58,7 @@ pub(super) fn flatten(
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
-                color: None,
+                color: rendered_colour(d),
             });
             it.stroke.weight = 0.0;
             it
@@ -408,7 +415,7 @@ fn rasterize_where_with_links(
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
-            color: None,
+            color: rendered_colour(d),
         });
         img_item.stroke.weight = 0.0;
         img_item.alt_text = it.alt_text.clone();
