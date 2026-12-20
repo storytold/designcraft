@@ -259,9 +259,30 @@ struct TablePlan {
     cells: Vec<(usize, usize, String)>,
 }
 
+/// The page composition sets frame `frame` on: the page under the frame's center.
+fn frame_page(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    frame: designcraft_doc::ItemId,
+) -> Option<usize> {
+    let (spread, parent, item) = match d.find(frame) {
+        Some(loc) => (loc.spread, d.parent_xf(&loc), d.item_at(&loc)?),
+        None => {
+            let p = cache.placement(d, sid, frame)?;
+            (p.spread, p.xf, d.anchored_item(frame)?)
+        }
+    };
+    let designcraft_doc::SpreadRef::Doc(si) = spread else { return None };
+    let x = parent.transform_rect_bbox(item.bounds()).center().x;
+    let sp = d.spread(spread)?;
+    Some(d.first_page_of_spread(si) + sp.page_at_x(x).unwrap_or(0))
+}
+
 /// The page each placed cell of every table in `cs` is shown on, by `(table id, row, col)`.
 /// The first fragment that shows a cell gives its page (a repeated header or footer row shows
-/// in later fragments too); a cell that is not placed has no entry.
+/// in later fragments too); a cell that is not placed has no entry. A cell shows the page
+/// composition sets its frame on, also in a frame across two facing pages.
 fn placed_cell_pages(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -270,17 +291,9 @@ fn placed_cell_pages(
 ) -> std::collections::HashMap<(u64, usize, usize), Option<usize>> {
     let mut pages = std::collections::HashMap::new();
     for ft in &cs.frames {
-        let on = super::table::frame_on_spread(d, cache, sid, ft.frame);
+        let page = frame_page(d, cache, sid, ft.frame);
         for frag in &ft.tables {
             for cell in &frag.cells {
-                let page = on.as_ref().and_then(|(spread, xf)| match *spread {
-                    designcraft_doc::SpreadRef::Doc(si) => {
-                        let at = *xf * cell.rect.center();
-                        let local = d.spread(*spread)?.page_at_x(at.x).unwrap_or(0);
-                        Some(d.first_page_of_spread(si) + local)
-                    }
-                    designcraft_doc::SpreadRef::Parent(_) => None,
-                });
                 pages.entry((frag.table, cell.row, cell.col)).or_insert(page);
             }
         }

@@ -303,6 +303,46 @@ fn convert_all_uses_the_page_each_table_cell_is_placed_on() {
     }
 }
 
+/// #4638 review: a table in a frame across the spine shows the running header of the page
+/// composition sets the frame on (the page under the frame's center), so Convert All to Text
+/// writes that value for its cells too, not the value of the page under each cell.
+#[test]
+fn convert_all_matches_the_page_a_frame_across_the_spine_composes_for() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    let heading = |s: &mut Session, rect: [f64; 4], text: &str| {
+        let r = s.execute("frame.create", &json!({"spread": 1, "rect": rect, "content": "text", "text": text})).unwrap();
+        let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 1})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    };
+    // Pages 2 and 3 meet at x = 612: "Beta" on the left page, "Epsilon" on the right.
+    heading(&mut s, [72.0, 20.0, 400.0, 60.0], "Beta");
+    heading(&mut s, [684.0, 20.0, 1000.0, 60.0], "Epsilon");
+    s.execute("variables.define", &json!({"name": "Chapter Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
+    // The frame's center is on page 3 (right), the narrow table on page 2 (left).
+    let f = s.execute("frame.create", &json!({"spread": 1, "rect": [400, 72, 900, 400], "content": "text", "text": ""})).unwrap();
+    let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setColumnWidth", &json!({"cols": [0, 1], "width": 50})).unwrap();
+    for row in 0..2 {
+        for col in 0..2 {
+            s.execute("table.setCell", &json!({"story": sid.0, "table": table, "row": row, "col": col, "text": c.to_string()})).unwrap();
+        }
+    }
+    let layout = s.execute("table.layout", &json!({"story": sid.0, "table": table})).unwrap();
+    assert!(layout["cells"].as_array().unwrap().iter().all(|cell| cell["page"] == 1), "{layout}");
+    s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let t = d.story(sid).unwrap().tables.get(&table).unwrap();
+    for cell in &t.cells {
+        assert_eq!(cell.text.text, "Epsilon", "the frame's page, not the cell's");
+    }
+}
+
 /// Deleting a variable flattens its instances in table cells too and moves the instances of
 /// later variables down, so cells keep showing the same text.
 #[test]
