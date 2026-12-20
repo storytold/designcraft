@@ -109,7 +109,7 @@ How to read an entry:
 **Transform Anchored Image Content**
 
 ```text
-{story?, index? (default: selected anchored object), dx?, dy?, scale?} — move or scale graphic content while keeping its anchored frame unchanged
+{story?, index? (default: selected anchored object), table?, row?, col? (the cell holding it, all three or none), dx?, dy?, scale?} — move or scale graphic content while keeping its anchored frame unchanged
 ```
 
 ### `anchored.insert`
@@ -117,7 +117,7 @@ How to read an entry:
 **Insert Anchored Object…** · menu: Object › Anchored Object
 
 ```text
-{ids, story?, pos? (default: the text insertion point), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)} — moves the items into the text
+{ids, story?, pos? (default: the text insertion point, in story text or a table cell), table?, row?, col? (a cell of `story`, all three or none), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)} — moves the items into the text
 ```
 
 ### `anchored.linkCaption`
@@ -133,7 +133,7 @@ How to read an entry:
 **Anchored Objects**
 
 ```text
-{story?} → [{story, index, pos, position, size}]
+{story?} → [{story, index, pos, position, size, table?, row?, col?}] in reading order (a table's cells at its anchor, row-major); index and pos are in the cell's story
 ```
 
 ### `anchored.options`
@@ -141,7 +141,7 @@ How to read an entry:
 **Anchored Object Options…** · menu: Object › Anchored Object
 
 ```text
-{story?, index? (default: the selected anchored object, else the one at the insertion point), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)}
+{story?, index? (default: the selected anchored object, else the one at the insertion point), table?, row?, col? (the cell holding it, all three or none), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)}
 ```
 
 ### `anchored.release`
@@ -149,7 +149,7 @@ How to read an entry:
 **Release** · menu: Object › Anchored Object
 
 ```text
-{story?, index? (default: the selected anchored object, else the one at the insertion point)} — puts the object back on the page where it is now and removes it from the text
+{story?, index? (default: the selected anchored object, else the one at the insertion point), table?, row?, col? (the cell holding it, all three or none)} — puts the object back on the page where it is now and removes it from the text
 ```
 
 ### `anchored.resize`
@@ -157,7 +157,7 @@ How to read an entry:
 **Resize Anchored Object**
 
 ```text
-{story?, index? (default: the selected anchored object), from: rect, to: rect (the object's bounds before and after, in its own space: [x0, y0, x1, y1]), content?: bool (scale its content with it; default: the frame alone resizes and crops it from the sides that moved)} — the text then places it again and reflows around it
+{story?, index? (default: the selected anchored object), table?, row?, col? (the cell holding it, all three or none), from: rect, to: rect (the object's bounds before and after, in its own space: [x0, y0, x1, y1]), content?: bool (scale its content with it; default: the frame alone resizes and crops it from the sides that moved)} — the text then places it again and reflows around it
 ```
 
 ### `anchored.select`
@@ -165,7 +165,7 @@ How to read an entry:
 **Select Anchored Object**
 
 ```text
-{story, index} — selects the anchored object as an object (the Selection tool clicking it); Delete removes it from the text, anchored.resize / options / release act on it
+{story, index, table?, row?, col? (the cell holding it, all three or none)} — selects the anchored object as an object (the Selection tool clicking it); Delete removes it from the text, anchored.resize / options / release act on it
 ```
 
 ## app
@@ -3133,7 +3133,7 @@ How to read an entry:
 **Place Loaded Graphic**
 
 ```text
-{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id}
+{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id, story?, table?, row?, col? (all four or none: a table cell; an empty or graphic cell becomes a graphic cell, a cell with text gets an inline anchored graphic), pos?: cell text byte for an inline graphic (default: the end of the cell's text)}
 ```
 
 ### `place.grid`
@@ -3440,6 +3440,14 @@ How to read an entry:
 
 ```text
 {} → [{story, parent, outOfDate}]
+```
+
+### `story.marks`
+
+**Story Markers**
+
+```text
+{story?: id (default the text selection's story), table?: id, row?: int, col?: int (a cell of `story`, all three or none), from?: byte offset, to?: byte offset (default the whole text)} → {story, points: [{kind, pos, index, id?, target?}], spans: [{start, end, conditions, change}]}
 ```
 
 ### `story.options`

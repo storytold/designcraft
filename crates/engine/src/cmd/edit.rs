@@ -241,8 +241,9 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
 /// what was copied here (or `formatted` is forced), else plain text in the insertion format.
 /// With `formatted`, objects copied last paste as anchored objects when `text` is absent (the
-/// system clipboard still holds their copy); other text was copied in another app since. Objects
-/// pasted into a table cell paste as their stories' text.
+/// system clipboard still holds their copy); other text was copied in another app since. Copied
+/// objects paste as anchored objects in story text or a text cell (a graphic cell refuses them),
+/// and as their stories' text in footnote text.
 fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     if super::table::is_graphic_cell(&s.doc()?.doc, t.story, t.cell) {
@@ -251,17 +252,29 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     let clip = s.text_clipboard.clone();
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
     if own
-        && t.cell.is_none()
+        && t.cell.is_none_or(|c| c.footnote_id().is_none())
         && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
         if !list.is_empty() {
+            // A graphic cell hides its text, so objects anchored there would not show.
+            let graphic_cell = t.cell.is_some_and(|c| {
+                s.doc()
+                    .ok()
+                    .and_then(|st| st.doc.story(t.story)?.find_table(c.table)?.cell(c.row, c.col).map(|x| x.graphic.is_some()))
+                    .unwrap_or(false)
+            });
+            if graphic_cell {
+                return Err(super::bad("edit.paste", "this cell holds a graphic; convert it to a text cell first"));
+            }
             return s.edit(|d, sel| {
-                let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
+                let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let del = r.start.min(st.len())..r.end.min(st.len());
                 st.delete(del.clone());
-                d.adjust_text_ranges(t.story, del, 0);
+                if t.cell.is_none() {
+                    d.adjust_text_ranges(t.story, del, 0);
+                }
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
                 let mut fresh = list.clone();
@@ -277,7 +290,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 // Objects from another document keep their colours here too (#1743).
                 let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh);
                 super::style::drop_adopted_taken_shortcuts(d, &adopted);
-                let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
+                let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 Ok(json!({"pos": end, "anchored": list.len()}))
             });
@@ -1502,7 +1515,7 @@ mod paste_tests {
         s.edit(|d, _| {
             let it = d.item(g).cloned().ok_or(designcraft_doc::DocError::NoItem(g))?;
             let sid = d.item(f).and_then(|i| i.text_frame()).map(|t| t.story).ok_or(designcraft_doc::DocError::NoItem(f))?;
-            super::super::anchored::anchor_items(d, sid, 0, vec![it], &Default::default())?;
+            super::super::anchored::anchor_items(d, sid, None, 0, vec![it], &Default::default())?;
             Ok(())
         })
         .unwrap();

@@ -3306,3 +3306,92 @@ fn text_on_a_path_threads_into_a_frame_whose_table_stays_in_that_frame() {
     let with_table: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(i, _)| i).collect();
     assert_eq!(with_table, [1], "the table is set in the frame, not on the path");
 }
+
+#[test]
+fn a_frame_pasted_at_a_cell_caret_is_anchored_in_that_cell() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    caret_in_cell(&mut s, sid, tid, 1, 0);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let list = s.execute("anchored.list", &json!({"story": sid})).unwrap();
+    let objects = list.as_array().unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!((objects[0]["table"].as_u64(), objects[0]["row"].as_u64(), objects[0]["col"].as_u64()), (Some(tid), Some(1), Some(0)));
+    let height = objects[0]["size"][1].as_f64().unwrap();
+    // The row grows to the object's height.
+    let st = s.doc().unwrap();
+    let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+    let tf = &cs.frames[0].tables[0];
+    assert!(tf.cell(1, 0).unwrap().rect.height() >= height);
+    // The caret follows the objects, in the same cell.
+    let caret = st.selection.text.unwrap();
+    assert_eq!(caret.cell, Some(doc::CellAddr { table: tid, row: 1, col: 0 }));
+    assert!(caret.focus > 0);
+}
+
+/// Paste a copied frame at the start of cell `(row, col)` of table `tid` in story `sid`, as an
+/// anchored object.
+fn paste_frame_in_cell(s: &mut Session, sid: u64, tid: u64, row: usize, col: usize) {
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    caret_in_cell(s, sid, tid, row, col);
+    s.execute("edit.paste", &json!({})).unwrap();
+}
+
+/// Each anchored object `anchored.list` lists in story `sid`: its cell (`None` in the story's own
+/// text) and its item id.
+fn anchored_items(s: &mut Session, sid: u64) -> Vec<(Option<doc::CellAddr>, u64)> {
+    let list = s.execute("anchored.list", &json!({"story": sid})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            let cell = o["table"].as_u64().map(|table| doc::CellAddr {
+                table,
+                row: o["row"].as_u64().unwrap() as usize,
+                col: o["col"].as_u64().unwrap() as usize,
+            });
+            let st = d.text_story(doc::StoryId(sid), cell).unwrap();
+            (cell, st.objects[o["index"].as_u64().unwrap() as usize].item.id.0)
+        })
+        .collect()
+}
+
+#[test]
+fn merging_cells_keeps_their_anchored_objects() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in cell (0, 0), so the owner of the merge has text of its own.
+    s.execute("text.insert", &json!({"text": "A1"})).unwrap();
+    paste_frame_in_cell(&mut s, sid, tid, 0, 1);
+    let before = anchored_items(&mut s, sid);
+    assert_eq!(before.len(), 1);
+    s.execute("table.merge", &json!({"story": sid, "table": tid, "row": 0, "cols": [0, 1]})).unwrap();
+    check(&s);
+    let after = anchored_items(&mut s, sid);
+    assert_eq!(after.len(), 1, "the merged-away cell's object is still listed");
+    assert_eq!(after[0].0, Some(doc::CellAddr { table: tid, row: 0, col: 0 }), "in the merged cell");
+    assert_eq!(after[0].1, before[0].1, "as the same item");
+}
+
+#[test]
+fn converting_a_table_to_text_keeps_its_anchored_objects() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "A1"})).unwrap();
+    paste_frame_in_cell(&mut s, sid, tid, 0, 1);
+    let before = anchored_items(&mut s, sid);
+    assert_eq!(before.len(), 1);
+    s.execute("table.convertToText", &json!({"table": tid})).unwrap();
+    check(&s);
+    let after = anchored_items(&mut s, sid);
+    assert_eq!(after.len(), 1, "the cell's object is still listed");
+    assert_eq!(after[0].0, None, "in the story's own text");
+    assert_eq!(after[0].1, before[0].1, "as the same item");
+}

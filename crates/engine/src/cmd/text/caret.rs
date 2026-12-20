@@ -401,6 +401,7 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
                 (piece.text.len(), b..end)
             } else {
                 // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
+                // Its tables are inserted again under ids free only in the receiving text.
                 let piece_len = st.slice(r.clone()).len();
                 (piece_len, st.move_text(r.clone(), b))
             };
@@ -414,7 +415,8 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
                 d.move_text_ranges(sid, r, at);
             }
         }
-        // The dropped tables get ids free in the whole story's tree, not only in the receiving text.
+        // Copied and moved tables get ids free in the whole story's tree, not only in the
+        // receiving text.
         crate::cmd::edit::fresh_pasted_tables(d, sid, cell, &before)?;
         Ok(json!({"moved": piece_len, "at": at}))
     })

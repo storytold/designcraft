@@ -551,6 +551,12 @@ impl Exporter<'_> {
             _ => Vec::new(),
         };
         for (object, transform, index, clips) in anchored_objects(ft, xf) {
+            // An object its clipping cells hide entirely (a nested table's object outside its
+            // container cell) is left out.
+            let shown = clips.iter().map(|p| p.bounding_box()).reduce(|a, b| a.intersect(b));
+            if shown.is_some_and(|r| r.area() <= 0.0) {
+                continue;
+            }
             // Objects in footnotes and cells have no anchor in `story`.
             let at = index.and_then(|i| marks.get(i)).map(|&b| (story, b));
             let outer = std::mem::replace(&mut self.tag_anchor, at);
@@ -665,28 +671,34 @@ fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> des
 /// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its
 /// parent's transform (`xf`: `ft`'s text space → spread), for one anchored in `ft`'s own story its
 /// index among the story's objects, and the outlines (spread space, outermost first) of the
-/// clipping cells it sits in.
+/// cells that clip it: the cells around it with Clip Contents to Cell, and the container cells of
+/// the nested tables it sits in, which clip those tables' text.
 fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>, Vec<BezPath>)> {
     let mut out = Vec::new();
-    let mut pending: Vec<(&designcraft_compose::FrameText, Affine, bool, Vec<BezPath>)> = vec![(ft, xf, true, Vec::new())];
-    while let Some((frame, transform, own, clips)) = pending.pop() {
+    // Each frame with its transform, whether it is `ft` itself, the clips of its objects, and the
+    // clip it adds to its tables' cells (the outline of its own cell).
+    let mut pending: Vec<(&designcraft_compose::FrameText, Affine, bool, Vec<BezPath>, Option<BezPath>)> = vec![(ft, xf, true, Vec::new(), None)];
+    while let Some((frame, transform, own, clips, bound)) = pending.pop() {
         for object in &frame.objects {
             out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index), clips.clone()));
         }
         for note in &frame.notes {
             if let Some(frame) = note.text.frames.first() {
-                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false, clips.clone()));
+                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false, clips.clone(), None));
             }
         }
         for cell in frame.tables.iter().flat_map(|t| &t.cells) {
             if let Some(frame) = cell.text.frames.first() {
                 // Clip Contents to Cell clips the cell's anchored objects as it clips its text,
-                // inside the clips of the cells around it.
+                // inside the clips of the cells around it; a nested table's container cell clips
+                // the objects in its cells.
                 let mut clips = clips.clone();
+                clips.extend(bound.clone());
+                let outline = transform * cell.rect.to_path(0.1);
                 if cell.clip_contents {
-                    clips.push(transform * cell.rect.to_path(0.1));
+                    clips.push(outline.clone());
                 }
-                pending.push((frame, transform * cell.text_xf(), false, clips));
+                pending.push((frame, transform * cell.text_xf(), false, clips, Some(outline)));
             }
         }
     }
