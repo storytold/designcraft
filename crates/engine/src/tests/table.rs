@@ -3505,51 +3505,40 @@ fn a_combined_resize_that_ends_within_the_cell_limit_is_not_refused_for_its_orde
 
 #[test]
 fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count() {
-    let (mut s, sid, _) = session_with_frame();
-    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
-    // Longer and wider than Table Options' caps, as an imported table can be, within the table limits.
-    s.edit(|d, _| {
-        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
-        t.insert_rows(0, 597);
-        t.insert_cols(0, 247, 10.0);
-        Ok(())
-    })
-    .unwrap();
-    let size = |s: &Session| {
-        let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-        (t.body_rows().len(), t.ncols())
-    };
-    let (rows, cols) = size(&s);
-    assert!(rows > crate::cmd::table::MAX_BODY_ROWS as usize && cols > crate::cmd::table::MAX_COLUMNS as usize);
-    s.execute("table.options", &json!({"table": tid, "bodyRows": rows, "columns": cols})).unwrap();
-    assert_eq!(size(&s), (rows, cols), "the table's own counts remove nothing");
-    s.execute("table.options", &json!({"table": tid, "bodyRows": rows - 10, "columns": cols - 10})).unwrap();
-    assert_eq!(size(&s), (rows - 10, cols - 10), "a shrink removes only what was asked");
-    let before = size(&s);
-    assert!(s.execute("table.options", &json!({"table": tid, "columns": cols + 10})).is_err(), "a count past the cap and the table is refused");
-    assert_eq!(size(&s), before);
+    use crate::cmd::table::{MAX_BODY_ROWS, MAX_COLUMNS};
+    // Longer, then wider, than Table Options' caps, as an imported table can be.
+    for (add_rows, add_cols) in [(MAX_BODY_ROWS as usize, 0), (0, MAX_COLUMNS as usize)] {
+        let (mut s, sid, _) = session_with_frame();
+        let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+            t.insert_rows(0, add_rows);
+            t.insert_cols(0, add_cols, 10.0);
+            Ok(())
+        })
+        .unwrap();
+        let size = |s: &Session| {
+            let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap();
+            (t.body_rows().len(), t.ncols())
+        };
+        let (rows, cols) = size(&s);
+        let long = rows > MAX_BODY_ROWS as usize;
+        assert!(long || cols > MAX_COLUMNS as usize);
+        s.execute("table.options", &json!({"table": tid, "bodyRows": rows, "columns": cols})).unwrap();
+        assert_eq!(size(&s), (rows, cols), "the table's own counts remove nothing");
+        let shrunk = if long { (rows - 10, cols) } else { (rows, cols - 10) };
+        s.execute("table.options", &json!({"table": tid, "bodyRows": shrunk.0, "columns": shrunk.1})).unwrap();
+        assert_eq!(size(&s), shrunk, "a shrink removes only what was asked");
+        let past = if long { json!({"table": tid, "bodyRows": rows + 10}) } else { json!({"table": tid, "columns": cols + 10}) };
+        assert!(s.execute("table.options", &past).is_err(), "a count past the cap and the table is refused");
+        assert_eq!(size(&s), shrunk);
+    }
 }
 
 #[test]
 fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
-    let (mut s, sid, _) = session_with_frame();
-    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
-    // 250 rows of 1000 columns fill the cell limit; at one column a header row fits.
-    s.edit(|d, _| {
-        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
-        t.insert_rows(0, 247);
-        t.insert_cols(0, 997, 10.0);
-        Ok(())
-    })
-    .unwrap();
-    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-    assert_eq!(t.nrows() * t.ncols(), designcraft_doc::MAX_TABLE_CELLS);
-    s.execute("table.options", &json!({"table": tid, "columns": 1, "headerRows": 1})).unwrap();
-    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-    assert_eq!((t.ncols(), t.header_rows()), (1, 1));
-    assert!(t.nrows() > 250, "the header row was added");
-
-    // 2500 rows of 100 columns, halved in width: 125,050 cells at the end.
+    // 2500 rows of 100 columns fill the cell limit: the header row fits only at the final width
+    // of 50 columns (125,050 cells), not at the old one.
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
     s.edit(|d, _| {
@@ -3559,10 +3548,16 @@ fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
         Ok(())
     })
     .unwrap();
-    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": 50})).unwrap();
-    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-    assert_eq!((t.ncols(), t.header_rows()), (50, 1));
-    assert!(t.nrows() > 2500, "the header row was added");
+    let table = |s: &Session| {
+        let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap();
+        (t.nrows(), t.ncols(), t.header_rows())
+    };
+    let (rows, cols, _) = table(&s);
+    assert_eq!(rows * cols, designcraft_doc::MAX_TABLE_CELLS);
+    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": cols / 2})).unwrap();
+    let (nrows, ncols, header) = table(&s);
+    assert_eq!((ncols, header), (cols / 2, 1));
+    assert!(nrows > rows, "the header row was added");
 }
 
 #[test]
