@@ -480,15 +480,28 @@ fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Every spelling of a missing style gets the same closest face.
 #[test]
-fn spellings_of_a_missing_style_get_the_same_closest_face() {
+fn repeated_missing_styles_do_not_queue_behind_another_cache_reader() {
+    use std::sync::mpsc;
+    use std::time::Duration;
     let db = FontDb::with_font_dirs(Vec::new());
     db.load_system_fonts();
     let closest = db.face(FALLBACK_FAMILY, "Light");
-    for style in ["Light", "LIGHT", "L i-ghT"] {
-        assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
-    }
+    let held = db.styles_tried.read().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let finished = std::thread::scope(|scope| {
+        let lookup = scope.spawn(|| {
+            for style in ["Light", "LIGHT", "L i-ghT"] {
+                assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
+            }
+            done_tx.send(()).unwrap();
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        lookup.join().unwrap();
+        finished
+    });
+    assert!(finished.is_ok(), "cached misses must share read access instead of serializing lookup threads");
 }
 
 /// Fonts a Flatpak sandbox shows from the host (#2576) and fonts in the suite's font store
