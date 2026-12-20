@@ -148,7 +148,18 @@ pub(crate) fn merged_settings(base: &DocSettings, entries: &Map<String, Value>) 
         crate::EngineError::BadParams { msg, .. } => msg,
         e => e.to_string(),
     })?;
-    serde_json::from_value(new).map_err(|e| e.to_string())
+    let settings: DocSettings = serde_json::from_value(new).map_err(|e| e.to_string())?;
+    // A spacing of 0 or less would draw grid lines without end in every new document.
+    for (key, v) in [
+        ("grid.horizontal", settings.grid.horizontal),
+        ("grid.vertical", settings.grid.vertical),
+        ("baselineGrid.increment", settings.baseline_grid.increment),
+    ] {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(format!("{key} must be more than 0"));
+        }
+    }
+    Ok(settings)
 }
 
 /// `stored` with `prefs.set`'s `documentDefaults` applied: objects merge one level deep into the
@@ -325,6 +336,8 @@ mod tests {
             json!({"scaleStrokes": false, "documentDefaults": {"marginColor": "red"}}),
             json!({"documentDefaults": {"grid": {"subdivisions": "many"}}}),
             json!({"documentDefaults": {"overprintBlack": !factory.overprint_black}, "defaultUnits": {"keyboardIncrement": 0}}),
+            json!({"documentDefaults": {"grid": {"horizontal": 0}}}),
+            json!({"documentDefaults": 3}),
         ] {
             assert!(s.execute("prefs.set", &bad).is_err(), "{bad}");
             assert_eq!(s.execute("prefs.set", &json!({})).unwrap(), before, "{bad}");
@@ -358,6 +371,9 @@ mod tests {
         let mut st = designcraft_doc::DocSettings::default();
         prefs.apply_new_document(&mut st, false);
         assert_eq!(st.grid.subdivisions, subdivisions);
+        let file = json!({"scaleStrokes": false, "documentDefaults": null});
+        let prefs: crate::Prefs = serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(prefs.document_defaults.is_empty() && !prefs.scale_strokes, "a documentDefaults that isn't an object loses only itself");
     }
 }
 

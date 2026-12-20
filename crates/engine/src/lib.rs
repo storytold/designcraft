@@ -549,8 +549,17 @@ pub struct Prefs {
     /// Advanced Type, Appearance of Black, glyph fallback): what new documents start with, in
     /// `document.preferences` keys (`cmd::prefs::DOCUMENT_DEFAULT_KEYS`) and value shapes. Only
     /// keys that differ from the factory settings are kept.
-    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty", deserialize_with = "object_or_empty")]
     pub document_defaults: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A JSON object as it is, anything else as an empty map: a `documentDefaults` in `prefs.json` that isn't an object
+/// loses only itself (`Prefs::sanitize` drops bad entries inside one).
+fn object_or_empty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<serde_json::Map<String, serde_json::Value>, D::Error> {
+    Ok(match <serde_json::Value as serde::Deserialize>::deserialize(d)? {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    })
 }
 
 /// Units & Increments for new documents (Preferences with no document open), in the keys
