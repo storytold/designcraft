@@ -191,6 +191,13 @@ pub(super) fn find_change_status(lang: &str, status: &str) -> String {
     crate::i18n::tr(lang, status).to_string()
 }
 
+/// What the live region says for Find/Change's status: the status as the dialog shows it, and the note on clipboard
+/// objects left out when there is one.
+pub(super) fn find_change_announcement(lang: &str, d: &Dialog) -> String {
+    let status = find_change_status(lang, &d.s("status"));
+    if d.b(OBJECTS_LEFT_OUT) { format!("{status}. {}", crate::i18n::tr(lang, "Objects in the clipboard were left out")) } else { status }
+}
+
 /// Find/Change's Search picker, for text, GREP and glyph searches: a change of domain lets go of the bounds a Selection
 /// search keeps.
 pub(super) fn scope_field(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
@@ -1162,6 +1169,21 @@ mod tests {
         assert!(!kit::shows(&h, note));
         kit::click(&mut h, BUTTON, "Change All", 0);
         assert!(kit::shows(&h, note), "status: {}", kit::draft(&h).s("status"));
+    }
+
+    /// The live region reads Find/Change's count in the interface language, as the dialog shows it.
+    #[test]
+    fn find_change_announces_the_count_in_the_interface_language() {
+        let mut app = app_with_text();
+        app.ui.language = "it".into();
+        let mut h = open(app, "findChange", json!({"find": "Hello"}));
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        kit::click(&mut h, BUTTON, "Numero", 0);
+        let said = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
+        assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
+        let shown = find_change_status("it", "1 match(es)");
+        assert_ne!(shown, "1 match(es)", "the catalog has the count");
+        assert!(said.contains(&shown), "{said:?}");
     }
 
     /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token

@@ -199,7 +199,10 @@ fn announce_status(app: &DesignApp, ui: &Ui, d: &mut Dialog) {
         && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
         && !raw.is_empty()
     {
-        craft_ui_widgets::contract::announce(ui.ctx(), crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
+        let lang = &app.ui.language;
+        // Find/Change's counts are stored as English text with the number filled in, which no catalog key matches.
+        let text = if d.id == "findChange" { super::find_forms::find_change_announcement(lang, d) } else { crate::i18n::tr(lang, raw).to_string() };
+        craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
     }
 }
 

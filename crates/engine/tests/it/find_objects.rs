@@ -73,3 +73,16 @@ fn bad_object_criteria_and_changes_are_refused_without_a_change() {
     assert_eq!(*s.doc().unwrap().doc, before, "nothing changed");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step");
 }
+
+/// A path into a stroke type's own fields (a dashed stroke's pattern) finds and changes the strokes of that type.
+#[test]
+fn stroke_type_fields_are_found_and_changed() {
+    let (mut s, frames, _) = shadowed();
+    s.execute("selection.set", &json!({"ids": [frames[0]]})).unwrap();
+    s.execute("object.stroke", &json!({"weight": 1, "type": {"kind": "dashed", "pattern": [3, 2]}})).unwrap();
+    assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern": [3, 2]}})), vec![frames[0].clone()]);
+    let r =
+        s.execute("find.changeObjects", &json!({"attrs": {"stroke.kind": "dashed"}, "change": {"attrs": {"stroke.type.pattern": [4, 1]}}})).unwrap();
+    assert_eq!(r["changed"], 1);
+    assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern": [4, 1]}})), vec![frames[0].clone()]);
+}

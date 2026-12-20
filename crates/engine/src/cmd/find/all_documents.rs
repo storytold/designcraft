@@ -87,6 +87,10 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
             change_request(&st.doc, p)?;
             todo.push(st.uid);
+            // `first` changes only this document, so the others needn't take the request.
+            if first_only {
+                break;
+            }
         }
     }
     if !searchable {
