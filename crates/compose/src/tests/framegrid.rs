@@ -681,6 +681,16 @@ mod grid_tracking {
         });
         let group: Vec<f64> = l[0].iter().filter(|g| g.tcy.is_some()).map(|g| g.adv).collect();
         assert!(group.len() == 3 && group.iter().all(|a| *a > 0.0), "{group:?}");
+        // Glyphs of two sizes keep unequal advances under letter spacing: each gives up its own
+        // share (noted in review).
+        let l = line_with("漢12字漢", tall, true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -8.0, ..Default::default() });
+            st.format_paras(0..11, |p| p.para.letter_space_desired = Some(-0.5));
+            st.format_chars(3..5, |f| f.over.tate_chu_yoko = Some(true));
+            st.format_chars(4..5, |f| f.over.size = Some(6.0));
+        });
+        let group: Vec<f64> = l[0].iter().filter(|g| g.tcy.is_some()).map(|g| g.adv).collect();
+        assert!(group.len() == 2 && group.iter().all(|a| *a > 0.0), "{group:?}");
     }
 
     /// A line's last character gives its half back with a mark after it too: the mark ends the

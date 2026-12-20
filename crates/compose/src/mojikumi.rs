@@ -110,18 +110,23 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
             if !(unit > 0.0 && unit.is_finite() && cluster.iter().any(eligible)) {
                 continue;
             }
-            // The group takes the room once, in equal shares of its glyphs' advances as they
-            // share its em, and every glyph ends up moved by the same half of it: they turn about
-            // one centre, which stays in the middle of the cell.
+            // The group takes the room once, each glyph its advance's share of it (they share the
+            // em equally, and letter spacing can leave them unequal), and every glyph ends up
+            // moved by the same half of it: they turn about one centre, which stays in the middle
+            // of the cell.
             // A negative aki may close cells up, never turn an advance backwards: not the em's,
-            // and not what spacing has left of the group's advance.
+            // and not what spacing has left of the group's advance, nor of any glyph's in it.
             let advance: f64 = cluster.iter().map(|g| g.adv).sum();
             let aki = aki.max(-0.9 * unit.min(advance.max(0.0)));
-            let share = aki / cluster.len() as f64;
-            for (k, g) in cluster.iter_mut().enumerate() {
+            let weight: f64 = cluster.iter().map(|g| g.adv.max(0.0)).sum();
+            let n = cluster.len() as f64;
+            let mut before = 0.0;
+            for g in cluster.iter_mut() {
+                let share = if weight > 0.0 { aki * g.adv.max(0.0) / weight } else { aki / n };
                 g.moji.grid_aki = aki;
                 g.adv += share;
-                g.dx += aki / 2.0 - k as f64 * share;
+                g.dx += aki / 2.0 - before;
+                before += share;
             }
             cluster[0].moji.body += aki;
             continue;
@@ -133,10 +138,11 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
                 continue;
             }
             // A negative aki may close cells up, never turn an advance backwards: not the em's,
-            // and not what tracking has left of the advance, the character's and its marks'
-            // (the last of them carries the tracking). The em grows by what the width does.
+            // and not what tracking has left of the advance: the character's with its marks' (the
+            // last of them carries the tracking), and its own, which is what grows. The em grows
+            // by what the width does.
             let own = own_width(g, letter_space);
-            let advance = g.adv + cluster[i + 1..].iter().take_while(|m| is_mark(m)).map(|m| m.adv).sum::<f64>();
+            let advance = g.adv.min(g.adv + cluster[i + 1..].iter().take_while(|m| is_mark(m)).map(|m| m.adv).sum::<f64>());
             let g = &mut cluster[i];
             let least = -0.9 * unit.min(if own > 0.0 { advance.max(0.0) * unit / own } else { 0.0 });
             let aki = aki.max(least);
