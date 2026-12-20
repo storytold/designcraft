@@ -67,10 +67,13 @@ fn swap_clipboard_services(a: &mut Services, b: &mut Services) {
 impl DesignApp {
     /// What a command is run with once Paste has read its clipboard: the system clipboard for the
     /// person's runs, the control clipboard for control's once a script set it, none otherwise.
-    /// A paste that brings its own text (`ui.paste`, not empty) pastes that text. `Err` is the finished result of a paste that became another command or found nothing.
+    /// A paste that brings its own text (`ui.paste`, not empty) pastes that text. `Err` is the
+    /// finished result of a paste that became another command or found nothing.
     pub(super) fn paste_input(&mut self, id: &str, params: Value, system_clipboard: bool) -> Result<(Value, Vec<String>), Result<Value, String>> {
         let pasted = if system_clipboard {
             self.with_system_clipboard(id, params)
+        } else if self.control_clipboard.routed && self.pastes_a_replaced_copy(id) {
+            return Err(self.nothing_to_paste());
         } else if self.control_clipboard.routed && !params.get("text").and_then(Value::as_str).is_some_and(|t| !t.is_empty()) {
             self.with_control_clipboard(id, params)
         } else {
@@ -81,6 +84,14 @@ impl DesignApp {
             Pasted::Image(image) => Err(self.paste_clipboard_image(image)),
             Pasted::Nothing => Err(self.nothing_to_paste()),
         }
+    }
+
+    /// Paste in Place and Paste Into at an insertion point paste the session's copy and read no
+    /// clipboard text, so after `ui.clipboard.set` they would paste the copy it replaced.
+    fn pastes_a_replaced_copy(&self, id: &str) -> bool {
+        matches!(id, "edit.pasteInPlace" | "edit.pasteInto")
+            && self.session.active().is_some_and(|d| d.selection.text.is_some())
+            && self.control_clipboard.clip.borrow().own.is_none()
     }
 
     /// [`Self::with_system_clipboard`] over the control clipboard.

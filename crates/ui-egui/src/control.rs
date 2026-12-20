@@ -745,6 +745,10 @@ mod automation_contract_tests {
 
         let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
         assert_eq!(refused["ok"], false, "{refused}");
+        // Paste in Place at the caret would paste the copy that `set` replaced: refused.
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.pasteInPlace", "params": {}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
+        assert_eq!(refused["ok"], false, "{refused}");
         assert_eq!(app.session.documents()[1].doc.page(0).unwrap().parent, Some(doc1_parent));
         assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, Some(doc0_parent));
         let d = app.ui.dialog.as_ref().expect("applyParent keeps draft open on refusal");
