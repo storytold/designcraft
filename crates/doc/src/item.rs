@@ -316,7 +316,9 @@ impl Item {
             || self.blend != Default::default()
             || self.effects.any()
             || self.knockout
-            || self.levels.any()
+            || self.levels.fill.any()
+            || self.levels.stroke.any()
+            || self.text_level().is_some_and(Transparency::any)
             || self.graphic().is_some_and(|g| g.transparency.any())
             || self.children().iter().any(|c| c.involves_transparency())
     }
@@ -375,8 +377,13 @@ impl Item {
         self.effects.any()
             || self.levels.fill.effects.any()
             || self.levels.stroke.effects.any()
-            || self.levels.text.effects.any()
+            || self.text_level().is_some_and(|t| t.effects.any())
             || self.graphic().is_some_and(|g| g.transparency.effects.any())
+    }
+
+    /// The text level, on a text frame only: a frame whose text has left keeps none that applies.
+    pub fn text_level(&self) -> Option<&Transparency> {
+        self.is_text_frame().then_some(&self.levels.text)
     }
 
     /// A frame with items pasted into it (Edit › Paste Into): drawn clipped to its path.

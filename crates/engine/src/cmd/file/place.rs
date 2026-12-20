@@ -428,8 +428,9 @@ fn shown_graphic(frame: &Item) -> Option<(&Graphic, Affine)> {
 }
 
 /// A new graphic for `asset` placed with `xf` into a frame. Replacing the one `frame` shows, it
-/// keeps that one's Frame Fitting Options (Auto-Fit, Align From, Crop Amount) and its swatch. Its
-/// clipping path and its own text wrap are not kept: both can be traced from the old image.
+/// keeps that one's Frame Fitting Options (Auto-Fit, Align From, Crop Amount), its swatch and its
+/// graphic-level transparency. Its clipping path and its own text wrap are not kept: both can be
+/// traced from the old image.
 fn replacing_graphic(frame: &Item, asset: AssetId, size: (f64, f64), xf: Affine) -> Graphic {
     let base = Graphic {
         transparency: Default::default(),
@@ -445,7 +446,14 @@ fn replacing_graphic(frame: &Item, asset: AssetId, size: (f64, f64), xf: Affine)
         fill: Default::default(),
     };
     match shown_graphic(frame) {
-        Some((old, _)) => Graphic { auto_fit: old.auto_fit, fit_align: old.fit_align, crop: old.crop, fill: old.fill.clone(), ..base },
+        Some((old, _)) => Graphic {
+            transparency: old.transparency.clone(),
+            auto_fit: old.auto_fit,
+            fit_align: old.fit_align,
+            crop: old.crop,
+            fill: old.fill.clone(),
+            ..base
+        },
         None => base,
     }
 }

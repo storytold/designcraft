@@ -3060,6 +3060,11 @@ pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
             i.opacity = src.opacity;
             i.blend = src.blend;
             i.effects = src.effects.clone();
+            i.levels.fill = src.levels.fill.clone();
+            i.levels.stroke = src.levels.stroke.clone();
+            if i.is_text_frame() && src.is_text_frame() {
+                i.levels.text = src.levels.text.clone();
+            }
         },
         false,
     )
@@ -3239,6 +3244,10 @@ fn effects_all(s: &mut Session, p: &Value) -> Result<Value> {
             let mut patches = Vec::new();
             for (name, v) in given {
                 let level = Level::parse(name).ok_or_else(|| bad(ID, format!("unknown level `{name}`")))?;
+                // `Fill` and `fill` name one level: two patches would each start from its old value.
+                if patches.iter().any(|(l, _)| *l == level) {
+                    return Err(bad(ID, format!("level `{}` given twice", level.id())));
+                }
                 if !v.is_object() {
                     return Err(bad(ID, format!("levels.{name} must be an object")));
                 }
@@ -3629,6 +3638,7 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.levels.text = Default::default();
                         // A text frame made a graphic frame shows the empty graphic frame's X,
                         // unless it carries a style of its own.
                         if t == "graphic" && takes_graphic_x(it) {

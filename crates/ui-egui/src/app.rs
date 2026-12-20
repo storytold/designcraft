@@ -318,6 +318,9 @@ impl DesignApp {
         }
         crate::control::object_style_witness::begin(&ctx, self.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == crate::object_style_dialog::ID));
         self.settle_live_preview();
+        let (text, content) =
+            self.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
+        self.ui.effects_selection_ended(text, content);
         // Input consumers run once, in the live first UI pass, before layout. Hidden logic ticks
         // must not replay shortcuts or dropped files from stale input.
         screen_picker::tick(self, &ctx);

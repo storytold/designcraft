@@ -849,6 +849,13 @@ impl UiState {
         }
         self.effects_level != before
     }
+
+    /// Forgets a text or content selection that has ended, so the next one moves the Effects level again, also while
+    /// neither the Effects panel nor its dialog calls [`Self::follow_effects_level`].
+    pub(crate) fn effects_selection_ended(&mut self, text: bool, content: bool) {
+        self.effects_level_seen.0 &= text;
+        self.effects_level_seen.1 &= content;
+    }
 }
 
 /// Per-document view: zoom (screen points per document point) and the canvas point at the

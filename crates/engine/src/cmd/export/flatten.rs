@@ -152,7 +152,10 @@ fn raster_effects(it: &designcraft_doc::Item) -> bool {
 /// Whether a level other than the object level carries effects.
 fn level_effects(it: &designcraft_doc::Item) -> bool {
     let l = &it.levels;
-    l.fill.effects.any() || l.stroke.effects.any() || l.text.effects.any() || it.graphic().is_some_and(|g| g.transparency.effects.any())
+    l.fill.effects.any()
+        || l.stroke.effects.any()
+        || it.text_level().is_some_and(|t| t.effects.any())
+        || it.graphic().is_some_and(|g| g.transparency.effects.any())
 }
 
 /// A copy of `d` where spread-level objects with soft effects are 300 ppi images of their whole

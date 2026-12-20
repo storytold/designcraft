@@ -456,9 +456,10 @@ impl Renderer {
         // layer before it blends with what is behind.
         let fade = fading.then_some(it);
         // An image's edge is where it is opaque, not the frame: inner shadows, glows and bevels
-        // follow what is painted when the frame holds a graphic. On a level's proxy they follow
-        // what that level paints: the glyphs of the Text level, the band of the Stroke level.
-        let painted = (self.proxy.is_some() || matches!(it.content, Content::Graphic(_))).then_some((it, page));
+        // follow what is painted when the frame holds a graphic. On the Stroke and Text levels'
+        // proxies they follow what that level paints: the band of the stroke, the glyphs. The
+        // Fill level's edge is the path, as the object level's is, so its choke applies.
+        let painted = (matches!(self.proxy, Some(Level::Stroke | Level::Text)) || matches!(it.content, Content::Graphic(_))).then_some((it, page));
         // Inner shadow, clipped to the shape.
         if e.inner_shadow.on
             && let Some(c) = doc.resolve_color(&e.inner_shadow.color, 1.0)

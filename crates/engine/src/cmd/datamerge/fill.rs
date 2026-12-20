@@ -706,14 +706,16 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
         return;
     };
     let (nw, nh) = image.natural;
-    let Some(inner) = doc.item(item).map(|it| it.inner_bounds()) else {
+    // A graphic the placeholder already shows passes on its graphic-level transparency.
+    let Some((inner, transparency)) = doc.item(item).map(|it| (it.inner_bounds(), it.graphic().map(|g| g.transparency.clone()).unwrap_or_default()))
+    else {
         report.warnings.push(format!("Record {record}, field {field}: missing image {cell}."));
         report.missing.push(MissingImage { record, field: field.to_string(), path: cell.to_string() });
         return;
     };
     let mode = fitting_of(&options.fitting);
     let mut g = Graphic {
-        transparency: Default::default(),
+        transparency,
         layer_options: None,
         asset: AssetId(0),
         size: (nw, nh),

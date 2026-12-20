@@ -315,7 +315,8 @@ impl Renderer {
     /// Fill, content and stroke of a leaf item, without the object level's opacity, blend or
     /// effects. Each part is drawn at its level ([`Renderer::draw_level`]).
     pub(crate) fn draw_body(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
-        self.draw_level(ctx, f, it, Level::Fill, bp, xf, page, |_, ctx| draw_body_fill(ctx, f, it, bp, xf));
+        let body = Body { it, bp, xf, page };
+        self.draw_level(ctx, f, body, Level::Fill, |_, ctx| draw_body_fill(ctx, f, it, bp, xf));
         // Content.
         match &it.content {
             Content::Graphic(g) => {
@@ -323,7 +324,7 @@ impl Renderer {
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
                 // The graphic level, its shadow included, stays inside the frame.
-                self.draw_level(ctx, f, it, Level::Graphic, bp, xf, page, |me, ctx| {
+                self.draw_level(ctx, f, body, Level::Graphic, |me, ctx| {
                     let hidden = it.has_pdf_layer_override().then(|| it.pdf_hidden_layers.clone());
                     let previous = HIDDEN_LAYERS.with(|h| h.replace(hidden));
                     me.draw_graphic(ctx, f, g, xf);
@@ -344,7 +345,7 @@ impl Renderer {
             Content::Text(tf) => {
                 let cs = self.story(f, tf.story, page);
                 if let Some(ft) = cs.frame(it.id) {
-                    self.draw_level(ctx, f, it, Level::Text, bp, xf, page, |me, ctx| match &tf.options.path {
+                    self.draw_level(ctx, f, body, Level::Text, |me, ctx| match &tf.options.path {
                         Some(pt) => me.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
                         None => me.draw_text(ctx, f, &cs, ft, xf * f.doc.text_local(it)),
                     });
@@ -376,7 +377,7 @@ impl Renderer {
         }
         // Stroke, its gap colour and arrowheads.
         if !it.stroke.is_none() {
-            self.draw_level(ctx, f, it, Level::Stroke, bp, xf, page, |me, ctx| {
+            self.draw_level(ctx, f, body, Level::Stroke, |me, ctx| {
                 let op = overprints(f, &it.stroke.swatch, it.stroke.tint, it.stroke.overprint);
                 if op {
                     ctx.set_transform(f.view * xf);
@@ -395,18 +396,8 @@ impl Renderer {
     /// effects is drawn through the object's effect code on the level's proxy ([`fx::level_proxy`]),
     /// whose inner effects follow what it paints. In a group's silhouette, only the level's feathers
     /// apply, as for the object level.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_level(
-        &mut self,
-        ctx: &mut RenderContext,
-        f: &Frame,
-        it: &Item,
-        level: Level,
-        bp: &BezPath,
-        xf: Affine,
-        page: ShownOn,
-        part: impl FnOnce(&mut Self, &mut RenderContext),
-    ) {
+    fn draw_level(&mut self, ctx: &mut RenderContext, f: &Frame, body: Body<'_>, level: Level, part: impl FnOnce(&mut Self, &mut RenderContext)) {
+        let Body { it, bp, xf, page } = body;
         let Some(t) = fx::level_of(it, level).filter(|t| !t.is_default()) else {
             part(self, ctx);
             return;
@@ -433,4 +424,14 @@ impl Renderer {
             ctx.pop_layer();
         }
     }
+}
+
+/// The leaf item [`Renderer::draw_level`] draws a part of: the item, its outline, the transform
+/// from its frame space and the page it is shown on.
+#[derive(Clone, Copy)]
+struct Body<'a> {
+    it: &'a Item,
+    bp: &'a BezPath,
+    xf: Affine,
+    page: ShownOn,
 }

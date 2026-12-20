@@ -50,6 +50,16 @@ fn levels_report_a_fill_opacity_that_differs_as_mixed() {
     assert_eq!((stroke["mixed"]["opacity"].as_bool(), stroke["opacity"].is_number()), (Some(false), true), "{stroke}");
 }
 
+/// The Eyedropper carries the fill level, which holds a pasted SVG path's paint opacity.
+#[test]
+fn match_attributes_carries_the_fill_level() {
+    let mut s = new_doc();
+    let (a, b) = (frame(&mut s, 0.0), frame(&mut s, 60.0));
+    s.execute("object.opacity", &json!({"ids": [a.0], "opacity": 0.4, "level": "fill"})).unwrap();
+    s.execute("object.matchAttributes", &json!({"from": a.0, "ids": [b.0]})).unwrap();
+    assert_eq!(level(&s, b, Level::Fill), level(&s, a, Level::Fill));
+}
+
 /// One story threaded through two frames, with text in both: (first frame, second frame, story).
 fn two_frame_thread(s: &mut Session) -> (ItemId, ItemId, StoryId) {
     let text = (0..40).map(|i| format!("Line {i} of the threaded story.")).collect::<Vec<_>>().join(" ");

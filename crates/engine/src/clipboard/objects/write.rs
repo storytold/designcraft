@@ -612,7 +612,9 @@ fn level_opacity(t: &Transparency) -> f64 {
     if t.blend == BlendMode::Normal && !t.effects.any() { f64::from(t.opacity.clamp(0.0, 1.0)) } else { 1.0 }
 }
 
-/// `paint` with its opacity (a gradient's, stop by stop) multiplied by `k`.
+/// `paint` with its opacity (a gradient's, stop by stop) multiplied by `k`. A gradient faded this
+/// way drops its swatch hint, so the reader neither makes the named swatch from faded stops nor
+/// takes an existing swatch of that name in place of them.
 fn with_opacity(paint: co::Paint, k: f64) -> co::Paint {
     if k.is_nan() || k >= 1.0 {
         return paint;
@@ -626,6 +628,7 @@ fn with_opacity(paint: co::Paint, k: f64) -> co::Paint {
             for stop in &mut g.stops {
                 stop.opacity *= k;
             }
+            g.swatch = None;
             co::Paint::Gradient(g)
         }
         other => other,

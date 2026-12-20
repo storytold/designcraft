@@ -1161,7 +1161,13 @@ mod framework {
         let id = cid(ui, "clear-all");
         let tip = tr("Clear all effects and make object opaque");
         if bottom_button(ui, sub(b, end - 84.0, 0.0, 22.0, 20.0), id, "none", &tip, editable) {
-            let _ = app.run("object.clearEffects", json!({"opaque": true}));
+            // A Direct-Selected graphic shows only its Graphic level: Clear All clears that one.
+            let p = if info.available == [designcraft_doc::Level::Graphic] {
+                json!({"level": "graphic", "opaque": true})
+            } else {
+                json!({"opaque": true})
+            };
+            let _ = app.run("object.clearEffects", p);
         }
         let id = cid(ui, "fx");
         let tip = tr("Add an object effect to the selected target");

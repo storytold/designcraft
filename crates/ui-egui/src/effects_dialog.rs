@@ -328,15 +328,26 @@ pub(crate) fn switch(fx: &mut Value, page: &str, on: bool) {
 }
 
 /// The `object.effects` params the dialog stands for: the levels whose draft differs from how the
-/// dialog opened on them, each with its effects, opacity and blend mode.
+/// dialog opened on them, each with only the effect settings, opacity and blend mode that differ.
+/// The dialog opens on the first object's values, so a setting the user left alone stays as each
+/// object has it. A level the dialog has no opened values for gets all three.
 pub fn params(d: &Dialog) -> Value {
     let opened = d.fields.get(OPENED).and_then(Value::as_object);
     let levels: serde_json::Map<String, Value> = draft_levels(d)
         .into_iter()
-        .filter(|(k, v)| opened.and_then(|o| o.get(k)) != Some(v))
-        .map(|(k, v)| {
-            let p = json!({"effects": v["fx"].clone(), "opacity": v["opacity"].as_f64().unwrap_or(1.0), "blend": v["blend"].as_str().unwrap_or("Normal")});
-            (k, p)
+        .filter_map(|(k, v)| {
+            let Some(was) = opened.and_then(|o| o.get(&k)) else {
+                let p = json!({"effects": v["fx"].clone(), "opacity": v["opacity"].as_f64().unwrap_or(1.0), "blend": v["blend"].as_str().unwrap_or("Normal")});
+                return Some((k, p));
+            };
+            let diff = changed_fields(&v, was)?;
+            let mut p = serde_json::Map::new();
+            for (from, to) in [("fx", "effects"), ("opacity", "opacity"), ("blend", "blend")] {
+                if let Some(x) = diff.get(from) {
+                    p.insert(to.into(), x.clone());
+                }
+            }
+            Some((k, Value::Object(p)))
         })
         .collect();
     let mut p = json!({"ids": d.fields.get("ids").cloned().unwrap_or(json!([])), "levels": levels});
@@ -344,6 +355,19 @@ pub fn params(d: &Dialog) -> Value {
         p["globalLight"] = json!(a);
     }
     p
+}
+
+/// The fields of `now` that differ from `was`, objects compared field by field; None when nothing
+/// differs.
+fn changed_fields(now: &Value, was: &Value) -> Option<Value> {
+    match (now, was) {
+        (Value::Object(n), Value::Object(w)) => {
+            let diff: serde_json::Map<String, Value> =
+                n.iter().filter_map(|(k, v)| changed_fields(v, w.get(k).unwrap_or(&Value::Null)).map(|x| (k.clone(), x))).collect();
+            (!diff.is_empty()).then_some(Value::Object(diff))
+        }
+        _ => (now != was).then(|| now.clone()),
+    }
 }
 
 /// Whether `params` change anything: a level or the global light.
@@ -1100,11 +1124,13 @@ pub(crate) mod form {
                     }
                     Text::new(summary(&lang, d)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 });
-                Stack::new().id_salt("effects_settings").fill_width().show(ui, |ui, _| {
+                // The settings of each level are fields of their own: a value typed and not yet committed is dropped when
+                // another level is shown, never committed into that level.
+                let level = d.fields.get("level").and_then(Value::as_str).unwrap_or("object").to_owned();
+                Stack::new().id_salt(("effects_settings", level.clone())).fill_width().show(ui, |ui, _| {
                     page(view, ui, d, &shown);
                     // Feathers on the Stroke and Text levels fade from the frame's edge, not the stroke's or the glyphs'.
-                    let level = d.fields.get("level").and_then(Value::as_str).unwrap_or("object");
-                    if FEATHER_PAGES.contains(&shown.as_str()) && matches!(level, "stroke" | "text") {
+                    if FEATHER_PAGES.contains(&shown.as_str()) && matches!(level.as_str(), "stroke" | "text") {
                         Text::new(tr(FEATHER_NOTE)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     }
                 });
@@ -1155,6 +1181,21 @@ mod tests {
         let before = d.fields.clone();
         set(&mut d, &[], json!(1));
         assert_eq!(d.fields, before, "an empty path changes nothing (and doesn't panic)");
+    }
+
+    /// Across a selection the dialog opens on the first object's values: a level sends only what
+    /// was edited on it, so the other objects keep their own opacity and effect settings.
+    #[test]
+    fn a_level_sends_only_the_settings_edited_on_it() {
+        let fill = json!({"opacity": 0.4, "blend": "Normal", "fx": {"dropShadow": {"on": false, "distance": 7.0}}});
+        let mut d = Dialog::new(ID, json!({"ids": [1, 2], "level": "fill", "levels": {}, "opacity": 0.4, "blend": "Normal", "fx": fill["fx"]}));
+        d.fields.insert(OPENED.into(), json!({ "fill": fill }));
+        d.fields.insert("blend".into(), json!("Multiply"));
+        set(&mut d, &["dropShadow", "on"], json!(true));
+        let sent = &params(&d)["levels"]["fill"];
+        assert_eq!(sent["blend"], "Multiply", "{sent}");
+        assert_eq!(sent["effects"], json!({"dropShadow": {"on": true}}), "{sent}");
+        assert!(sent.get("opacity").is_none(), "{sent}");
     }
 
     #[test]
