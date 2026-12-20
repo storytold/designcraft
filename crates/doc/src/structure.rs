@@ -158,6 +158,7 @@ pub fn pdf_para_role(doc: &Document, para_style: &str, story_role: StructRole) -
         h if h.len() == 2 && h.starts_with('h') => {
             return ParaRole::Heading(h[1..].parse::<u8>().unwrap_or(1).clamp(1, 6));
         }
+        "p" => return ParaRole::P,
         "blockquote" => return ParaRole::BlockQuote,
         _ => {}
     }

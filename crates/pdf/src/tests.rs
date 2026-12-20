@@ -1102,6 +1102,28 @@ fn list_numberings(bytes: &[u8]) -> Vec<String> {
 }
 
 #[test]
+fn a_numbered_paragraph_mapped_to_a_heading_is_a_heading_not_list_content() {
+    let mut d = doc_with_text("Alpha\nBeta");
+    d.styles_mut().paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Title".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(designcraft_doc::ListType::Numbers));
+    st.paras[0].style = "Title".into();
+    d.xml.style_map.push(("Title".into(), "H2".into()));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let tree = structure(&bytes);
+    let (h2, list) = (tree.find("H2(").expect("an H2 element"), tree.find("L(").expect("the rest stays a list"));
+    assert!(h2 < list && !tree[list..].contains("Alpha"), "{tree}");
+}
+
+#[test]
 fn tagged_bulleted_and_two_level_numbered_lists() {
     use designcraft_doc::{ListType, NumberStyle, ParaAttrs};
 

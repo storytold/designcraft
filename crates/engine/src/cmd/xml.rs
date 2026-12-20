@@ -1060,11 +1060,11 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let text = text_or_path(p, ID)?;
     let elements = parse(&text).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     let d = &s.doc()?.doc;
-    // Stories directly under the root (the level `parse` reads), by tag, in structure order;
-    // each element takes the next free one.
-    let mut slots: Vec<(String, StoryId, bool)> = d
-        .structure()
-        .iter()
+    // Every story in the structure, at any depth, by tag, in structure order; each element
+    // under the root takes the next free one.
+    let structure = d.structure();
+    let mut slots: Vec<(String, StoryId, bool)> = leaves(&structure)
+        .into_iter()
         .filter_map(|n| match n.content {
             XmlContent::Story { story } => Some((n.tag.clone(), story, false)),
             _ => None,

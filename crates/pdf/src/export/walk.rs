@@ -888,6 +888,11 @@ fn para_list_spec(doc: &Document, pf: &designcraft_doc::ParaFormat, tag: &str) -
     if pf.table.is_some() || (tag.len() == 2 && tag.starts_with('h')) || tag == "blockquote" {
         return None;
     }
+    // A style mapped to a heading tag is a heading whatever its numbering: the map is
+    // `pdf_para_role`'s first rule.
+    if doc.xml.style_map.iter().any(|(s, t)| *s == pf.style && matches!(designcraft_doc::struct_role(t), StructRole::Heading(_))) {
+        return None;
+    }
     let (pp, _) = doc.styles.resolve_para(pf);
     if pp.list_type == designcraft_doc::ListType::None && tag != "li" {
         return None;

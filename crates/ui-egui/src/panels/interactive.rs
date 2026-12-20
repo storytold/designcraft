@@ -122,14 +122,19 @@ fn tags_targets(app: &DesignApp) -> String {
 mod framework {
     use super::{Refocus, StructKey, TagsWorkflowDraft, ask_then_run, dest_text, tags_editable, tags_identity, tags_targets};
     use crate::DesignApp;
+    use craft_behavior::{DisplayOrder, ItemSource, Selection};
     use craft_theme::ControlSize;
     use craft_theme::Srgba;
-    use craft_ui_widgets::buttons::{Button, Link};
+    use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::choice::Checkbox;
-    use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
+    use craft_ui_widgets::contract::{
+        ActivateOn, Bind, CollectionEvent, LeadOnOpen, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+        Sizing, SpaceAction, announce,
+    };
     use craft_ui_widgets::display::{Divider, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::primitives::{HAlign, IconSpec, Wrap};
+    use craft_ui_widgets::list::{List, ListRow};
+    use craft_ui_widgets::primitives::{HAlign, IconSpec};
     use craft_ui_widgets::runtime::focus::FocusRequest;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::text::TextField;
@@ -501,6 +506,48 @@ mod framework {
         }
     }
 
+    /// A Structure row's key in the list: its place and its whole content, so a press held while the row's content
+    /// changes lands on no row.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct RowId {
+        at: usize,
+        raw: String,
+    }
+
+    /// The Structure tree as the rows of a list. A story's derived text rows show but take no lead, pick or activation.
+    struct StructRows<'a>(&'a [StructRow]);
+
+    impl StructRows<'_> {
+        /// The row `id` names, while the tree still holds it with the same content.
+        fn row(&self, id: &RowId) -> Option<&StructRow> {
+            self.0.get(id.at).filter(|row| row.raw == id.raw)
+        }
+    }
+
+    impl DisplayOrder<RowId> for StructRows<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn key(&self, at: usize) -> RowId {
+            RowId { at, raw: self.0[at].raw.clone() }
+        }
+
+        fn index_of(&self, key: &RowId) -> Option<usize> {
+            self.row(key).map(|_| key.at)
+        }
+
+        fn depth(&self, at: usize) -> usize {
+            self.0.get(at).map_or(0, |row| row.depth)
+        }
+
+        fn enabled(&self, at: usize) -> bool {
+            self.0.get(at).is_some_and(|row| !row.derived())
+        }
+    }
+
+    impl ItemSource<RowId> for StructRows<'_> {}
+
     fn structure_rows(structure: &Value) -> Vec<StructRow> {
         structure["tree"].as_array().into_iter().flatten().map(StructRow::parse).collect()
     }
@@ -733,37 +780,68 @@ mod framework {
                 .show(ui);
             if tree.is_empty() {
                 empty(ui, tr(&lang, "No structure yet. Tag frames, or click Add Untagged Items."));
-            }
-            let structure_id = actions.with(("structure", structure.to_string()));
-            for (at, row) in tree.iter().enumerate() {
-                let levels = u8::try_from(row.depth).unwrap_or(u8::MAX);
-                Stack::new().id_salt(("tags_structure_row", at, row.key())).fill_width().indent(levels).show(ui, |ui, _| {
-                    if row.derived() {
-                        Text::new(row.painted()).id_salt("tags_structure_text").shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-                        return;
-                    }
-                    let key = row.key();
-                    let on = key.is_some() && key == draft.selected;
-                    // The selected row is marked by a glyph as well as by its selected state. The whole name wraps
-                    // rather than elides: two elements whose previews start alike stay apart.
-                    let name = if on { format!("• {}", row.name(&lang)) } else { row.name(&lang) };
-                    let enabled = editable && pass.current(app) && tags_editable(ui);
-                    let focus = enabled && key.is_some() && wants == key.map(Refocus::Row);
-                    let link =
-                        Link::new(name).id(structure_id.with(&row.raw)).wrap(Wrap::Wrap).sizing(Sizing::FillWidth).enabled(enabled).selected(on);
-                    let link = if focus { link.request_focus(FocusRequest::Take) } else { link };
-                    let out = link.show(ui);
-                    if focus && out.has_focus() {
-                        refocus = None;
-                    }
-                    if out.clicked() && enabled && pass.current(app) {
-                        draft.selected = key;
-                        refocus = key.map(|k| (Refocus::Row(k), 0));
-                        // A structural row clears the page selection, so the tag rows retag it.
-                        let ids: Vec<u64> = row.frame.into_iter().collect();
-                        let _ = app.run("selection.set", json!({"ids": ids}));
-                    }
+            } else {
+                let rows = StructRows(&tree);
+                let chosen = draft.selected;
+                let chosen_at = chosen.and_then(|key| tree.iter().position(|row| row.key() == Some(key)));
+                let mut selection = chosen_at.map_or_else(Selection::default, |at| Selection::single(rows.key(at)));
+                let enabled = editable && pass.current(app) && tags_editable(ui);
+                // Key focus comes back to the row an action left, as the list's lead.
+                let focus_at = match wants {
+                    Some(Refocus::Row(key)) if enabled => tree.iter().position(|row| row.key() == Some(key)),
+                    _ => None,
+                };
+                // The id follows the structure's content, so a press held while it changes lands on no row; the
+                // refocus above brings key focus back after a change.
+                let list = List::<RowId>::new(tr(&lang, "Structure"))
+                    .id(actions.with(("structure", structure.to_string())))
+                    .select(SelectMode::Single)
+                    .activate(ActivateOn::Click)
+                    // The arrows move the lead only; a click, Enter or Space selects the row, as before.
+                    .arrows_select(false)
+                    .space(SpaceAction::ActivateLead)
+                    .lead_on_open(LeadOnOpen::First)
+                    .tree(true)
+                    .natural_height(true)
+                    .sizing(Sizing::FillWidth)
+                    .enabled(enabled)
+                    .selection(Bind::bound(&mut selection));
+                let list = match focus_at {
+                    Some(at) => list.keyboard_lead(Bind::given(Some(rows.key(at)))).request_focus(FocusRequest::Take),
+                    None => list,
+                };
+                let out = list.show_items(ui, &rows, &mut |_, icx| {
+                    let Some(row) = tree.get(icx.at) else { return ListRow::spacer() };
+                    let base = ListRow::new(if row.derived() { row.painted() } else { row.name(&lang) }).depth(row.depth).state(icx.row.clone());
+                    // The whole name wraps inside the row rather than eliding, so two elements whose previews start
+                    // alike stay apart. The selected row is marked by a glyph as well as by the selection's fill.
+                    let painted = if row.derived() {
+                        Text::new(row.painted()).shade(Shade::Muted)
+                    } else if row.key().is_some() && row.key() == chosen {
+                        Text::new(format!("• {}", row.name(&lang)))
+                    } else {
+                        Text::new(row.name(&lang))
+                    };
+                    base.label_field(painted, |_| {})
                 });
+                if focus_at.is_some() && out.response.has_focus() {
+                    refocus = None;
+                }
+                let activated = out.events.iter().find_map(|event| match event {
+                    CollectionEvent::Activate(id) => rows.row(id).filter(|row| !row.derived()),
+                    _ => None,
+                });
+                if let Some(row) = activated
+                    && enabled
+                    && pass.current(app)
+                {
+                    let key = row.key();
+                    draft.selected = key;
+                    refocus = key.map(|k| (Refocus::Row(k), 0));
+                    // A structural row clears the page selection, so the tag rows retag it.
+                    let ids: Vec<u64> = row.frame.into_iter().collect();
+                    let _ = app.run("selection.set", json!({"ids": ids}));
+                }
             }
             Row::new().id_salt("tags_structure_moves").fill_width().wrap(true).show(ui, |ui, _| {
                 let ready = editable && pass.current(app);
@@ -3705,6 +3783,50 @@ mod ui223_tags_xml_workflow_tests {
         let preview: String = row["text"].as_str().unwrap_or("").chars().take(40).collect();
         format!("Structure <{}> {} (Object {})", row["tag"].as_str().unwrap(), preview, id.0)
     }
+    /// A Structure row as AccessKit reports it.
+    struct StructureRow {
+        id: egui::accesskit::NodeId,
+        rect: egui::Rect,
+        selected: Option<bool>,
+        focused: bool,
+        disabled: bool,
+    }
+    fn structure_row(h: &Harness<'_, Window>, name: &str) -> StructureRow {
+        use egui_kittest::kittest::NodeT as _;
+        let row = h.get_by_role_and_label(egui::accesskit::Role::TreeItem, name);
+        let access = row.accesskit_node();
+        StructureRow {
+            id: access.locate().0,
+            rect: row.rect(),
+            selected: access.is_selected(),
+            focused: access.is_focused(),
+            disabled: access.is_disabled(),
+        }
+    }
+    /// Moves key focus to the Structure row named `name` as a keyboard user does: Tab to the list, one stop, then the
+    /// arrow keys down its rows.
+    fn focus_row(h: &mut Harness<'_, Window>, name: &str) {
+        fn in_list(h: &Harness<'_, Window>) -> bool {
+            use egui_kittest::kittest::NodeT as _;
+            h.query_all_by_role(egui::accesskit::Role::TreeItem).any(|row| row.accesskit_node().is_focused())
+        }
+        for _ in 0..64 {
+            if in_list(h) {
+                break;
+            }
+            key(h, Key::Tab);
+        }
+        assert!(in_list(h), "ordinary Tab reaches the Structure list");
+        for _ in 0..64 {
+            let row = structure_row(h, name);
+            assert!(!row.disabled);
+            if row.focused {
+                return;
+            }
+            key(h, Key::ArrowDown);
+        }
+        panic!("the arrow keys must reach the Structure row {name:?}");
+    }
     fn painted(h: &Harness<'_, Window>) -> Vec<String> {
         fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
@@ -3827,7 +3949,6 @@ mod ui223_tags_xml_workflow_tests {
         let role = match target.component {
             "TextField" => egui::accesskit::Role::TextInput,
             "Button" => egui::accesskit::Role::Button,
-            "Link" => egui::accesskit::Role::Link,
             component => panic!("unqualified Tags Tab target {component}"),
         };
         let mut seen = HashSet::new();
@@ -4036,25 +4157,29 @@ mod ui223_tags_xml_workflow_tests {
         let b = structure_name(&mut app, lower);
         assert_ne!(a, b);
         let mut h = fixture(app);
-        let an = node(&h, "Link", &a);
-        let bn = node(&h, "Link", &b);
+        let an = structure_row(&h, &a);
+        let bn = structure_row(&h, &b);
         assert_ne!(an.id, bn.id);
         assert!(an.rect.top() < bn.rect.top());
         for n in [&an, &bn] {
-            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "full genuine wrapped link fits the narrow real parent");
+            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "the full wrapped row fits the narrow real parent");
         }
         assert!(painted(&h).contains(&a));
         assert!(painted(&h).contains(&b));
+        assert_ne!(an.selected, Some(true));
         let before = undo(&h);
-        tab_to(&mut h, an.id);
+        focus_row(&mut h, &a);
         key(&mut h, Key::Enter);
         last(&h, "selection.set", json!({"ids":[upper.0]}));
         assert_eq!(undo(&h), before);
-        let bn = node(&h, "Link", &b);
-        tab_to(&mut h, bn.id);
+        assert_eq!(structure_row(&h, &a).selected, Some(true), "the activated row reports its selected state");
+        assert_ne!(structure_row(&h, &b).selected, Some(true));
+        focus_row(&mut h, &b);
         key(&mut h, Key::Space);
         last(&h, "selection.set", json!({"ids":[lower.0]}));
         assert_eq!(undo(&h), before);
+        assert_eq!(structure_row(&h, &b).selected, Some(true));
+        assert_ne!(structure_row(&h, &a).selected, Some(true), "selecting another row deselects the first");
         no_replay(&mut h);
     }
 
@@ -4253,14 +4378,14 @@ mod ui223_tags_xml_workflow_tests {
         app.run("selection.set", json!({"ids":[]})).unwrap();
         let name = structure_name(&mut app, id);
         let mut h = fixture(app);
-        let held = node(&h, "Link", &name);
+        let held = structure_row(&h, &name);
         pointer(&mut h, held.rect, true);
         h.state_mut().app.run("text.select", json!({"story":sid.0,"anchor":40,"focus":43})).unwrap();
         h.state_mut().app.run("text.insert", json!({"text":"new"})).unwrap();
         h.state_mut().app.run("selection.set", json!({"ids":[]})).unwrap();
         idle(&mut h, 2);
         assert_eq!(structure_name(&mut h.state_mut().app, id), name, "a preview is not a semantic identity");
-        let fresh = node(&h, "Link", &name);
+        let fresh = structure_row(&h, &name);
         assert_ne!(held.id, fresh.id);
         let before = (journal(&h), undo(&h));
         pointer(&mut h, fresh.rect, false);

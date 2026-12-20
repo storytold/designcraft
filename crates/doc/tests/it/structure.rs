@@ -2,7 +2,7 @@
 
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
-use designcraft_doc::{Document, ItemId, ParaFormat, SpreadRef, StoryId, XmlContent};
+use designcraft_doc::{Document, ExportTag, ItemId, ParaFormat, ParaRole, SpreadRef, StoryId, StructRole, XmlContent, pdf_para_role};
 
 fn doc() -> Document {
     Document::new(&NewDocument { facing_pages: false, ..Default::default() })
@@ -45,4 +45,13 @@ fn a_threaded_story_is_one_node_until_its_frames_are_gone() {
     assert!(d.structure().is_empty());
     d.materialize_structure();
     assert!(d.xml.elements.is_empty());
+}
+
+#[test]
+fn an_explicit_p_export_tag_wins_over_a_heading_story() {
+    let mut d = doc();
+    let heading = StructRole::Heading(1);
+    assert_ne!(pdf_para_role(&d, "Body", heading), ParaRole::P, "an automatic tag falls back to the story's role");
+    d.styles_mut().export_tags.insert("p:Body".into(), ExportTag { tag: "p".into(), ..Default::default() });
+    assert_eq!(pdf_para_role(&d, "Body", heading), ParaRole::P);
 }
