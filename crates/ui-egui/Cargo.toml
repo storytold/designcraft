@@ -31,6 +31,8 @@ designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
 designcraft-doc = { workspace = true }
 designcraft-fonts = { workspace = true }
+craft-font-catalog = { workspace = true }
+craft-font-manager = { workspace = true }
 designcraft-compose = { workspace = true }
 designcraft-render = { workspace = true }
 designcraft-tools = { workspace = true }

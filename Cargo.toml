@@ -23,6 +23,8 @@ craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329
 # The suite's font folders and font store (crates/fonts system_font_dirs); without its `system`
 # feature; crates/fonts enables `system` only on Windows, so other builds link no font service.
 craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", version = "=0.1.0", default-features = false }
+# The shared font picker every font family field shows (crates/ui-egui/src/panels.rs `show_font_field`).
+craft-font-manager = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", features = ["ui"] }
 craft-designcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", version = "=0.1.0" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", version = "=0.1.0" }
 craft-ps = { git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008", version = "=0.1.0", features = ["read"] }
