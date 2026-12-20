@@ -428,9 +428,10 @@ fn builtin<T: PresetKind>(name: &str) -> Option<(String, T)> {
     T::builtins().into_iter().find(|(n, _)| same_name(n, name))
 }
 
-/// A user preset of that name exists, readable or not.
+/// A user preset of that name exists, readable or not: any answer but "not found" (an I/O error
+/// included) counts, so a file that can't be opened is never written over.
 fn user_exists<T: PresetKind>(folder: &PresetFolder<T>, name: &str) -> bool {
-    matches!(folder.export(name), Ok(_) | Err(PresetFolderError::TooLarge))
+    !matches!(folder.export(name), Err(PresetFolderError::NotFound | PresetFolderError::BadName))
 }
 
 /// The stored spelling of user preset `name`.
@@ -733,6 +734,10 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
         return Err(bad(cmd, format!("a preset named `{to}` exists")));
     }
     let from = stored_name::<T>(s, name);
+    // craft-settings moves the file before it checks it, so a hidden preset is refused here and stays in place.
+    if load_live(&folder, &from).is_none() {
+        return Err(bad(cmd, format!("the preset `{from}` can't be read; it may come from a newer DesignCraft")));
+    }
     let renamed = folder.rename(&from, &to);
     // craft-settings moves the file before it rewrites it, so a failed rename may have moved it.
     s.presets_changed();
