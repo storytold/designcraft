@@ -178,6 +178,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.findFontDialog",
             "cmd:font.reload",
             "ui:app.openAppFontsFolder",
+            ">Document Installed Fonts",
+            "<",
             ">Change Case",
             "cmd:type.changeCase|UPPERCASE|{\"case\": \"upper\"}",
             "cmd:type.changeCase|lowercase|{\"case\": \"lower\"}",

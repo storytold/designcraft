@@ -2982,6 +2982,7 @@ fn the_type_menu_follows_indesigns_order() {
         "Find/Replace Font…",
         "Reload Fonts",
         "Open App Fonts Folder…",
+        "Document Installed Fonts >",
         "Change Case >",
         "-",
         "Type on a Path >",

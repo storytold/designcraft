@@ -2496,6 +2496,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Redefine Paragraph Style", "Definiera om styckestil"),
     ("Reload Fonts", "Läs in typsnitt igen"),
     ("Open App Fonts Folder…", "Öppna appens typsnittsmapp…"),
+    ("Document Installed Fonts", "Typsnitt installerade i dokumentet"),
+    ("No Document Fonts", "Inga dokumenttypsnitt"),
     ("Remove Frame from Thread", "Ta bort ram från länkningen"),
     ("Reorder Objects", "Ändra ordning på objekt"),
     ("Report an issue", "Rapportera ett problem"),
