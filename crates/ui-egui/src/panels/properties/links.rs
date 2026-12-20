@@ -123,7 +123,9 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
                 }
             } else {
                 let target = with("path", Value::Null);
-                let asked = app.ask_open("relink", Bound::Document, move |app, path| {
+                let start = app.relink_start_folder((!is_text).then_some(aid));
+                let asked = app.ask_open_at("relink", Bound::Document, start, move |app, path| {
+                    app.remember_relink_pick(&path);
                     let _ = app.run("links.relink", crate::app::file_dialogs::with_path(&target, "path", path));
                     Ok(Value::Null)
                 });
@@ -174,7 +176,7 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
         if link_button(app, ui, ("document", 0, "relink_folder"), "Relink to Folder…", Some(tip), true).clicked {
             if browser {
                 app.request_files("relinkFiles");
-            } else if let Err(e) = relink_to_folder(app) {
+            } else if let Err(e) = relink_to_folder(app, chosen) {
                 app.status_error("Relink", e);
             }
         }
@@ -302,11 +304,13 @@ impl DesignApp {
     }
 }
 
-/// Relink to Folder: asks for the folder holding the moved graphics and looks missing
-/// links up there by name.
-pub(crate) fn relink_to_folder(app: &mut DesignApp) -> Result<Value, String> {
+/// Relink to Folder: asks for the folder holding the moved graphics, starting where a relink of
+/// the chosen graphic `asset` would, and looks missing links up there by name.
+pub(crate) fn relink_to_folder(app: &mut DesignApp, asset: Option<u64>) -> Result<Value, String> {
     let title = crate::i18n::tr(&app.ui.language, "Relink to Folder").to_string();
-    app.ask_folder(&title, Bound::Document, |app, dir| {
+    let start = app.relink_start_folder(asset);
+    app.ask_folder_at(&title, Bound::Document, start, |app, dir| {
+        app.remember_relink_pick(&dir);
         if let Ok(v) = app.run("links.relinkFolder", json!({"dir": dir})) {
             let count = v["relinked"].to_string();
             let unread: Vec<&str> = v["failed"].as_array().map(|f| f.iter().filter_map(|f| f["name"].as_str()).collect()).unwrap_or_default();
