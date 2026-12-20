@@ -1109,8 +1109,9 @@ fn fill_text_and_graphic_levels_survive_a_save_and_need_no_newer_reader() {
     let plain = save(&d).unwrap();
     let plain_doc = load(&plain).unwrap();
     assert!(plain_doc.item(text).is_some_and(|it| !it.involves_transparency()), "a file without level keys opens with default levels");
-    let plain_json = serde_json::to_string(&plain_doc).unwrap();
-    assert!(!plain_json.contains("\"levels\"") && !plain_json.contains("\"transparency\""), "default levels write no keys");
+    let item_json = serde_json::to_value(plain_doc.item(text).unwrap()).unwrap();
+    let graphic_json = serde_json::to_value(plain_doc.item(pic).unwrap().graphic().unwrap()).unwrap();
+    assert!(item_json.get("levels").is_none() && graphic_json.get("transparency").is_none(), "default levels write no keys");
     let before = required_version(&d);
 
     let it = d.item_mut(text).unwrap();
