@@ -36,6 +36,9 @@ use crate::halve;
 pub struct Look {
     pub read: ReadAs,
     pub hash: u64,
+    /// The colour settings generation its named profile was resolved under: decodes with that
+    /// profile belong to that generation, not to one that may have replaced the profile since.
+    resolved_at: Option<u64>,
 }
 
 impl Default for Look {
@@ -46,7 +49,7 @@ impl Default for Look {
 
 impl Look {
     /// An image without Image Color Settings.
-    pub const STORED: Look = Look { read: ReadAs::STORED, hash: 0 };
+    pub const STORED: Look = Look { read: ReadAs::STORED, hash: 0, resolved_at: None };
 
     /// The look of a graphic with Image Color Settings `color`. A profile name that resolves to
     /// no profile reads the pixels with the document default.
@@ -54,12 +57,14 @@ impl Look {
         let Some(c) = color else { return Look::STORED };
         let mut h = DefaultHasher::new();
         c.hash(&mut h);
-        let choice = match &c.profile {
-            ImageProfile::DocumentDefault => SourceChoice::Default,
-            ImageProfile::Embedded => SourceChoice::Embedded,
-            ImageProfile::Named(name) => resolved_profile(name).map_or(SourceChoice::Default, SourceChoice::Profile),
+        // Read before resolving: a change in between leaves the look stale, never mislabelled.
+        let generation = designcraft_color::cms::generation();
+        let (choice, resolved_at) = match &c.profile {
+            ImageProfile::DocumentDefault => (SourceChoice::Default, None),
+            ImageProfile::Embedded => (SourceChoice::Embedded, None),
+            ImageProfile::Named(name) => (resolved_profile(name).map_or(SourceChoice::Default, SourceChoice::Profile), Some(generation)),
         };
-        Look { read: ReadAs { choice, intent: c.intent.map(Into::into) }, hash: h.finish().max(1) }
+        Look { read: ReadAs { choice, intent: c.intent.map(Into::into) }, hash: h.finish().max(1), resolved_at }
     }
 
     /// Pixels already in display sRGB (proxies, which are made from decoded pixels): read as sRGB,
@@ -70,9 +75,15 @@ impl Look {
             .get_or_init(|| {
                 let srgb = SourceChoice::Profile(Arc::new(designcraft_images::colour::Builtin::Srgb.profile().clone()));
                 // Any fixed hash but 0: these decodes are kept apart from the file read as stored.
-                Look { read: ReadAs { choice: srgb, intent: None }, hash: 0x7372_6762 }
+                Look { read: ReadAs { choice: srgb, intent: None }, hash: 0x7372_6762, resolved_at: None }
             })
             .clone()
+    }
+
+    /// The colour settings generation this look's decodes are cached under: the one its named
+    /// profile was resolved under, else the current one.
+    fn colour(&self) -> u64 {
+        self.resolved_at.unwrap_or_else(designcraft_color::cms::generation)
     }
 
     /// The key this look's decodes of the bytes `id` names are cached under: `id` itself for an
@@ -414,7 +425,7 @@ pub fn decoded(data: &AssetData, page: u32) -> Option<Arc<Pixmap>> {
 /// [`decoded`] as `look` reads it.
 pub fn decoded_as(data: &AssetData, page: u32, look: &Look) -> Option<Arc<Pixmap>> {
     let id = look.key(data.key());
-    let colour = designcraft_color::cms::generation();
+    let colour = look.colour();
     if let Some(pm) = lookup((id, page, 0)) {
         return Some(pm);
     }
@@ -518,7 +529,7 @@ fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: b
     if is_bad(id, page) || unavailable_now(data.key()).is_some() {
         return None;
     }
-    let colour = designcraft_color::cms::generation();
+    let colour = look.colour();
     let cached = |size: (u32, u32)| {
         let level = level_for(size, width_pt, on_screen);
         let entry = cached_level(id, page, level, colour)?;
@@ -2057,6 +2068,18 @@ pub(crate) mod tests {
         assert!(!is_cached((id, 0, 0)), "converted before the settings changed");
         store(bytes.key(), 0, 0, pm, designcraft_color::cms::generation(), false);
         assert!(is_cached((id, 0, 0)));
+    }
+
+    /// A look whose named profile was resolved before the colour settings changed (a request
+    /// queued then) still draws, but its pixels aren't cached for the settings in force.
+    #[test]
+    fn a_look_resolved_under_old_colour_settings_is_not_cached() {
+        let bytes = png_sized(8, 8);
+        let color = designcraft_doc::ImageColor { profile: ImageProfile::Named(designcraft_color::cms::ADOBE_RGB.into()), intent: None };
+        let mut look = Look::of(Some(&color));
+        look.resolved_at = Some(designcraft_color::cms::generation().wrapping_sub(1));
+        assert!(decoded_as(&bytes, 0, &look).is_some());
+        assert!(!is_cached((look.key(bytes.key()), 0, 0)), "decoded with a profile that may have been replaced");
     }
 
     #[test]
