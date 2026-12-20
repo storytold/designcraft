@@ -266,6 +266,36 @@ fn delete_without_preserve_formatting_strips_every_region_style_a_cell_got() {
 }
 
 #[test]
+fn delete_without_preserve_formatting_strips_region_formatting_from_cells_without_a_style_name() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "tint": 0.25, "insets": 9})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data"})).unwrap();
+    // IDML import applies the region styles, then clears the name of every cell the file gives no
+    // AppliedCellStyle: the cells hold the region formatting under an empty style name.
+    s.edit(|d, _| {
+        let story = d.story_mut(StoryId(sid)).unwrap();
+        for cell in &mut Arc::make_mut(story.tables.get_mut(&table).unwrap()).cells {
+            cell.style.clear();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let cell = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(1, 0).unwrap().clone();
+    let blank = Cell::default();
+    assert_ne!(cell(&s).fill, blank.fill);
+
+    s.execute("style.table.delete", &json!({"name": "Data", "preserveFormatting": false})).unwrap();
+    let stripped = cell(&s);
+    assert_eq!((stripped.fill, stripped.insets), (blank.fill, blank.insets), "the region style's formatting goes");
+}
+
+#[test]
 fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
