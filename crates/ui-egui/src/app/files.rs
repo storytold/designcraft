@@ -679,9 +679,10 @@ impl DesignApp {
 
     /// A Paste chosen in the window asks before taking pasted colours into this document's
     /// profiles, when Color Settings say so: `askProfiles` goes with a Paste that has no answers
-    /// yet. Scripts and the control channel don't ask.
-    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value) {
-        if id == "edit.paste"
+    /// yet. Scripts and the control channel (`system_clipboard` false) don't ask.
+    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, system_clipboard: bool) {
+        if system_clipboard
+            && id == "edit.paste"
             && let Some(o) = params.as_object_mut()
             && !o.contains_key("profiles")
         {
@@ -691,8 +692,11 @@ impl DesignApp {
 
     /// A Paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
     /// alert asks it, and its OK pastes again with the answers. Returns whether it asked.
-    pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Value) -> bool {
-        let Some(question) = result.get("profileQuestion").and_then(Value::as_object).filter(|_| id == "edit.paste") else { return false };
+    pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Result<Value, String>) -> bool {
+        let Some(question) = result.as_ref().ok().and_then(|r| r.get("profileQuestion")).and_then(Value::as_object).filter(|_| id == "edit.paste")
+        else {
+            return false;
+        };
         let questions: Vec<Value> = ["rgb", "cmyk"]
             .into_iter()
             .filter_map(|model| {

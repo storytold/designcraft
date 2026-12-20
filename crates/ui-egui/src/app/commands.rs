@@ -34,14 +34,10 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
-        if system_clipboard {
-            Self::ask_paste_profiles(id, &mut params);
-        }
+        Self::ask_paste_profiles(id, &mut params, system_clipboard);
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
-        if let Ok(v) = &r
-            && self.ask_paste_question(id, &params, v)
-        {
+        if self.ask_paste_question(id, &params, &r) {
             return r;
         }
         // Where a save or an open gave the document its file, that path is resolved once here, in
