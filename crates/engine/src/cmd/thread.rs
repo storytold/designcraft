@@ -200,7 +200,69 @@ fn plan_split_targets(d: &Document, ids: &[ItemId]) -> std::result::Result<Split
     if plans.is_empty() {
         return Err(skipped.into_iter().next().map(|(_, msg)| msg).unwrap_or_else(|| super::CANT_SPLIT_COLUMNS_SELECTION.into()));
     }
+    check_split_page_ownership(d, &plans)?;
     Ok((plans, skipped))
+}
+
+/// Refuses splits that would move a parent item or local override (or the top-level ancestor group
+/// that carries its page ownership) onto another page of a multi-page spread.
+fn check_split_page_ownership(d: &Document, plans: &[(ItemId, Vec<Rect>)]) -> std::result::Result<(), String> {
+    let planned_rects: HashMap<ItemId, &[Rect]> = plans.iter().map(|(id, rects)| (*id, rects.as_slice())).collect();
+    let mut checked_groups: HashSet<(SpreadRef, usize)> = HashSet::new();
+    for (id, rects) in plans {
+        let Some(loc) = d.find(*id) else { continue };
+        let Some(sp) = d.spread(loc.spread) else { continue };
+        if sp.pages.len() <= 1 {
+            continue;
+        }
+        let Some(&top_idx) = loc.path.first() else { continue };
+        let Some(top) = sp.items.get(top_idx) else { continue };
+        let is_parent = matches!(loc.spread, SpreadRef::Parent(_));
+        if !is_parent && top.overrides.is_none() {
+            continue;
+        }
+        let orig_page = sp.page_at_x(top.bounds().center().x);
+        if loc.path.len() == 1 {
+            if rects.iter().any(|&r| sp.page_at_x(top.xf.transform_rect_bbox(r).center().x) != orig_page) {
+                return Err(if is_parent {
+                    format!("cannot split parent frame {id} across facing parent pages")
+                } else {
+                    format!("cannot split overridden frame {id} across facing pages")
+                });
+            }
+        } else if checked_groups.insert((loc.spread, top_idx)) {
+            let after_bounds = group_bounds_after_splits(top, &planned_rects).unwrap_or(Rect::ZERO);
+            if sp.page_at_x(after_bounds.center().x) != orig_page {
+                return Err(if is_parent {
+                    format!("cannot split text frame {id} because its parent group would move to another page")
+                } else {
+                    format!("cannot split text frame {id} because its overridden group would move to another page")
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Spread-space bounding box of `top` after replacing any planned leaf frames inside it with their
+/// split column rects. Mirrors [`Item::bounds_under`] without cloning the group.
+fn group_bounds_after_splits(top: &Item, plans: &HashMap<ItemId, &[Rect]>) -> Option<Rect> {
+    let mut stack: Vec<(&Item, Affine)> = vec![(top, Affine::IDENTITY)];
+    let mut acc: Option<Rect> = None;
+    while let Some((it, outer)) = stack.pop() {
+        let xf = outer * it.xf;
+        if it.is_group() {
+            stack.extend(it.children().iter().map(|c| (c.as_ref(), xf)));
+        } else if let Some(rects) = plans.get(&it.id) {
+            for &r in *rects {
+                let b = xf.transform_rect_bbox(r);
+                acc = Some(acc.map_or(b, |have| have.union(b)));
+            }
+        } else if let Some(b) = it.path.transformed(xf).bounds() {
+            acc = Some(acc.map_or(b, |have| have.union(b)));
+        }
+    }
+    acc
 }
 
 /// Validates `id` and computes its single-column inner-space rects in reading (thread) order.
@@ -272,13 +334,6 @@ fn plan_split_frame(d: &Document, id: ItemId) -> std::result::Result<Vec<Rect>, 
     }
     let (rects, cols) = split_column_rects(d, item, tf).map_err(SplitRejection::Refuse)?;
     if let Some(sp) = d.spread(loc.spread) {
-        // A top-level parent item belongs to whichever page of a facing parent spread holds its center.
-        if matches!(loc.spread, SpreadRef::Parent(_)) && loc.path.len() == 1 && sp.pages.len() > 1 {
-            let orig_page = sp.page_at_x(item.bounds().center().x);
-            if rects.iter().any(|&r| sp.page_at_x(item.xf.transform_rect_bbox(r).center().x) != orig_page) {
-                return Err(SplitRejection::Refuse(format!("cannot split parent frame {id} across facing parent pages")));
-            }
-        }
         // A frame never wraps its own text; refuse a split whose sibling frames would wrap each other.
         if !tf.options.ignore_wrap && siblings_wrap_each_other(d, sp, top_layer, parent_xf, item, &rects, &cols) {
             return Err(SplitRejection::Refuse(format!("cannot split text frame {id} because its text wrap would overlap its split columns")));
@@ -1136,5 +1191,88 @@ mod tests {
         s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
         s.execute("text.insert", &json!({"text": "a"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.page_count(), 1, "subsequent edit still prunes the empty trailing page");
+    }
+
+    #[test]
+    fn split_columns_guards_facing_page_ownership_for_overrides_and_parent_groups() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+
+        // 1. A local override spanning the spine of a facing document spread (pages 1 & 2, spine at x=612):
+        // splitting would place column 2's center on page 2, breaking layout.removeOverrides on page 1.
+        let spine_pf = s
+            .execute(
+                "frame.create",
+                &json!({"rect": [400, 36, 800, 120], "content": "text", "text": "Across spine", "caret": false, "spread": parent}),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [spine_pf], "columns": 2, "gutter": 12.0})).unwrap();
+        let spine_ov = s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap()["ids"][0].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [spine_ov]})).unwrap();
+        assert!(!s.commands().into_iter().find(|c| c.id == "object.splitColumns").unwrap().enabled);
+        let doc_before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.splitColumns", &json!({"id": spine_ov})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *doc_before);
+
+        // Moving the same local override wholly onto page 1 makes the split eligible again.
+        s.execute("transform.move", &json!({"ids": [spine_ov], "dx": -364.0, "dy": 0.0})).unwrap();
+        assert!(s.commands().into_iter().find(|c| c.id == "object.splitColumns").unwrap().enabled);
+        let split_ok = s.execute("object.splitColumns", &json!({"id": spine_ov})).unwrap();
+        assert_eq!(split_ok["frames"].as_array().unwrap().len(), 2);
+        let removed = s.execute("layout.removeOverrides", &json!({"page": 1})).unwrap();
+        assert_eq!(removed["removed"].as_u64(), Some(2));
+
+        // 2. A text frame nested inside a top-level group on a facing parent spread: shrinking its
+        // fixed-width columns would shift the group's union center from the right parent page to the left.
+        let nested_tf = s
+            .execute("frame.create", &json!({"rect": [450, 150, 850, 230], "content": "text", "text": "Nested", "caret": false, "spread": parent}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let nested_peer = s.execute("frame.create", &json!({"rect": [580, 150, 600, 230], "content": "unassigned", "spread": parent})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        {
+            let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let tf = d.item_mut(designcraft_doc::ItemId(nested_tf)).unwrap().text_frame_mut().unwrap();
+            tf.options.columns = 2;
+            tf.options.columns_kind = designcraft_doc::ColumnsKind::FixedWidth;
+            tf.options.column_width = 80.0;
+            tf.options.gutter = 12.0;
+        }
+        let parent_group = s.execute("object.group", &json!({"ids": [nested_tf, nested_peer]})).unwrap()["id"].as_u64().unwrap();
+        assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(parent_group)).unwrap().bounds().center().x > 612.0);
+        s.execute("selection.set", &json!({"ids": [nested_tf]})).unwrap();
+        assert!(!s.commands().into_iter().find(|c| c.id == "object.splitColumns").unwrap().enabled);
+        assert!(s.execute("object.splitColumns", &json!({"id": nested_tf})).is_err());
+
+        // 3. Overriding that same parent group onto page 2 (right page of facing spread 1): splitting
+        // its nested text frame must also be refused so the overridden group does not cross onto page 1.
+        let ov_group = s.execute("layout.overrideParentItems", &json!({"page": 2, "ids": [parent_group]})).unwrap()["ids"][0].as_u64().unwrap();
+        let ov_nested_tf =
+            s.doc().unwrap().doc.item(designcraft_doc::ItemId(ov_group)).unwrap().children().iter().find(|c| c.is_text_frame()).unwrap().id.0;
+        assert!(s.execute("object.splitColumns", &json!({"id": ov_nested_tf})).is_err());
+
+        // 4. A nested text frame inside a parent group that stays on its parent page remains eligible.
+        let safe_tf = s
+            .execute(
+                "frame.create",
+                &json!({"rect": [36, 260, 300, 340], "content": "text", "text": "Safe nested", "caret": false, "spread": parent}),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let safe_peer = s.execute("frame.create", &json!({"rect": [310, 260, 340, 340], "content": "unassigned", "spread": parent})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [safe_tf], "columns": 2, "gutter": 12.0})).unwrap();
+        let safe_group = s.execute("object.group", &json!({"ids": [safe_tf, safe_peer]})).unwrap()["id"].as_u64().unwrap();
+        let r = s.execute("object.splitColumns", &json!({"id": safe_tf})).unwrap();
+        assert_eq!(r["frames"].as_array().unwrap().len(), 2);
+        assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(safe_group)).unwrap().bounds().center().x < 612.0);
+        s.doc().unwrap().doc.check().unwrap();
     }
 }
