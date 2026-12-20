@@ -147,6 +147,7 @@ impl DesignApp {
             clipboard_guard_installed: false,
             control_clipboard: Default::default(),
             story_editor: None,
+            story_editor_view: Default::default(),
             spelling_context: None,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]

@@ -266,6 +266,28 @@ fn escape_toggles_text_and_cell_selection() {
     assert!(s.execute("table.toggleSelection", &json!({})).is_err());
 }
 
+#[test]
+fn a_cell_gradient_goes_to_the_selected_cells_only() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let cells = |s: &mut Session| s.execute("table.get", &json!({})).unwrap()["cells"].as_array().unwrap().clone();
+    let before = cells(&mut s);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 0]})).unwrap();
+    s.execute("object.gradient", &json!({"cells": true, "angle": 90})).unwrap();
+    let after = cells(&mut s);
+    let swatches = s.doc().unwrap().doc.swatches.clone();
+    for (old, new) in before.iter().zip(&after) {
+        if new["col"] == 0 {
+            let fill = new["fill"].as_str().unwrap();
+            assert!(designcraft_color::swatch::resolve_gradient(&swatches, fill).is_some(), "selected cell gets a gradient: {new}");
+            assert_eq!(new["gradientAngle"], json!(90.0), "selected cell gets the angle");
+        } else {
+            assert_eq!(new, old, "a cell outside the selection is unchanged");
+        }
+    }
+    check(&s);
+}
+
 fn selected_merged_table(column: bool) -> (Session, u64, u64, u64) {
     let (mut s, sid, fid) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
@@ -448,6 +470,22 @@ fn selected_merged_owners_convert_graphics_back_to_text() {
 }
 
 #[test]
+fn a_placed_graphic_grows_its_at_least_row() {
+    let (mut s, sid, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+    let row_height = |s: &Session| {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames[0].tables[0].cell(0, 0).unwrap().rect.height()
+    };
+    let before = row_height(&s);
+    let png = designcraft_render::Rendered { width: 40, height: 40, pixels: vec![255; 40 * 40 * 4] }.to_png();
+    s.execute("table.placeGraphic", &json!({"row": 0, "col": 0, "base64": crate::cmd::base64_encode(&png), "name": "square.png"})).unwrap();
+    assert!(row_height(&s) > before, "the At Least row grows to the graphic");
+    check(&s);
+}
+
+#[test]
 fn covered_selected_owner_drag_keeps_merged_move_restrictions_atomic() {
     for column in [true, false] {
         let (mut s, sid, _, fid) = selected_merged_table(column);
@@ -557,7 +595,8 @@ fn rows_columns_merge_and_options() {
     s.execute("table.deleteColumn", &json!({"cols": [0, 0]})).unwrap();
     check(&s);
     let t = s.execute("table.get", &json!({})).unwrap();
-    assert_eq!((t["rows"].as_array().unwrap().len(), t["columns"].as_array().unwrap().len()), (4, 3));
+    // Five body rows, one header row added by `headerRows`, one row deleted.
+    assert_eq!((t["rows"].as_array().unwrap().len(), t["columns"].as_array().unwrap().len()), (5, 3));
     s.execute("table.delete", &json!({})).unwrap();
     check(&s);
     let st = s.doc().unwrap();
@@ -971,7 +1010,7 @@ fn explicit_cell_edges_win_imported_priorities_and_keep_undo_and_file_roundtrip(
 }
 
 #[test]
-fn perimeter_edits_override_imported_sides_and_uniform_border_clears_side_options() {
+fn perimeter_edits_override_imported_sides_and_a_border_edit_reaches_every_side() {
     let (mut s, sid, _) = session_with_frame();
     let r = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
     let tid = r["table"].as_u64().unwrap();
@@ -992,7 +1031,7 @@ fn perimeter_edits_override_imported_sides_and_uniform_border_clears_side_option
     let before = t.clone();
     s.execute("table.options", &json!({"border": {"weight": 3}})).unwrap();
     let t = table_for(&s, sid, tid);
-    assert!(t.options.borders.iter().all(Option::is_none));
+    assert!(t.options.borders.iter().all(|b| b.as_ref().is_some_and(|b| b.weight == 3.0)), "every side takes the edited weight");
     assert_eq!(t.options.border.weight, 3.0);
     let composed = s.cache.get(&s.doc().unwrap().doc, doc::StoryId(sid), None);
     let frag = composed.frames.iter().flat_map(|f| &f.tables).next().unwrap();
@@ -1625,6 +1664,54 @@ fn pointer_edge_clicks_and_drags_select_columns_rows_and_table() {
     assert_document_switch_cancels_edge_drag(v);
 }
 
+#[test]
+fn a_typed_frame_break_in_a_row_starts_that_row_in_the_next_frame() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 272, 300], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 400, 272, 628], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let sid = s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 6, "cols": 1})).unwrap();
+    s.execute("table.setRowHeight", &json!({"rows": [0, 5], "height": 20, "mode": "exactly"})).unwrap();
+    s.execute("table.setCell", &json!({"rows": [3, 3], "text": "Four"})).unwrap();
+    let frame_of = |s: &Session, row: usize| {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames.iter().position(|f| f.tables.iter().any(|t| t.rows.iter().any(|r| r.0 == row))).unwrap()
+    };
+    assert_eq!(frame_of(&s, 3), frame_of(&s, 2), "every row fits the first frame");
+    // Tab three times: row 3's cell, its text selected.
+    for _ in 0..3 {
+        s.execute("text.insert", &json!({"text": "\t"})).unwrap();
+    }
+    s.execute("text.insert", &json!({"text": doc::FRAME_BREAK.to_string()})).unwrap();
+    assert_eq!(s.execute("table.get", &json!({})).unwrap()["cells"][3]["text"], "Four");
+    assert!(frame_of(&s, 3) > frame_of(&s, 2));
+    check(&s);
+}
+
+#[test]
+fn header_rows_take_no_start_option() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    let r = s.execute("table.setKeepOptions", &json!({"rows": [0, 2], "start": "nextColumn"})).unwrap();
+    assert!(r["skipped"].as_u64().unwrap() > 0);
+    assert_eq!(table_for(&s, sid, tid).rows[0].start, doc::StartParagraph::Anywhere);
+    assert!(s.execute("table.setKeepOptions", &json!({"row": 0, "start": "nextFrame"})).is_err());
+}
+
+#[test]
+fn keep_options_refuse_junk() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let before = table_for(&s, sid, tid).clone();
+    for p in [json!({"start": 7}), json!({"start": "sideways"}), json!({"keepWithNext": "yes"}), json!({})] {
+        assert!(s.execute("table.setKeepOptions", &p).is_err(), "{p}");
+        assert_eq!(*table_for(&s, sid, tid), before, "{p}");
+    }
+}
+
 fn assert_repeated_header_drag_updates_frame(v: crate::ViewInfo) {
     use designcraft_tools::{PointerEvent, PointerKind};
 
@@ -1971,4 +2058,1234 @@ fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
     s.tool_ime_commit("あ", v).unwrap();
     assert!(!s.tool_composing());
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
+}
+
+// TBL-P05 navigation
+
+fn cell_range(s: &Session) -> doc::CellRange {
+    s.doc().unwrap().selection.cells.expect("a cell selection").range
+}
+
+#[test]
+fn shift_arrows_grow_and_shrink_the_cell_range_from_its_anchor() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 4})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    let shift = |s: &mut Session, dir: &str| {
+        s.execute("text.move", &json!({"dir": dir, "extend": true})).unwrap();
+    };
+    shift(&mut s, "right");
+    let start = cell_range(&s);
+    assert_eq!((start.r1 - start.r0 + 1) * (start.c1 - start.c0 + 1), 2, "the cell and its right neighbour: {start:?}");
+    shift(&mut s, "right");
+    shift(&mut s, "right");
+    shift(&mut s, "left");
+    let r = cell_range(&s);
+    assert_eq!((r.r0, r.r1, r.c0), (start.r0, start.r1, start.c0), "the anchor corner stays: {r:?}");
+    assert_eq!(r.c1 - r.c0, start.c1 - start.c0 + 1, "one column wider than the start: {r:?}");
+    shift(&mut s, "down");
+    let grown = cell_range(&s);
+    assert!(grown.r1 > r.r1 && (grown.c0, grown.c1) == (r.c0, r.c1), "{grown:?}");
+}
+
+#[test]
+fn reversing_an_extension_across_a_merged_cell_returns_to_the_anchor_cell() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 2})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 2], "cols": [1, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    s.execute("table.select", &json!({"rows": [1, 1], "cols": [0, 0]})).unwrap();
+    s.execute("table.toggleSelection", &json!({})).unwrap();
+    let anchor = s.doc().unwrap().selection.text.unwrap().cell.unwrap();
+    s.execute("table.extendSelection", &json!({"dir": "right"})).unwrap();
+    let wide = cell_range(&s);
+    assert!(wide.r0 < anchor.row && wide.r1 > anchor.row, "the merged cell widens the rows: {wide:?}");
+    s.execute("table.extendSelection", &json!({"dir": "left"})).unwrap();
+    let back = cell_range(&s);
+    assert_eq!((back.r0, back.r1, back.c0, back.c1), (anchor.row, anchor.row, anchor.col, anchor.col), "{back:?}");
+}
+
+#[test]
+fn row_in_frame_moves_stay_inside_the_frame_s_rows() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap();
+    let b = s.execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 400, 250], "content": "unassigned"})).unwrap();
+    s.execute("text.thread", &json!({"from": a["id"], "to": b["id"]})).unwrap();
+    s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 20, "cols": 2, "headerRows": 1})).unwrap();
+    for row in 0..21 {
+        s.execute("table.setRowHeight", &json!({"row": row, "height": 20, "mode": "exactly"})).unwrap();
+    }
+    // The page of each table row (body row n is table row n): 1 in frame a, 2 in frame b, null overset.
+    let mut pages = vec![json!(1)];
+    for n in 1..=20 {
+        pages.push(s.execute("table.goToRow", &json!({"row": n})).unwrap()["page"].clone());
+    }
+    let in_b = pages.iter().position(|p| *p == json!(2)).expect("a row in frame b");
+    let overset = pages.iter().position(Value::is_null).expect("an overset row");
+
+    // Go to Row leaves the caret in the row's first cell, shown in frame b.
+    s.execute("table.goToRow", &json!({"row": in_b})).unwrap();
+    let first = s.execute("table.moveToCell", &json!({"to": "firstRowInFrame"})).unwrap();
+    assert_eq!(first["frame"], b["id"]);
+    let last = s.execute("table.moveToCell", &json!({"to": "lastRowInFrame"})).unwrap();
+    assert_eq!(last["frame"], b["id"]);
+    let (first, last) = (first["row"].as_u64().unwrap() as usize, last["row"].as_u64().unwrap() as usize);
+    assert!(first <= in_b && in_b <= last, "{first} ≤ {in_b} ≤ {last}");
+    assert!(pages[first] == json!(2) && pages[last] == json!(2), "rows frame b shows, not the repeated header: {first}, {last}");
+    assert_eq!(pages[first - 1], json!(1), "the row before is in frame a");
+    assert!(s.doc().unwrap().selection.cells.is_none());
+
+    s.execute("table.goToRow", &json!({"row": overset})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    for to in ["firstRowInFrame", "lastRowInFrame"] {
+        assert!(s.execute("table.moveToCell", &json!({"to": to})).is_err(), "{to} from an overset row");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+}
+
+#[test]
+fn cell_moves_refuse_junk_directions() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    for (id, key) in [("table.moveToCell", "to"), ("table.extendSelection", "dir")] {
+        for junk in [None, Some(json!(null)), Some(json!(3)), Some(json!(["left"])), Some(json!("sideways")), Some(json!(""))] {
+            let mut p = json!({});
+            if let Some(v) = junk {
+                p[key] = v;
+            }
+            assert!(s.execute(id, &p).is_err(), "{id} {p}");
+            assert_eq!(s.doc().unwrap().selection, before, "{id} {p} leaves the selection");
+        }
+    }
+}
+
+// TBL-P05 arrows
+
+/// A table of `rows` x `cols` after "Intro", with cell (r, c) holding the text `texts[r * cols + c]`.
+fn arrow_table(rows: usize, cols: usize, texts: &[&str]) -> (Session, u64, u64) {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": rows, "cols": cols})).unwrap()["table"].as_u64().unwrap();
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 {
+            s.execute("table.nextCell", &json!({})).unwrap();
+        }
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+    (s, sid, tid)
+}
+
+/// Puts a caret at the end of cell (row, col)'s text.
+fn caret_at_cell_end(s: &mut Session, row: usize, col: usize) {
+    s.execute("table.select", &json!({"rows": [row, row], "cols": [col, col]})).unwrap();
+    s.execute("text.move", &json!({"dir": "storyEnd"})).unwrap();
+}
+
+fn caret_cell(s: &Session) -> Option<(usize, usize)> {
+    s.doc().unwrap().selection.text.unwrap().cell.map(|c| (c.row, c.col))
+}
+
+#[test]
+fn arrows_wrap_from_a_row_or_column_end_to_its_start() {
+    let (mut s, _, _) = arrow_table(2, 3, &["A", "B", "C", "D", "E", "F"]);
+    caret_at_cell_end(&mut s, 1, 2);
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((1, 0)), "Right past a row's last cell goes to that row's first cell");
+    caret_at_cell_end(&mut s, 1, 1);
+    s.execute("text.move", &json!({"dir": "down"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((0, 1)), "Down past a column's last cell goes to that column's first row");
+}
+
+#[test]
+fn left_arrow_at_the_first_cell_leaves_the_table_for_text_before_it() {
+    let (mut s, sid, tid) = arrow_table(2, 2, &["A"]);
+    let anchor = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    let before = anchor(&s);
+    s.execute("text.move", &json!({"dir": "storyStart"})).unwrap();
+    s.execute("text.move", &json!({"dir": "left"})).unwrap();
+    assert_eq!(caret_cell(&s), None, "the caret left the table");
+    s.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+    assert!(anchor(&s) > before, "the new text went before the table");
+    assert_eq!(s.execute("table.get", &json!({"table": tid})).unwrap()["cells"][0]["text"], "A");
+}
+
+#[test]
+fn arrows_step_over_a_merged_cell_once() {
+    let (mut s, _, _) = arrow_table(2, 4, &[]);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [1, 2]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    caret_at_cell_end(&mut s, 0, 0);
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    assert_eq!(caret_cell(&s), Some((0, 1)), "Right enters the merged cell's owner");
+    s.execute("text.move", &json!({"dir": "right"})).unwrap();
+    let (_, col) = caret_cell(&s).unwrap();
+    assert!(col > 2, "the next Right goes past the merged cell, not into its covered columns");
+}
+
+#[test]
+fn left_arrow_in_a_right_to_left_table_moves_to_a_higher_column() {
+    let (mut s, _, _) = arrow_table(1, 3, &[]);
+    s.execute("table.options", &json!({"direction": "rightToLeft"})).unwrap();
+    caret_at_cell_end(&mut s, 0, 0);
+    s.execute("text.move", &json!({"dir": "left"})).unwrap();
+    let (_, col) = caret_cell(&s).expect("the caret stays in the table");
+    assert!(col > 0);
+}
+
+#[test]
+fn shift_right_before_a_table_selects_its_anchor() {
+    let (mut s, sid, tid) = arrow_table(2, 2, &["A"]);
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a})).unwrap();
+    s.execute("text.move", &json!({"dir": "right", "extend": true})).unwrap();
+    let t = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!((t.cell, t.range()), (None, a..a + designcraft_doc::TABLE_ANCHOR.len_utf8()));
+    s.execute("text.delete", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let story = st.doc.story(doc::StoryId(sid)).unwrap();
+    assert!(story.tables.is_empty() && !story.text.contains(designcraft_doc::TABLE_ANCHOR));
+}
+
+// TBL-P05 clear and tab
+
+#[test]
+fn a_raw_tab_stays_in_the_cell_and_a_plain_one_moves_on() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let caret = |s: &Session| s.doc().unwrap().selection.text.unwrap();
+    let before = caret(&s);
+    let cell = before.cell.unwrap();
+    let len = |s: &Session| s.doc().unwrap().doc.text_story(before.story, Some(cell)).unwrap().len();
+    let len_before = len(&s);
+    s.execute("text.insert", &json!({"text": "\t", "raw": true})).unwrap();
+    assert!(len(&s) > len_before, "the tab is typed into the cell");
+    assert_eq!(caret(&s).cell, Some(cell), "the caret stays in its cell");
+    s.execute("text.insert", &json!({"text": "\t"})).unwrap();
+    assert_ne!(caret(&s).cell, Some(cell), "the Tab key moves to another cell");
+}
+
+#[test]
+fn delete_with_cells_selected_empties_exactly_those_cells() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+    for row in 0..3 {
+        for col in 0..3 {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "text": format!("r{row}c{col}")})).unwrap();
+        }
+    }
+    let rows = |s: &mut Session| s.execute("table.get", &json!({})).unwrap()["rows"].as_array().map(Vec::len);
+    let rows_before = rows(&mut s);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let t = s.execute("table.get", &json!({})).unwrap();
+    for c in t["cells"].as_array().unwrap() {
+        let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
+        if row <= 1 && col <= 1 {
+            assert_eq!(c["text"], "", "selected cell ({row}, {col}) is emptied");
+        } else {
+            assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) outside the selection keeps its text");
+        }
+    }
+    assert_eq!(rows(&mut s), rows_before, "rows stay");
+}
+
+// TBL-P05 graphic cells
+
+#[test]
+fn a_click_in_a_graphic_cell_selects_the_cell() {
+    let (mut s, sid, fid) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }.to_png();
+    s.execute("table.placeGraphic", &json!({"row": 1, "col": 1, "base64": crate::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
+    let rect = {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames[0].tables[0].cell(1, 1).unwrap().rect
+    };
+    let r = s.execute("text.placeCaret", &json!({"frame": fid, "point": [rect.center().x, rect.center().y]})).unwrap();
+    assert_eq!(r["graphicCell"], true);
+    let cells = s.doc().unwrap().selection.cells.expect("the click selects the graphic cell");
+    assert_eq!((cells.table, cells.range), (tid, designcraft_doc::CellRange::cell(1, 1)));
+    assert!(s.execute("text.insert", &json!({"text": "x"})).is_err());
+    let cell = designcraft_doc::CellAddr { table: tid, row: 1, col: 1 };
+    assert!(s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().text.is_empty(), "the hidden text stays empty");
+}
+
+#[test]
+fn backspace_after_typing_over_a_cell_range_removes_only_the_typed_text() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    for row in 0..2 {
+        for col in 0..2 {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "text": format!("r{row}c{col}")})).unwrap();
+        }
+    }
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    for c in s.execute("table.get", &json!({})).unwrap()["cells"].as_array().unwrap() {
+        let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
+        assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) keeps its text");
+    }
+}
+
+/// The one table in the session's document.
+fn only_table(s: &Session) -> doc::Table {
+    let st = s.doc().unwrap();
+    (**st.doc.stories.values().flat_map(|x| x.tables.values()).next().unwrap()).clone()
+}
+
+#[test]
+fn turning_off_preserve_local_clears_only_governed_cells() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 4, "cols": 2})).unwrap();
+    // Rows 0 and 1 get their own fill and bottom edge; the patterns skip body row 0.
+    for row in [0, 1] {
+        s.execute("table.setCell", &json!({"row": row, "col": 0, "fill": "[Black]", "stroke": {"weight": 2, "edges": "bottom"}})).unwrap();
+    }
+    let patterns = json!({"altRows": {"first": 1, "next": 1, "skipFirst": 1}, "rowStrokes": {"skipFirst": 1}});
+    let state = |s: &Session| {
+        let t = only_table(s);
+        let c = |r: usize| t.cell(r, 0).unwrap().clone();
+        ((c(0).has_fill(), c(0).stroke_defined[2]), (c(1).has_fill(), c(1).stroke_defined[2], c(2).stroke_defined[0]))
+    };
+    s.execute("table.options", &patterns).unwrap();
+    assert_eq!(state(&s), ((true, true), (true, true, true)), "preserveLocal omitted keeps every cell's own formatting");
+    let mut strokes_only = patterns.clone();
+    strokes_only["preserveLocal"] = json!({"rowStrokes": false});
+    s.execute("table.options", &strokes_only).unwrap();
+    assert_eq!(state(&s), ((true, true), (true, false, false)), "the object form clears only the pattern it names");
+    let mut off = patterns.clone();
+    off["preserveLocal"] = json!(false);
+    s.execute("table.options", &off).unwrap();
+    assert_eq!(state(&s), ((true, true), (false, false, false)), "the skipped row keeps its fill and edge; the governed one loses both");
+    let t = only_table(&s);
+    let fresh = doc::Cell::default().strokes[2].clone();
+    let edge = |r: usize, side: usize| t.cell(r, 0).unwrap().strokes[side].clone();
+    assert_ne!(edge(0, 2), fresh, "the skipped row's own edge stays");
+    assert!(edge(1, 2) == fresh && edge(2, 0) == fresh, "the governed edge resets, so it can't return through IDML or when the pattern is off");
+}
+
+#[test]
+fn pattern_counts_refuse_junk() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+    let before = only_table(&s);
+    for junk in [json!(-1), json!(1.5), json!("2"), json!(10000)] {
+        for (axis, key) in [("rowStrokes", "first"), ("columnStrokes", "next"), ("rowStrokes", "skipLast")] {
+            let r = s.execute("table.options", &json!({axis: {key: junk.clone()}, "preserveLocal": false}));
+            assert!(r.is_err(), "{axis}.{key} = {junk} is refused");
+        }
+    }
+    assert_eq!(only_table(&s), before);
+}
+
+#[test]
+fn header_columns_track_column_edits() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 5})).unwrap()["table"].as_u64().unwrap();
+    let header_cols = |s: &mut Session| s.execute("table.get", &json!({"story": sid, "table": tid})).unwrap()["headerColumns"].as_u64().unwrap();
+    let at = |cols: [usize; 2]| json!({"story": sid, "table": tid, "cols": cols});
+
+    s.execute("table.convertColumnsToHeader", &at([0, 0])).unwrap();
+    let one = header_cols(&mut s);
+    assert!(one > 0);
+    s.execute("table.convertColumnsToHeader", &at([1, 1])).unwrap();
+    let two = header_cols(&mut s);
+    assert!(two > one);
+    assert!(s.execute("table.convertColumnsToHeader", &at([3, 3])).is_err(), "a range in the middle is refused");
+    assert_eq!(header_cols(&mut s), two);
+
+    s.execute("table.insertColumn", &json!({"story": sid, "table": tid, "cols": [0, 0], "where": "right"})).unwrap();
+    let inserted = header_cols(&mut s);
+    assert!(inserted > two);
+    s.execute("table.deleteColumn", &at([1, 1])).unwrap();
+    assert!(header_cols(&mut s) < inserted);
+
+    // Header columns on the right stay as they are when Table Setup adds columns.
+    s.execute("table.options", &json!({"story": sid, "table": tid, "headerColumnsSide": "right"})).unwrap();
+    let right = header_cols(&mut s);
+    s.execute("table.options", &json!({"story": sid, "table": tid, "columns": 8})).unwrap();
+    assert_eq!(header_cols(&mut s), right);
+    check(&s);
+}
+
+#[test]
+fn raising_header_rows_inserts_rows_and_keeps_body_text() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 1})).unwrap();
+    s.execute("text.insert", &json!({"text": "First"})).unwrap();
+    let rows = |t: &Value| t["rows"].as_array().map_or(0, Vec::len);
+    let row_of_first =
+        |t: &Value| t["cells"].as_array().and_then(|cells| cells.iter().find(|c| c["text"] == "First")).and_then(|c| c["row"].as_u64());
+    let before = s.execute("table.get", &json!({})).unwrap();
+    s.execute("table.options", &json!({"headerRows": 1})).unwrap();
+    let raised = s.execute("table.get", &json!({})).unwrap();
+    assert!(rows(&raised) > rows(&before));
+    assert!(row_of_first(&raised).is_some_and(|r| Some(r) >= raised["headerRows"].as_u64()), "the old first row is a body row: {raised}");
+    let caret_row = s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.row as u64);
+    assert_eq!(caret_row, row_of_first(&raised), "the caret stays in the cell it was typing in");
+    s.execute("table.options", &json!({"headerRows": 0})).unwrap();
+    let lowered = s.execute("table.get", &json!({})).unwrap();
+    assert_eq!(lowered["headerRows"], 0);
+    assert_eq!(rows(&lowered), rows(&raised), "lowering keeps the rows and their text");
+    assert!(row_of_first(&lowered).is_some());
+    check(&s);
+}
+
+fn inserted_table_width(indent: bool) -> f64 {
+    let (mut s, sid, _) = session_with_frame();
+    if indent {
+        s.execute("type.para", &json!({"attrs": {"leftIndent": 40, "rightIndent": 10}})).unwrap();
+    }
+    let id = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let d = &s.doc().unwrap().doc;
+    d.story(doc::StoryId(sid)).unwrap().tables[&id].width()
+}
+
+#[test]
+fn a_new_table_takes_the_paragraph_indents_into_account() {
+    assert!(inserted_table_width(true) < inserted_table_width(false));
+}
+
+#[test]
+fn a_drawn_table_fits_its_new_frame() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let items = |s: &Session| s.doc().unwrap().doc.spreads[0].items.len();
+    let before = items(&s);
+    assert!(s.execute("table.insert", &json!({})).is_err(), "without a caret or `rect` there is nowhere to put the table");
+    let journal = s.journal.len();
+    let made = s.execute("table.insert", &json!({"rect": [100, 100, 400, 260], "rows": 3, "cols": 4, "headerRows": 1})).unwrap();
+    assert_eq!(items(&s), before + 1, "one new frame");
+    let journaled: Vec<&str> = s.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(journaled, ["table.insert"], "a replay makes the frame once");
+    assert!(made["frame"].as_u64().is_some(), "{made}");
+    let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
+    let sum = |key: &str, field: &str| t[key].as_array().map_or(0.0, |a| a.iter().filter_map(|x| x[field].as_f64()).sum::<f64>());
+    let (width, height) = (sum("columns", "width"), sum("rows", "height"));
+    assert!(width > 0.0 && width <= 300.0, "the table is inside the frame's width: {width}");
+    assert!(height > 0.0 && height <= 160.0, "the rows fill at most the frame's height: {height}");
+    // A frame too short for its rows: each row's least height still holds its cells' insets.
+    let made = s.execute("table.insert", &json!({"rect": [100, 300, 400, 310], "rows": 4, "cols": 2})).unwrap();
+    let st = s.doc().unwrap().doc.story(doc::StoryId(made["story"].as_u64().unwrap())).unwrap();
+    let t = &st.tables[&made["table"].as_u64().unwrap()];
+    for (r, row) in t.rows.iter().enumerate() {
+        let insets = (0..t.ncols()).filter_map(|c| t.cell(r, c)).map(|c| c.insets[0] + c.insets[2]).fold(0.0, f64::max);
+        assert!(insets > 0.0 && row.height > insets, "row {r}: {} pt for {insets} pt of insets", row.height);
+    }
+    check(&s);
+}
+
+#[test]
+fn table_options_and_insert_refuse_or_clamp_junk() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].clone();
+    let target = json!({"story": sid, "table": tid});
+    for junk in [json!({"headerColumns": 1e12}), json!({"caption": {"paragraphs": -1}}), json!({"strokeOrder": 5}), json!({"headerBreak": ""})] {
+        let mut p = target.clone();
+        if let (Some(p), Some(junk)) = (p.as_object_mut(), junk.as_object()) {
+            p.extend(junk.clone());
+        }
+        let r = s.execute("table.options", &p);
+        let t = s.execute("table.get", &target).unwrap();
+        let ncols = t["columns"].as_array().map_or(0, Vec::len) as u64;
+        assert!(r.is_err() || t["headerColumns"].as_u64().is_some_and(|n| n < ncols), "{junk}: {t}");
+        assert!(junk.get("headerColumns").is_some() || r.is_err(), "{junk} is refused");
+    }
+    for rect in [json!([f64::NAN, 0, 100, 100]), json!([0, 0, 0.5, 100]), json!([1, 2, 3]), json!("wide")] {
+        assert!(s.execute("table.insert", &json!({"rect": rect})).is_err(), "{rect}");
+    }
+    // Reversed corners name the same rectangle.
+    let made = s.execute("table.insert", &json!({"rect": [400, 300, 100, 100]})).unwrap();
+    let t = s.execute("table.get", &json!({"story": made["story"], "table": made["table"]})).unwrap();
+    let width: f64 = t["columns"].as_array().map_or(0.0, |a| a.iter().filter_map(|c| c["width"].as_f64()).sum());
+    assert!(width > 0.0 && width <= 300.0, "{width}");
+    check(&s);
+}
+
+#[test]
+fn caption_paragraphs_follow_count_and_position() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let anchor_para = |st: &doc::Story| st.paras.iter().position(|p| p.table == Some(tid)).unwrap();
+    let flagged = |st: &doc::Story| st.paras.iter().enumerate().filter(|(_, p)| p.caption_of == Some(tid)).map(|(i, _)| i).collect::<Vec<_>>();
+    let para_text = |st: &doc::Story, i: usize| st.text[st.para_ranges()[i].clone()].to_string();
+    let caption = |s: &mut Session, c: Value| s.execute("table.options", &json!({"story": sid, "table": tid, "caption": c})).unwrap();
+
+    caption(&mut s, json!({"paragraphs": 2, "position": "before"}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a - 2, a - 1]);
+    for (i, text) in [(a - 1, "Inner"), (a - 2, "Outer")] {
+        let at = story(&s).para_ranges()[i].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+
+    caption(&mut s, json!({"paragraphs": 1}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a - 1]);
+    assert_eq!(para_text(&st, a - 1), "Inner");
+    let outer = (0..st.paras.len()).find(|&i| para_text(&st, i) == "Outer").expect("the outer paragraph's text stays");
+    assert_eq!(st.paras[outer].caption_of, None);
+
+    caption(&mut s, json!({"position": "after"}));
+    let st = story(&s);
+    let a = anchor_para(&st);
+    assert_eq!(flagged(&st), [a + 1]);
+    assert_eq!(para_text(&st, a + 1), "Inner", "the caption's text moves with it");
+    check(&s);
+}
+
+#[test]
+fn a_moved_table_leaves_no_stale_caption_link() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert!(story(&s).paras.iter().any(|p| p.caption_of == Some(tid)));
+
+    // Cut the table's paragraph, leaving its caption behind, and paste it at the start of the story.
+    let a = story(&s).table_anchor(tid).unwrap();
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + n + 1})).unwrap();
+    s.execute("edit.cut", &json!({})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+
+    let st = story(&s);
+    assert!(!st.tables.is_empty(), "the table was pasted");
+    for (i, p) in st.paras.iter().enumerate() {
+        if let Some(id) = p.caption_of {
+            assert!(st.caption_paras(id).contains(&i), "paragraph {i} names table {id}, which is not next to it");
+        }
+    }
+    check(&s);
+}
+
+#[test]
+fn tables_are_not_set_on_a_path() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.cell_mut(0, 0).unwrap().text.insert(0, "Alpha");
+        t.cell_mut(0, 1).unwrap().text.insert(0, "Beta");
+        Ok(())
+    })
+    .unwrap();
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    let path = doc::StoryId(s.execute("type.onPath", &json!({"id": line, "text": "On the line"})).unwrap()["story"].as_u64().unwrap());
+    let text = |s: &Session| s.doc().unwrap().doc.story(path).unwrap().text.clone();
+    let before = text(&s);
+    assert!(s.execute("table.insert", &json!({"rows": 2, "cols": 2})).is_err());
+    assert_eq!(text(&s), before);
+    let pasted = s.execute("edit.paste", &json!({})).unwrap();
+    assert!(pasted["warnings"].as_array().is_some_and(|w| !w.is_empty()), "the window is told: {pasted}");
+    check(&s);
+    let st = s.doc().unwrap().doc.story(path).unwrap();
+    assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
+    assert!(st.text.contains("Alpha") && st.text.contains("Beta"), "{:?}", st.text);
+}
+
+#[test]
+fn a_nested_table_is_found_and_edited_through_its_parent_cell() {
+    let (mut s, _, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let made = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let inner = made["table"].as_u64().unwrap();
+    check(&s);
+    assert_eq!(made["parent"], json!({"table": outer, "row": 0, "col": 0}));
+    assert_eq!(s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.table), Some(inner), "the caret is in the new table");
+    let outer_before = s.execute("table.get", &json!({"table": outer})).unwrap();
+    assert_eq!(outer_before["cells"][0]["tables"], json!([inner]));
+    let inner_before = s.execute("table.get", &json!({"table": inner})).unwrap();
+    assert_eq!(inner_before["parent"]["table"], outer);
+
+    s.execute("table.setCell", &json!({"table": inner, "fill": "[Black]"})).unwrap();
+    check(&s);
+    let inner_after = s.execute("table.get", &json!({"table": inner})).unwrap();
+    assert_ne!(inner_after["cells"], inner_before["cells"], "the nested table changed");
+    assert_eq!(s.execute("table.get", &json!({"table": outer})).unwrap(), outer_before, "the outer table did not");
+}
+
+#[test]
+fn duplicate_table_ids_are_repaired_on_open() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // The nested table takes its parent's id, as a file written before ids were unique per story
+    // tree can have it.
+    s.edit(|d, _| {
+        let cell = d.text_story_mut(doc::StoryId(sid), Some(doc::CellAddr { table: outer, row: 0, col: 0 })).unwrap();
+        let mut t = (*cell.tables.remove(&inner).unwrap()).clone();
+        t.id = outer;
+        cell.tables.insert(outer, std::sync::Arc::new(t));
+        for p in &mut cell.paras {
+            if p.table == Some(inner) {
+                p.table = Some(outer);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    back.check().unwrap();
+    let st = back.story(doc::StoryId(sid)).unwrap();
+    let first = st.tables.get(&outer).expect("the first table in anchor order keeps its id");
+    let nested: Vec<u64> = first.cell(0, 0).unwrap().text.tables.keys().copied().collect();
+    assert_eq!(nested.len(), 1, "the nested table is still there");
+    assert_ne!(nested[0], outer, "and has an id of its own");
+    assert_eq!(st.table_parent(nested[0]), Some(Some(doc::CellAddr { table: outer, row: 0, col: 0 })));
+}
+
+#[test]
+fn a_table_at_the_id_ceiling_reopens_after_the_next_save() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // A hand-made file can give a table the largest id the counter may reach.
+    s.edit(|d, _| {
+        let st = d.story_mut(doc::StoryId(sid)).unwrap();
+        let mut t = (*st.tables.remove(&tid).unwrap()).clone();
+        t.id = doc::MAX_NEXT_ID;
+        st.tables.insert(t.id, std::sync::Arc::new(t));
+        for p in &mut st.paras {
+            if p.table == Some(tid) {
+                p.table = Some(doc::MAX_NEXT_ID);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    // A new object after opening, then a save: the file opens again, and the table is still there.
+    back.alloc();
+    let again = crate::cmd::file_from(&crate::cmd::file_bytes(&back).unwrap()).expect("the saved file reopens");
+    assert_eq!(again.story(doc::StoryId(sid)).unwrap().tables.len(), 1);
+}
+
+#[test]
+fn converting_a_table_to_text_keeps_its_nested_tables() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Inner"})).unwrap();
+    s.execute("table.convertToText", &json!({"table": outer})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(outer).is_none(), "the outer table became text");
+    assert_eq!(st.table_parent(inner), Some(None), "the nested table is anchored in the story's own text");
+    assert_eq!(st.tables[&inner].cell(0, 0).unwrap().text.text, "Inner", "with its content");
+}
+
+#[test]
+fn a_nested_table_fits_its_cell() {
+    // The width of a table inserted into the first cell of a two-column table whose cells have
+    // `insets`, and that cell's content width.
+    let nested = |insets: Option<f64>| {
+        let (mut s, sid, _) = session_with_frame();
+        let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        if let Some(n) = insets {
+            s.execute("table.setCell", &json!({"table": outer, "row": 0, "col": 0, "insets": n})).unwrap();
+        }
+        let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+        let o = st.find_table(outer).unwrap();
+        let c = o.cell(0, 0).unwrap();
+        (st.find_table(inner).unwrap().columns.iter().map(|c| c.width).sum::<f64>(), o.columns[0].width - c.insets[1] - c.insets[3])
+    };
+    let (plain, content) = nested(None);
+    assert!(plain <= content + 1e-6, "the nested table fits its cell: {plain} in {content}");
+    let (padded, padded_content) = nested(Some(20.0));
+    assert!(padded <= padded_content + 1e-6, "also with larger insets: {padded} in {padded_content}");
+    assert!(padded < plain, "larger insets make the nested table narrower: {padded} < {plain}");
+}
+
+/// Every table id in `st`'s tree, nested tables included.
+fn tree_table_ids(st: &doc::Story) -> Vec<u64> {
+    st.tables.values().flat_map(|t| std::iter::once(t.id).chain(t.cells.iter().flat_map(|c| tree_table_ids(&c.text)))).collect()
+}
+
+fn caret_in_cell(s: &mut Session, sid: u64, table: u64, row: usize, col: usize) {
+    let cell = Some(doc::CellAddr { table, row, col });
+    let text = doc::TextSel { cell, ..doc::TextSel::caret(doc::StoryId(sid), 0) };
+    s.doc_mut().unwrap().selection = doc::Selection { text: Some(text), ..Default::default() };
+}
+
+/// Copy a table that holds one nested table, whole, then put the caret at the start of a new,
+/// empty story. Returns that story.
+fn copy_a_table_with_a_nested_table(s: &mut Session) -> u64 {
+    let src = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.selectTable", &json!({"table": src})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let sid = s.execute("frame.create", &json!({"rect": [36, 520, 336, 760], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    sid
+}
+
+#[test]
+fn pasting_a_table_twice_into_cells_gives_distinct_ids() {
+    let (mut s, _, _) = session_with_frame();
+    let sid = copy_a_table_with_a_nested_table(&mut s);
+    // In the empty story the copy takes the ids free there. A paste into its own empty cell would
+    // get the same ids from that cell's story if only the cell's story were checked.
+    s.execute("edit.paste", &json!({})).unwrap();
+    let outer = *s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().tables.keys().next().unwrap();
+    caret_in_cell(&mut s, sid, outer, 0, 1);
+    s.execute("edit.paste", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    let mut ids = tree_table_ids(st);
+    let all = ids.len();
+    assert_eq!(all, 6, "the copy in the story and the two in its cell, each with its nested table: {ids:?}");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "every table id in the story's tree is its own");
+    let pasted: Vec<u64> = st.find_table(outer).unwrap().cell(0, 1).unwrap().text.paras.iter().filter_map(|p| p.table).collect();
+    let [first, second] = pasted[..] else { panic!("two tables pasted into the cell: {pasted:?}") };
+
+    let get = |s: &mut Session, table: u64| s.execute("table.get", &json!({"story": sid, "table": table})).unwrap();
+    let (first_before, second_before) = (get(&mut s, first), get(&mut s, second));
+    s.execute("table.setCell", &json!({"story": sid, "table": first, "fill": "[Black]"})).unwrap();
+    assert_ne!(get(&mut s, first), first_before, "the edited copy changed");
+    assert_eq!(get(&mut s, second), second_before, "the other copy did not");
+}
+
+#[test]
+fn a_paste_that_would_nest_too_deep_is_refused() {
+    let (mut s, _, _) = session_with_frame();
+    let sid = copy_a_table_with_a_nested_table(&mut s);
+    // Each table goes into the first cell of the one before: chain[k] is k + 1 deep.
+    let chain: Vec<u64> = (0..7).map(|_| s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    let story = |s: &Session| serde_json::to_value(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap()).unwrap();
+
+    // The copy is two deep, so in a cell of a table 7 deep its nested table would be 9 deep.
+    caret_in_cell(&mut s, sid, chain[6], 0, 1);
+    let before = story(&s);
+    let err = s.execute("edit.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("tables nest at most 8 deep"), "{err}");
+    assert_eq!(story(&s), before, "the refused paste changed nothing");
+
+    // One level up it reaches the limit exactly, which is allowed.
+    caret_in_cell(&mut s, sid, chain[5], 0, 1);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth(), doc::MAX_TABLE_NESTING);
+}
+
+/// `story.replaceRange` with `cell` edits that cell's text only: the outer story and the other cells keep their text,
+/// and the cell's untouched text keeps its character format.
+#[test]
+fn replace_range_in_a_cell_touches_only_that_cell() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Alpha"})).unwrap();
+    s.execute("table.nextCell", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Beta"})).unwrap();
+    let cell = doc::CellAddr { table: tid, row: 0, col: 0 };
+    let text = doc::TextSel { anchor: 0, focus: 5, cell: Some(cell), ..doc::TextSel::caret(doc::StoryId(sid), 0) };
+    s.doc_mut().unwrap().selection = doc::Selection { text: Some(text), ..Default::default() };
+    s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+    let texts = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        let outer = d.story(doc::StoryId(sid)).unwrap().text.clone();
+        let cells: Vec<String> = d.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().cells.iter().map(|c| c.text.text.clone()).collect();
+        (outer, cells)
+    };
+    let format = |s: &Session| s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().char_format_at(0).clone();
+    let (outer, cells) = texts(&s);
+    let before = format(&s);
+
+    let r = s.execute("story.replaceRange", &json!({"story": sid, "cell": {"table": tid, "row": 0, "col": 0}, "start": 5, "end": 5, "text": " One"}));
+    assert_eq!(r.unwrap()["length"], json!("Alpha One".len()));
+    check(&s);
+    let (outer_after, cells_after) = texts(&s);
+    assert_eq!(outer_after, outer, "the outer story is unchanged");
+    assert_eq!(cells_after[0], "Alpha One");
+    assert_eq!(cells_after[1..], cells[1..], "the other cells are unchanged");
+    assert_eq!(format(&s), before, "the cell's untouched text keeps its format");
+}
+
+/// `story.replaceRange` refuses a cell it can't edit and a bad range in a cell, and changes nothing.
+#[test]
+fn replace_range_refuses_bad_cell_addresses() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let cell = |row: usize, col: usize| json!({"table": tid, "row": row, "col": col});
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell(1, 0), "start": 0, "end": 0, "text": "é"})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    let bad = [
+        json!({"story": sid, "cell": cell(0, 1), "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": cell(9, 0), "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": {"table": u64::MAX, "row": 0, "col": 0}, "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": cell(1, 0), "start": 1, "end": 1, "text": "x"}),
+        json!({"story": sid, "cell": cell(1, 0), "start": 2, "end": 0, "text": "x"}),
+    ];
+    for params in bad {
+        let before = s.doc().unwrap().revision;
+        assert!(s.execute("story.replaceRange", &params).is_err(), "refused: {params}");
+        assert_eq!(s.doc().unwrap().revision, before, "a refusal changes nothing: {params}");
+    }
+}
+
+/// A `story.replaceRange` that deletes the nested table holding the caret puts the caret at the edit point.
+#[test]
+fn replace_range_deleting_the_caret_s_nested_table_moves_the_caret_to_the_edit() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the nested table's cell, past the typed text.
+    s.execute("text.insert", &json!({"text": "Nested"})).unwrap();
+    let cell = doc::CellAddr { table: outer, row: 0, col: 0 };
+    let len = s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().text.len();
+    let at = s.doc().unwrap().selection.text.unwrap();
+    assert!(at.cell.is_some_and(|c| c.table == inner) && at.focus > 0, "the caret starts inside the nested table's text");
+
+    s.execute(
+        "story.replaceRange",
+        &json!({"story": sid, "cell": {"table": outer, "row": 0, "col": 0}, "start": 0, "end": len, "text": "Plain text"}),
+    )
+    .unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(inner).is_none(), "the edit deleted the nested table");
+    let t = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!(t.cell, Some(cell), "the caret moves to the edited cell");
+    assert_eq!((t.anchor, t.focus), (0, 0), "at the edit's start");
+}
+
+/// A `story.replaceRange` before the caret, in the story or in the caret's cell, keeps the caret at its character.
+#[test]
+fn replace_range_before_the_caret_shifts_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let caret = |s: &Session| s.doc().unwrap().selection.text.map(|t| (t.anchor, t.focus)).unwrap();
+    s.execute("text.insert", &json!({"text": "Lead"})).unwrap();
+    let (before, _) = caret(&s);
+    s.execute("story.replaceRange", &json!({"story": sid, "start": 0, "end": 0, "text": "XY"})).unwrap();
+    assert_eq!(caret(&s), (before + 2, before + 2), "the story caret stays after \"Lead\"");
+
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "ABCDE"})).unwrap();
+    let cell = json!({"table": outer, "row": 0, "col": 0});
+    let (before, _) = caret(&s);
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell, "start": 0, "end": 0, "text": "XY"})).unwrap();
+    check(&s);
+    assert_eq!(caret(&s), (before + 2, before + 2), "the cell caret stays after \"ABCDE\"");
+}
+
+#[test]
+fn deleting_a_whole_caption_paragraph_leaves_the_paragraph_after_it_uncaptioned() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let end = st.para_ranges()[st.caption_paras(tid)[0]].end;
+    s.execute("text.select", &json!({"story": sid, "anchor": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap\nBody"})).unwrap();
+
+    // The caption paragraph with its return, so only the paragraph after it is left.
+    let st = story(&s);
+    let r = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    s.execute("text.select", &json!({"story": sid, "anchor": r.start, "focus": r.end + 1})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+
+    let st = story(&s);
+    let ranges = st.para_ranges();
+    let body = (0..st.paras.len()).find(|&i| &st.text[ranges[i].clone()] == "Body").expect("the paragraph after the caption stays");
+    assert_eq!(st.paras[body].caption_of, None, "the paragraph after the caption does not become the caption");
+    check(&s);
+}
+
+#[test]
+fn moving_a_caption_keeps_its_text_anchor_ids() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    s.edit(|d, _| {
+        let st = d.story_mut(doc::StoryId(sid)).unwrap();
+        let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+        st.insert_anchor(at, "In the caption");
+        // Made later, outside the caption, so it holds the higher id.
+        st.insert_anchor(0, "In the intro");
+        Ok(())
+    })
+    .unwrap();
+    let ids = |s: &Session| {
+        let mut ids: Vec<u64> = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().anchors.iter().map(|a| a.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let before = ids(&s);
+    assert_eq!(before.len(), 2);
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    assert_eq!(ids(&s), before, "references to the caption's anchor still resolve");
+    check(&s);
+}
+
+#[test]
+fn pasting_a_table_at_a_captioned_table_edge_keeps_the_caption() {
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+        let st = story(&s);
+        let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+
+        // A copy of the table, pasted at the edge of the table's paragraph that the caption is on.
+        let a = story(&s).table_anchor(tid).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + n})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let edge = if position == "before" { a } else { a + n };
+        s.execute("text.select", &json!({"story": sid, "anchor": edge})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+
+        let st = story(&s);
+        assert_eq!(st.tables.len(), 2, "{position}: the copy was pasted");
+        let ranges = st.para_ranges();
+        let caption: Vec<&str> = st.caption_paras(tid).iter().map(|&i| &st.text[ranges[i].clone()]).collect();
+        assert_eq!(caption, ["Cap"], "{position}: the caption stays next to its table");
+        check(&s);
+    }
+}
+
+#[test]
+fn merging_cells_keeps_a_nested_table() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in cell (0, 0), so the owner of the merge has text of its own.
+    s.execute("text.insert", &json!({"text": "A1"})).unwrap();
+    caret_in_cell(&mut s, sid, outer, 0, 1);
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.merge", &json!({"story": sid, "table": outer, "row": 0, "cols": [0, 1]})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(inner).is_some(), "the nested table survives the merge");
+    assert_eq!(st.table_parent(inner), Some(Some(doc::CellAddr { table: outer, row: 0, col: 0 })));
+    let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+    back.check().unwrap();
+}
+
+#[test]
+fn rows_and_cells_copied_in_a_nested_table_paste_into_that_table() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let inner = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Copied"})).unwrap();
+    let table = |s: &Session, id: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(id).unwrap().clone();
+    let (outer_before, inner_before) = (table(&s, outer), table(&s, inner));
+
+    s.execute("table.selectRow", &json!({"table": inner, "row": 0})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.pasteAfter", &json!({})).unwrap();
+    check(&s);
+    assert!(table(&s, inner).nrows() > inner_before.nrows(), "the nested table gained rows");
+    assert_eq!(table(&s, outer).nrows(), outer_before.nrows(), "the outer table did not");
+
+    // One cell copied and pasted over another cell of the nested table.
+    s.execute("table.select", &json!({"table": inner, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let t = table(&s, inner);
+    let (last_row, last_col) = (t.nrows() - 1, t.ncols() - 1);
+    assert!(!t.cell(last_row, last_col).unwrap().text.text.contains("Copied"));
+    s.execute("table.select", &json!({"table": inner, "row": last_row, "col": last_col, "what": "cell"})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    assert!(table(&s, inner).cell(last_row, last_col).unwrap().text.text.contains("Copied"), "the cell took the copied text");
+    assert_eq!(table(&s, outer).nrows(), outer_before.nrows());
+}
+
+#[test]
+fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    // Nothing after the caption, so it ends the story.
+    let st = story(&s);
+    let end = st.para_ranges()[st.caption_paras(tid)[0]].end;
+    if end < st.len() {
+        s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": st.len()})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+    }
+    let len = story(&s).len();
+    assert_eq!(story(&s).para_ranges()[story(&s).caption_paras(tid)[0]].end, len, "the caption ends the story");
+    s.execute("text.select", &json!({"story": sid, "anchor": len})).unwrap();
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    assert_eq!(&st.text[cap.clone()], "X");
+    let caret = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!((caret.anchor, caret.focus), (cap.end, cap.end), "the caret stays at the end of the caption's text");
+    check(&s);
+}
+
+/// A frame whose story holds an `outer` table with an `inner` table nested in its first cell.
+fn nested_tables(outer: (usize, usize), inner: (usize, usize)) -> (Session, u64, u64, u64) {
+    let (mut s, sid, _) = session_with_frame();
+    let o = s.execute("table.insert", &json!({"rows": outer.0, "cols": outer.1})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let i = s.execute("table.insert", &json!({"rows": inner.0, "cols": inner.1})).unwrap()["table"].as_u64().unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_parent(i).flatten().map(|c| c.table), Some(o));
+    (s, sid, o, i)
+}
+
+fn nested_table(s: &Session, sid: u64, id: u64) -> doc::Table {
+    s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(id).unwrap().clone()
+}
+
+#[test]
+fn a_row_inserted_in_a_nested_table_goes_into_that_table() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let (outer_rows, inner_rows) = (nested_table(&s, sid, outer).nrows(), nested_table(&s, sid, inner).nrows());
+    s.execute("table.insertRow", &json!({"table": inner, "row": 0, "where": "below"})).unwrap();
+    check(&s);
+    assert!(nested_table(&s, sid, inner).nrows() > inner_rows, "the nested table gained a row");
+    assert_eq!(nested_table(&s, sid, outer).nrows(), outer_rows, "the outer table did not");
+}
+
+#[test]
+fn cell_options_of_a_nested_cell_read_and_write_that_cell() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let outer_fill = nested_table(&s, sid, outer).cell(1, 1).unwrap().fill.clone();
+    s.execute("table.setCell", &json!({"table": inner, "row": 1, "col": 1, "fill": "[Black]"})).unwrap();
+    let got = s.execute("table.getCellOptions", &json!({"table": inner, "rows": [1, 1], "cols": [1, 1]})).unwrap();
+    assert_eq!(got["fill"], "[Black]", "the nested cell reports the fill it took");
+    assert_ne!(nested_table(&s, sid, inner).cell(1, 1).unwrap().fill, outer_fill, "the nested cell changed");
+    assert_eq!(nested_table(&s, sid, outer).cell(1, 1).unwrap().fill, outer_fill, "the outer cell did not");
+}
+
+#[test]
+fn table_options_and_a_caption_apply_to_a_nested_table_in_its_cell() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (3, 2));
+    s.execute("table.options", &json!({"table": inner, "headerRows": 1, "caption": {"paragraphs": 1}})).unwrap();
+    check(&s);
+    assert!(nested_table(&s, sid, inner).header_rows() > 0, "the nested table took a header row");
+    assert_eq!(nested_table(&s, sid, outer).header_rows(), 0, "the outer table did not");
+    let story = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert_eq!(story.table_host(inner).unwrap().caption_paras(inner).len(), 1, "the caption is in the parent cell's text");
+    assert!(story.caption_paras(outer).is_empty(), "the outer table has no caption");
+    let got = s.execute("table.get", &json!({"table": inner, "cells": false})).unwrap();
+    assert_eq!(got["caption"]["paragraphs"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn a_table_style_from_a_nested_table_takes_its_options_and_applies_to_it() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    s.execute("table.options", &json!({"table": outer, "spaceBefore": 20})).unwrap();
+    let outer_style = nested_table(&s, sid, outer).style.clone();
+    s.execute("table.select", &json!({"table": inner, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    let name = s.execute("style.table.create", &json!({"name": "From Nested", "fromSelection": true})).unwrap()["name"].as_str().unwrap().to_string();
+    let space = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == name).unwrap().space_before;
+    assert_eq!(space, Some(nested_table(&s, sid, inner).options.space_before), "the style follows the nested table");
+    assert_ne!(space, Some(nested_table(&s, sid, outer).options.space_before), "not the outer one");
+    s.execute("style.table.apply", &json!({"table": inner, "name": name})).unwrap();
+    check(&s);
+    assert_eq!(nested_table(&s, sid, inner).style, name, "the nested table took the style");
+    assert_eq!(nested_table(&s, sid, outer).style, outer_style, "the outer table did not");
+}
+
+#[test]
+fn sorting_a_nested_table_sorts_its_rows_only() {
+    let (mut s, sid, outer, inner) = nested_tables((3, 1), (3, 1));
+    for (r, text) in ["z", "y"].into_iter().enumerate() {
+        s.execute("table.setCell", &json!({"table": outer, "row": r + 1, "col": 0, "text": text})).unwrap();
+    }
+    for (r, text) in ["c", "a", "b"].into_iter().enumerate() {
+        s.execute("table.setCell", &json!({"table": inner, "row": r, "col": 0, "text": text})).unwrap();
+    }
+    s.execute("table.sortRows", &json!({"table": inner, "column": 0})).unwrap();
+    check(&s);
+    let column = |t: &doc::Table| (0..t.nrows()).map(|r| t.cell(r, 0).unwrap().text.text.clone()).collect::<Vec<_>>();
+    let inner_texts = column(&nested_table(&s, sid, inner));
+    assert!(inner_texts.windows(2).all(|w| w[0] <= w[1]), "the nested rows are in order: {inner_texts:?}");
+    let outer_texts = column(&nested_table(&s, sid, outer));
+    assert_eq!(outer_texts[1..], ["z", "y"], "the outer rows kept their order");
+}
+
+#[test]
+fn a_return_at_a_captions_outer_end_types_past_it() {
+    // The table alone in its story, so the caption is the
+    // story's last (after) or first (before) paragraph.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = s.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 0})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let caption = |s: &Session| story(s).caption_paras(tid);
+    let dump = |s: &Session| {
+        let st = story(s);
+        st.para_ranges()
+            .iter()
+            .zip(&st.paras)
+            .map(|(r, p)| format!("{:?} table={:?} caption_of={:?}", &st.text[r.clone()], p.table, p.caption_of))
+            .collect::<Vec<_>>()
+    };
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.move", &json!({"dir": "storyEnd"})).unwrap();
+    s.execute("text.insert", &json!({"text": "Table caption"})).unwrap();
+    assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
+
+    // After: the outer end is the end of the caption's last paragraph.
+    let end = story(&s).para_ranges()[caption(&s)[0]].end;
+    s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
+
+    // Before: the outer end is the start of the caption's first paragraph.
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    let start = story(&s).para_ranges()[caption(&s)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": start, "focus": start})).unwrap();
+    s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
+    check(&s);
+}
+
+#[test]
+fn table_layout_places_a_nested_table_inside_its_container_cell() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let rect = |v: &Value| -> Vec<f64> { v["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect() };
+    let outer_out = s.execute("table.layout", &json!({"story": sid, "table": outer})).unwrap();
+    let host = outer_out["cells"].as_array().unwrap().iter().find(|c| c["row"] == 0 && c["col"] == 0).map(rect).unwrap();
+    let out = s.execute("table.layout", &json!({"story": sid, "table": inner})).unwrap();
+    let cells = out["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 4, "every nested cell is placed: {out}");
+    let e = 0.01;
+    for c in cells.iter().map(rect) {
+        assert!(c[2] > 0.0 && c[3] > 0.0);
+        assert!(
+            c[0] >= host[0] - e && c[1] >= host[1] - e && c[0] + c[2] <= host[0] + host[2] + e && c[1] + c[3] <= host[1] + host[3] + e,
+            "nested cell {c:?} inside its container cell {host:?}"
+        );
+    }
+}
+
+/// Every table in `st`'s tree, with whether its caption paragraphs are linked to it.
+fn tables_in_tree(st: &doc::Story) -> Vec<(u64, bool)> {
+    let mut out = Vec::new();
+    for (id, t) in &st.tables {
+        out.push((*id, !st.caption_paras(*id).is_empty()));
+        for c in &t.cells {
+            out.extend(tables_in_tree(&c.text));
+        }
+    }
+    out
+}
+
+#[test]
+fn pasted_rows_and_cells_give_their_nested_tables_ids_and_captions_of_their_own() {
+    let (mut s, sid, outer, inner) = nested_tables((3, 2), (1, 1));
+    s.execute("table.options", &json!({"story": sid, "table": inner, "caption": {"paragraphs": 1}})).unwrap();
+    s.execute("table.selectRow", &json!({"table": outer, "row": 0})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.pasteAfter", &json!({})).unwrap();
+    s.execute("table.select", &json!({"table": outer, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.select", &json!({"table": outer, "row": 3, "col": 1, "what": "cell"})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let tables = tables_in_tree(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap());
+    let mut ids: Vec<u64> = tables.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), tables.len(), "every table in the tree has an id of its own: {tables:?}");
+    let captioned = tables.iter().filter(|(_, c)| *c).count();
+    assert_eq!(captioned, 3, "the nested table and both pasted copies keep their captions: {tables:?}");
+}
+
+#[test]
+fn a_gradient_on_nested_cells_fills_those_cells() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let outer_fill = nested_table(&s, sid, outer).cell(0, 0).unwrap().fill.clone();
+    s.execute("table.select", &json!({"table": inner, "rows": [0, 1], "cols": [0, 0]})).unwrap();
+    s.execute("object.gradient", &json!({"cells": true, "angle": 90})).unwrap();
+    check(&s);
+    let swatches = s.doc().unwrap().doc.swatches.clone();
+    let fill = nested_table(&s, sid, inner).cell(1, 0).unwrap().fill.clone();
+    assert!(designcraft_color::swatch::resolve_gradient(&swatches, &fill).is_some(), "the nested cell took a gradient: {fill}");
+    assert_eq!(nested_table(&s, sid, outer).cell(0, 0).unwrap().fill, outer_fill, "the container cell did not");
+}
+
+#[test]
+fn frame_relative_jumps_work_in_a_nested_table() {
+    let (mut s, _, _, inner) = nested_tables((1, 1), (3, 2));
+    // The caret is in the nested table's first cell.
+    let last = s.execute("table.moveToCell", &json!({"to": "lastRowInFrame"})).unwrap();
+    assert_eq!(last["row"].as_u64(), Some(2), "the nested table's last row: {last}");
+    assert_eq!(s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.table), Some(inner), "the caret stays in the nested table");
+    let first = s.execute("table.moveToCell", &json!({"to": "firstRowInFrame"})).unwrap();
+    assert_eq!(first["row"].as_u64(), Some(0));
+}
+
+#[test]
+fn rows_and_cells_holding_a_table_do_not_paste_past_the_nesting_limit() {
+    let (mut s, sid, _) = session_with_frame();
+    // Each table goes into the first cell of the one before it, the caret's cell.
+    let chain: Vec<u64> =
+        (0..doc::MAX_TABLE_NESTING).map(|_| s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    let (holder, deepest) = (chain[chain.len() - 2], chain[chain.len() - 1]);
+    let depth = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth();
+    assert_eq!(depth(&s), doc::MAX_TABLE_NESTING);
+
+    s.execute("table.selectRow", &json!({"table": holder, "row": 0})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.selectRow", &json!({"table": deepest, "row": 0})).unwrap();
+    assert!(s.execute("table.pasteAfter", &json!({})).is_err(), "a row holding a table is refused in the deepest table");
+
+    s.execute("table.select", &json!({"table": holder, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.select", &json!({"table": deepest, "row": 1, "col": 1, "what": "cell"})).unwrap();
+    assert!(s.execute("edit.paste", &json!({})).is_err(), "a cell holding a table is refused in the deepest table");
+    check(&s);
+    assert_eq!(depth(&s), doc::MAX_TABLE_NESTING, "nothing was pasted");
+}
+
+#[test]
+fn a_table_pasted_on_a_path_brings_the_text_of_the_tables_nested_in_it() {
+    let (mut s, sid, outer, inner) = nested_tables((1, 2), (1, 1));
+    s.edit(|d, _| {
+        let st = d.story_mut(doc::StoryId(sid)).unwrap();
+        st.find_table_mut(inner).unwrap().cell_mut(0, 0).unwrap().text.insert(0, "Inner");
+        st.find_table_mut(outer).unwrap().cell_mut(0, 1).unwrap().text.insert(0, "Outer");
+        Ok(())
+    })
+    .unwrap();
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(outer).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    let path = doc::StoryId(s.execute("type.onPath", &json!({"id": line, "text": "On the line"})).unwrap()["story"].as_u64().unwrap());
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(path).unwrap();
+    assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
+    assert!(st.text.contains("Inner") && st.text.contains("Outer"), "{:?}", st.text);
 }

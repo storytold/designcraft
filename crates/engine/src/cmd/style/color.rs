@@ -59,6 +59,7 @@ pub(super) fn apply_gradient(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
+    let edit = GradientEdit { kind, stops, reverse };
     let angle = p.get("angle").and_then(Value::as_f64);
     let stroke = match str_param(p, "target") {
         None | Some("fill") => false,
@@ -66,6 +67,15 @@ pub(super) fn apply_gradient(s: &mut Session, p: &Value) -> Result<Value> {
         Some(t) => return Err(bad("object.gradient", format!("unknown target {t}"))),
     };
     let (from, to) = (crate::cmd::point_param(p, "from"), crate::cmd::point_param(p, "to"));
+    if p.get("cells").and_then(Value::as_bool).unwrap_or(false) {
+        if from.is_some() || to.is_some() {
+            return Err(bad("object.gradient", "a gradient vector applies to frames; use angle for cells"));
+        }
+        if stroke {
+            return Err(bad("object.gradient", "cells have no gradient strokes; use target fill"));
+        }
+        return gradient_cells(s, &edit, angle);
+    }
     let ids = crate::cmd::targets(s, p)?;
     s.edit(|d, _| {
         let mut out = Value::Null;
@@ -73,34 +83,8 @@ pub(super) fn apply_gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(it) = d.item(*id) else { continue };
             let cur_name = if stroke { it.stroke.swatch.clone() } else { it.fill.swatch.clone() };
             let cur = designcraft_color::swatch::resolve_gradient(&d.swatches, &cur_name).cloned();
-            let mut g = cur.clone().unwrap_or_default();
-            if let Some(k) = kind {
-                g.kind = k;
-            }
-            if let Some(st) = &stops {
-                g.stops = st.clone();
-                g.sort();
-            }
-            if reverse {
-                g.reverse();
-            }
-            // Keep the swatch while the gradient is unchanged, else reuse an equal gradient swatch
-            // or add an unnamed one.
-            let name = if cur.as_ref() == Some(&g) {
-                cur_name
-            } else if let Some(w) = d.swatches.iter().find(|w| matches!(&w.value, SwatchValue::Gradient { gradient } if *gradient == g)) {
-                w.name.clone()
-            } else {
-                let name = Styles::unique_name(|n| d.swatch(n).is_some(), "Gradient");
-                d.swatches.push(Swatch {
-                    name: name.clone(),
-                    value: SwatchValue::Gradient { gradient: g.clone() },
-                    locked: false,
-                    named: false,
-                    hidden: true,
-                });
-                name
-            };
+            let g = edit.apply(cur.as_ref());
+            let name = gradient_swatch(d, cur_name, cur.as_ref(), &g);
             let inv = d.find(*id).map(|l| d.parent_xf(&l)).zip(d.item(*id).map(|i| i.xf)).map(|(pxf, xf)| (pxf * xf).inverse());
             let Some(it) = d.item_mut(*id) else { continue };
             // The fill's or the stroke's paint: swatch, tint, angle, vector.
@@ -129,10 +113,84 @@ pub(super) fn apply_gradient(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The Gradient panel's edits, applied to a fill's current gradient (or the default one).
+struct GradientEdit {
+    kind: Option<designcraft_color::GradientKind>,
+    stops: Option<Vec<designcraft_color::GradientStop>>,
+    reverse: bool,
+}
+
+impl GradientEdit {
+    fn apply(&self, cur: Option<&designcraft_color::Gradient>) -> designcraft_color::Gradient {
+        let mut g = cur.cloned().unwrap_or_default();
+        if let Some(k) = self.kind {
+            g.kind = k;
+        }
+        if let Some(st) = &self.stops {
+            g.stops = st.clone();
+            g.sort();
+        }
+        if self.reverse {
+            g.reverse();
+        }
+        g
+    }
+}
+
+/// The swatch for gradient `g` edited from `cur`, the gradient of swatch `cur_name`: that swatch
+/// while the gradient is unchanged, else an equal gradient swatch, else a new unnamed one.
+fn gradient_swatch(
+    d: &mut designcraft_doc::Document,
+    cur_name: String,
+    cur: Option<&designcraft_color::Gradient>,
+    g: &designcraft_color::Gradient,
+) -> String {
+    if cur == Some(g) {
+        return cur_name;
+    }
+    if let Some(w) = d.swatches.iter().find(|w| matches!(&w.value, SwatchValue::Gradient { gradient } if gradient == g)) {
+        return w.name.clone();
+    }
+    let name = Styles::unique_name(|n| d.swatch(n).is_some(), "Gradient");
+    d.swatches.push(Swatch { name: name.clone(), value: SwatchValue::Gradient { gradient: g.clone() }, locked: false, named: false, hidden: true });
+    name
+}
+
+/// `object.gradient` with `cells: true`: the selected cells' fill. The first cell's gradient is the
+/// one edited; every selected cell gets its swatch at full tint, and the angle when one is given.
+fn gradient_cells(s: &mut Session, edit: &GradientEdit, angle: Option<f64>) -> Result<Value> {
+    const ID: &str = "object.gradient";
+    let sel = s.doc()?.selection.cells.ok_or_else(|| bad(ID, "select table cells"))?;
+    s.edit(|d, _| {
+        let t = d.story(sel.story).and_then(|x| x.find_table(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let owners = t.selected_owners(sel.range);
+        let cur_name = owners.first().and_then(|&(r, c)| t.cell(r, c)).map(|c| c.fill.clone()).ok_or_else(|| bad(ID, "select table cells"))?;
+        let cur = designcraft_color::swatch::resolve_gradient(&d.swatches, &cur_name).cloned();
+        let g = edit.apply(cur.as_ref());
+        let name = gradient_swatch(d, cur_name, cur.as_ref(), &g);
+        let t = d.story_mut(sel.story).and_then(|x| x.find_table_mut(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
+        for (r, c) in owners {
+            let Some(cell) = t.cell_mut(r, c) else { continue };
+            cell.fill = name.clone();
+            cell.fill_tint = 1.0;
+            if angle.is_some() {
+                cell.gradient_angle = angle;
+            }
+        }
+        let mut out = gradient_json(&name, &g);
+        out["cells"] = json!(true);
+        Ok(out)
+    })
+}
+
 pub(super) fn apply_color(s: &mut Session, p: &Value) -> Result<Value> {
     let color = p.get("color").and_then(parse_color).ok_or_else(|| bad("object.color", "missing or bad color"))?;
     let stroke = str_param(p, "target") == Some("stroke");
     let named = p.get("ids").is_some() || p.get("id").is_some();
+    // Formatting Affects Container with cells selected: the cells' fill or the chosen edges' stroke.
+    if !named && p.get("cells").and_then(Value::as_bool).unwrap_or(false) && s.doc()?.selection.cells.is_some() {
+        return color_cells(s, p, color, stroke);
+    }
     let text = !named
         && (p.get("text").and_then(Value::as_bool).unwrap_or(false) || s.doc()?.selection.text.is_some() || s.doc()?.selection.cells.is_some());
     // Nothing selected: the colour of new shapes (InDesign's document defaults).
@@ -172,6 +230,28 @@ pub(super) fn apply_color(s: &mut Session, p: &Value) -> Result<Value> {
         crate::cmd::text::format_chars(s, &attrs)?;
     }
     Ok(r)
+}
+
+/// `object.color` on the selected cells: the colour's swatch, then `table.setCell` with it (the fill,
+/// or the stroke of the `edges` given), in the one undo step of `object.color`.
+fn color_cells(s: &mut Session, p: &Value, color: designcraft_color::Color, stroke: bool) -> Result<Value> {
+    // Checked first: a refused edit leaves no new swatch behind.
+    if stroke {
+        crate::cmd::table::check_stroke_edges(p.get("edges"), "object.color")?;
+    }
+    let name = s.edit(|d, _| Ok(color_swatch(d, color)))?;
+    let cell = if stroke {
+        let mut st = json!({"color": name, "tint": 1.0});
+        if let Some(e) = p.get("edges").filter(|e| !e.is_null()) {
+            st["edges"] = e.clone();
+        }
+        json!({ "stroke": st })
+    } else {
+        json!({"fill": name, "tint": 1.0})
+    };
+    let set_cell = crate::cmd::find_command("table.setCell").ok_or_else(|| bad("object.color", "no table.setCell"))?;
+    (set_cell.run)(s, &cell)?;
+    Ok(json!({"swatch": name, "cells": true}))
 }
 
 /// A process swatch holding this colour to the precision its name shows (whole CMYK percents,

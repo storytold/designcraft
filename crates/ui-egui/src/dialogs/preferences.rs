@@ -5,7 +5,7 @@
 
 use craft_behavior::{EditEvents, Value as Bindable};
 use craft_theme::{Rgba, Srgba};
-use craft_ui_widgets::choice::{Checkbox, Swatch};
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui_widgets::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::Field;
@@ -47,6 +47,7 @@ const DOCUMENT_SECTIONS: &[(&str, &str)] = &[
     ("display", "Display Performance"),
     ("black", "Appearance of Black"),
     ("files", "File Handling"),
+    ("clipboard", "Clipboard Handling"),
 ];
 
 /// The sections with no document open: application options, and Units & Increments for new documents.
@@ -65,6 +66,7 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("storyEditor", "Story Editor Display"),
     ("display", "Display Performance"),
     ("files", "File Handling"),
+    ("clipboard", "Clipboard Handling"),
 ];
 
 /// The AI Agents section: the shared Agents page of the Craft apps, listed while this window takes agents. Without the
@@ -204,6 +206,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                         slider(ui, d, "storyEditorSize", &tr("Font Size:"), Range { default: 14.0, min: 8.0, max: 36.0, step: 1.0 }, " pt");
                     }),
                     "files" => files(ui, d, &lang),
+                    "clipboard" => clipboard(ui, d, &lang),
                     "type" => type_options(ui, d, &lang),
                     "composition" => composition(ui, d, &lang),
                     "advancedType" => advanced_type(ui, d, &lang),
@@ -520,7 +523,7 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         let recent = Range { default: 20.0, min: 0.0, max: f64::from(designcraft_engine::MAX_RECENT_FILES), step: 1.0 };
         number(ui, d, "recentFilesMax", &tr("Number of Recent Items to Display:"), recent, 0, None);
     });
-    group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text Files")));
+    group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text and Spreadsheet Files")));
     group(ui, &tr("Saving"), |ui| {
         let save_format = d.s("saveFormat");
         choose_text(
@@ -535,6 +538,32 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Text::new(tr("InDesign Markup: new documents are saved as .idml, and an opened .idml file is saved back to itself."))
             .shade(Shade::Muted)
             .show(ui);
+    });
+}
+
+/// Clipboard Handling: whether content from other applications pastes with its formatting or as plain text.
+fn clipboard(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    group(ui, &tr("When Pasting from Other Applications"), |ui| {
+        // Anything but Text Only shows as the default, Text and Formatting.
+        let current: &'static str = if d.s("clipboardPaste") == "textOnly" { "textOnly" } else { "formatted" };
+        Row::new().id_salt("preferences_clipboard_paste_row").show(ui, |ui, _| {
+            Text::new(tr("Paste:")).show(ui);
+            let shown = RadioGroup::new(tr("Paste"), Bind::given(current)).id_salt("preferences_clipboard_paste").show(ui, |ui, _| {
+                Stack::new().id_salt("preferences_clipboard_paste_choices").show(ui, |ui, _| {
+                    Radio::new("formatted").label(tr("Text and Formatting")).show(ui);
+                    Radio::new("textOnly").label(tr("Text Only")).show(ui);
+                });
+            });
+            if let Some(next) = edited(shown.output.events, current) {
+                d.fields.insert("clipboardPaste".into(), json!(next));
+            }
+        });
+        Text::new(tr(
+            "Text Only pastes tables from other applications as tab-separated text, which can fill selected table cells or be converted with Table › Convert Text to Table.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
     });
 }
 

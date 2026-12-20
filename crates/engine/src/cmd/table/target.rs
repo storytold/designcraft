@@ -43,8 +43,9 @@ pub(super) struct Tgt {
     pub(super) range: CellRange,
 }
 
-fn find_table(doc: &Document, id: u64, cmd: &str) -> Result<StoryId> {
-    let mut stories = doc.stories.iter().filter(|(_, story)| story.tables.contains_key(&id)).map(|(sid, _)| *sid);
+/// The story whose tree holds table `id` (in its text or nested in its cells).
+pub(super) fn find_table(doc: &Document, id: u64, cmd: &str) -> Result<StoryId> {
+    let mut stories = doc.stories.iter().filter(|(_, story)| story.find_table(id).is_some()).map(|(sid, _)| *sid);
     let first = stories.next().ok_or_else(|| bad(cmd, format!("no table {id}")))?;
     if stories.next().is_some() {
         return Err(bad(cmd, format!("table {id} exists in multiple stories; specify `story`")));
@@ -57,6 +58,10 @@ fn id_param(p: &Value, key: &str, cmd: &str) -> Result<Option<u64>> {
         None => Ok(None),
         Some(value) => value.as_u64().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a nonnegative integer"))),
     }
+}
+
+fn first_table(doc: &Document, sid: StoryId) -> Option<u64> {
+    doc.story(sid).and_then(|x| x.paras.iter().find_map(|p| p.table))
 }
 
 fn pair(p: &Value, many: &str, one: &str) -> Option<(usize, usize)> {
@@ -79,21 +84,25 @@ pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
             None => find_table(doc, tid, cmd)?,
         };
         (sid, tid, None)
-    } else if let Some(c) = st.selection.cells {
+    } else if let Some(c) = st.selection.cells.filter(|c| explicit_story.is_none_or(|e| e == c.story)) {
         (c.story, c.table, Some(c.range))
-    } else if let Some(t) = st.selection.text {
+    } else if let Some(t) = st.selection.text.filter(|t| explicit_story.is_none_or(|e| e == t.story)) {
         match t.cell {
             Some(c) if c.footnote_id().is_some() => return Err(bad(cmd, "place the insertion point in a table")),
             Some(c) => (t.story, c.table, Some(CellRange::cell(c.row, c.col))),
             None => {
-                let tid = doc.story(t.story).and_then(|x| x.table_at(t.focus)).ok_or_else(|| bad(cmd, "the insertion point is not in a table"))?;
-                (t.story, tid, None)
+                let at = doc.story(t.story).and_then(|x| x.table_at(t.focus));
+                let tid = at.or_else(|| explicit_story.and_then(|_| first_table(doc, t.story)));
+                (t.story, tid.ok_or_else(|| bad(cmd, "the insertion point is not in a table"))?, None)
             }
         }
+    } else if let Some(sid) = explicit_story {
+        let tid = first_table(doc, sid).ok_or_else(|| bad(cmd, format!("no table in story {}", sid.0)))?;
+        (sid, tid, None)
     } else {
         return Err(bad(cmd, "place the insertion point in a table"));
     };
-    let t = doc.story(story).and_then(|x| x.tables.get(&table)).ok_or_else(|| bad(cmd, format!("no table {table}")))?;
+    let t = doc.story(story).and_then(|x| x.find_table(table)).ok_or_else(|| bad(cmd, format!("no table {table}")))?;
     let (nr, nc) = (t.nrows(), t.ncols());
     let mut range = range.unwrap_or(CellRange { r0: 0, c0: 0, r1: nr - 1, c1: nc - 1 });
     if let Some((a, b)) = pair(p, "rows", "row") {
@@ -115,7 +124,7 @@ pub(super) fn edit_table<T>(s: &mut Session, g: &Tgt, cmd: &str, f: impl FnOnce(
     let cmd = cmd.to_string();
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(&cmd, "no story"))?;
-        let t = st.table_mut(g.table).ok_or_else(|| bad(&cmd, "no table"))?;
+        let t = st.find_table_mut(g.table).ok_or_else(|| bad(&cmd, "no table"))?;
         let r = f(t)?;
         clamp_selection(d, sel);
         Ok(r)
@@ -125,7 +134,7 @@ pub(super) fn edit_table<T>(s: &mut Session, g: &Tgt, cmd: &str, f: impl FnOnce(
 /// Keep text/cell selections valid after the table changed shape (or disappeared).
 pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
     if let Some(ts) = sel.cells {
-        match d.story(ts.story).and_then(|x| x.tables.get(&ts.table)) {
+        match d.story(ts.story).and_then(|x| x.find_table(ts.table)) {
             Some(t) => {
                 let (mr, mc) = (t.nrows() - 1, t.ncols() - 1);
                 let r = ts.range;
@@ -140,7 +149,7 @@ pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
         && c.footnote_id().is_none()
     {
         let story = d.story(t.story);
-        match story.and_then(|x| x.tables.get(&c.table)) {
+        match story.and_then(|x| x.find_table(c.table)) {
             Some(tb) => {
                 let (r, col) = tb.owner(c.row.min(tb.nrows() - 1), c.col.min(tb.ncols() - 1));
                 let text = tb.cell(r, col).map_or("", |x| x.text.text.as_str());
@@ -159,8 +168,13 @@ pub(super) fn clamp_selection(d: &Document, sel: &mut Selection) {
     }
 }
 
-pub(super) fn count(p: &Value) -> usize {
-    p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000) as usize
+/// `count` (default 1): a whole number from 1 to 1000; anything else is refused, not clamped.
+pub(super) fn count(p: &Value, cmd: &str) -> Result<usize> {
+    let Some(v) = p.get("count") else { return Ok(1) };
+    match v.as_f64() {
+        Some(n) if n.fract() == 0.0 && (1.0..=1000.0).contains(&n) => Ok(n as usize),
+        _ => Err(bad(cmd, "count: a whole number from 1 to 1000")),
+    }
 }
 
 pub(super) fn color_param(p: &Value, key: &str) -> Option<String> {
@@ -177,10 +191,29 @@ pub(super) fn column_width(s: &Session, t: &TextSel) -> f64 {
     spec.and_then(|f| f.columns().first().map(|c| c.width())).unwrap_or(300.0)
 }
 
-/// The direction of the paragraph at `offset` in `story`, as composition resolves it (its style
-/// chain, then local overrides). A table created there takes it.
-pub(super) fn para_direction(d: &Document, story: StoryId, offset: usize) -> designcraft_doc::TextDirection {
-    d.story(story)
+/// Default width of a table inserted at `t`: the text column at the caret minus the paragraph's
+/// resolved left and right indents, at least 3 pt per column of the table.
+pub(super) fn insert_width(s: &Session, t: &TextSel, cols: usize) -> f64 {
+    (column_width(s, t) - para_indents(s, t)).max(3.0 * cols as f64)
+}
+
+/// The resolved left plus right indent of the paragraph at `t`, which a table set there keeps
+/// clear of.
+pub(super) fn para_indents(s: &Session, t: &TextSel) -> f64 {
+    s.active()
+        .and_then(|st| {
+            let story = st.doc.text_story(t.story, t.cell)?;
+            let pf = story.paras.get(story.para_at(t.range().start))?;
+            let (pp, _) = st.doc.styles.resolve_para(pf);
+            Some(pp.left_indent + pp.right_indent)
+        })
+        .unwrap_or(0.0)
+}
+
+/// The direction of the paragraph at `offset` in `story` (in `cell`'s text when set), as
+/// composition resolves it (its style chain, then local overrides). A table created there takes it.
+pub(super) fn para_direction(d: &Document, story: StoryId, cell: Option<CellAddr>, offset: usize) -> designcraft_doc::TextDirection {
+    d.text_story(story, cell)
         .and_then(|st| st.paras.get(st.para_at(offset)))
         .map_or(designcraft_doc::TextDirection::LeftToRight, |pf| d.styles.resolve_para(pf).0.direction)
 }

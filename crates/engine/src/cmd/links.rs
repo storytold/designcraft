@@ -237,8 +237,14 @@ impl serde::Serialize for HashCell<'_> {
             text,
             fill,
             fill_tint,
+            fill_overprint,
+            gradient_angle,
             insets,
             vj,
+            paragraph_spacing_limit,
+            clip_text,
+            clip_graphic,
+            graphic_insets,
             first_baseline,
             first_baseline_min,
             rotation,
@@ -249,12 +255,22 @@ impl serde::Serialize for HashCell<'_> {
             style,
             graphic,
             diagonal,
+            unlinked,
         } = self.0;
-        (
-            (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
-            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal),
-        )
-            .serialize(s)
+        let head = (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min);
+        let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
+        // A linked cell with its options at their defaults serializes as before cell options and
+        // `unlinked` existed, so files saved earlier keep their fingerprints.
+        let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
+        let defaults = (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
+        match (gradient_angle, defaults, *unlinked) {
+            (Some(angle), _, false) => (head, tail, options, angle).serialize(s),
+            (Some(angle), _, true) => (head, tail, options, angle, true).serialize(s),
+            (None, true, false) => (head, tail).serialize(s),
+            (None, true, true) => (head, tail, true).serialize(s),
+            (None, false, false) => (head, tail, options).serialize(s),
+            (None, false, true) => (head, tail, options, true).serialize(s),
+        }
     }
 }
 
@@ -1182,10 +1198,13 @@ fn read_text(path: impl AsRef<Path>) -> Result<(Vec<u8>, Fingerprint)> {
 }
 
 /// Import a linked text file again; a warning says when edits made in the layout were replaced.
+/// A spreadsheet table placed Formatted on First Import keeps the layout's formatting and takes
+/// only the file's cell texts, as that option promises, so it warns only when a text it held
+/// changed or a row or column went.
 fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fingerprint) -> Result<Vec<String>> {
     let edited = d.stories.get(&sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_edited(st, &l.story_hash)));
-    let mut warnings = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
-    if edited {
+    let (mut warnings, replaced) = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
+    if edited && replaced {
         warnings.insert(0, format!("{}: edits made to story {} in the layout were replaced by the file's text", file_name(path), sid.0));
     }
     Ok(warnings)

@@ -95,6 +95,9 @@ pub struct Imported {
     /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
     /// could not be read), so a caller that takes only some styles reports only theirs.
     pub style_warnings: HashMap<String, Vec<String>>,
+    /// Story → the lines of `warnings` about that story alone (its tables set as text because it
+    /// runs on a path), so a caller that takes only some stories reports only theirs.
+    pub story_warnings: HashMap<StoryId, Vec<String>>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -165,6 +168,7 @@ pub fn import_idml_linked(
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
     let style_warnings = std::mem::take(&mut im.style_warnings);
+    let story_warnings = std::mem::take(&mut im.story_warnings);
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -174,8 +178,10 @@ pub fn import_idml_linked(
     })?;
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
+    // A file can repeat a table's id inside its own cells; commands find tables by id.
+    document.repair_table_ids();
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids, style_warnings })
+    Ok(Imported { document, warnings, story_ids, style_warnings, story_warnings })
 }
 
 struct ItemCtx {
@@ -216,6 +222,8 @@ struct Importer<'r> {
     bullet_warning: Option<String>,
     /// See [`Imported::style_warnings`].
     style_warnings: HashMap<String, Vec<String>>,
+    /// See [`Imported::story_warnings`].
+    story_warnings: HashMap<StoryId, Vec<String>>,
     next_id: u64,
     /// Cells every table in this import has reserved. One table is capped, but a file chooses
     /// how many tables it has, so the cap has to be document-wide as well (noted in review).
@@ -269,10 +277,9 @@ struct Importer<'r> {
     parents: Vec<Spread>,
     /// Things read but not kept as they were, for the import report.
     warnings: Vec<String>,
-    /// Cells whose text is rotated (Cell Options › Text › Rotation): the angle is kept and
-    /// written back, but only 0 is composed, so a narrow header column of vertical labels comes
-    /// in horizontal and wraps mid-word (#1468).
-    rotated_cells: usize,
+    /// Cells whose rotation (Cell Options › Text › Rotation) was not a quarter turn and was set to
+    /// the nearest one: cell text turns only by quarter turns.
+    off_quarter_rotations: usize,
     parent_ids: HashMap<String, SpreadId>,
     spreads: Vec<Spread>,
     page_index: HashMap<String, usize>,
@@ -359,6 +366,7 @@ impl<'r> Importer<'r> {
             bullet_warned: HashSet::new(),
             bullet_warning: None,
             style_warnings: HashMap::new(),
+            story_warnings: HashMap::new(),
             next_id: 0,
             table_cells: 0,
             table_warnings: 0,
@@ -395,7 +403,7 @@ impl<'r> Importer<'r> {
             superseded_stories: Vec::new(),
             parents: Vec::new(),
             warnings: Vec::new(),
-            rotated_cells: 0,
+            off_quarter_rotations: 0,
             parent_ids: HashMap::new(),
             spreads: Vec::new(),
             page_index: HashMap::new(),
@@ -724,11 +732,9 @@ impl<'r> Importer<'r> {
                 layout: starts_layout,
             });
         }
-        if self.rotated_cells > 0 {
-            let n = self.rotated_cells;
-            self.warnings.push(format!(
-                "{n} table cell(s) have rotated text (Cell Options › Text › Rotation): the angle is kept and written back, but the text is composed horizontally"
-            ));
+        if self.off_quarter_rotations > 0 {
+            let n = self.off_quarter_rotations;
+            self.warnings.push(format!("{n} table cell(s) had a rotation that is not a quarter turn; set to the nearest quarter turn"));
         }
         self.sections.sort_by_key(|s| s.start);
         self.sections.dedup_by_key(|s| s.start);

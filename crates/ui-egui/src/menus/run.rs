@@ -73,6 +73,61 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
     }
 }
 
+/// Is the file at `path` a workbook: by its name (`.xlsx`, `.xls`, `.ods`), or, for a name that says nothing about its
+/// format, by its content, as the importer tells?
+fn is_spreadsheet_path(app: &DesignApp, path: &str) -> bool {
+    if designcraft_textimport::is_spreadsheet(path, &[]) {
+        return true;
+    }
+    if craft_file_formats::detect(path, &[]).is_some() {
+        return false;
+    }
+    app.services.read.as_ref().and_then(|read| read(path).ok()).is_some_and(|bytes| designcraft_textimport::is_spreadsheet(path, &bytes))
+}
+
+/// Opens Spreadsheet Import Options on the workbook at `path`, with the reference application's choices: the first
+/// visible worksheet and its used range, a formatted table, 3 decimal places and the typographer's quotes preference.
+/// A workbook `place.sheets` can't read gets the alert a failed File › Place gets.
+fn spreadsheet_import_options(app: &mut DesignApp, path: &str) -> Result<Value, String> {
+    let info = match app.run("place.sheets", json!({"path": path})) {
+        Ok(v) => v,
+        Err(e) => {
+            let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Place the File", "file": file, "message": e})));
+            return Err(e);
+        }
+    };
+    let sheets = info["sheets"].as_array().cloned().unwrap_or_default();
+    let first = sheets.iter().find(|s| s["hidden"] != true).or(sheets.first());
+    let sheet = first.and_then(|s| s["name"].as_str()).unwrap_or_default();
+    let range = first.and_then(|s| s["usedRange"].as_str()).unwrap_or_default();
+    let can_hidden = info["hiddenCells"] == true;
+    let can_pictures = info["pictures"] == true;
+    app.ui.dialog = Some(crate::dialogs::Dialog::new(
+        "spreadsheetImportOptions",
+        json!({
+            "path": path,
+            "format": info["format"],
+            "sheets": sheets,
+            "names": info["names"],
+            "canFormat": info["formatting"] == true,
+            "canPictures": can_pictures,
+            "canHidden": can_hidden,
+            "sheet": sheet,
+            "range": range,
+            // A format that can't tell hidden rows places them all, and the disabled box says so.
+            "hidden": !can_hidden,
+            "table": designcraft_doc::SheetTable::Formatted.name(),
+            "tableStyle": designcraft_doc::BASIC_TABLE,
+            "align": designcraft_doc::SheetAlign::Current.name(),
+            "pictures": can_pictures,
+            "decimals": 3,
+            "quotes": app.session.prefs.typographers_quotes,
+        }),
+    ));
+    Ok(Value::Null)
+}
+
 /// Asks for a file to open for `purpose`, then runs the UI command `id` again with `p` and the
 /// chosen file under `key`.
 #[track_caller]
@@ -366,9 +421,13 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
-            // file is placed as File › Place does, so a multi-page PDF asks which page.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands; Spreadsheet
+            // Import Options: the worksheet, cells and look of a workbook. Any other file is placed as
+            // File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
+            if is_spreadsheet_path(app, path) {
+                return Some(spreadsheet_import_options(app, path));
+            }
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
                 return Some(app.place_path(path, false));
             }
@@ -452,9 +511,15 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
         }
-        "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.cellOptionsTextDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("text")),
+        "app.cellOptionsGraphicsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("graphics")),
+        "app.cellOptionsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("strokesFills")),
+        "app.cellOptionsRowsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("rowsColumns")),
+        "app.diagonalLinesDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("diagonalLines")),
         "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
-        "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
+        "app.alternatingRowStrokesDialog" => crate::dialogs::open_alternating_strokes(app, "rows"),
+        "app.alternatingColumnStrokesDialog" => crate::dialogs::open_alternating_strokes(app, "columns"),
+        "app.tableOptionsDialog" => crate::dialogs::open_table_options(app, p),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
             let hide = p.get("hidden").and_then(Value::as_bool).unwrap_or(true);
@@ -598,6 +663,9 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.loadParagraphStyles" => app.pick_styles("paragraph"),
         "app.loadCharacterStyles" => app.pick_styles("character"),
         "app.loadTextStyles" => app.pick_styles(""),
+        "app.loadCellStyles" => app.pick_styles("cell"),
+        "app.loadTableStyles" => app.pick_styles("table"),
+        "app.loadTableAndCellStyles" => app.pick_styles("tableAndCell"),
         "app.saveSwatches" => {
             let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
                 let p = p.clone();
@@ -629,11 +697,18 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 Some(t) => {
                     app.story_editor = if app.story_editor == Some(t) { None } else { Some(t) };
                     crate::story_editor::follow_target(app);
+                    let in_cell = app.session.active().and_then(|st| st.selection.text).filter(|s| s.story == t.story);
+                    if app.story_editor == Some(t)
+                        && let Some((cell, caret)) = in_cell.and_then(|s| Some((s.cell?, s.focus)))
+                    {
+                        crate::story_editor::reveal_cell(app, cell, caret);
+                    }
                     Ok(Value::Null)
                 }
                 None => Err("select a text frame or place the cursor in text".into()),
             }
         }
+        "app.storyEditorTable" => crate::story_editor::table_command(app, p),
         "app.findChange" => {
             app.session.reset_find_scope();
             app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({})));
@@ -643,7 +718,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if !menu_enabled(app, id) {
                 return Some(Err("select the text to convert to a table".into()));
             }
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("convertTextToTable", p.clone()));
+            crate::dialogs::open_with_default_style(app, "convertTextToTable", p);
             Ok(Value::Null)
         }
         "app.convertTableToTextDialog" => {
@@ -653,13 +728,8 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("convertTableToText", p.clone()));
             Ok(Value::Null)
         }
-        "app.insertTableDialog" => {
-            if app.session.active().is_none_or(|d| d.selection.text.is_none()) {
-                return Some(Err("place the insertion point in a text frame to create a table".into()));
-            }
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("insertTable", p.clone()));
-            Ok(Value::Null)
-        }
+        "app.insertTableDialog" => crate::dialogs::table_forms::open_insert_table(app, p),
+        "app.createTableDialog" => crate::dialogs::table_forms::open_create_table(app, p),
         "app.rubyDialog" => {
             let Some(st) = app.session.active() else { return Some(Err("no document open".into())) };
             let cur = st.selection.text.and_then(|t| {
@@ -1146,8 +1216,10 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.characterPanel"
         | "app.paragraphPanel"
         | "app.glyphsPanel"
+        | "app.cellStylesPanel"
         | "app.characterStylesPanel"
         | "app.objectStylesPanel"
+        | "app.tableStylesPanel"
         | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
@@ -1155,9 +1227,18 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
                 "app.objectStylesPanel" => "objectStyles",
+                "app.cellStylesPanel" => "cellStyles",
+                "app.tableStylesPanel" => "tableStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
+        }
+        "app.newCellStyle" | "app.newTableStyle" => {
+            if crate::dialogs::table_style_forms::open_new(app, id == "app.newCellStyle") {
+                Ok(Value::Null)
+            } else {
+                Err("no document open".into())
+            }
         }
         "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
             Some(grid) => {

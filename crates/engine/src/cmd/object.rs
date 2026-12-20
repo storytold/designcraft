@@ -1311,8 +1311,10 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    // Objects from another document keep their named swatches (#1743) and text styles.
-    dst.adopt_styles_and_swatches(src, &out);
+    // Objects from another document keep their named swatches (#1743) and text styles; a chord
+    // a style here holds stays with it.
+    let adopted = dst.adopt_styles_and_swatches(src, &out);
+    super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     Ok((out, story_map))
 }
 
@@ -1567,6 +1569,7 @@ fn renumber_tables(dst: &mut Document, st: &mut Story, depth: usize) -> bool {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.map(|t| tables.get(&t).copied().unwrap_or(t));
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     if depth >= MAX_COPY_DEPTH {
         // The stories below keep the ids of their tables, so the copy is incomplete when they hold tables or notes.
@@ -3650,7 +3653,10 @@ fn text_selection_frames(s: &Session, t: &TextSel) -> Vec<ItemId> {
     if let Some(c) = t.cell {
         let (drawn, anchor) = match c.footnote_id() {
             Some(id) => (designcraft_compose::find_note(&cs, id).map(|(fi, _)| fi), story.note_anchor(id)),
-            None => (designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi), story.table_anchor(c.table)),
+            None => (
+                designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi),
+                story.outer_table(c.table).and_then(|o| story.table_anchor(o)),
+            ),
         };
         return drawn
             .or_else(|| anchor.and_then(|a| designcraft_compose::caret(&cs, a)).map(|(fi, ..)| fi))

@@ -10,8 +10,9 @@
 //! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen", mods?}], mods?}`:
 //!   drive the active tool through the same path as the mouse; an event's `mods` replace the request's
 //! - `ui.key {key, shift?, alt?, cmd?}`: synthetic keyboard input
-//! - `ui.clipboard.set {text}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
-//!   from, in place of the system clipboard (another application's copy; what Copy and Cut wrote)
+//! - `ui.clipboard.set {text, html?}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
+//!   from, in place of the system clipboard (another application's copy, with its HTML flavour; what
+//!   Copy and Cut wrote)
 //! - `ui.text {text}`: insert at the explicit caret, or type into a focused UI field
 //! - `ui.ime {preedit?, active?: [start, end], commit?}`: input method events, as the system IME
 //!   sends them (marked text with its converting clause in characters, then the committed text)
@@ -508,12 +509,19 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             ok(Value::Null)
         }
         // What Ctrl/Cmd+V delivers from the system clipboard: text, SVG markup copied in an
-        // illustration app (pasted as editable paths when no text is being edited), or an image
-        // (`image`: an image file as base64, pasted as a placed image).
+        // illustration app (pasted as editable paths when no text is being edited), an image
+        // (`image`: an image file as base64, pasted as a placed image), or another application's
+        // HTML beside its text (`html` with `text`: the copy lands on the control clipboard and
+        // the paste reads it as a system paste would, so a table pastes as a table).
         "ui.paste" => {
-            let event = match (s("text"), s("image")) {
-                (Some(text), None) => egui::Event::Paste(text.to_string()),
-                (None, Some(image)) => {
+            let event = match (s("text"), s("html"), s("image")) {
+                (Some(text), None, None) => egui::Event::Paste(text.to_string()),
+                (Some(text), Some(html), None) => {
+                    app.control_clipboard.set_from_elsewhere(text.to_string(), Some(html.to_string()));
+                    egui::Event::Paste(text.to_string())
+                }
+                (None, Some(_), None) => return err("`html` comes with the `text` the other application puts beside it"),
+                (None, None, Some(image)) => {
                     if let Err(e) = designcraft_engine::cmd::check_pasted_base64(image) {
                         return err(format!("`image`: {e}"));
                     }
@@ -524,8 +532,8 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     let size = [w, h].map(|n| usize::try_from(n).unwrap_or(0));
                     egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, &rgba)))
                 }
-                (Some(_), Some(_)) => return err("give `text` or `image`, not both"),
-                (None, None) => return err("missing `text` or `image`"),
+                (None, None, None) => return err("missing `text`, `html` or `image`"),
+                _ => return err("give `image` alone, or `text` with `html`"),
             };
             app.control_synthetic.push(event);
             ctx.request_repaint();
@@ -534,13 +542,15 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         // Another application's copy: Paste commands run afterwards by control read it, until a
         // Copy or Cut under control replaces it. The system clipboard is never touched.
         "ui.clipboard.set" => {
-            let Some(text) = s("text") else { return err("missing `text`") };
-            app.control_clipboard.set_from_elsewhere(text.to_string());
+            let Some(text) = s("text") else {
+                return err(if s("html").is_some() { "`html` comes with the `text` the other application puts beside it" } else { "missing `text`" });
+            };
+            app.control_clipboard.set_from_elsewhere(text.to_string(), s("html").map(str::to_string));
             ok(Value::Null)
         }
         // What the control clipboard holds: the text of the last Copy or Cut under control, or of
-        // `ui.clipboard.set`.
-        "ui.clipboard.get" => ok(json!({"text": app.control_clipboard.text()})),
+        // `ui.clipboard.set`, and its HTML flavour when another application's copy has one.
+        "ui.clipboard.get" => ok(json!({"text": app.control_clipboard.text(), "html": app.control_clipboard.html()})),
         "ui.move" => {
             let pos = egui::pos2(p.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32, p.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32);
             app.control_synthetic.push(egui::Event::PointerMoved(pos));
@@ -656,7 +666,11 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             let fields = p.get("fields").cloned().unwrap_or(Value::Null);
             let d = match id {
                 "frameSize" => crate::dialogs::frame_size_dialog(app, fields),
-                // Bound to the target cells and document, as Table › Cell Options › Diagonal Lines… opens it.
+                // Bound to the target cells and document, as Table › Cell Options opens it.
+                "cellOptions" => match crate::dialogs::cell_options_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 "diagonalLines" => match crate::dialogs::diagonal_lines_dialog(app, fields) {
                     Ok(d) => d,
                     Err(e) => return err(e),
@@ -671,6 +685,8 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.vertical_unit = Some(d.unit);
                     d
                 }
+                // The Table Style starts on the document's default table style, as the menu opens them.
+                "insertTable" | "convertTextToTable" => crate::dialogs::default_style_dialog(app, id, &fields),
                 "deleteObjectStyle" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
@@ -1297,6 +1313,51 @@ mod tests {
         assert!(user.written.is_empty(), "control copies must not reach the system clipboard");
         assert_eq!(user.text.as_deref(), Some("USER CLIPBOARD"));
         assert!(call(&mut app, "ui.clipboard.set", json!({}))["ok"] == false, "`text` is required");
+    }
+
+    #[test]
+    fn control_paste_of_html_beside_text_pastes_the_table() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        // The window shows the canvas: a paste event under control is handled where a person's is.
+        let mut h = crate::test_window::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        crate::dialogs::table_layout_kit::steps(&mut h, 4);
+        let ctx = h.ctx.clone();
+        let call = |h: &mut egui_kittest::Harness<'_, DesignApp>, method: &str, params: Value| {
+            let (req, _) = ControlRequest::new(method, params);
+            match handle(h.state_mut(), &ctx, &req) {
+                Outcome::Done(v) => v,
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        let run = |h: &mut egui_kittest::Harness<'_, DesignApp>, command: &str, params: Value| {
+            let r = call(h, "engine.execute", json!({"command": command, "params": params}));
+            assert_eq!(r["ok"], true, "{command}: {r}");
+            r["result"].clone()
+        };
+        let story = run(&mut h, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text"}))["story"].clone();
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        assert_eq!(call(&mut h, "ui.tool.select", json!({"tool": "type"}))["ok"], true);
+        run(&mut h, "text.insert", json!({"text": "Intro "}));
+        run(&mut h, "text.select", json!({"story": story, "anchor": 6}));
+
+        let html = "<table><tr><td>Item</td><td>Price</td></tr><tr><td>Tea</td><td>4.50</td></tr></table>";
+        let text = "Item\tPrice\nTea\t4.50\n";
+        for method in ["ui.paste", "ui.clipboard.set"] {
+            assert_eq!(call(&mut h, method, json!({"html": html}))["ok"], false, "{method}: the other application's text comes with its HTML");
+        }
+        assert_eq!(call(&mut h, "ui.paste", json!({"text": text, "html": html}))["ok"], true);
+        crate::dialogs::table_layout_kit::steps(&mut h, 3);
+        let story = h.state().session.active().unwrap().doc.story(sid).unwrap().clone();
+        assert_eq!(story.tables.len(), 1, "the HTML's table, not its tab-separated text: {:?}", story.text);
+        assert_eq!(call(&mut h, "ui.clipboard.get", json!({}))["result"]["html"], html);
     }
 
     #[test]

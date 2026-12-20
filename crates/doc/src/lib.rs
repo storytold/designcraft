@@ -77,6 +77,7 @@ pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
 pub use styles::*;
+pub use swatch_refs::AdoptedStyles;
 pub use table::*;
 pub use xref::{ANCHOR_MARK, CrossRef, TextAnchor, XREF_MARK, XrefFormat};
 

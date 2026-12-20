@@ -1,0 +1,205 @@
+use super::*;
+use designcraft_doc::{CellRange, StoryId, Table};
+
+/// A text frame holding a `rows` × `cols` table whose cells all read "old", with the caret in its
+/// first cell.
+fn table(rows: usize, cols: usize) -> (Session, StoryId, u64) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Cell Body"})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": rows, "cols": cols})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"rows": [0, rows - 1], "cols": [0, cols - 1], "text": "old"})).unwrap();
+    (s, sid, tid)
+}
+
+fn tbl(s: &Session, sid: StoryId, tid: u64) -> Table {
+    (*s.doc().unwrap().doc.story(sid).unwrap().tables[&tid]).clone()
+}
+
+fn texts(t: &Table) -> Vec<Vec<String>> {
+    (0..t.nrows()).map(|r| (0..t.ncols()).map(|c| t.cell(r, c).unwrap().text.text.clone()).collect()).collect()
+}
+
+fn select(s: &mut Session, r: usize, c: usize) {
+    s.execute("table.select", &json!({"rows": [r, r], "cols": [c, c]})).unwrap();
+}
+
+/// #2118: rows copied from a spreadsheet landed in one cell.
+#[test]
+fn tabbed_text_over_one_cell_fills_right_and_down_and_keeps_cell_formatting() {
+    let (mut s, sid, tid) = table(3, 3);
+    s.execute("table.setCell", &json!({"rows": [0, 2], "cols": [0, 2], "fill": "[Black]"})).unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(sid).unwrap().table_mut(tid).unwrap();
+        for r in 0..3 {
+            for c in 0..3 {
+                t.cell_mut(r, c).unwrap().text.paras[0].style = "Cell Body".into();
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let before = tbl(&s, sid, tid);
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": "a\tb\r\nc\td\r\n"})).unwrap();
+    let after = tbl(&s, sid, tid);
+    let got = texts(&after);
+    assert_eq!(got[0][..2], ["a", "b"], "{got:?}");
+    assert_eq!(got[1][..2], ["c", "d"], "{got:?}");
+    for (r, c) in [(0, 2), (1, 2), (2, 0), (2, 1), (2, 2)] {
+        assert_eq!(after.cell(r, c), before.cell(r, c), "outside the grid: {r},{c}");
+    }
+    for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let (cell, was) = (after.cell(r, c).unwrap(), before.cell(r, c).unwrap());
+        assert_eq!(cell.fill, was.fill, "{r},{c}");
+        assert_eq!(cell.text.paras[0].style, "Cell Body", "{r},{c}");
+    }
+    let sel = s.doc().unwrap().selection.cells.unwrap();
+    assert_eq!(sel.range, designcraft_doc::CellRange::new(0, 0, 1, 1), "the pasted area is selected");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn a_grid_that_does_not_fit_changes_nothing() {
+    let (mut s, sid, tid) = table(3, 3);
+    let before = texts(&tbl(&s, sid, tid));
+    let undo = s.doc().unwrap().history.undo.len();
+    // Two columns from the last column; two rows from the last row.
+    for (r, c) in [(0, 2), (2, 0)] {
+        select(&mut s, r, c);
+        let refused = s.execute("edit.paste", &json!({"text": "a\tb\nc\td\n"})).unwrap_err();
+        // Told to the user as it is: the grid's real size, not a parameter error.
+        assert!(matches!(refused, crate::EngineError::Other(_)), "{r},{c}: {refused:?}");
+        assert!(refused.to_string().contains("needs 2 rows and 2 columns"), "{r},{c}: {refused}");
+        assert_eq!(texts(&tbl(&s, sid, tid)), before);
+    }
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "a refused paste makes no undo step");
+}
+
+#[test]
+fn copied_cells_paste_into_another_table_with_their_fills() {
+    let (mut s, sid, tid) = table(3, 3);
+    let copied = [(0, 0), (0, 1), (1, 0), (1, 1)];
+    for (r, c) in copied {
+        s.execute("table.setCell", &json!({"row": r, "col": c, "text": format!("cell {r}{c}"), "fill": "[Black]"})).unwrap();
+    }
+    let source = tbl(&s, sid, tid);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    // A second table, in a frame of its own.
+    let r = s.execute("frame.create", &json!({"rect": [36, 520, 336, 700], "content": "text"})).unwrap();
+    let sid2 = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "Other"})).unwrap();
+    let tid2 = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"rows": [0, 2], "cols": [0, 2], "text": "new"})).unwrap();
+    let before = tbl(&s, sid2, tid2);
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let after = tbl(&s, sid2, tid2);
+    for (r, c) in copied {
+        let (cell, from) = (after.cell(r, c).unwrap(), source.cell(r, c).unwrap());
+        assert_eq!(cell.text.text, from.text.text, "{r},{c}");
+        assert_eq!(cell.fill, from.fill, "{r},{c}");
+        assert_ne!(cell.fill, before.cell(r, c).unwrap().fill, "{r},{c}");
+    }
+    assert_eq!(after.cell(2, 2), before.cell(2, 2), "outside the copied cells");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+/// Cut takes the range grown over merged cells, as Copy does, and empties all of it.
+#[test]
+fn cut_empties_every_cell_it_copied_and_nothing_else() {
+    let (mut s, sid, tid) = table(3, 3);
+    for r in 0..3 {
+        for c in 0..3 {
+            s.execute("table.setCell", &json!({"row": r, "col": c, "text": format!("r{r}c{c}")})).unwrap();
+        }
+    }
+    // A merged cell over rows 0-1 of the first column reaches above the selected row.
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 0]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    s.execute("table.select", &json!({"rows": [1, 1], "cols": [0, 1]})).unwrap();
+    let before = tbl(&s, sid, tid);
+    let cut = s.execute("edit.cut", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(cut.contains("r0c1"), "the copy grows over the merged cell: {cut:?}");
+    let after = tbl(&s, sid, tid);
+    for (r, c) in before.selected_owners(CellRange::new(0, 0, 2, 2)) {
+        let (was, now) = (before.cell(r, c).unwrap(), after.cell(r, c).unwrap());
+        if !was.text.text.is_empty() && cut.contains(was.text.text.as_str()) {
+            assert!(now.text.is_empty(), "{r},{c} was copied, so it is cut: {:?}", now.text.text);
+        } else {
+            assert_eq!(now, was, "{r},{c} was not copied");
+        }
+    }
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn a_merged_target_drops_the_covered_values_and_keeps_the_merge() {
+    let (mut s, sid, tid) = table(2, 3);
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    select(&mut s, 0, 0);
+    let r = s.execute("edit.paste", &json!({"text": "a\tb\tc\nd\te\tf\n"})).unwrap();
+    assert_eq!(r["skipped"], 1, "{r}");
+    assert!(r["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{r}");
+    let t = tbl(&s, sid, tid);
+    assert_eq!(t.cell(0, 0).unwrap().col_span, 2, "the merge stays");
+    let got = texts(&t);
+    assert_eq!((got[0][0].as_str(), got[0][2].as_str()), ("a", "c"));
+    assert_eq!(got[1], ["d", "e", "f"]);
+    assert!(got.iter().flatten().all(|x| x != "b"), "the covered value is left out: {got:?}");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn a_quoted_field_with_tab_and_line_feed_stays_in_one_cell() {
+    let (mut s, sid, tid) = table(1, 2);
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": "\"one\ttwo\nthree\"\tx\n"})).unwrap();
+    let t = tbl(&s, sid, tid);
+    let cell = &t.cell(0, 0).unwrap().text;
+    assert!(cell.text.contains('\t'), "{:?}", cell.text);
+    assert_eq!(cell.paras.len(), 2, "the line feed is a paragraph break: {:?}", cell.text);
+    assert_eq!(t.cell(0, 1).unwrap().text.text, "x");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn oversized_or_malformed_pastes_are_refused_without_building_the_grid() {
+    let (mut s, sid, tid) = table(2, 2);
+    let before = texts(&tbl(&s, sid, tid));
+    let tabs = "\t".repeat(2 << 20);
+    let lines = "\n".repeat(100_000);
+    for text in [&tabs, &lines] {
+        // The grid stops one past the room the table has.
+        let grid = cells::grid_from_text(text, 3, 3).unwrap();
+        assert!(grid.len() <= 3 && grid.iter().all(|row| row.len() <= 3), "{} × {}", grid.len(), grid[0].len());
+        select(&mut s, 0, 0);
+        assert!(s.execute("edit.paste", &json!({"text": text})).is_err());
+        assert_eq!(texts(&tbl(&s, sid, tid)), before);
+    }
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn text_only_paste_ignores_the_html_flavour() {
+    let html = "<table><tr><td><b>Item</b></td><td>Price</td></tr><tr><td>Tea</td><td>4.50</td></tr></table>";
+    let tables_after_paste = |paste_from: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        s.execute("prefs.set", &json!({"clipboardPaste": paste_from})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.insert", &json!({"text": "Intro "})).unwrap();
+        s.execute("edit.paste", &json!({"text": "Item\tPrice\nTea\t4.50\n", "html": html})).unwrap();
+        s.doc().unwrap().doc.check().unwrap();
+        let story = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        (story.tables.len(), story.text.contains("Tea"))
+    };
+    assert_eq!(tables_after_paste("textOnly"), (0, true), "the plain text, no table");
+    assert_eq!(tables_after_paste("formatted"), (1, false), "the HTML's table; its text is in the cells");
+}

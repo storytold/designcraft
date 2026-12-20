@@ -9,6 +9,7 @@ use designcraft_geom::Vec2;
 
 use super::registry::{apply_parent_pages, distinct_pages};
 use super::{CommandSpec, Result, Session, Value, bad, cmd, json};
+use crate::cmd::style::shortcut::StyleKind;
 
 const MOVE: &str = "layout.pages.moveToDocument";
 const COPY: &str = "layout.pages.copyFromDocument";
@@ -519,6 +520,8 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
         used.paragraph.extend(o.paragraph_style.iter().cloned());
         styles.object.push(o.clone());
     }
+    // The table and cell styles that come in, which keep their shortcuts only where no style here holds the chord.
+    let mut claiming = Vec::new();
     let mut todo: Vec<String> = used.table.drain().collect();
     while let Some(name) = todo.pop() {
         if styles.table.iter().any(|t| t.name == name) {
@@ -527,6 +530,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
         let Some(t) = theirs.table.iter().find(|t| t.name == name) else { continue };
         todo.extend(t.based_on.iter().cloned());
         used.cell.extend([&t.header, &t.body, &t.footer, &t.left_column, &t.right_column].into_iter().flatten().cloned());
+        claiming.push((StyleKind::Table, t.name.clone()));
         styles.table.push(t.clone());
     }
     let mut todo: Vec<String> = used.cell.drain().collect();
@@ -537,8 +541,10 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
         let Some(c) = theirs.cell.iter().find(|c| c.name == name) else { continue };
         todo.extend(c.based_on.iter().cloned());
         used.paragraph.extend(c.paragraph_style.iter().cloned());
+        claiming.push((StyleKind::Cell, c.name.clone()));
         styles.cell.push(c.clone());
     }
+    crate::cmd::style::drop_taken_shortcuts(&mut styles, &claiming);
     if styles != *mine {
         *d.styles_mut() = styles;
     }

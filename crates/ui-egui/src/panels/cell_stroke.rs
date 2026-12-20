@@ -6,7 +6,7 @@
 //! double-click on a line chooses all outer or all inner lines; a triple-click chooses all lines,
 //! or none when all were chosen.
 
-use designcraft_doc::StrokeType;
+use designcraft_doc::{StoryId, StrokeType};
 use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -172,8 +172,16 @@ fn builtin(kind: &str) -> StrokeType {
     }
 }
 
+/// The built-in type `type` names, as `{"kind": …}` or as the bare name (`"dashed"` asks for weight-scaled dashes).
+fn builtin_name(v: &Value) -> Option<&str> {
+    v["kind"].as_str().or_else(|| v.as_str()).filter(|kind| TYPES.contains(kind))
+}
+
 /// The type's menu label (named styles by name).
 fn type_label(lang: &str, v: &Value) -> String {
+    if let Some(kind) = v.as_str().filter(|kind| TYPES.contains(kind)) {
+        return tr(lang, builtin(kind).label()).to_string();
+    }
     match serde_json::from_value::<StrokeType>(v.clone()) {
         Ok(StrokeType::Style { name }) => name,
         Ok(k) => tr(lang, k.label()).to_string(),
@@ -182,16 +190,26 @@ fn type_label(lang: &str, v: &Value) -> String {
 }
 
 // CELL_STROKE_TYPE_APPLICATION_BEGIN
-fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[String], lang: &str) -> Option<Value> {
+fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str) -> Option<Value> {
     let (rect, _) = ui.allocate_exact_size(vec2(140.0, 20.0), Sense::hover());
-    type_select(app, ui, id, v, custom, lang, Some(rect))
+    type_select(app, ui, id, v, lang, Some(rect), StrokeOwner::Cells(None))
 }
 // CELL_STROKE_TYPE_APPLICATION_END
 
+/// What a stroke field edits: the selected cells' edges (else the whole of the given story's table, when there is
+/// one), or a stroke the table keeps (a Table Options pattern), which needs no cell selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StrokeOwner {
+    Cells(Option<(StoryId, u64)>),
+    Table,
+}
+
 /// The framework's Type select over the stroke attributes `v`: at `at` in a native parent, else in the
-/// flow of a framework form. Returns the `type` payload of a committed pick.
-fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[String], lang: &str, at: Option<Rect>) -> Option<Value> {
+/// flow of a framework form. A cell stroke edits the selected cells, else the whole table `owner_kind` names when
+/// given. Returns the `type` payload of a committed pick. Named stroke styles come from the active document.
+fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, owner_kind: StrokeOwner) -> Option<Value> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
+    let custom = &stroke_style_names(app);
     // Values are serialized type identities, never translated captions or row ordinals.
     // A built-in and a named style may legitimately have the same displayed name.
     let choices: Vec<(String, String, Value)> = TYPES
@@ -207,7 +225,8 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
         entries.push(Entry::separator());
         entries.extend(choices[TYPES.len()..].iter().map(|(key, label, _)| Entry::new(key.clone(), label.clone())));
     }
-    let target = app.session.active().and_then(|st| {
+    // A table's own stroke needs no cell: the select is enabled whenever a document is open.
+    let target = app.session.active().filter(|_| matches!(owner_kind, StrokeOwner::Cells(_))).and_then(|st| {
         let (story, table, range) = if let Some(cells) = st.selection.cells {
             (cells.story, cells.table, cells.range)
         } else {
@@ -215,26 +234,35 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
             let cell = text.cell?;
             (text.story, cell.table, designcraft_doc::CellRange::cell(cell.row, cell.col))
         };
-        let grid = st.doc.story(story)?.tables.get(&table)?;
+        let grid = st.doc.story(story)?.find_table(table)?;
         (range.r0 <= range.r1 && range.c0 <= range.c1 && range.r1 < grid.rows.len() && range.c1 < grid.columns.len())
             .then_some((story.0, table, range.r0, range.r1, range.c0, range.c1))
+    });
+    let target = target.or_else(|| {
+        let StrokeOwner::Cells(Some((story, table))) = owner_kind else {
+            return None;
+        };
+        let grid = app.session.active()?.doc.story(story)?.find_table(table)?;
+        Some((story.0, table, 0, grid.rows.len().checked_sub(1)?, 0, grid.columns.len().checked_sub(1)?))
     });
     let edges = if id == "csp" {
         ui.data(|data| data.get_temp::<Edges>(egui::Id::unique("cell_stroke_edges"))).unwrap_or([true; 6])
     } else {
         edges_from(&v["edges"])
     };
-    let valid = target.is_some() && edges.iter().any(|on| *on);
+    let valid = match owner_kind {
+        StrokeOwner::Cells(_) => target.is_some() && edges.iter().any(|on| *on),
+        StrokeOwner::Table => app.session.active().is_some(),
+    };
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision));
     // Native Type selects by builtin kind even when a dashed value carries an explicit
     // pattern. Activating that same popup row still commits the original scalar payload,
     // so the native command can restore its weight-scaled dash pattern.
-    let current =
-        v["type"]["kind"].as_str().filter(|kind| TYPES.contains(kind)).map_or_else(|| v["type"].to_string(), |kind| json!(builtin(kind)).to_string());
+    let current = builtin_name(&v["type"]).map_or_else(|| v["type"].to_string(), |kind| json!(builtin(kind)).to_string());
     // The parent's enabled state is part of the identity: the framework keeps an open popup when only the parent
     // Ui turns disabled, so the owner changes there and its popup retires with it.
     let enabled = ui.is_enabled();
-    let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, target, edges, custom, &current, lang, enabled));
+    let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, owner_kind, target, edges, custom, &current, lang, enabled));
     let binding = if v["type"].is_null() { craft_behavior::Mixed::Mixed } else { craft_behavior::Mixed::Same(current) };
     let select = craft_ui_widgets::pickers::Select::new(crate::i18n::tr_context(lang, "Type", "kind").to_owned(), Bind::given(binding), &entries)
         .id(identity)
@@ -248,11 +276,15 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
     shown.events.committed().and_then(|key| choices.iter().find(|(actual, _, _)| actual == key).map(|(_, _, payload)| payload.clone()))
 }
 
+/// The document's stroke style names, offered after the built-in types.
+fn stroke_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default()
+}
+
 /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v`
 /// (`table.getCellStroke` keys; null shows as mixed). Returns the attribute the user changed.
 pub fn stroke_fields(app: &mut DesignApp, ui: &mut Ui, id: &str, v: &Value) -> Option<(&'static str, Value)> {
     let lang = app.ui.language.clone();
-    let custom: Vec<String> = app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
     let mut out = None;
     let percent = |key: &str| v[key].as_f64().map(|t| (t * 100.0).round());
     egui::Grid::new((id, "cell_stroke")).num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
@@ -263,7 +295,7 @@ pub fn stroke_fields(app: &mut DesignApp, ui: &mut Ui, id: &str, v: &Value) -> O
         }
         ui.end_row();
         caption(ui, tr(&lang, "Type:"));
-        if let Some(value) = stroke_type_choice(app, ui, id, v, &custom, &lang) {
+        if let Some(value) = stroke_type_choice(app, ui, id, v, &lang) {
             out = Some(("type", value));
         }
         ui.end_row();
@@ -303,9 +335,14 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
         ui.data_mut(|d| d.insert_temp(key, edges));
     }
     ui.add_space(6.0);
-    let values = current(app, &edges);
+    let mut values = current(app, &edges);
+    // Overprint is set in Cell Options, not in the Stroke panel.
+    if let Some(o) = values.as_object_mut() {
+        o.remove("overprint");
+        o.remove("gapOverprint");
+    }
     let any = edges.iter().any(|on| *on);
-    let changed = framework::stroke_fields(app, ui, "csp", &values, any);
+    let changed = framework::stroke_fields(app, ui, "csp", &values, any, None);
     if let Some((k, v)) = changed
         && let Err(e) = app.run("table.setCell", json!({"stroke": {k: v, "edges": edges_param(&edges)}}))
     {
@@ -316,10 +353,11 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
 /// Cell strokes on the craft framework, for the framework dialog forms (Cell Options › Strokes and Fills and
 /// Diagonal Lines): the edge proxy as a framework component, the stroke fields and the swatch select.
 pub(crate) mod framework {
-    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, WEIGHTS, lines_in, proxy_click};
+    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, StrokeOwner, WEIGHTS, lines_in, proxy_click};
     use crate::DesignApp;
     use crate::i18n::tr;
     use craft_behavior::{HitShape, Metrics, Mixed, NavShape, NumberCodec, PartKey, PartRef, PressPhase, Roving, Sense};
+    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{
         Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Input, MeasureCx, Name, PaintUi, PartsCx, Pointer as _,
         Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
@@ -331,6 +369,7 @@ pub(crate) mod framework {
     use craft_ui_widgets::runtime::focus::{ActivateKeys, KeyUse};
     use craft_ui_widgets::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
     use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows};
+    use designcraft_doc::StoryId;
     use egui::{Rect, Ui, Vec2};
     use serde_json::{Value, json};
 
@@ -583,11 +622,29 @@ pub(crate) mod framework {
     }
 
     /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v` (`table.getCellStroke`
-    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields). Returns the attribute the
-    /// user changed.
-    pub(crate) fn stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
+    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields), plus Overprint Stroke and
+    /// Overprint Gap when `v` has an `overprint` key (the caller opts in). The gap fields are disabled while the type
+    /// is solid, which draws no gap. Its Type edits the selected cells, else the whole of `whole` (story, table) when
+    /// given. Returns the attribute the user changed.
+    pub(crate) fn stroke_fields(
+        app: &DesignApp,
+        ui: &mut Ui,
+        id: &str,
+        v: &Value,
+        enabled: bool,
+        whole: Option<(StoryId, u64)>,
+    ) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Cells(whole))
+    }
+
+    /// [`stroke_fields`] for a stroke the table keeps (a Table Options pattern): the Type select needs no cell
+    /// selection.
+    pub(crate) fn table_stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Table)
+    }
+
+    fn stroke_fields_for(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool, owner: StrokeOwner) -> Option<(&'static str, Value)> {
         let lang = app.ui.language.clone();
-        let custom: Vec<String> = app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
         let mut out = None;
         FieldGroup::new(tr(&lang, "Stroke").to_owned()).id_salt((id, "stroke_fields")).enabled(enabled).show(ui, |ui, _| {
             Field::new(tr(&lang, "Weight").to_owned()).id_salt((id, "weight_field")).show(ui, |ui, _| {
@@ -596,25 +653,47 @@ pub(crate) mod framework {
                 }
             });
             Field::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
-                if let Some(value) = super::type_select(app, ui, id, v, &custom, &lang, None) {
+                if let Some(value) = super::type_select(app, ui, id, v, &lang, None, owner) {
                     out = Some(("type", value));
                 }
             });
+            let overprints = v.as_object().is_some_and(|o| o.contains_key("overprint"));
+            // A mixed type (null) may include gapped strokes, so the gap stays editable.
+            let gap = !is_solid(&v["type"]);
             // A field names its control with its label and adds the colon itself: the labels are the controls' names.
-            for (name, key, tint_name, tint_key) in [("Color", "color", "Tint", "tint"), ("Gap Color", "gapColor", "Gap Tint", "gapTint")] {
-                Field::new(tr(&lang, name).to_owned()).id_salt((id, key)).show(ui, |ui, _| {
+            for (name, key, tint_name, tint_key, overprint_name, overprint_key, on) in [
+                ("Color", "color", "Tint", "tint", "Overprint Stroke", "overprint", true),
+                ("Gap Color", "gapColor", "Gap Tint", "gapTint", "Overprint Gap", "gapOverprint", gap),
+            ] {
+                Field::new(tr(&lang, name).to_owned()).id_salt((id, key)).enabled(on).show(ui, |ui, _| {
                     if let Some(swatch) = swatch_select(app, ui, &format!("{id}_{key}"), tr(&lang, name), v[key].as_str()) {
                         out = Some((key, json!(swatch)));
                     }
                 });
-                Field::new(tr(&lang, tint_name).to_owned()).id_salt((id, tint_key)).show(ui, |ui, _| {
+                Field::new(tr(&lang, tint_name).to_owned()).id_salt((id, tint_key)).enabled(on).show(ui, |ui, _| {
                     if let Some(t) = percent_field(ui, &format!("{id}_{tint_key}"), tr(&lang, tint_name), v[tint_key].as_f64()) {
                         out = Some((tint_key, json!(t / 100.0)));
                     }
                 });
+                let salt = format!("{id}_{overprint_key}");
+                if overprints && let Some(next) = overprint_check(ui, &salt, tr(&lang, overprint_name), v[overprint_key].as_bool(), on) {
+                    out = Some((overprint_key, json!(next)));
+                }
             }
         });
         out
+    }
+
+    /// `type` names the solid stroke: `"solid"` or `{"kind": "solid"}`.
+    fn is_solid(kind: &Value) -> bool {
+        kind.as_str().or_else(|| kind["kind"].as_str()) == Some("solid")
+    }
+
+    /// A tri-state check box (`None` shows mixed). Returns the state the user set.
+    fn overprint_check(ui: &mut Ui, id: &str, label: &str, value: Option<bool>, enabled: bool) -> Option<bool> {
+        let shown = value.map_or(Mixed::Mixed, Mixed::Same);
+        let out = Checkbox::new(Bind::given(shown)).label(label.to_owned()).id_salt(("cell_stroke_overprint", id)).enabled(enabled).show(ui);
+        out.events.committed().copied().filter(|next| Some(*next) != value)
     }
 }
 
@@ -1114,6 +1193,12 @@ mod type_style_sdk_tests {
     fn payload(kind: Value, edges: Edges) -> Value {
         json!({"stroke": {"type": kind, "edges": edges_param(&edges)}})
     }
+    /// The edit the open Cell Options dialog's OK sends: `payload` on the cells it opened for.
+    fn dialog_payload(h: &Harness<'_, State>, kind: Value, edges: Edges) -> Value {
+        let mut p = h.state().app.ui.dialog.as_ref().unwrap().fields["cells"].clone();
+        p["stroke"] = payload(kind, edges)["stroke"].clone();
+        p
+    }
     fn undo_redo(h: &mut Harness<'_, State>, before: &Quiet) {
         let active = before.active.unwrap();
         let after = quiet(&h.state().app);
@@ -1325,9 +1410,10 @@ mod type_style_sdk_tests {
         pick(&mut h, "Dotted");
         assert_quiet(&h.state().app, &before);
         assert!(h.state().app.ui.dialog.is_some(), "picking a row is not dialog confirmation");
+        let expected = dialog_payload(&h, json!("dotted"), [true; 6]);
         click(&mut h, egui::accesskit::Role::Button, "OK");
         assert!(h.state().app.ui.dialog.is_none());
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), [true; 6]));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1347,8 +1433,9 @@ mod type_style_sdk_tests {
         assert_eq!(retained.id, "cellOptions");
         assert_eq!(retained.fields, draft, "real rejected confirmation preserves the complete correction draft");
         pick(&mut h, "Dotted");
+        let expected = dialog_payload(&h, json!("dotted"), [true; 6]);
         click(&mut h, egui::accesskit::Role::Button, "OK");
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), [true; 6]));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1634,9 +1721,10 @@ mod type_style_sdk_tests {
         assert_quiet(&h.state().app, &before);
         pick(&mut h, "Dotted");
         assert_quiet(&h.state().app, &before);
+        let expected = dialog_payload(&h, json!("dotted"), inner);
         click(&mut h, egui::accesskit::Role::Button, "OK");
         assert!(h.state().app.ui.dialog.is_none());
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), inner));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1652,7 +1740,7 @@ mod type_style_sdk_tests {
         click(&mut h, egui::accesskit::Role::ListBoxOption, tr(&lang, "Content In Front"));
         assert_quiet(&h.state().app, &before);
         let fields = h.state().app.ui.dialog.as_ref().unwrap().fields.clone();
-        assert_eq!((&fields["lines"], &fields["inFront"]), (&json!("crossed"), &json!(false)), "picks are draft edits only");
+        assert_eq!((&fields["diagonal"]["lines"], &fields["diagonal"]["inFront"]), (&json!("crossed"), &json!(false)), "picks are draft edits only");
         // OK applies exactly the two changed values to the cells the dialog opened for.
         let mut expected = fields["cells"].clone();
         expected["diagonal"] = json!({"lines": "crossed", "inFront": false});

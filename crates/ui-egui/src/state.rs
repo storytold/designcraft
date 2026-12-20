@@ -405,6 +405,14 @@ pub struct UiState {
     /// That view's Go Back / Go Forward history; leaving puts it back with one jump added.
     #[serde(skip)]
     pub(crate) presentation_history: Option<page_history::PageHistory>,
+    /// The text and cell selection before a menu command or a key forwarded from a floating panel
+    /// changed it; the canvas announces the change on its next frame.
+    #[serde(skip)]
+    pub(crate) table_announce_from: Option<crate::canvas::TableSelection>,
+    /// A status line message said aloud on the next frame through the polite live region: a
+    /// refused or partial paste.
+    #[serde(skip)]
+    pub(crate) status_announce: Option<String>,
     pub frame_edges: bool,
     pub rulers: bool,
     pub guides: bool,
@@ -655,6 +663,9 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
+    /// Table › Create Table's armed table cursor: the next drag on the canvas draws the table's frame.
+    #[serde(skip)]
+    pub table_cursor: Option<crate::canvas::table_cursor::TableCursor>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
@@ -684,6 +695,8 @@ impl Default for UiState {
             presentation_view: None,
             presentation_page: None,
             presentation_history: None,
+            table_announce_from: None,
+            status_announce: None,
             frame_edges: true,
             rulers: true,
             guides: true,
@@ -791,6 +804,7 @@ impl Default for UiState {
             pending_urls: Vec::new(),
             status: String::new(),
             dialog: None,
+            table_cursor: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),

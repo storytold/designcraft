@@ -452,6 +452,11 @@ impl Session {
             match (cmd, i.label.as_str()) {
                 ("transform.shear", "Resize") => i.label = "Shear".into(),
                 ("transform.resize", "Shear") => i.label = "Resize".into(),
+                // An Alt-drag on a table border adds or removes rows or columns while Alt is held.
+                ("table.dragTracks", "Resize Column") => i.label = "Add or Remove Columns".into(),
+                ("table.dragTracks", "Resize Row") => i.label = "Add or Remove Rows".into(),
+                ("table.resizeBorder", "Add or Remove Columns") => i.label = "Resize Column".into(),
+                ("table.resizeBorder", "Add or Remove Rows") => i.label = "Resize Row".into(),
                 _ => {}
             }
         }

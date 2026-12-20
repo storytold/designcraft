@@ -272,6 +272,8 @@ pub struct DesignApp {
     control_clipboard: app::control_clipboard::ControlClipboard,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The Story Editor's table views and focus moves.
+    pub story_editor_view: story_editor::EditorView,
     /// The spelling section of the text context menu, worked out at the right-click.
     pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,

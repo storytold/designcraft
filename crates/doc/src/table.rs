@@ -21,9 +21,14 @@ mod edit;
 mod grid;
 mod merge;
 mod story;
+mod sub;
 
-pub use cell::{AltFills, AltStrokes, Cell, CellDiagonal, CellStroke, Column, DiagonalLines, Row, RowHeightMode, RowKind, TableOptions};
+pub use cell::{
+    AltFills, AltStrokes, Break, CaptionPosition, Cell, CellDiagonal, CellStroke, Column, DEFAULT_MAX_ROW_HEIGHT, DiagonalLines, HeaderSide, Row,
+    RowHeightMode, RowKind, StrokeOrder, TableOptions,
+};
 pub use grid::CellRange;
+pub(crate) use story::FreeTableIds;
 
 /// Most rows a table holds, as InDesign allows.
 pub const MAX_TABLE_ROWS: usize = 10_000;
@@ -38,6 +43,14 @@ pub const MAX_TABLE_COLS: usize = 1_000;
 /// the process through `handle_alloc_error`, which no `catch_unwind` can save, so every open
 /// document's unsaved work goes with it (#1583).
 pub const MAX_TABLE_CELLS: usize = 250_000;
+
+/// Deepest a command nests a table: a table anchored in a story's own text is depth 1, one in
+/// its cell depth 2. Documents read from files keep deeper tables.
+pub const MAX_TABLE_NESTING: usize = 8;
+
+/// How deep the table lookups and id repairs follow tables inside cells: the IDML reader's
+/// story nesting limit, so a hostile file cannot overflow the stack.
+pub const TABLE_LOOKUP_DEPTH: usize = 32;
 
 /// The rows and columns a table of `rows × cols` is actually given, inside the limits above.
 ///
@@ -316,6 +329,26 @@ mod tests {
     }
 
     #[test]
+    fn stroke_patterns_skip_and_stop_like_fill_patterns() {
+        let heavy = CellStroke { weight: 2.0, ..Default::default() };
+        let skipped = AltStrokes { first: 1, next: 1, first_stroke: heavy.clone(), skip_first: 1, ..Default::default() };
+        assert!(skipped.stroke_for(0, 5).is_none(), "a skipped line is left to the cells");
+        assert_eq!(skipped.stroke_for(1, 5), Some(&heavy), "the first run starts after the skip");
+        let empty = AltStrokes::default();
+        assert_eq!(empty.first + empty.next, 0);
+        assert!((0..5).all(|i| empty.stroke_for(i, 5).is_none()), "no runs govern nothing");
+    }
+
+    #[test]
+    fn a_header_cell_takes_the_column_fill_and_not_the_row_fill() {
+        let mut t = Table::new(1, 2, 2, 1, 0, 100.0);
+        t.options.alt_rows = Some(AltFills { first_color: "Row".into(), next_color: "Row".into(), ..Default::default() });
+        t.options.alt_cols = Some(AltFills { first_color: "Column".into(), next_color: "Column".into(), ..Default::default() });
+        assert_eq!(t.drawn_fill(1, 0).map(|f| f.0), Some("Row"), "body rows take the row pattern first");
+        assert_eq!(t.drawn_fill(0, 0).map(|f| f.0), Some("Column"));
+    }
+
+    #[test]
     fn alternating_fill_counts_cannot_overflow() {
         let fills = AltFills { first: u32::MAX, next: 1, ..Default::default() };
         assert!(fills.fill_for(0, 2).is_some());
@@ -365,6 +398,40 @@ mod tests {
         let back: Cell = serde_json::from_str(&serde_json::to_string(&explicit).unwrap()).unwrap();
         assert_eq!(back, explicit);
         assert_eq!(back.blank_like().border_overrides, explicit.border_overrides);
+    }
+
+    #[test]
+    fn cell_row_and_stroke_json_without_the_new_keys_load_and_save_unchanged() {
+        let old_cell = serde_json::to_value(Cell::default()).unwrap();
+        for key in ["fillOverprint", "clipText", "clipGraphic", "graphicInsets", "paragraphSpacingLimit"] {
+            assert!(old_cell.get(key).is_none(), "a default cell saves no {key}");
+        }
+        let cell: Cell = serde_json::from_value(old_cell.clone()).unwrap();
+        assert!(cell.clip_graphic && !cell.clip_text && !cell.fill_overprint);
+        assert_eq!(cell.graphic_box_insets(), cell.insets, "graphic insets follow the text insets until set");
+        assert_eq!(serde_json::to_value(&cell).unwrap(), old_cell);
+
+        let old_row = r#"{"height":12.0,"mode":"atLeast","kind":"body"}"#;
+        let row: Row = serde_json::from_str(old_row).unwrap();
+        assert_eq!(row.max_height, DEFAULT_MAX_ROW_HEIGHT);
+        assert!(serde_json::to_value(&row).unwrap().get("maxHeight").is_none());
+
+        let old_stroke = r#"{"weight":2.0,"color":"Black","tint":1.0}"#;
+        let stroke: CellStroke = serde_json::from_str(old_stroke).unwrap();
+        assert!(!stroke.overprint && !stroke.gap_overprint);
+        let saved = serde_json::to_value(&stroke).unwrap();
+        assert!(saved.get("overprint").is_none() && saved.get("gapOverprint").is_none());
+
+        let set = Cell {
+            clip_graphic: false,
+            graphic_insets: Some([1.0, 2.0, 3.0, 4.0]),
+            paragraph_spacing_limit: 6.0,
+            strokes: std::array::from_fn(|_| CellStroke { overprint: true, ..Default::default() }),
+            ..Cell::default()
+        };
+        let back: Cell = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back, set);
+        assert_eq!(back.blank_like().graphic_insets, set.graphic_insets, "new cells take the cell's options");
     }
 
     #[test]

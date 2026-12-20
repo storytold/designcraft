@@ -17,7 +17,7 @@ fn table_control_identity(app: &DesignApp, ui: &egui::Ui, info: &Value, key: &st
         let (Some(story), Some(table), [Some(r0), Some(r1), Some(c0), Some(c1)]) = (story, table, range) else { return false };
         st.doc
             .story(designcraft_doc::StoryId(story))
-            .and_then(|story| story.tables.get(&table))
+            .and_then(|story| story.find_table(table))
             .is_some_and(|table| r0 <= r1 && c0 <= c1 && r1 < table.rows.len() as u64 && c1 < table.columns.len() as u64)
     });
     (ui.make_persistent_id(("table-style-control", owner, story, table, range, key, choices, current)), valid)
@@ -32,25 +32,26 @@ struct TableChoice<'a> {
     choices: &'a [(String, String)],
     current: &'a str,
     width: f32,
+    /// Hover text, which also describes the control to assistive technology.
+    tooltip: Option<&'a str>,
 }
 
 fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, control: &TableChoice<'_>) -> Option<String> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
-    let TableChoice { key, label, choices, current, width } = *control;
+    let TableChoice { key, label, choices, current, width, tooltip } = *control;
     let (id, valid) = table_control_identity(app, ui, info, key, choices, current);
     let entries: Vec<_> = choices.iter().map(|(value, label)| Entry::new(value.clone(), label.clone())).collect();
     // An orphaned current name is only a placeholder, not an invented enabled catalog entry.
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
-    craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
+    let mut select = craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
         .id(id)
         .enabled(valid && !entries.is_empty())
         .size(craft_theme::ControlSize::Sm)
-        .placeholder(current.to_owned())
-        .show_at(ui, rect)
-        .events
-        .committed()
-        .cloned()
-        .filter(|value| choices.iter().any(|(actual, _)| actual == value))
+        .placeholder(current.to_owned());
+    if let Some(tip) = tooltip {
+        select = select.tooltip(tip.to_owned());
+    }
+    select.show_at(ui, rect).events.committed().cloned().filter(|value| choices.iter().any(|(actual, _)| actual == value))
 }
 
 fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str, choices: &[(String, String)], current: &str, label: &str) -> bool {
@@ -71,11 +72,14 @@ fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str,
 enum StyleAction {
     Edit,
     Duplicate,
+    /// Cell styles only: apply the style after resetting the cells' own formatting.
+    ApplyClearingOverrides,
     Delete,
 }
 
-/// The menu of the current style: its options dialog, a copy of it, and deleting it (with what its users take). The
-/// built-in style has neither options nor a delete. Like the New Style button it belongs to the table it was shown for.
+/// The menu of the current style: its options dialog, a copy of it, for a cell style applying it with the cells' own
+/// formatting cleared, and deleting it (with what its users take). The built-in style has neither options, a clearing
+/// apply nor a delete. Like the New Style button it belongs to the table it was shown for.
 fn table_style_menu(
     app: &DesignApp,
     ui: &mut egui::Ui,
@@ -114,6 +118,9 @@ fn table_style_menu(
         }
         if item(ui, "duplicate", tr("Duplicate \"{name}\"").replace("{name}", &name), true) {
             chosen = Some(StyleAction::Duplicate);
+        }
+        if kind == "cell" && item(ui, "apply-clearing", tr("Apply \"{name}\", Clearing Overrides").replace("{name}", &name), !built_in) {
+            chosen = Some(StyleAction::ApplyClearingOverrides);
         }
         Divider::horizontal().show(ui);
         if item(ui, "delete", tr("Delete \"{name}\"…").replace("{name}", &name), !built_in) {
@@ -229,6 +236,9 @@ mod framework {
         };
         let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| covers(c, r0, c0))).cloned().unwrap_or(Value::Null);
         let mut commands = Commands::new();
+        // Rows or columns the Rows or Columns field adds: the command, its target key and side, the
+        // last track and how many.
+        let mut grow: Option<(&str, &str, &str, usize, usize)> = None;
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
         let mut style_dialogs: Vec<(bool, StyleAction, String)> = Vec::new();
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
@@ -268,13 +278,22 @@ mod framework {
                     Row::new().id_salt(("style", kind)).wrap(true).show(ui, |ui, _| {
                         let label = tr(label);
                         caption(ui, label.clone());
-                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0 };
+                        // Alt (Option) held while a cell style is picked, by click or Enter, clears the cells' own formatting.
+                        let hint = tr(if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" });
+                        let tooltip = (kind == "cell").then_some(hint.as_str());
+                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0, tooltip };
+                        let target = json!({"story": sid, "table": tid, "rows": [range["r0"], range["r1"]], "cols": [range["c0"], range["c1"]]});
+                        let with_name = |name: &str, clear: bool| {
+                            let mut params = target.clone();
+                            params["name"] = json!(name);
+                            if clear {
+                                params["clearOverrides"] = json!(true);
+                            }
+                            params
+                        };
                         if let Some(name) = table_committed_choice(app, ui, &info, &choice) {
-                            run(
-                                &format!("style.{kind}.apply"),
-                                json!({"name": name, "story": sid, "table": tid, "rows": [range["r0"], range["r1"]], "cols": [range["c0"], range["c1"]]}),
-                                false,
-                            );
+                            let clear = kind == "cell" && ui.input(|i| i.modifiers.alt);
+                            run(&format!("style.{kind}.apply"), with_name(&name, clear), false);
                         }
                         let new_label = tr(if kind == "cell" { "New Cell Style" } else { "New Table Style" });
                         if table_new_style(app, ui, &info, kind, &choices, &cur, &new_label) {
@@ -286,10 +305,10 @@ mod framework {
                         }
                         let menu_label = tr(if kind == "cell" { "Cell Style Menu" } else { "Table Style Menu" });
                         if let Some(action) = table_style_menu(app, ui, &info, kind, &choices, &cur, &menu_label) {
-                            if action == StyleAction::Duplicate {
-                                run(&format!("style.{kind}.duplicate"), json!({"name": cur}), true);
-                            } else {
-                                style_dialogs.push((kind == "cell", action, cur.clone()));
+                            match action {
+                                StyleAction::Duplicate => run(&format!("style.{kind}.duplicate"), json!({"name": cur}), true),
+                                StyleAction::ApplyClearingOverrides => run("style.cell.apply", with_name(&cur, true), true),
+                                StyleAction::Edit | StyleAction::Delete => style_dialogs.push((kind == "cell", action, cur.clone())),
                             }
                         }
                     });
@@ -304,8 +323,7 @@ mod framework {
                 if let Some(v) = rows_pair.inner.flatten() {
                     let n = v.round().max(1.0) as usize;
                     if n > rows.len() {
-                        let last = rows.len() - 1;
-                        run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}), false);
+                        grow = Some(("table.insertRow", "rows", "below", rows.len() - 1, n - rows.len()));
                     } else if n < rows.len() {
                         run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [n, rows.len() - 1]}), false);
                     }
@@ -318,8 +336,7 @@ mod framework {
                 if let Some(v) = cols_pair.inner.flatten() {
                     let n = v.round().max(1.0) as usize;
                     if n > cols.len() {
-                        let last = cols.len() - 1;
-                        run("table.insertColumn", json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}), false);
+                        grow = Some(("table.insertColumn", "cols", "right", cols.len() - 1, n - cols.len()));
                     } else if n < cols.len() {
                         run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [n, cols.len() - 1]}), false);
                     }
@@ -331,13 +348,15 @@ mod framework {
             Row::new().id_salt("row-height").show(ui, |ui, _| {
                 let row_label = tr("Row Height");
                 caption(ui, row_label.clone());
-                let modes: Vec<_> = [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
+                let modes: Vec<_> =
+                    [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
                 let choice = TableChoice {
                     key: "row-height-mode",
                     label: &row_label,
                     choices: &modes,
                     current: if exactly { "exactly" } else { "atLeast" },
                     width: 92.0,
+                    tooltip: None,
                 };
                 if let Some(mode) = table_committed_choice(app, ui, &info, &choice) {
                     run("table.setRowHeight", json!({"mode": mode}), false);
@@ -413,12 +432,17 @@ mod framework {
             }
             let alt = !info["options"]["altRows"].is_null();
             if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt) {
-                let v = if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
+                let v =
+                    if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
                 run("table.options", json!({"altRows": v}), false);
             }
             let repeat = info["options"]["repeatHeader"].as_bool().unwrap_or(true);
             if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat) {
                 run("table.options", json!({"repeatHeader": on}), false);
+            }
+            let repeat = info["options"]["repeatFooter"].as_bool().unwrap_or(true);
+            if let Some(on) = check(ui, identity, "repeat-footer", tr("Repeat Footer Rows"), repeat) {
+                run("table.options", json!({"repeatFooter": on}), false);
             }
             Row::new().id_salt("header-footer").wrap(true).show(ui, |ui, _| {
                 for (label, key, option) in [("Header Rows", "header-rows", "headerRows"), ("Footer Rows", "footer-rows", "footerRows")] {
@@ -431,6 +455,9 @@ mod framework {
                     }
                 }
             });
+            if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
+                run("app.tableOptionsDialog", json!({}), true);
+            }
         });
         for (id, params, report) in commands {
             if let Err(e) = app.run(&id, params)
@@ -439,10 +466,23 @@ mod framework {
                 app.status_error("Table", e);
             }
         }
+        // A command adds at most 1000 tracks: larger counts go in steps, each after the last.
+        if let Some((id, key, side, mut last, mut left)) = grow {
+            while left > 0 {
+                let k = left.min(1000);
+                if let Err(e) = app.run(id, json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": k})) {
+                    app.status_error("Table", e);
+                    break;
+                }
+                last += k;
+                left -= k;
+            }
+        }
         for (cell, action, name) in style_dialogs {
             match action {
                 StyleAction::Edit => crate::dialogs::table_style_forms::open_options(app, cell, &name),
-                _ => crate::dialogs::table_style_forms::open_delete(app, cell, &name),
+                StyleAction::Delete => crate::dialogs::table_style_forms::open_delete(app, cell, &name),
+                StyleAction::Duplicate | StyleAction::ApplyClearingOverrides => {}
             }
         }
     }
@@ -593,7 +633,7 @@ mod installed_action_tests {
     }
 
     #[test]
-    fn installed_empty_table_panel_opens_create_without_editing_and_refuses_missing_text() {
+    fn installed_empty_table_panel_opens_create_without_editing_with_or_without_text() {
         let mut h = harness(text_app());
         let before = h.state().app.session.active().unwrap().doc.clone();
         let undo = undo_len(&h);
@@ -611,7 +651,8 @@ mod installed_action_tests {
         let before = h.state().app.session.active().unwrap().doc.clone();
         let undo = undo_len(&h);
         click(&mut h, "Button", "Create Table…");
-        assert!(h.state().app.ui.dialog.is_none(), "same command refuses an absent text insertion point");
+        let dialog = h.state().app.ui.dialog.as_ref().expect("without a text insertion point it opens Create Table");
+        assert_eq!(dialog.fields.get("create"), Some(&json!(true)));
         assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &before));
         assert_eq!(undo_len(&h), undo);
     }
@@ -1561,7 +1602,7 @@ mod style_control_tests {
 
     // TABLE_RESELECT_TESTS_BEGIN
     #[test]
-    fn ui_table_displayed_cell_style_reselection_reapplies_mixed_range_and_overrides_once_with_real_undo() {
+    fn ui_table_displayed_cell_style_reselection_unifies_mixed_range_and_keeps_overrides_once_with_real_undo() {
         const DISPLAYED: &str = "Editorial cell";
         for keyboard in [false, true] {
             let (mut app, made, other) = fixture();
@@ -1608,18 +1649,14 @@ mod style_control_tests {
                 [apply_payload(DISPLAYED, &made, [1, 2], [1, 2])],
                 "one explicit equal-name activation still sends the original complete inclusive payload"
             );
-            let mut expected = mixed.clone();
-            let resolved = designcraft_doc::resolve_cell_style(&before.document.styles.cell, DISPLAYED);
+            let actual = table(h.state(), &made);
             for row in 1..=2 {
                 for col in 1..=2 {
-                    resolved.apply_to(expected.cell_mut(row, col).unwrap());
+                    assert_eq!(actual.cell(row, col).unwrap().style, DISPLAYED, "reselection gives ALL selected owners the named style");
                 }
             }
-            let actual = table(h.state(), &made);
-            assert_eq!(actual, expected, "reselection reapplies the real named style to ALL selected owners");
-            assert_ne!(actual, mixed, "this is a genuine restoration/unification, not a no-op fixture");
-            assert_eq!(actual.cell(1, 1).unwrap().insets, [3.0; 4]);
-            assert_eq!(actual.cell(1, 2).unwrap().style, DISPLAYED);
+            assert_ne!(actual, mixed, "this is a genuine unification, not a no-op fixture");
+            assert_eq!(actual.cell(1, 1).unwrap().insets, [42.0, 43.0, 44.0, 45.0], "a plain apply keeps the cell's own insets");
             assert_eq!(table(h.state(), &other), untouched);
             assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
             assert_one_edit(h.state(), &before);
@@ -1631,7 +1668,7 @@ mod style_control_tests {
     }
 
     #[test]
-    fn ui_table_displayed_table_style_reselection_restores_real_formatting_for_pointer_and_keyboard() {
+    fn ui_table_displayed_table_style_reselection_keeps_the_tables_own_formatting_for_pointer_and_keyboard() {
         for keyboard in [false, true] {
             let (mut app, made, other) = fixture();
             app.run("style.table.apply", apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])).unwrap();
@@ -1663,12 +1700,9 @@ mod style_control_tests {
                 click(&mut h, egui::accesskit::Role::ListBoxOption, TABLE_STYLE);
             }
             assert_eq!(calls(h.state(), journal, "style.table.apply"), [apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])]);
-            let mut expected = overridden.clone();
-            before.document.styles.resolve_table_style(TABLE_STYLE).apply_to(&mut expected, &before.document.styles.cell);
             let actual = table(h.state(), &made);
-            assert_eq!(actual, expected);
-            assert_ne!(actual, overridden);
-            assert_eq!(actual.options.space_before, 17.0, "explicitly reselecting the displayed name restores its genuine formatting");
+            assert_eq!(actual.style, TABLE_STYLE);
+            assert_eq!(actual.options.space_before, 41.0, "a plain apply of the displayed name keeps the table's own spacing");
             assert_eq!(table(h.state(), &other), untouched);
             assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
             assert_one_edit(h.state(), &before);

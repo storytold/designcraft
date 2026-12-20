@@ -32,6 +32,9 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "links.editOriginal" | "links.reveal") {
         return app.services.open_path.is_some() && app.session.active().is_some();
     }
+    if id == "app.storyEditorTable" {
+        return crate::story_editor::visible(app);
+    }
     // The Control panel is drawn only over a document, and not in Presentation mode.
     if id == "window.controlBarFocus" {
         return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
@@ -137,6 +140,13 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.storyEditorDepthRuler" => app.ui.story_editor_depth_ruler,
         "view.storyEditorParagraphMarks" => app.ui.story_editor_paragraph_marks,
         "changes.track" => app.session.active().is_some_and(|d| d.doc.settings.track_changes),
+        // Start Row: checked when every body row the command targets starts where the item says.
+        // Rows inside cells merged across rows take no Start Row, as the command skips them. Without
+        // a table target the item is unchecked, so the native menu still builds it checkable.
+        "table.setKeepOptions" => {
+            let start: designcraft_doc::StartParagraph = serde_json::from_value(params.get("start")?.clone()).ok()?;
+            start_row_checked(app, start).unwrap_or(false)
+        }
         // Pressed, as the Bulleted and Numbered List buttons: every paragraph the command applies
         // to (selected text, cells or text frames) has it.
         "list.bullets" | "list.numbers" => {
@@ -244,13 +254,33 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "app.justificationDialog" | "app.hyphenationDialog") {
         return enabled(app, "type.para");
     }
-    if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
-        return enabled(app, "table.setCell");
+    // The dialogs edit the selected cells; `table.setCell` also takes a table by id, so it is
+    // enabled without one.
+    if matches!(
+        id,
+        "app.cellOptionsTextDialog"
+            | "app.cellOptionsGraphicsDialog"
+            | "app.cellOptionsDialog"
+            | "app.cellOptionsRowsDialog"
+            | "app.diagonalLinesDialog"
+    ) {
+        return enabled(app, "table.options");
     }
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
     }
-    if id == "app.alternatingFillsDialog" {
+    // With no insertion point it opens Create Table, so its shortcut works (a disabled macOS menu
+    // item would swallow the key).
+    if id == "app.insertTableDialog" {
+        return app.session.active().is_some();
+    }
+    if id == "app.createTableDialog" {
+        return crate::dialogs::table_forms::create_table_enabled(app) || app.ui.table_cursor.is_some();
+    }
+    if matches!(
+        id,
+        "app.alternatingFillsDialog" | "app.alternatingRowStrokesDialog" | "app.alternatingColumnStrokesDialog" | "app.tableOptionsDialog"
+    ) {
         return enabled(app, "table.options");
     }
     if id == "app.graphicCell" {
@@ -315,6 +345,30 @@ pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bo
     (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
 }
 
+/// Whether every body row the Start Row command targets, other than rows inside cells merged
+/// across rows, starts at `start`; `None` without a table target.
+fn start_row_checked(app: &DesignApp, start: designcraft_doc::StartParagraph) -> Option<bool> {
+    let st = app.session.active()?;
+    let (story, table, rows) = match (st.selection.cells, st.selection.text) {
+        (Some(c), _) => (c.story, c.table, Some((c.range.r0, c.range.r1))),
+        // Footnote text is addressed as a cell too, but isn't in a table.
+        (None, Some(t)) => match t.cell {
+            Some(c) if c.footnote_id().is_none() => (t.story, c.table, Some((c.row, c.row))),
+            Some(_) => return None,
+            None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?, None),
+        },
+        (None, None) => return None,
+    };
+    let t = st.doc.story(story)?.find_table(table)?;
+    let (r0, r1) = rows.unwrap_or((0, t.rows.len().saturating_sub(1)));
+    let groups = t.row_group_starts();
+    let mut body = (r0..=r1)
+        .zip(t.rows.get(r0..=r1)?)
+        .filter(|&(r, row)| row.kind == designcraft_doc::RowKind::Body && groups.get(r).copied().unwrap_or(false))
+        .peekable();
+    Some(body.peek().is_some() && body.all(|(_, row)| row.start == start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +411,20 @@ mod tests {
         assert_eq!(checked(&app, "story.setDirection", &story("rightToLeft")), Some(true));
         assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(false));
         assert_eq!(checked(&app, "type.para", &json!({"attrs": {"align": "left"}})), None);
+    }
+
+    #[test]
+    fn start_row_is_checked_for_the_nested_table_it_changed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let sid = app.run("frame.create", json!({"rect": [72, 72, 372, 672], "content": "text", "caret": false})).unwrap()["story"].clone();
+        app.run("text.select", json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        // The caret is in the new table's first cell, so this table nests there and keeps the caret.
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        let next_frame = json!({"start": "nextFrame"});
+        assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(false));
+        app.run("table.setKeepOptions", next_frame.clone()).unwrap();
+        assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(true));
     }
 }

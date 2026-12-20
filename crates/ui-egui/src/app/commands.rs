@@ -15,18 +15,7 @@ impl DesignApp {
             Ok(input) => input,
             Err(done) => return done,
         };
-        // Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
-        // system clipboard: with no insertion point it pastes as editable paths where text would go.
-        let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
-        let id = match params.as_object_mut() {
-            Some(o) if id == "edit.paste" && !typing && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) => {
-                if let Some(svg) = o.remove("text") {
-                    o.insert("svg".into(), svg);
-                }
-                "edit.pasteSvg"
-            }
-            _ => id,
-        };
+        let id = self.svg_paste(id, &mut params);
         // Copied objects paste on the spread in view.
         if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteSvg")
             && let Some(spread) = canvas::current_spread(self)
@@ -71,7 +60,13 @@ impl DesignApp {
             self.ui.status.clear();
         }
         match &r {
-            Err(e) => self.status(e.clone()),
+            Err(e) => {
+                self.status(e.clone());
+                // A refused paste happens away from the keyboard focus: say it aloud too.
+                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") {
+                    self.ui.status_announce = Some(e.clone());
+                }
+            }
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             // Under control it goes to the control clipboard, never the user's.
@@ -79,7 +74,7 @@ impl DesignApp {
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
-            Ok(_) => {}
+            Ok(v) => self.row_start_notice(id, &params, v),
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
@@ -152,4 +147,44 @@ impl DesignApp {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
     }
+
+    /// Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
+    /// system clipboard: with no insertion point it pastes as editable paths where text would go.
+    fn svg_paste<'a>(&self, id: &'a str, params: &mut Value) -> &'a str {
+        let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        match params.as_object_mut() {
+            Some(o) if id == "edit.paste" && !typing && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) => {
+                if let Some(svg) = o.remove("text") {
+                    o.insert("svg".into(), svg);
+                }
+                "edit.pasteSvg"
+            }
+            _ => id,
+        }
+    }
+
+    /// A Start Row change from a shortcut happens away from focus: say it in the status bar.
+    fn row_start_notice(&mut self, id: &str, params: &Value, result: &Value) {
+        if let Some(msg) = row_start_message(id, params, result) {
+            self.status(crate::i18n::tr(&self.ui.language, msg));
+        }
+    }
+}
+
+/// What a Start Row change says in the status bar.
+fn row_start_message(id: &str, params: &Value, result: &Value) -> Option<&'static str> {
+    let start = match id {
+        "table.setKeepOptions" => params.get("start")?,
+        "text.insert" => result.get("startRow")?,
+        _ => return None,
+    };
+    Some(match start.as_str()? {
+        "anywhere" => "Row starts anywhere",
+        "nextColumn" => "Row starts in next column",
+        "nextFrame" => "Row starts in next frame",
+        "nextPage" => "Row starts on next page",
+        "nextOddPage" => "Row starts on next odd page",
+        "nextEvenPage" => "Row starts on next even page",
+        _ => return None,
+    })
 }

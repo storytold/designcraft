@@ -363,7 +363,9 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if let Some(t) = s.para_table(pi) {
-                        out.push(Node::El(self.table_el(t)));
+                        let mut el = self.table_el(t);
+                        Self::caption_attrs(&mut el, s, t);
+                        out.push(Node::El(el));
                     }
                 } else if ch == designcraft_doc::ANCHOR_MARK {
                     flush_text(&mut cur, &mut pending);

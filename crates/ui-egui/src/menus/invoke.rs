@@ -24,7 +24,10 @@ pub fn activate(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     let was_find = app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
+    let table_before = crate::canvas::table_selection(app);
     activate_inner(app, id, params);
+    // Select Cell and other menu commands change the selection away from the canvas's keys.
+    crate::canvas::announce_table_change_later(app, table_before);
     if was_find && app.ui.dialog.as_ref().is_none_or(|d| d.id != "findChange") {
         app.session.reset_find_scope();
     }
@@ -103,6 +106,14 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
     }
     if params.is_null() && id == "table.goToRow" {
         crate::dialogs::open_go_to_row(app);
+        return;
+    }
+    if params.is_null() && id == "table.sortRows" {
+        crate::dialogs::table_sort_form::open(app);
+        return;
+    }
+    if params.is_null() && matches!(id, "table.insertRow" | "table.insertColumn") {
+        crate::dialogs::open_insert_tracks(app, id == "table.insertRow");
         return;
     }
     // New Paragraph/Character Style…: the style options for the new style.

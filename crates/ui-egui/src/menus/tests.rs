@@ -2681,6 +2681,8 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.paragraphPanel",
         "app.glyphsPanel",
         "app.tablePanel",
+        "app.tableStylesPanel",
+        "app.cellStylesPanel",
         "window.collapseToIcons",
     ];
     let arrangement = ["docking", "dockingHidden", "floating"];
@@ -2912,6 +2914,7 @@ fn the_table_menu_follows_indesigns_order() {
         .collect();
     let expected = [
         "Insert Table…",
+        "Create Table…",
         "Convert Text to Table…",
         "Convert Table to Text…",
         "-",
@@ -2929,9 +2932,14 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Cell to Graphic Cell…",
         "Convert Cell to Text Cell",
         "Convert Rows >",
+        "Start Row >",
+        "-",
+        "Paste Before",
+        "Paste After",
         "-",
         "Distribute Rows Evenly",
         "Distribute Columns Evenly",
+        "Sort…",
         "-",
         "Go to Row…",
     ];
@@ -3454,6 +3462,8 @@ fn reference_workspaces_show_exactly_their_panels() {
                 "character",
                 "characterStyles",
                 "table",
+                "tableStyles",
+                "cellStyles",
                 "story",
                 "dataMerge",
                 "scripts",
@@ -3550,7 +3560,7 @@ fn reference_workspaces_show_exactly_their_panels() {
                     &["objectStyles", "effects"],
                     &["paragraph", "paragraphStyles"],
                     &["character", "characterStyles"],
-                    &["table"],
+                    &["table", "tableStyles", "cellStyles"],
                     &["story"],
                     &["dataMerge", "scripts"],
                 ],
