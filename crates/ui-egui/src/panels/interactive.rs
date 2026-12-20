@@ -780,8 +780,10 @@ mod framework {
                     Some(Refocus::Row(key)) if enabled => tree.iter().position(|row| row.key() == Some(key)),
                     _ => None,
                 };
+                // The id follows the structure's content, so a press held while it changes lands on no row; the
+                // refocus above brings key focus back after a change.
                 let list = List::<RowId>::new(tr(&lang, "Structure"))
-                    .id(root.with("structure"))
+                    .id(actions.with(("structure", structure.to_string())))
                     .select(SelectMode::Single)
                     .activate(ActivateOn::Click)
                     // The arrows move the lead only; a click, Enter or Space selects the row, as before.
