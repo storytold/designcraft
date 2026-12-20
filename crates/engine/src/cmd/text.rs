@@ -664,6 +664,22 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
         if cell.is_none() {
             d.adjust_text_ranges(sid, a..b, text.len());
         }
+        // A selection in the edited text keeps its characters: past the range it shifts by the change in length, inside
+        // the range it goes to the end of the new text.
+        if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
+            let shift = |x: usize| {
+                if x >= b {
+                    x - (b - a) + text.len()
+                } else if x > a {
+                    a + text.len()
+                } else {
+                    x
+                }
+            };
+            let st_text = d.text_story(sid, cell).map(|st| st.text.as_str()).unwrap_or("");
+            t.anchor = floor_char_boundary(st_text, shift(t.anchor));
+            t.focus = floor_char_boundary(st_text, shift(t.focus));
+        }
         // A selection in a cell of a nested table the edit deleted goes to the edit point.
         if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell.is_some() && t.cell != cell && d.text_story(sid, t.cell).is_none()) {
             t.cell = cell;
@@ -672,11 +688,6 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if sel.cells.as_ref().is_some_and(|c| c.story == sid && d.story(sid).is_some_and(|st| st.find_table(c.table).is_none())) {
             sel.cells = None;
-        }
-        if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
-            let st_text = d.text_story(sid, cell).map(|st| st.text.as_str()).unwrap_or("");
-            t.anchor = floor_char_boundary(st_text, t.anchor);
-            t.focus = floor_char_boundary(st_text, t.focus);
         }
         Ok(json!({"length": len}))
     })
