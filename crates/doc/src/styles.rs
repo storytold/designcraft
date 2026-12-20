@@ -788,9 +788,7 @@ impl TableStyle {
         [self.body.clone(), column, row].into_iter().flatten().filter(|name| name != NO_CELL_STYLE).collect()
     }
 
-    /// Overlay the attributes `other` sets, as a style based on this one would. Name and based-on
-    /// stay.
-    pub fn merge(&mut self, other: &Self) {
+    fn merge(&mut self, other: &Self) {
         if other.header.is_some() {
             self.header = other.header.clone();
         }

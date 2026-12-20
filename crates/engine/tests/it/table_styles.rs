@@ -363,6 +363,76 @@ fn deleting_a_table_style_keeps_the_look_of_tables_on_its_children() {
     assert_eq!(after.style, "Child");
 }
 
+/// A text frame holding a 2 x 2 table with no header; returns the story and table ids.
+fn table_session() -> (Session, u64, u64) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    (s, sid, table)
+}
+
+#[test]
+fn deleting_a_cell_style_keeps_children_free_of_what_only_the_replacement_sets() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Parent", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Child", "basedOn": "Parent", "tint": 0.5})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Low", "vj": "bottom", "insets": 12})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Child", "table": table, "row": 1, "col": 0})).unwrap();
+    let cell = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(1, 0).unwrap().clone();
+    let before = cell(&s);
+
+    s.execute("style.cell.delete", &json!({"name": "Parent", "replaceWith": "Low"})).unwrap();
+    let after = cell(&s);
+    assert_eq!(
+        (&after.fill, after.fill_tint, after.vj, after.insets),
+        (&before.fill, before.fill_tint, before.vj, before.insets),
+        "the replacement's own attributes don't reach a cell on the child"
+    );
+    let child = s.doc().unwrap().doc.styles.cell.iter().find(|c| c.name == "Child").cloned().unwrap();
+    assert_eq!(child.based_on.as_deref(), Some("Low"));
+}
+
+#[test]
+fn deleting_a_table_style_keeps_children_free_of_an_edited_basic_table() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "spaceBefore": 12, "body": "Shaded"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Parent", "border": {"weight": 2, "color": "[Black]"}})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Child", "basedOn": "Parent", "spaceAfter": 4})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Child", "table": table})).unwrap();
+    let t = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].as_ref().clone();
+    let before = t(&s);
+
+    s.execute("style.table.delete", &json!({"name": "Parent"})).unwrap();
+    let after = t(&s);
+    assert_eq!(
+        (after.options.space_before, after.options.space_after, after.options.border.weight),
+        (before.options.space_before, before.options.space_after, before.options.border.weight),
+        "an edited [Basic Table] doesn't reach a table on the child"
+    );
+    assert_eq!(after.cell(1, 0).unwrap().fill, before.cell(1, 0).unwrap().fill, "nor its body region style");
+}
+
+#[test]
+fn deleting_a_cell_style_keeps_the_look_of_a_replacement_based_on_it_through_another() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "M", "basedOn": "A", "insets": 9})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "R", "basedOn": "M", "tint": 0.5})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "R", "table": table, "row": 1, "col": 0})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "M", "table": table, "row": 1, "col": 1})).unwrap();
+    let cell = |s: &Session, c| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(1, c).unwrap().clone();
+    let look = |c: &Cell| (c.fill.clone(), c.fill_tint, c.insets);
+    let (on_r, on_m) = (look(&cell(&s, 0)), look(&cell(&s, 1)));
+
+    s.execute("style.cell.delete", &json!({"name": "A", "replaceWith": "R"})).unwrap();
+    assert_eq!(look(&cell(&s, 0)), on_r, "the cell on the replacement keeps its look");
+    assert_eq!(look(&cell(&s, 1)), on_m, "the cell on the middle style, now based on the replacement, keeps its look");
+}
+
 #[test]
 fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
     let mut s = Session::new();

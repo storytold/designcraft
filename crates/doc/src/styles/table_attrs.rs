@@ -835,6 +835,48 @@ impl TableStyle {
     }
 }
 
+impl CellStyle {
+    /// The definition that keeps the look `self` (a style resolved through its old based-on
+    /// chain) gives, once the style is based on a style resolving to `parent`: every attribute
+    /// `self` sets keeps its value, and every one only `parent` sets is pinned at a new cell's
+    /// value. Name, based-on and shortcut are left empty.
+    pub fn pinned_over(&self, parent: &CellStyle) -> CellStyle {
+        let mut out = CellStyle::default();
+        out.redefine_from(parent, &Cell::default(), &parent.defined());
+        out.merge(self);
+        out
+    }
+}
+
+impl TableStyle {
+    /// As [`CellStyle::pinned_over`]: the attributes only `parent` sets are pinned at a new
+    /// table's values, its region styles at [None] and its same-as-body choices off.
+    pub fn pinned_over(&self, parent: &TableStyle) -> TableStyle {
+        let blank = Table { id: 0, rows: Vec::new(), columns: Vec::new(), cells: Vec::new(), options: TableOptions::default(), style: String::new() };
+        let mut out = TableStyle::default();
+        out.redefine_from(parent, &blank, &parent.defined());
+        for (pin, set) in [
+            (&mut out.header, &parent.header),
+            (&mut out.body, &parent.body),
+            (&mut out.footer, &parent.footer),
+            (&mut out.left_column, &parent.left_column),
+            (&mut out.right_column, &parent.right_column),
+        ] {
+            *pin = set.as_ref().map(|_| super::NO_CELL_STYLE.to_string());
+        }
+        for (pin, set) in [
+            (&mut out.header_same_as_body, parent.header_same_as_body),
+            (&mut out.footer_same_as_body, parent.footer_same_as_body),
+            (&mut out.left_column_same_as_body, parent.left_column_same_as_body),
+            (&mut out.right_column_same_as_body, parent.right_column_same_as_body),
+        ] {
+            *pin = set.map(|_| false);
+        }
+        out.merge(self);
+        out
+    }
+}
+
 /// Stores `v` in `slot`; true when that changed it.
 fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
     if *slot == v {
