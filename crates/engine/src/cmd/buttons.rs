@@ -148,7 +148,58 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(Value::Array(out))
         }),
+        // Button preview (`crate::button_runtime`): presses run on a state beside the document.
+        cmd!(
+            noundo "button.press",
+            "Press Button",
+            [],
+            None,
+            "{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change",
+            super::has_doc,
+            press_button
+        ),
+        cmd!(
+            query "button.previewState",
+            "Button Preview State",
+            [],
+            None,
+            "{} → {page, shown: {id: bool}, states: {id: index}, canGoBack, canGoForward}",
+            super::has_doc,
+            |s, _| {
+                let st = s.doc()?;
+                Ok(match &st.button_runtime {
+                    Some(rt) => rt.snapshot(&st.doc),
+                    None => crate::button_runtime::ButtonRuntime::new().snapshot(&st.doc),
+                })
+            }
+        ),
+        cmd!(noundo "button.resetPreview", "Reset Button Preview", [], None, "{} — the button preview goes back to the document's own state", super::has_doc, |s, _| {
+            s.doc_mut()?.button_runtime = None;
+            Ok(Value::Null)
+        }),
     ]
+}
+
+fn press_button(s: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    use crate::button_runtime::ButtonRuntime;
+    use designcraft_doc::{ButtonEvent, ItemId};
+    const ID: &str = "button.press";
+    let event: ButtonEvent = match p.get("event") {
+        None | Some(Value::Null) => ButtonEvent::ReleaseOrTap,
+        Some(v) => v
+            .as_str()
+            .and_then(ButtonEvent::from_id)
+            .ok_or_else(|| super::bad(ID, format!("unknown event `{}`", v.as_str().map_or_else(|| v.to_string(), str::to_string))))?,
+    };
+    let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| super::bad(ID, "`id` required"))?;
+    let cache = s.cache.clone();
+    let st = s.doc_mut()?;
+    if !st.doc.item(id).is_some_and(|it| it.button.is_some() || it.form_field.is_some()) {
+        return Err(super::bad(ID, "no such button"));
+    }
+    let doc = st.doc.clone();
+    let effects = st.button_runtime.get_or_insert_with(ButtonRuntime::new).press(&doc, &cache, id, event);
+    Ok(json!({"effects": effects}))
 }
 
 #[cfg(test)]
