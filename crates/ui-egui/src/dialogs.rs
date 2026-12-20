@@ -4771,6 +4771,82 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// The PDF Import Options dialog's OK: place the chosen page, or replace the page of the placements it was opened for.
+fn confirm_pdf_import_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let crop = d.s("crop");
+    // One page number, 1 or more; a blank field is page 1. A range or list ("4-5", "2,5"), a
+    // fraction or a negative is refused rather than placing some other page.
+    let raw = if d.fields.get("page").is_none_or(Value::is_null) { String::new() } else { d.s("page") };
+    let page = match raw.trim() {
+        "" => 1,
+        t => match t.parse::<u64>() {
+            Ok(n) if n >= 1 => n,
+            _ => {
+                let e = if d.b("artboards") {
+                    "Enter a single artboard number; one artboard is placed at a time"
+                } else {
+                    "Enter a single page number; one page is placed at a time"
+                }
+                .to_string();
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
+        },
+    };
+    if d.b("replace") {
+        // The placements and document the dialog was opened for, not whatever is selected or active now.
+        let mut params = json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }});
+        if let Some(ids) = d.fields.get("ids").filter(|v| v.is_array()) {
+            params["ids"] = ids.clone();
+        }
+        let target = d.fields.get("target").and_then(Value::as_u64);
+        let index = target.map(|uid| app.session.documents().iter().position(|doc| doc.uid == uid));
+        let r = match index {
+            Some(None) => Err("The document this dialog was opened for has closed".to_string()),
+            Some(Some(index)) => {
+                // Undo puts back the document's id counter, so a frame made after it can take a stored id.
+                // Checked before activating, which would empty another document's place cursor.
+                let revision = d.fields.get("revision").and_then(Value::as_u64);
+                if revision.is_some() && revision != app.session.documents().get(index).map(|doc| doc.revision) {
+                    Err("The document changed while the dialog was open".to_string())
+                } else {
+                    app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params))
+                }
+            }
+            None => app.run("object.pdfPage", params),
+        };
+        return match r {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+                Err(e)
+            }
+        };
+    }
+    if d.b("async") {
+        return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
+    }
+    if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
+        app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), ..Default::default() })?;
+    }
+    let placed = app.place_file(
+        json!({"path": d.s("path"), "pdfPage": page, "pdfCrop": if crop.is_empty() { "crop".to_string() } else { crop }, "append": d.b("append")}),
+    )?;
+    // The files chosen after this PDF, which waited for its options.
+    let rest: Vec<String> = d
+        .fields
+        .get(PDF_IMPORT_REST)
+        .and_then(Value::as_array)
+        .map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    app.place_paths(rest)?;
+    Ok(placed)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -4842,80 +4918,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             result
         }
-        "pdfImport" => {
-            let crop = d.s("crop");
-            // One page number, 1 or more; a blank field is page 1. A range or list ("4-5", "2,5"), a
-            // fraction or a negative is refused rather than placing some other page.
-            let raw = if d.fields.get("page").is_none_or(Value::is_null) { String::new() } else { d.s("page") };
-            let page = match raw.trim() {
-                "" => 1,
-                t => match t.parse::<u64>() {
-                    Ok(n) if n >= 1 => n,
-                    _ => {
-                        let e = if d.b("artboards") {
-                            "Enter a single artboard number; one artboard is placed at a time"
-                        } else {
-                            "Enter a single page number; one page is placed at a time"
-                        }
-                        .to_string();
-                        let mut d = d;
-                        d.fields.insert("status".into(), json!(e));
-                        app.ui.dialog = Some(d);
-                        return Err(e);
-                    }
-                },
-            };
-            if d.b("replace") {
-                // The placements and document the dialog was opened for, not whatever is selected or active now.
-                let mut params = json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }});
-                if let Some(ids) = d.fields.get("ids").filter(|v| v.is_array()) {
-                    params["ids"] = ids.clone();
-                }
-                let target = d.fields.get("target").and_then(Value::as_u64);
-                let index = target.map(|uid| app.session.documents().iter().position(|doc| doc.uid == uid));
-                let r = match index {
-                    Some(None) => Err("The document this dialog was opened for has closed".to_string()),
-                    Some(Some(index)) => {
-                        // Undo puts back the document's id counter, so a frame made after it can take a stored id.
-                        // Checked before activating, which would empty another document's place cursor.
-                        let revision = d.fields.get("revision").and_then(Value::as_u64);
-                        if revision.is_some() && revision != app.session.documents().get(index).map(|doc| doc.revision) {
-                            Err("The document changed while the dialog was open".to_string())
-                        } else {
-                            app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params))
-                        }
-                    }
-                    None => app.run("object.pdfPage", params),
-                };
-                return match r {
-                    Ok(v) => Ok(v),
-                    Err(e) => {
-                        let mut d = d;
-                        d.fields.insert("status".into(), json!(e));
-                        app.ui.dialog = Some(d);
-                        Err(e)
-                    }
-                };
-            }
-            if d.b("async") {
-                return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
-            }
-            if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
-                app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), ..Default::default() })?;
-            }
-            let placed = app.place_file(
-                json!({"path": d.s("path"), "pdfPage": page, "pdfCrop": if crop.is_empty() { "crop".to_string() } else { crop }, "append": d.b("append")}),
-            )?;
-            // The files chosen after this PDF, which waited for its options.
-            let rest: Vec<String> = d
-                .fields
-                .get(PDF_IMPORT_REST)
-                .and_then(Value::as_array)
-                .map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            app.place_paths(rest)?;
-            Ok(placed)
-        }
+        "pdfImport" => confirm_pdf_import_options(app, d),
         "print" => {
             if let Some(e) = print_marks_error(&d) {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
