@@ -467,6 +467,10 @@ pub(crate) fn fresh_pasted_tables(
         if let Some(&id) = p.table.and_then(|id| ids.get(&id)) {
             p.table = Some(id);
         }
+        // Caption paragraphs follow their table to its new id.
+        if let Some(&id) = p.caption_of.and_then(|id| ids.get(&id)) {
+            p.caption_of = Some(id);
+        }
     }
     Ok(())
 }

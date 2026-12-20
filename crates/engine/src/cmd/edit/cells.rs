@@ -176,7 +176,8 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
 /// - P3: with an insertion point in a cell and no cells selected, text holding a TAB does the
 ///   same from that cell; other text inserts at the caret.
 /// - P1: with cells selected, cells or a whole table copied here replace the cells from the
-///   top-left selected cell; P6: with text selected in a cell instead, that paste is refused.
+///   top-left selected cell; with text selected in a cell instead, the copy pastes at the caret
+///   as a table nested in that cell.
 /// - Paste without Formatting (`formatted` false) never fills cells.
 pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) -> Result<Option<Value>> {
     if !formatted || s.active().is_none() {
@@ -184,7 +185,7 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     }
     // The text copied here, while the system clipboard still holds it (the rule of `paste_text`).
     let own = s.text_clipboard.clone().filter(|(_, p, _)| text.is_none_or(|x| x.replace("\r\n", "\n") == *p));
-    // P1 and P6: cells or a whole table copied here.
+    // P1: cells or a whole table copied here.
     if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| super::lone_table(slice).is_some()) {
         return paste_copied_cells(s, slice, source);
     }
@@ -217,13 +218,10 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     paste_over(s, &target, rows, cols, |cell, i, j| write_text(cell, field(i, j))).map(Some)
 }
 
-const NO_NESTED_TABLES: &str = "tables can't be nested in cells yet; select cells to paste over them";
-
 /// P1: the table in `slice` (copied from `source`) pasted over the selected cells, each copied
 /// cell replacing the owner cell it lands on (P4-4). A copied cell range's slice holds its cut-out
-/// table (see `cells_copy`), a whole-table copy's slice that table. With no
-/// cells selected and text selected in a cell, refused (P6); elsewhere `None` (P7: the copy pastes
-/// as a table at the caret).
+/// table (see `cells_copy`), a whole-table copy's slice that table. With no cells selected, `None`
+/// (P7: the copy pastes as a table at the caret, nested when the caret is in a cell).
 fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document>) -> Result<Option<Value>> {
     let Some(target) = cell_target(s, false) else {
         let sel = &s.doc()?.selection;
@@ -231,8 +229,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         if sel.cells.is_some() {
             return Err(bad("the selected cells are gone; select them again"));
         }
-        let in_cell = sel.text.and_then(|t| t.cell).is_some_and(|c| c.footnote_id().is_none());
-        return if in_cell { Err(bad(NO_NESTED_TABLES)) } else { Ok(None) };
+        return Ok(None);
     };
     let Some(copy) = super::lone_table(slice) else { return Ok(None) };
     let (rows, cols) = (copy.nrows(), copy.ncols());
