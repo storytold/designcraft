@@ -250,6 +250,8 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "bookOutsideFolder" => Some(simple_forms::BOOK_OUTSIDE_FOLDER),
         "idmlLoss" => Some(simple_forms::IDML_LOSS),
         "updateLink" => Some(simple_forms::UPDATE_LINK),
+        super::link_forms::WARNING => Some(super::link_forms::LINK_WARNING),
+        super::link_forms::OUTPUT => Some(super::link_forms::LINK_CHECK_OUTPUT),
         "newWorkspace" => Some(simple_forms::NEW_WORKSPACE),
         "frameSize" => Some(simple_forms::FRAME_SIZE),
         "goToRow" => Some(simple_forms::GO_TO_ROW),
@@ -340,7 +342,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).trim().to_owned();
     let mut buttons = vec![FooterButton::new(tr(&ok), DialogRole::Accept).enabled(enabled).stays_open(true)];
-    if d.id != "alert" {
+    if d.id != "alert" && !super::link_forms::is_link_dialog(&d.id) {
         buttons.push(FooterButton::new(tr(cancel), DialogRole::Cancel).enabled(enabled));
     }
     for (label, _) in form.extra.iter().chain(form.actions) {
@@ -412,7 +414,8 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     });
     let (app, mut d) = state.into_inner();
     let out = shown.inner;
-    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if d.id == "alert" { 1 } else { 2 }));
+    let picked_after =
+        out.picked.and_then(|picked| picked.checked_sub(if d.id == "alert" || super::link_forms::is_link_dialog(&d.id) { 1 } else { 2 }));
     let picked_extra = picked_after.filter(|at| *at < form.extra.len());
     if let Some((_, field)) = picked_extra.and_then(|at| form.extra.get(at)) {
         d.fields.insert((*field).into(), serde_json::json!(true));

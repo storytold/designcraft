@@ -19,6 +19,7 @@ mod frame;
 mod ime;
 mod input;
 mod keys;
+pub(crate) mod link_open;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod opening;
 mod quit;
@@ -124,6 +125,7 @@ impl DesignApp {
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),
+            link_open: Default::default(),
             preflight: crate::preflight_worker::State::default(),
             canvas_rect: None,
             screen_pick: Default::default(),

@@ -20,6 +20,9 @@ pub(crate) mod frame_forms;
 pub(crate) mod framework;
 pub(crate) mod import_forms;
 mod layout_forms;
+pub(crate) mod link_forms;
+#[cfg(test)]
+mod link_tests;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
@@ -3702,6 +3705,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
                 (false, false) => "Place PDF",
             },
         ),
+        link_forms::WARNING | link_forms::OUTPUT => crate::i18n::tr(&app.ui.language, link_forms::title(&d.id)),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
         "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
@@ -3731,6 +3735,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        link_forms::WARNING | link_forms::OUTPUT => crate::i18n::tr(&app.ui.language, link_forms::accept_label(&d.id)).to_string(),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
@@ -4759,6 +4764,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             }
         }
+        link_forms::WARNING => link_forms::confirm_warning(app, d),
+        link_forms::OUTPUT => link_forms::confirm_output(app, d),
         "pdfExport" => {
             // Resolutions that don't read keep the dialog open to be fixed, rather than silently
             // not downsampling.
