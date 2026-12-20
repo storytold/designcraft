@@ -2056,8 +2056,11 @@ fn alt_mid_drag_switches_between_resize_and_add_remove() {
     assert!(previews.iter().all(|(_, p)| p["axis"] == "column" && p["index"] == 0 && p["frame"] == id.0), "{previews:?}");
     let deltas: Vec<f64> = previews.iter().map(|(_, p)| p["delta"].as_f64().unwrap()).collect();
     assert!(deltas.windows(2).all(|w| w[1] > w[0]), "each preview measures from the press: {deltas:?}");
-    let end = at(51.0);
-    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, end.x, end.y)), vec![Action::Commit]);
+    // Alt released after the last drag event, without moving: the release resizes, not adds.
+    let end = at(61.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, end.x, end.y).with_mods(alt));
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, end.x, end.y));
+    assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeBorder"), "{up:?}");
 }
 
 #[test]
@@ -3735,7 +3738,8 @@ fn corner_drag_previews_resize_table() {
     let Some(Action::Preview(cmd, p)) = a.last() else { panic!("{a:?}") };
     assert_eq!(cmd, "table.resizeTable");
     assert!(p["dx"].as_f64().unwrap() > 0.0 && p["dy"].as_f64().unwrap() > 0.0, "{p}");
-    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y)), vec![Action::Commit]);
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y));
+    assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeTable"), "{up:?}");
 }
 
 /// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,

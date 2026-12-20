@@ -68,12 +68,10 @@ fn has_copy_source(s: &Session) -> std::result::Result<(), String> {
 
 /// The selected cells when they are whole rows or whole columns of a table but not every cell
 /// (that is a table copy, [`clipboard_text`]), with which of the two they are and the first and
-/// last track.
+/// last track. A text range beside them (a drag from one cell into another keeps the first cell's)
+/// does not count: the cells are what is selected.
 fn copied_tracks_sel(st: &crate::DocState) -> Option<(designcraft_doc::TableSel, crate::clipboard::TrackKind, usize, usize)> {
     use crate::clipboard::TrackKind;
-    if st.selection.text.is_some_and(|t| !t.is_caret()) {
-        return None;
-    }
     let cells = st.selection.cells?;
     let table = st.doc.story(cells.story)?.tables.get(&cells.table)?;
     let (nr, nc) = (table.nrows(), table.ncols());
