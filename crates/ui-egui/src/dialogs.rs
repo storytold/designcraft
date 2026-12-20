@@ -4663,6 +4663,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
+            // Missing or modified links are said before printing, not after.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             #[cfg(windows)]
             if let Some(error) = d.print_driver.error.clone() {
                 app.ui.dialog = Some(d);
@@ -4726,6 +4730,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(r)
         }
         "epubExport" => {
+            // Missing or modified links are said before the export, before the document is changed.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             let split = epub_export_split(&d);
             let stored = app.session.active().map(|st| st.doc.settings.epub_split.clone());
             if stored.as_ref() != Some(&split) {
@@ -4848,6 +4856,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                             Ok(Value::Null)
                         })
                 });
+            }
+            // Missing or modified links are said before the file is asked for, not after the export.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
             }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
