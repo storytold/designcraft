@@ -555,7 +555,14 @@ fn the_font_stores_staging_folder_is_not_scanned() {
     std::fs::create_dir_all(store.join("sysfont")).unwrap();
     std::fs::write(store.join(".staging/Sysfont-Bold.ttf"), renamed("SourceSans3-Bold.ttf")).unwrap();
     std::fs::write(store.join("sysfont/Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
-    let db = FontDb::with_font_dirs(vec![store]);
+    let db = FontDb::with_font_dirs(vec![store.clone()]);
     assert_eq!(db.styles(FAMILY), ["Regular"]);
+    // A staged copy of an installed face, which sorts ahead of it, leaves the installed one found.
+    std::fs::write(store.join(".staging/Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    let db = FontDb::with_font_dirs(vec![store.clone()]);
+    assert_eq!(db.styles(FAMILY), ["Regular"]);
+    let face = db.face(FAMILY, "Regular");
+    assert_eq!(face.family, FAMILY);
+    assert!(face.source.path().is_some_and(|p| p.starts_with(store.join("sysfont"))), "loaded from {:?}", face.source.path());
     let _ = std::fs::remove_dir_all(&root);
 }

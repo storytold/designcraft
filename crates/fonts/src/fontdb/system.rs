@@ -117,7 +117,13 @@ pub(super) struct Installed<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Installed<'_> {
+impl<'a> Installed<'a> {
+    /// The installed faces of `listed` (the catalog's faces).
+    fn new(listed: Arc<[FaceInfo]>, db: &'a FontDb) -> Self {
+        let faces = if listed.iter().any(|f| db.is_staged(f)) { listed.iter().filter_map(|f| db.installed_copy(f)).collect() } else { listed };
+        Installed { faces, db }
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = &FaceInfo> + '_ {
         self.faces.iter().filter(|f| self.db.is_installed(f))
     }
@@ -294,16 +300,27 @@ impl FontDb {
     /// Is `c` one of the installed faces lookups read (see [`Installed`])?
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_installed(&self, c: &FaceInfo) -> bool {
-        matches!(c.source, Source::System | Source::Store | Source::App)
-            && c.scope().is_none()
-            && c.path.as_deref().is_some_and(|p| !self.staging.iter().any(|s| p.starts_with(s)))
+        matches!(c.source, Source::System | Source::Store | Source::App) && c.scope().is_none() && c.path.is_some() && !self.is_staged(c)
+    }
+
+    /// Is `c`'s file in one of the font store's `.staging` folders?
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_staged(&self, c: &FaceInfo) -> bool {
+        c.path.as_deref().is_some_and(|p| self.staging.iter().any(|s| p.starts_with(s)))
+    }
+
+    /// `c`, or for a face the catalog lists from a `.staging` folder (which it does not know of, and lists ahead of
+    /// another file's copy of the same face) the first installed copy of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn installed_copy(&self, c: &FaceInfo) -> Option<FaceInfo> {
+        if self.is_staged(c) { self.catalog.versions(c).into_iter().find(|v| self.is_installed(v)) } else { Some(c.clone()) }
     }
 
     /// The installed faces, scanned first if they haven't been yet.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_catalog(&self) -> Installed<'_> {
         self.wait_for_initial();
-        Installed { faces: self.catalog.faces(), db: self }
+        Installed::new(self.catalog.faces(), self)
     }
 
     /// Whether the installed fonts are cataloged: a lookup by family name won't wait for the
@@ -347,7 +364,7 @@ impl FontDb {
         sys.coverage.clear();
         sys.coverage_ranges = 0;
         drop(sys);
-        let count = Installed { faces: self.catalog.faces(), db: self }.iter().count();
+        let count = Installed::new(self.catalog.faces(), self).iter().count();
         log::debug!("cataloged {count} system font faces");
         count
     }
@@ -422,8 +439,13 @@ impl FontDb {
     #[cfg(not(target_arch = "wasm32"))]
     fn installed_family(&self, family: &str) -> Vec<FaceInfo> {
         self.wait_for_initial();
-        let faces: Vec<FaceInfo> =
-            self.catalog.styles(family).into_iter().filter(|c| self.is_installed(c) && c.family.eq_ignore_ascii_case(family)).collect();
+        let faces: Vec<FaceInfo> = self
+            .catalog
+            .styles(family)
+            .iter()
+            .filter_map(|c| self.installed_copy(c))
+            .filter(|c| self.is_installed(c) && c.family.eq_ignore_ascii_case(family))
+            .collect();
         if !faces.is_empty() {
             return faces;
         }
