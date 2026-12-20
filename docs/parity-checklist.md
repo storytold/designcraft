@@ -217,7 +217,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Type & text frames | Create Outlines | P1 | D |
 | Type & text frames | Change Case | P0 | D |
 | Type & text frames | Show Hidden Characters | P0 | D |
-| Type & text frames | Font menu with preview, favourites | P1 | D |
+| Type & text frames | Font menu with preview, favourites | P1 | D | partial (window) |
 | Type & text frames | Missing fonts handling | P0 | D |
 | Type & text frames | Footnotes | P1 | D |
 | Type & text frames | Endnotes | P2 | D |
