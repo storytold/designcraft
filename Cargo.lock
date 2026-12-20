@@ -2752,6 +2752,7 @@ dependencies = [
  "craft-csv",
  "craft-docpath",
  "craft-file-formats",
+ "craft-host",
  "craft-indd",
  "craft-keymap",
  "craft-mime",
@@ -2760,12 +2761,14 @@ dependencies = [
  "craft-prepress",
  "craft-print",
  "craft-proof",
+ "craft-settings",
  "craft-svg",
  "craft-xls",
  "craft-xml",
  "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",
+ "designcraft-engine",
  "designcraft-epub",
  "designcraft-fonts",
  "designcraft-format",
@@ -3057,6 +3060,7 @@ dependencies = [
 name = "designcraft-web"
 version = "0.23.0"
 dependencies = [
+ "craft-host",
  "designcraft-engine",
  "designcraft-format",
  "designcraft-ui-egui",
@@ -3067,6 +3071,7 @@ dependencies = [
  "log",
  "rfd",
  "serde_json",
+ "toml",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

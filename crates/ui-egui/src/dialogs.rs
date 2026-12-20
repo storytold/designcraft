@@ -3736,6 +3736,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "layerSettings" => crate::i18n::tr(&app.ui.language, "Layer Options"),
         crate::effects_dialog::ID => crate::i18n::tr(&app.ui.language, "Effects"),
         crate::export_batch_dialog::ID => crate::i18n::tr(&app.ui.language, "Export Layouts and Versions"),
+        crate::presets_dialog::ID => crate::i18n::tr(&app.ui.language, crate::presets_dialog::title(d)),
         crate::package_dialog::ID => crate::i18n::tr(&app.ui.language, "Package"),
         crate::package_dialog::INSTRUCTIONS => crate::i18n::tr(&app.ui.language, "Printing Instructions"),
         crate::object_style_dialog::ID => crate::i18n::tr(&app.ui.language, crate::object_style_dialog::title(d)),
@@ -3790,6 +3791,10 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     }
     if app.ui.dialog.as_ref().is_some_and(|d| d.id == "numberingSection") {
         crate::section_options::show_framework(app, ctx);
+        return;
+    }
+    if app.ui.dialog.as_ref().is_some_and(|d| d.id == crate::presets_dialog::ID) {
+        crate::presets_dialog::show(app, ctx, enabled);
         return;
     }
     if let Some(form) = app.ui.dialog.as_ref().and_then(|d| framework::form(&d.id)) {
@@ -4170,6 +4175,9 @@ pub fn cancel(app: &mut DesignApp) {
     let mut d = app.ui.dialog.take();
     if d.as_ref().is_some_and(|d| d.id == crate::shortcuts_dialog::DIALOG_ID) {
         let _ = crate::shortcuts_dialog::close(app, false);
+    }
+    if let Some(d) = d.as_ref().filter(|d| d.id == crate::presets_dialog::ID) {
+        crate::presets_dialog::closed(app, d);
     }
     crate::new_document::end_preview(app);
     if let Some(d) = d.as_mut()
@@ -5474,6 +5482,11 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "alert" => Ok(Value::Null),
         crate::effects_dialog::ID => crate::effects_dialog::confirm(app, &d),
         crate::export_batch_dialog::ID => crate::export_batch_dialog::confirm(app, &d),
+        // Done: the manager has nothing to apply; it goes back to Export Layouts when it came from there.
+        crate::presets_dialog::ID => {
+            crate::presets_dialog::closed(app, &d);
+            Ok(Value::Null)
+        }
         crate::package_dialog::ID | crate::package_dialog::INSTRUCTIONS => {
             let r = if d.id == crate::package_dialog::ID {
                 crate::package_dialog::confirm(app, &d)

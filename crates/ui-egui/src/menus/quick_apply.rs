@@ -483,6 +483,9 @@ const NOT_SEARCHED: &[&str] = &[
     "window.hideMenuItem",
     // Quick Apply's own list of kinds, which Edit › Quick Apply Options and Preferences set.
     "window.quickApplyTypes",
+    // The preset manager's file steps, which need its kind (and the preset to export); the manager offers them.
+    "app.importPresets",
+    "app.exportPresets",
     // Without a value `window.uiScale` resets the interface to 100%; `window.brightness` needs one and refuses without.
     "window.uiScale",
     "window.brightness",

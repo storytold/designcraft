@@ -328,6 +328,9 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     if let Some(result) = crate::panel_docking::command(app, id, p) {
         return Some(result);
     }
+    if let Some(result) = crate::presets_dialog::command(app, id, p) {
+        return Some(result);
+    }
     run_ui_part1(app, id, p)
         .or_else(|| run_ui_part2(app, id, p))
         .or_else(|| run_ui_part3(app, id, p))
@@ -377,9 +380,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.newDocumentDialog" => {
-            // In the default units (Preferences with no document open).
-            let fields = crate::new_document::defaults_for(&app.session.default_new_document());
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("newDocument", fields));
+            app.ui.dialog = Some(crate::new_document::opening_dialog(app));
             Ok(Value::Null)
         }
         "app.openDialog" => match p.get("path").and_then(Value::as_str) {
@@ -636,7 +637,7 @@ fn open_export_batch(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
         return Err("no document open".into());
     }
     let layouts = p.get("layouts").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
-    crate::export_batch_dialog::open(app, layouts);
+    crate::export_batch_dialog::open(app, layouts, None);
     Ok(Value::Null)
 }
 

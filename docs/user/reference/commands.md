@@ -63,6 +63,7 @@ How to read an entry:
 - [place](#place)
 - [preflight](#preflight)
 - [prefs](#prefs)
+- [preset](#preset)
 - [script](#script)
 - [select](#select)
 - [selection](#selection)
@@ -969,7 +970,7 @@ How to read an entry:
 **Delete Export Preset**
 
 ```text
-{name} — a saved export preset
+{name} — a saved export preset (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.deletePreset`
@@ -977,7 +978,7 @@ How to read an entry:
 **Delete Document Preset**
 
 ```text
-{name} — a saved document preset
+{name} — a saved document preset (also `preset.*` with kind `document`)
 ```
 
 ### `file.exportBatch`
@@ -985,7 +986,7 @@ How to read an entry:
 **Export Layouts and Versions…** · menu: File
 
 ```text
-{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: "{document} - {layout}" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: "YYYY-MM-DD" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}
+{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: "{document} - {layout}" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`; also `preset.*` with kind `exportJob`), dir?: folder to write into, dryRun?: bool (list the files only), date?: "YYYY-MM-DD" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}
 ```
 
 ### `file.exportEpub`
@@ -1057,7 +1058,7 @@ How to read an entry:
 **Export Presets**
 
 ```text
-{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]}
+{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]} (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.exportText`
@@ -1121,7 +1122,7 @@ How to read an entry:
 **Document…** · menu: File › New · shortcut: `Cmd+N`
 
 ```text
-{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
+{preset?: "Letter"|"A4"|… or a saved preset (file.savePreset; also `preset.*` with kind `document`; without it, the default document preset when preset.setDefault set one), intent?: print|web|mobile, units?: points|picas|inches|inchesDecimal|millimeters|centimeters|ciceros|agates|pixels|q|ha (ruler units only; anything else is refused), width? (pt), height? (pt), pages?, startPage?, facingPages?, binding?: leftToRight|rightToLeft (anything else is refused), columns?, gutter? (pt), margins?: number|{top,bottom,inside,outside} (pt), bleed?, slug?: n | [top, bottom, inside, outside] (pt), title?, primaryTextFrame?: bool} — all size parameters (width, height, gutter, margins, bleed, slug) are in points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only
 ```
 
 ### `file.newSample`
@@ -1193,7 +1194,7 @@ How to read an entry:
 **Document Presets**
 
 ```text
-{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft)
+{} → the built-in presets [{name, intent, width, height, units}] (width and height in pt; units is the ruler unit), then the saved ones (with `saved: true` and their `binding`: leftToRight|rightToLeft) (also `preset.*` with kind `document`)
 ```
 
 ### `file.print`
@@ -1313,7 +1314,7 @@ How to read an entry:
 **Save Export Preset**
 
 ```text
-{name, job} — kept with the preferences; a saved preset of that name is replaced, built-in names are refused
+{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go, and the old spelling still finds it (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.savePreset`
@@ -1321,7 +1322,7 @@ How to read an entry:
 **Save Document Preset**
 
 ```text
-{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the preferences; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused
+{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go; `{name}` is the name kept, and the old spelling still finds it (also `preset.*` with kind `document`)
 ```
 
 ### `file.serialize`
@@ -3194,6 +3195,104 @@ How to read an entry:
 
 ```text
 {showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text and Spreadsheet Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), clipboardPaste?: formatted|textOnly (content from other applications pastes with its formatting or as plain text)} → all application preferences
+```
+
+## preset
+
+### `preset.delete`
+
+**Delete Presets**
+
+```text
+{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in
+```
+
+### `preset.duplicate`
+
+**Duplicate Preset**
+
+```text
+{kind, name, source?: builtIn|user|document, newName?} → {name}: copies a preset to a user preset named `newName`, or `<name> copy`, `<name> copy 2`…
+```
+
+### `preset.embed`
+
+**Embed Preset**
+
+```text
+{kind, name, source?: user|builtIn} → {name}: keeps a copy of a user preset in the active document, replacing one of that name (kinds that travel only)
+```
+
+### `preset.export`
+
+**Export Preset**
+
+```text
+{kind, name, source?: user|document = user, path?} → {name, path} after writing the preset file to `path`, or {name, base64, fileName: "<name>.json"}. Built-in presets can't be exported
+```
+
+### `preset.get`
+
+**Preset**
+
+```text
+{kind, name, source?: builtIn|user|document} → {name, source, settings}; without `source`, the active document's preset of that name, then the user's, then the built-in
+```
+
+### `preset.import`
+
+**Import Presets**
+
+```text
+{kind?, path?|base64?, name? (the file name; its stem names the preset), onConflict?: rename|replace|skip = rename, into?: user|document = user} → {kind, added, replaced, renamed: [{from, to}], skipped, unchanged, errors: [{name, message}]}: a preset file (`kind` defaults to the file's), or the presets of `kind` a DesignCraft document keeps. A name a built-in has is always renamed; a preset with the same name and settings is left (`unchanged`). Importing into the document is an undo step
+```
+
+### `preset.kinds`
+
+**Preset Kinds**
+
+```text
+{} → [{kind, label, travels, maxUser}]: the kinds of named presets
+```
+
+### `preset.list`
+
+**Presets**
+
+```text
+{kind, settings?: bool} → [{name, source: builtIn|user|document, overridden?: bool, isDefault: bool, settings? (with `settings: true`)}]: the built-in presets, then the active document's, then the user's (sorted ignoring case)
+```
+
+### `preset.rename`
+
+**Rename Preset**
+
+```text
+{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows
+```
+
+### `preset.save`
+
+**Save Preset**
+
+```text
+{kind, name, settings, replace?: bool = true} → {name}: saves a user preset; `replace: false` refuses a name a user preset has. Built-in names are refused
+```
+
+### `preset.setDefault`
+
+**Set Default Preset**
+
+```text
+{kind, name: string|null} → {}: the kind's default preset, a built-in or a user preset; null clears it. `file.new` without `preset` and New Document start from the document default; Export Layouts and Versions opens on the export default
+```
+
+### `preset.unembed`
+
+**Remove Embedded Preset**
+
+```text
+{kind, name} → {}: removes a preset kept in the active document
 ```
 
 ## script

@@ -3,7 +3,8 @@
 //! browser window does, so Create and Close go through the host to [`create`](super::create) and the dialog's cancel.
 
 use super::{
-    Card, DEFAULT_CARD, EDGES, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units, size_text, units,
+    Card, DEFAULT_CARD, EDGES, EDIT_PRESET, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units,
+    size_text, units,
 };
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -106,6 +107,7 @@ impl ItemSource<usize> for Cards<'_> {}
 /// [`PANE_ROOM`], and a window too narrow for the two panes side by side shows the details, then the presets, in one
 /// column that the dialog's body scrolls.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    edit_preset(app, d);
     let mut create = false;
     let window = crate::dialogs::framework::main_window_rect(ui.ctx());
     if one_column(ui.ctx()) {
@@ -290,7 +292,7 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 }
             }
             CollectionEvent::Delete(keys) => {
-                delete = keys.iter().filter_map(|at| list.get(*at)).find(|card| card.key != DEFAULT_CARD).map(|card| card.nd.title.clone());
+                delete = keys.iter().filter_map(|at| list.get(*at)).find_map(|card| card.saved.clone());
             }
             _ => {}
         }
@@ -299,7 +301,7 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         let chosen = list.iter().find(|card| card.key == current && card.key != DEFAULT_CARD);
         let label = tr(app, "Delete Preset");
         if Button::new(label).id_salt("new_document_delete_preset").enabled(chosen.is_some()).show(ui).clicked() {
-            delete = chosen.map(|card| card.nd.title.clone());
+            delete = chosen.and_then(|card| card.saved.clone());
         }
     }
     if let Some(name) = delete
@@ -390,6 +392,18 @@ fn cell(ui: &mut Ui, caption: String, add: impl FnOnce(&mut Ui)) {
             add(ui);
         }
     });
+}
+
+/// The saved preset `editPreset` names, once: picked on the Saved tab, with Save Document Preset open on its name.
+fn edit_preset(app: &DesignApp, d: &mut Dialog) {
+    let Some(name) = d.fields.remove(EDIT_PRESET).and_then(|v| v.as_str().map(str::to_owned)) else { return };
+    d.fields.insert("tab".into(), json!("saved"));
+    let key = format!("saved:{name}");
+    if let Some(card) = cards(app, "saved").into_iter().find(|card| card.key == key) {
+        select(d, &card);
+    }
+    d.fields.insert("presetName".into(), json!(name));
+    d.fields.insert(PRESET_POPOVER.into(), json!(true));
 }
 
 /// The Save Document Preset button and its popover: the preset's name, then Save Preset (or Enter in the name).
@@ -727,7 +741,9 @@ mod tests {
         type_into(&mut h, "Preset Name", "Flyer");
         key(&mut h, Key::Enter, Modifiers::NONE);
         assert_eq!(journal(&h, "file.savePreset").len(), 1);
-        assert!(h.state().session.prefs.document_presets.iter().any(|p| p.title == "Flyer"));
+        assert!(
+            designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&h.state().session).iter().any(|(name, _)| name == "Flyer")
+        );
         let d = draft(&h);
         assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Flyer".into()));
         assert!(journal(&h, "file.new").is_empty(), "saving a preset creates no document");

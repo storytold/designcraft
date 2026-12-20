@@ -929,6 +929,7 @@ impl<'r> Importer<'r> {
             conditions: std::mem::take(&mut self.conditions),
             inks: std::mem::take(&mut self.inks),
             stroke_styles: std::mem::take(&mut self.stroke_styles),
+            presets: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),

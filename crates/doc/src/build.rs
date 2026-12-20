@@ -190,6 +190,7 @@ impl Document {
             conditions: vec![],
             inks: Default::default(),
             stroke_styles: vec![],
+            presets: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),

@@ -53,6 +53,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "mcp/src/agents.rs",
         "reads and writes the agent settings file in the app's own settings folder (fixed name, not agent input); the settings choose the agent folders, so no agent folder may hold them",
     ),
+    (
+        "engine/src/presets.rs",
+        "touches only the migration marker `legacy-migrated` and the default presets file `defaults.json`, fixed names in the app's own settings folder the host chooses; no command parameter or document field names them. The preset files in that folder are read and written by craft-settings' `PresetFolder`",
+    ),
 ];
 
 fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {

@@ -1312,7 +1312,7 @@ impl Act {
             Act::AlternateOptions(k) => open_layout_options(app, doc, layouts, k),
             Act::ExportLayout(k) => {
                 let name = layouts.get(k).map(|l| l.name.clone());
-                crate::export_batch_dialog::open(app, name.map(|n| vec![n]));
+                crate::export_batch_dialog::open(app, name.map(|n| vec![n]), None);
             }
             Act::DeleteAlternate(k) => {
                 if app.run("layout.alternate.delete", json!({"layout": k})).is_ok() {

@@ -22,6 +22,7 @@ pub mod guard;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod presets;
 pub mod profile;
 pub mod recovery;
 pub mod sample;
@@ -528,9 +529,11 @@ pub struct Prefs {
     pub show_note_anchors: bool,
     /// Preferences › File Handling: minutes between document recovery saves.
     pub recovery_minutes: f64,
-    /// File › New › Document › Save Document Preset: saved document presets, by name (`title`).
+    /// Document presets as builds before the preset store kept them, by name (`title`).
+    /// [`presets::migrate_legacy`] copies them into the store once (the store records that it
+    /// did); nothing writes them since, and they stay so an older build still finds its presets.
     pub document_presets: Vec<designcraft_doc::build::NewDocument>,
-    /// File › Export Layouts and Versions › Save Preset: saved export jobs, by name.
+    /// Export presets as builds before the preset store kept them; as `document_presets`.
     pub export_presets: Vec<cmd::export_batch::ExportPreset>,
     /// Preferences › File Handling › Create Links When Placing Text and Spreadsheet Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
@@ -736,6 +739,16 @@ pub struct Session {
     pub(crate) script_depth: usize,
     pub(crate) script_steps: usize,
     pub prefs: Prefs,
+    /// Where user presets are kept ([`Session::set_preset_place`]).
+    pub(crate) preset_place: presets::Place,
+    /// Each preset kind's default preset (`preset.setDefault`), as the place keeps them.
+    pub(crate) preset_defaults: presets::Defaults,
+    /// Bumped by every change to presets, so callers rebuild what they show from the store only
+    /// when it changes.
+    pub presets_revision: u64,
+    /// The user presets read from [`Session::preset_place`], shared by every reader until
+    /// `presets_revision` changes.
+    pub(crate) preset_cache: presets::Cache,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
     /// UID of the active document when the current tool gesture/state was established.
@@ -844,6 +857,10 @@ impl Session {
             script_depth: 0,
             script_steps: 0,
             prefs: Prefs::default(),
+            preset_place: presets::Place::default(),
+            preset_defaults: presets::Defaults::new(),
+            presets_revision: 0,
+            preset_cache: presets::Cache::default(),
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
             tool_doc: None,

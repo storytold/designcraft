@@ -467,6 +467,11 @@ impl DesignApp {
                 shortcut_import::import_delivered(self, &file.bytes);
                 continue;
             }
+            // The preset manager asked for it, and is open while it arrives.
+            if let Some(kind) = file.request.purpose.strip_prefix("presets:") {
+                crate::presets_dialog::import_delivered(self, kind, &file.name, &file.bytes);
+                continue;
+            }
             let placing = matches!(file.request.purpose.as_str(), "place" | "drop");
             let mut group = vec![];
             if cursor_image(&file) {
