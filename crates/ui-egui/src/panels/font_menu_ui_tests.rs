@@ -158,6 +158,61 @@ fn picked_fonts_come_first_as_recently_used() {
     assert_eq!(first.as_deref(), Some("Source Sans 3"), "the first row");
 }
 
+/// In a Japanese interface a font field lists the Japanese fonts first, above the other families, although the one
+/// here sorts last by name.
+#[test]
+fn a_japanese_interface_lists_the_japanese_fonts_first() {
+    use designcraft_fonts::testing::{font_with, with_code_pages};
+    // English names only, so the list needs no CJK glyphs; the JIS code page makes it a Japanese font.
+    const FAMILY: &str = "Zz DC Japanese Interface Test";
+    // A Latin family that sorts before it and is not the current one, whose row the list may keep out of order.
+    const LATIN: &str = "Source Sans 3";
+    let latin: Vec<char> = ('A'..='Z').chain('a'..='z').collect();
+    designcraft_fonts::FontDb::global().add_font(with_code_pages(font_with(FAMILY, &latin).unwrap(), 1 << 17, 0).unwrap());
+    let (mut h, _) = typing();
+    h.state_mut().app.ui.language = "ja".into();
+    h.run_steps(2);
+    open_menu(&mut h, designcraft_fonts::DEFAULT_FAMILY, "");
+    settle(&mut h);
+    let list = list_area(&h).expect("the list is open");
+    let wheel = |h: &mut Harness<'static, Window>, dy: f32| {
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    };
+    // The list opens at the current family; read its families in order from the top, scrolling down, as it draws only
+    // the rows in view.
+    for _ in 0..10 {
+        wheel(&mut h, 10_000.0);
+    }
+    let mut order: Vec<String> = Vec::new();
+    for _ in 0..400 {
+        let mut rows: Vec<(f32, String)> = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
+            .filter(|n| list.contains_rect(n.rect()))
+            .filter_map(|n| Some((n.rect().min.y, n.accesskit_node().label()?)))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, family) in rows {
+            if !order.contains(&family) {
+                order.push(family);
+            }
+        }
+        if order.iter().any(|f| f == FAMILY) && order.iter().any(|f| f == LATIN) {
+            break;
+        }
+        wheel(&mut h, -40.0);
+    }
+    let at = |family: &str| order.iter().position(|f| f == family);
+    assert!(at(FAMILY).is_some_and(|jp| at(LATIN).is_some_and(|latin| jp < latin)), "the Japanese font lists above {LATIN}: {order:?}");
+}
+
 #[test]
 fn the_class_filter_and_similar_fonts_narrow_the_list() {
     let (mut h, _) = typing();
