@@ -177,6 +177,15 @@ const FINISH_INTERACTION: &str = "Finish the action in progress before you open 
 /// and the reason is returned. The preview of the open dialog in this document ends first, as the
 /// dialog is replaced.
 pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
+    // The current level follows the selection here too, for a menu choice made before the panel showed it.
+    if let Some(info) = levels_info(app) {
+        let (text, content) = app
+            .session
+            .active()
+            .map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content))
+            .unwrap_or_default();
+        app.ui.follow_effects_level(text, content, &info.available);
+    }
     let level = app.ui.effects_level;
     open_at(app, Some(page), level)
 }
