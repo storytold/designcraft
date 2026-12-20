@@ -799,7 +799,7 @@ impl Cms {
                 }
                 let cmyk = [cy, m, y, k];
                 let icc = match (&src.cmyk, &self.cmyk) {
-                    (CmykSpace::Icc(a), CmykSpace::Icc(b)) => through_icc(&**a.profile(), &**b.profile(), &cmyk, opts).and_then(|v| cmyk4(Some(v))),
+                    (CmykSpace::Icc(a), CmykSpace::Icc(b)) => through_icc(a.profile(), b.profile(), &cmyk, opts).and_then(|v| cmyk4(Some(v))),
                     _ => None,
                 };
                 let [c, m, y, k] = icc.unwrap_or_else(|| self.lab_to_cmyk(src.cmyk_to_lab(cmyk), intent));
@@ -827,7 +827,7 @@ impl Cms {
 fn rgb_icc(space: &RgbSpace) -> &craft_cms::Profile {
     match space {
         RgbSpace::Srgb => craft_cms::Builtin::Srgb.profile(),
-        RgbSpace::Icc(p) => &**p.profile(),
+        RgbSpace::Icc(p) => p.profile(),
     }
 }
 
