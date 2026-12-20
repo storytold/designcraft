@@ -989,6 +989,9 @@ mod framework {
             .columns(columns())
             .rename(true)
             .slow_click_rename(true)
+            // A right-click opens the row's menu and picks nothing: a pick activates its layer, and the menu of a row
+            // that isn't the active layer offers Merge into Active Layer.
+            .primary_picks(true)
             .reorder(ReorderRule::new().into_groups())
             .selection(Bind::bound(selection))
             .can_rename(|key: &LayerKey| matches!(key, LayerKey::Object(_)))
@@ -2138,5 +2141,18 @@ mod framework_tests {
         let at = center(&h, "A");
         click_with(&mut h, at, PointerButton::Secondary);
         assert!(!shows(&h, "Delete Unused Layers"));
+    }
+
+    #[test]
+    fn a_right_click_on_another_layer_leaves_the_active_layer_and_offers_merge_into_it() {
+        let (app, art, a) = two_layers();
+        let mut h = open(app);
+        let at = center(&h, "Layer 1");
+        click_with(&mut h, at, PointerButton::Secondary);
+        assert_eq!(h.state().session.active().unwrap().active_layer, art, "a right-click doesn't activate its layer");
+        let at = center(&h, "Merge into Active Layer");
+        click_at(&mut h, at);
+        assert_eq!(layer_names(&h), ["Art"]);
+        assert_eq!(layer_of(&h, a), art, "Layer 1's object moved into the active layer");
     }
 }
