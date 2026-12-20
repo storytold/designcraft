@@ -687,14 +687,15 @@ fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::o
 /// Whether a table fragment in the cursor's column that does not end the body shows the footer
 /// rows. Its neighbour is where the table continues: the next column, or where the Start Row
 /// option `to` of the row after the fragment moves it (with the document, for page parity), past
-/// columns shorter than `need`, the height the next fragment must hold.
+/// columns too short for the next fragment: `body` high, plus `header` where the header rows
+/// show there.
 fn footer_shows(
     o: &designcraft_doc::TableOptions,
     frames: &[FrameSpec],
     cols: &[Vec<Rect>],
     cur: &Cursor,
     to: Option<(StartParagraph, &Document)>,
-    need: f64,
+    (header, body): (f64, f64),
 ) -> bool {
     o.repeat_footer
         && (o.footer_break == Break::EveryColumn || {
@@ -704,7 +705,10 @@ fn footer_shows(
                 None => next.next_column(cols),
             }
             // A column too short for the next rows takes no fragment: the table goes on past it.
-            let short = |c: &Cursor| cols[c.fi].get(c.col.min(cols[c.fi].len().saturating_sub(1))).is_none_or(|&r| c.clip(r).height() + 0.01 < need);
+            let short = |c: &Cursor| {
+                let need = body + if header_shows(o, frames, false, c.fi, Some(cur.fi)) { header } else { 0.0 };
+                cols[c.fi].get(c.col.min(cols[c.fi].len().saturating_sub(1))).is_none_or(|&r| c.clip(r).height() + 0.01 < need)
+            };
             while skip_path_frames(&mut next, frames) && !parted(frames, o.footer_break, cur.fi, Some(next.fi)) && short(&next) {
                 next.next_column(cols);
             }
@@ -947,14 +951,14 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, 0.0);
+    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, (0.0, 0.0));
     // The fragment that ends the body shows the footer rows unless Skip Last hides them.
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
     // The footer rows of a fragment that ends before body row `next` (else the column's own
-    // prediction, `here`). The next fragment holds at least the repeated header rows and row
-    // `next`'s group. (No `if` or `match` here: `place_table` is at its complexity limit.)
-    let repeated = shown(o.repeat_header, 0..header);
-    let need = |next: usize| sum(repeated.start, repeated.end) + sum(next, group_end[next].min(body_end));
+    // prediction, `here`). The next fragment holds at least row `next`'s group, below the header
+    // rows where they repeat there. (No `if` or `match` here: `place_table` is at its complexity
+    // limit.)
+    let need = |next: usize| (sum(0, header), sum(next, group_end[next].min(body_end)));
     let footer_before = |cur: &Cursor, next: usize, here: bool| {
         table.rows.get(next).filter(|_| next < body_end).map_or(here, |row| {
             let to = (row.start != StartParagraph::Anywhere).then_some((row.start, doc));
