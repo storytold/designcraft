@@ -266,6 +266,31 @@ fn delete_without_preserve_formatting_strips_every_region_style_a_cell_got() {
 }
 
 #[test]
+fn delete_without_preserve_formatting_keeps_a_hand_set_fill_whose_colour_matches_the_style() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "tint": 0.25})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Black]", "tint": 0.75})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Head"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data"})).unwrap();
+    // One header cell takes the body's fill by hand: the same colour as the header style, another tint.
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "fill": "[Black]", "tint": 0.25})).unwrap();
+    let cell = |s: &Session, c: usize| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, c).unwrap().clone();
+    let (hand, untouched) = (cell(&s, 0), cell(&s, 1));
+    assert_ne!(hand.fill_tint, untouched.fill_tint);
+
+    s.execute("style.table.delete", &json!({"name": "Data", "preserveFormatting": false})).unwrap();
+    let blank = Cell::default();
+    let kept = cell(&s, 0);
+    assert_eq!((kept.fill, kept.fill_tint), (hand.fill, hand.fill_tint), "the hand-set fill stays whole");
+    assert_eq!(cell(&s, 1).fill, blank.fill, "an untouched header cell loses the style's fill");
+}
+
+#[test]
 fn delete_without_preserve_formatting_keeps_only_the_stroke_fields_a_cell_overrides() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();

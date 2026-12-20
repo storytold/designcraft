@@ -604,7 +604,17 @@ impl CellStyle {
         for style in chain {
             effective.merge(style);
         }
-        let overridden = effective.differs(cell);
+        let mut overridden = effective.differs(cell);
+        // A fill is its colour and tint together: a cell that overrides either keeps both, so a
+        // hand-set tint never ends up on a colour the strip took away (or the reverse).
+        let fill = [CellAttr::Fill, CellAttr::FillTint];
+        if fill.iter().any(|a| overridden.contains(a)) {
+            for a in fill {
+                if !overridden.contains(&a) {
+                    overridden.push(a);
+                }
+            }
+        }
         let kept: [CellStrokeAttrs; 4] = std::array::from_fn(|i| effective.edge(i).differing_from(&cell.strokes[i]));
         let blank = Cell::default();
         for style in chain {
