@@ -48,7 +48,7 @@ fn a_table_option_is_an_override_only_where_the_table_style_sets_it() {
     s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
     let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
     let options = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().tables[&table].options.clone();
-    let overrides = |s: &Session| s.execute("table.styleOverrides", &json!({"table": table})).unwrap()["table"]["overrides"].clone();
+    let overrides = |s: &mut Session| s.execute("table.styleOverrides", &json!({"table": table})).unwrap()["table"]["overrides"].clone();
     s.execute("style.table.create", &json!({"name": "Spaced", "spaceBefore": 6})).unwrap();
     s.execute("style.table.apply", &json!({"name": "Spaced", "table": table})).unwrap();
     let styled = options(&s);
@@ -56,12 +56,12 @@ fn a_table_option_is_an_override_only_where_the_table_style_sets_it() {
 
     // Space Before is the style's, so the table's own value is an override; Space After is left
     // open by the style, so the table's value is its own and not an override.
-    assert_eq!(overrides(&s), json!(["spaceBefore"]));
+    assert_eq!(overrides(&mut s), json!(["spaceBefore"]));
     s.execute("style.table.apply", &json!({"name": "Spaced", "table": table})).unwrap();
     assert_eq!(options(&s).space_before, 20.0, "a plain apply keeps the override");
     s.execute("style.table.apply", &json!({"name": "Spaced", "table": table, "clearOverrides": true})).unwrap();
     let cleared = options(&s);
     assert_eq!(cleared.space_before, styled.space_before, "clearOverrides gives back the style's value");
     assert_eq!(cleared.space_after, 20.0, "an option the style leaves open stays");
-    assert_eq!(overrides(&s), json!([]));
+    assert_eq!(overrides(&mut s), json!([]));
 }
