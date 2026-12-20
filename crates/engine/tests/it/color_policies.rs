@@ -132,6 +132,78 @@ fn paste_converts_between_documents_of_different_profiles_and_asking_pastes_noth
     let r = s.execute("edit.paste", &json!({"askProfiles": true})).unwrap();
     assert_eq!(r["profileQuestion"]["cmyk"]["from"], other_cmyk(), "{r}");
     assert_eq!(counts(&s), before, "asking pastes nothing");
+
+    // Paste in Place, Paste Into and a paste at a text caret ask the same.
+    let empty = s.execute("frame.create", &json!({"rect": [300, 72, 400, 172]})).unwrap()["id"].clone();
+    let story = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400], "content": "text", "text": "ab"})).unwrap()["story"].clone();
+    let before = counts(&s);
+    for (id, params) in [("edit.pasteInPlace", json!({"askProfiles": true})), ("edit.pasteInto", json!({"id": empty, "askProfiles": true}))] {
+        let r = s.execute(id, &params).unwrap();
+        assert_eq!(r["profileQuestion"]["cmyk"]["from"], other_cmyk(), "{id}: {r}");
+        assert_eq!(counts(&s), before, "{id}: asking pastes nothing");
+    }
+    s.execute("text.select", &json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    let r = s.execute("edit.paste", &json!({"askProfiles": true})).unwrap();
+    assert_eq!(r["profileQuestion"]["cmyk"]["from"], other_cmyk(), "at a text caret: {r}");
+    assert!(r.get("anchored").is_none(), "asking anchors nothing: {r}");
+}
+
+/// The document of `s` as `file.openBytes` takes it.
+fn encoded(s: &Session) -> String {
+    designcraft_engine::cmd::base64_encode(&designcraft_engine::cmd::to_bytes(&s.doc().unwrap().doc).unwrap())
+}
+
+#[test]
+fn a_package_opens_under_the_policies_and_discard_untags_a_matching_profile() {
+    let _settings = colormgmt::lock_settings();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("color.assignProfiles", &json!({"cmyk": other_cmyk()})).unwrap();
+    let other = encoded(&s);
+    s.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+    let matching = encoded(&s);
+    let tag = |s: &Session| s.doc().unwrap().doc.color_profiles.cmyk.as_ref().map(|t| t.name.clone());
+
+    let mut t = Session::new();
+    t.execute("color.settings", &json!({"cmykPolicy": "convert"})).unwrap();
+    let r = t.execute("file.openPackage", &json!({"files": [{"path": "Press/press.designcraft", "base64": other}]})).unwrap();
+    assert_eq!(r["colorProfiles"]["cmyk"]["action"], "converted", "{r}");
+    assert_eq!(tag(&t), Some(cms::working().cmyk));
+
+    let r = t.execute("file.openBytes", &json!({"name": "matching", "base64": matching, "profiles": {"cmyk": "discard"}})).unwrap();
+    assert_eq!(r["colorProfiles"]["cmyk"]["action"], "dropped", "{r}");
+    assert_eq!(tag(&t), None, "an explicit discard untags even the working space");
+}
+
+#[test]
+fn converting_gives_gradient_stops_of_a_tint_the_tint_of_the_converted_base() {
+    use designcraft_color::Swatch;
+    let _settings = colormgmt::lock_settings();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("swatch.create", &json!({"name": "Press", "color": {"c": 60, "m": 10, "y": 0, "k": 0}})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(Swatch {
+            name: "Press Half".into(),
+            value: SwatchValue::Tint { base: "Press".into(), tint: 0.5 },
+            locked: false,
+            named: true,
+            hidden: false,
+        });
+        Ok(())
+    })
+    .unwrap();
+    let stops = json!([{"location": 0, "swatch": "Press Half"}, {"location": 100, "color": {"c": 0, "m": 0, "y": 0, "k": 100}}]);
+    s.execute("swatch.create", &json!({"name": "Fade", "gradient": {"stops": stops}})).unwrap();
+    let stop = |s: &Session| match &s.doc().unwrap().doc.swatch("Fade").unwrap().value {
+        SwatchValue::Gradient { gradient } => gradient.stops[0].color,
+        other => panic!("{other:?}"),
+    };
+    let tint = |s: &Session| s.doc().unwrap().doc.resolve_color("Press Half", 1.0).unwrap();
+    let before = stop(&s);
+    s.execute("color.assignProfiles", &json!({"cmyk": other_cmyk(), "convert": true})).unwrap();
+    assert_ne!(tint(&s), before, "the tint follows its converted base");
+    assert_eq!(stop(&s), tint(&s), "the stop shows the tint as it is now");
 }
 
 /// `doc` with an ICC asset of `bytes` named `name`, returning its id.

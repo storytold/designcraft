@@ -195,6 +195,8 @@ fn assign(s: &mut Session, p: &Value) -> Result<Value> {
         let to = cms::for_document(&doc.color_profiles);
         crate::colormgmt::convert_document_colors(doc, &from, &to, models);
     }
+    // A new document state: a recovery checkpoint of the old profiles is out of date.
+    st.bump_revision();
     document_profiles(s)
 }
 

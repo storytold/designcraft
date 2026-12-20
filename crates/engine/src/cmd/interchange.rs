@@ -22,6 +22,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
         "{path | base64, name?, askProfiles?, profiles? (as file.open)} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile; colorProfiles, profileQuestions? (as file.open)}",
         always, |s, p| {
+            // Refused before anything opens.
+            super::edit::profile_choices(p, "file.openIdml", true)?;
             let r = open_idml(s, p)?;
             super::file::open_profiles(s, p, "file.openIdml", r)
         }),

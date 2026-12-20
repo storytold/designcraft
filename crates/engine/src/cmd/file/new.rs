@@ -150,6 +150,7 @@ impl Session {
             }
         }
         self.sync_tool_doc();
+        self.sync_color();
         self.new_document_preview = Some((uid, previous));
         Ok(uid)
     }
@@ -185,6 +186,7 @@ impl Session {
             self.refresh_pasteboards_of(a);
         }
         self.sync_tool_doc();
+        self.sync_color();
         Some(uid)
     }
 
@@ -206,6 +208,7 @@ impl Session {
             self.refresh_pasteboards_of(i);
         }
         self.sync_tool_doc();
+        self.sync_color();
         Some(i)
     }
 }

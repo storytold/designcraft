@@ -837,6 +837,10 @@ fn export_pdf_inner(
             options.remove("pages");
         }
         let (options, cache) = (Value::Object(options), designcraft_compose::Cache::new());
+        // The chapter's own profiles resolve its colours in the export: offer their bytes first.
+        for name in crate::colormgmt::register_unrecorded(&d) {
+            warnings.push(format!("{path}: profile {name} isn't available; the working space is used"));
+        }
         let r = super::export::pdf_report(&d, &cache, &options)
             .map_err(|e| EngineError::Other(format!("Book PDF preparation failed for {path}: {e}")))?;
         let unfit = super::export::content_warnings(&d, &cache, &options)?;

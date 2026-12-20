@@ -113,12 +113,63 @@ fn the_colour_context_follows_the_document_shown() {
     s.execute("file.new", &json!({})).unwrap();
     let cyan = json!({"color": {"model": "cmyk", "c": 0.6, "m": 0.1, "y": 0.0, "k": 0.0}, "to": "rgb"});
     let untagged = s.execute("color.convert", &cyan).unwrap();
-    let working = cms::active_settings().cmyk;
+    // Read through the session: other tests' sessions set the process-wide active context too.
     s.set_active(0);
     let tagged = s.execute("color.convert", &cyan).unwrap();
     assert_ne!(tagged, untagged, "the tagged document converts through its own CMYK profile");
-    assert_eq!(cms::active_settings().cmyk, other_cmyk(), "the active colour context is the tagged document's");
+    assert_eq!(profiles(&mut s)["cmykEffective"], other_cmyk(), "the tagged document's context applies");
     s.set_active(1);
     assert_eq!(s.execute("color.convert", &cyan).unwrap(), untagged, "switching back restores the working space");
-    assert_eq!(cms::active_settings().cmyk, working, "the active colour context is the working space again");
+    assert_eq!(profiles(&mut s)["cmykEffective"], cms::working().cmyk, "the working space applies again");
+}
+
+#[test]
+fn assigning_profiles_writes_a_new_recovery_checkpoint() {
+    let _settings = colormgmt::lock_settings();
+    let dir = tempfile::tempdir().unwrap();
+    let recovery = json!({"dir": dir.path().join("recovery")});
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap();
+    s.execute("file.recovery.save", &recovery).unwrap();
+    let saved = |s: &mut Session| s.execute("file.recovery.save", &recovery).unwrap()["saved"].clone();
+    assert_eq!(saved(&mut s), 0, "the checkpoint is current");
+    s.execute("color.assignProfiles", &json!({"cmyk": other_cmyk()})).unwrap();
+    assert_eq!(saved(&mut s), 1, "the assigned profile is a new state to keep");
+    s.execute("color.assignProfiles", &json!({"cmyk": other_cmyk()})).unwrap();
+    assert_eq!(saved(&mut s), 0, "assigning the same profile again changes nothing");
+}
+
+/// Book PDF export reads chapters no session shows: their own profile bytes are registered for
+/// the export, and a profile none can be found for is a warning.
+#[test]
+fn book_pdf_export_registers_chapter_profiles_and_warns_about_missing_ones() {
+    use designcraft_color::cms::DocProfile;
+    use designcraft_doc::Asset;
+    let _settings = colormgmt::lock_settings();
+    const EMBEDDED: &str = "FND-CMS Test Book Chapter CMYK";
+    const ABSENT: &str = "FND-CMS Test Book Absent CMYK";
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook")})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let blank = (*s.doc().unwrap().doc).clone();
+    s.execute("file.close", &json!({})).unwrap();
+    for (file, name, bytes) in [("a.designcraft", EMBEDDED, Some(cmyk_icc(EMBEDDED))), ("b.designcraft", ABSENT, None)] {
+        // Written without a session showing it, which would register its profile.
+        let mut doc = blank.clone();
+        let asset = bytes.map(|b| {
+            let id = AssetId(doc.alloc());
+            doc.add_asset(Asset::icc_profile(id, name, b)).0
+        });
+        doc.color_profiles.cmyk = Some(DocProfile { name: name.into(), asset });
+        let path = dir.path().join(file);
+        std::fs::write(&path, designcraft_engine::cmd::to_bytes(&doc).unwrap()).unwrap();
+        s.execute("book.add", &json!({"path": path})).unwrap();
+    }
+    assert!(!cms::profiles().iter().any(|p| p.name == EMBEDDED));
+    let r = s.execute("book.exportPdf", &json!({})).unwrap();
+    assert!(cms::profiles().iter().any(|p| p.name == EMBEDDED), "the chapter's profile is registered");
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains(ABSENT) && !warnings.contains(EMBEDDED), "{r}");
 }

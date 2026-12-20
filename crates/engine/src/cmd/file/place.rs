@@ -225,7 +225,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
 /// indexed and bitmap images follow the RGB policy), none of its own (its embedded profile when
 /// it has one) under Preserve Embedded Profiles. `None` for files that are no raster image and
 /// with colour management off.
-fn policy_color(bytes: &[u8]) -> Option<ImageColor> {
+pub(crate) fn policy_color(bytes: &[u8]) -> Option<ImageColor> {
     let working = cms::working();
     let rgb = matches!(working.rgb_policy, Policy::Off | Policy::Convert);
     let cmyk = matches!(working.cmyk_policy, Policy::Off | Policy::Convert | Policy::PreserveNumbers);

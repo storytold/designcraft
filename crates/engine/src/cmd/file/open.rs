@@ -334,6 +334,15 @@ pub(crate) fn open_profiles(s: &mut Session, p: &Value, command: &str, mut r: Va
         // With colour management off, documents' profiles are ignored: nothing to compare.
         let action = match (case, choices[i]) {
             _ if !working.enabled => "none",
+            // Discarding untags even a matching profile: the document then follows the working space.
+            (TagCase::Working, Some(ProfileChoice::Discard)) => {
+                tags[i] = None;
+                lines.push(format!(
+                    "{label}: discarded the document's profile {}; the working space {working_name} applies",
+                    document.as_deref().unwrap_or_default()
+                ));
+                "dropped"
+            }
             (TagCase::Working, _) => "none",
             (TagCase::Unresolved, Some(ProfileChoice::Discard)) => {
                 tags[i] = None;

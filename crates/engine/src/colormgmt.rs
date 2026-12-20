@@ -46,7 +46,7 @@ impl Models {
 /// `to` (the solid colour intent of `to`), so they look the same in `to`; returns how many colour
 /// values changed. Process swatches and the inline colours of gradient stops (plain ones, and
 /// those of a process swatch) change; spot swatches, the special swatches and tints keep their
-/// values (tints follow their base). A value-named swatch takes the name of its new value, its
+/// values (tints follow their base, and so do gradient stops that name one). A value-named swatch takes the name of its new value, its
 /// users following, unless another swatch has that name. Placed images are not touched.
 pub fn convert_document_colors(doc: &mut Document, from: &Cms, to: &Cms, models: Models) -> usize {
     let intent = to.settings().intent;
@@ -99,6 +99,8 @@ pub fn convert_document_colors(doc: &mut Document, from: &Cms, to: &Cms, models:
         let old = std::mem::replace(&mut doc.swatches[i].name, name.clone());
         doc.rename_swatch_refs(&old, &name);
     }
+    // Stops that name a tint take the tint of its converted base.
+    doc.refresh_gradient_stops();
     changed
 }
 
@@ -132,28 +134,44 @@ fn tags(doc: &Document) -> impl Iterator<Item = (ProfileKind, &DocProfile)> {
 /// (reported as missing).
 pub(crate) fn register_assets(state: &mut ColorState, uid: u64, doc: &Document) {
     for (kind, tag) in tags(doc) {
-        let Some(asset) = tag.asset else { continue };
-        if !state.registered.insert((uid, tag.name.clone())) || known(kind, &tag.name) {
-            continue;
+        if tag.asset.is_some() && state.registered.insert((uid, tag.name.clone())) {
+            register_tag(kind, tag, doc);
         }
-        let Some(a) = doc.assets.get(&AssetId(asset)).filter(|a| a.is_icc_profile()) else {
-            log::warn!("profile {}: the document has no ICC data for it", tag.name);
-            continue;
-        };
-        let bytes = match a.data.load() {
-            Ok(b) if b.len() <= designcraft_images::colour::MAX_ICC_BYTES => b,
-            Ok(_) => {
-                log::warn!("profile {}: its ICC data is too large", tag.name);
-                continue;
-            }
-            Err(e) => {
-                log::warn!("profile {}: {e}", tag.name);
-                continue;
-            }
-        };
-        if let Err(e) = cms::register_icc(&bytes, Some(tag.name.clone())) {
+    }
+}
+
+/// [`register_assets`] for a document no session record keeps (a copy being pasted, a Book
+/// chapter read for export), tried each time → the tag names that still have no profile.
+pub(crate) fn register_unrecorded(doc: &Document) -> Vec<String> {
+    for (kind, tag) in tags(doc) {
+        register_tag(kind, tag, doc);
+    }
+    cms::working().for_document(&doc.color_profiles).1
+}
+
+/// Register the ICC bytes `doc` keeps for `tag`, unless the registry knows its name.
+fn register_tag(kind: ProfileKind, tag: &DocProfile, doc: &Document) {
+    let Some(asset) = tag.asset else { return };
+    if known(kind, &tag.name) {
+        return;
+    }
+    let Some(a) = doc.assets.get(&AssetId(asset)).filter(|a| a.is_icc_profile()) else {
+        log::warn!("profile {}: the document has no ICC data for it", tag.name);
+        return;
+    };
+    let bytes = match a.data.load() {
+        Ok(b) if b.len() <= designcraft_images::colour::MAX_ICC_BYTES => b,
+        Ok(_) => {
+            log::warn!("profile {}: its ICC data is too large", tag.name);
+            return;
+        }
+        Err(e) => {
             log::warn!("profile {}: {e}", tag.name);
+            return;
         }
+    };
+    if let Err(e) = cms::register_icc(&bytes, Some(tag.name.clone())) {
+        log::warn!("profile {}: {e}", tag.name);
     }
 }
 
@@ -161,7 +179,8 @@ pub(crate) fn register_assets(state: &mut ColorState, uid: u64, doc: &Document) 
 pub(crate) fn sync(s: &mut Session) {
     let working = cms::working();
     let settings = match s.active() {
-        None => working,
+        // With colour management off, no document's settings are the same as an untagged one's.
+        None => working.for_document(&Default::default()).0,
         Some(st) => {
             let (doc, uid) = (st.doc.clone(), st.uid);
             register_assets(&mut s.color, uid, &doc);

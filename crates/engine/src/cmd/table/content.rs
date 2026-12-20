@@ -85,6 +85,8 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
         pixels: Some((pw, ph)),
         ..Default::default()
     };
+    // The colour policy applies as it does to file.place.
+    let color = crate::cmd::file::policy_color(bytes);
     let pending = source.give(&mut asset, crate::cmd::file::document_of(s).as_deref());
     let placed = s.edit(|d, sel| {
         let fresh = designcraft_doc::AssetId(d.alloc());
@@ -103,7 +105,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
-            color: None,
+            color,
         });
         clamp_selection(d, sel);
         Ok(json!({"asset": aid.0, "row": r, "col": c}))

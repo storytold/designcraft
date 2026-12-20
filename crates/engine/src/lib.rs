@@ -1046,7 +1046,12 @@ impl Session {
     /// documents are added, switched or closed; the window calls it after changing the working
     /// settings itself.
     pub fn sync_color(&mut self) {
+        let colour = designcraft_color::cms::generation();
         colormgmt::sync(self);
+        // Detect Edges outlines traced under the context it replaced are out of date.
+        if designcraft_color::cms::generation() != colour {
+            self.refresh_outlines();
+        }
     }
 
     /// The status lines not shown yet about document profiles that aren't available ("Profile
