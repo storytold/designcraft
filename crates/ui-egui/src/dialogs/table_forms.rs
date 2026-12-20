@@ -6,7 +6,7 @@
 //! `table.insertColumn` with a number and a side.
 
 use craft_ui_panels::sections::GroupBox;
-use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup, Segmented};
 use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
@@ -615,6 +615,7 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
         ("spaceBefore", json!(o.space_before)),
         ("spaceAfter", json!(o.space_after)),
         ("strokeOrder", json!(o.stroke_order)),
+        ("direction", json!(o.direction)),
         ("repeatHeader", json!(o.repeat_header)),
         ("headerBreak", json!(o.header_break)),
         ("skipFirstHeader", json!(o.skip_first_header)),
@@ -635,6 +636,7 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
         "footerRows",
         "border",
         "strokeOrder",
+        "direction",
         "skipFirstHeader",
         "skipLastFooter",
         "headerColumns",
@@ -721,7 +723,7 @@ fn table_options_params(d: &Dialog) -> Map<String, Value> {
             changed(&mut out, &seed, key, json!(n.max(0.0).round() as u64));
         }
     }
-    for key in ["strokeOrder", "headerColumnsSide"] {
+    for key in ["strokeOrder", "direction", "headerColumnsSide"] {
         changed(&mut out, &seed, key, json!(d.s(key)));
     }
     for key in ["skipFirstHeader", "skipLastFooter"] {
@@ -869,11 +871,15 @@ fn header_footer_counts(ui: &mut Ui, d: &mut Dialog, tr: &dyn Fn(&str) -> String
     count_row(ui, d, "footerRows", &tr("Footer Rows"), (0.0, MAX_HEADER_FOOTER_ROWS as f64));
 }
 
-/// Table Setup: Table Dimensions, Table Border, Table Spacing and Stroke Drawing Order.
+/// Table Setup: Table Dimensions (with Table Direction while right-to-left controls show), Table Border, Table Spacing
+/// and Stroke Drawing Order.
 fn setup_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let orders = fields::captioned(&lang, &STROKE_ORDERS);
+    // A right-to-left table shows its direction even with Show Right-to-Left Features off, so it can be set back.
+    let was_rtl = d.fields.get("seed").is_some_and(|seed| seed["direction"] == "rightToLeft");
+    let show_direction = crate::show_rtl_control(app, was_rtl);
     Stack::new().id_salt("table_options_setup").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("Table Dimensions"), None).id_salt("table_options_dimensions").show(ui, |ui, _| {
             FieldGroup::new(tr("Table Dimensions")).id_salt("table_options_dimension_fields").show(ui, |ui, _| {
@@ -881,6 +887,17 @@ fn setup_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
                 let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_string();
                 count_row(ui, d, "columns", &columns, (1.0, MAX_COLUMNS as f64));
                 header_footer_counts(ui, d, &tr);
+                if show_direction {
+                    let label = tr("Table Direction");
+                    fields::field(ui, &label, "direction", |ui| {
+                        let right_to_left = d.s("direction") == "rightToLeft";
+                        let entries = [Entry::new(false, tr("Left to Right")), Entry::new(true, tr("Right to Left"))];
+                        let out = Segmented::new(label.clone(), Bind::given(right_to_left), &entries).id_salt("table_options_direction").show(ui);
+                        if let Some(next) = out.events.committed().filter(|next| **next != right_to_left) {
+                            d.fields.insert("direction".into(), json!(if *next { "rightToLeft" } else { "leftToRight" }));
+                        }
+                    });
+                }
             });
         });
         GroupBox::new(tr("Table Border"), None).id_salt("table_options_border").show(ui, |ui, _| {
@@ -1185,7 +1202,7 @@ mod tests {
     use super::super::table_layout_kit as kit;
     use super::*;
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
     use serde_json::Value;
 
     /// A document with a text frame whose caret is ready for Insert Table.
@@ -1389,5 +1406,128 @@ mod tests {
         assert!(h.state().ui.dialog.is_none(), "a dialog whose document changed closes");
         assert_eq!(kit::journal(&h, "table.options").len(), before, "nothing is applied");
         assert!(h.state_mut().run("table.get", json!({"cells": false})).unwrap()["options"]["altRows"].is_null());
+    }
+
+    /// A 3×2 table with one header row, the caret in its first cell.
+    fn options_app() -> DesignApp {
+        let mut app = kit::app(1, false);
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        app.run("table.insert", json!({"rows": 3, "cols": 2})).unwrap();
+        app.run("table.options", json!({"headerRows": 1})).unwrap();
+        app
+    }
+
+    fn options(h: &mut egui_kittest::Harness<'_, DesignApp>) -> Value {
+        h.state_mut().run("table.get", json!({"cells": false})).unwrap()["options"].clone()
+    }
+
+    fn ok(h: &mut egui_kittest::Harness<'_, DesignApp>) {
+        kit::click(h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+    }
+
+    fn open_on(h: &mut egui_kittest::Harness<'_, DesignApp>, section: &str) {
+        h.state_mut().run("app.tableOptionsDialog", json!({"section": section})).unwrap();
+        kit::steps(h, 3);
+    }
+
+    /// Natural Tab reaches the Table Direction choice: one roving stop, on its picked entry.
+    fn tab_to_direction(h: &mut egui_kittest::Harness<'_, DesignApp>) {
+        let stops = h
+            .query_all_by(|node| {
+                matches!(node.role(), Role::Button | Role::ComboBox | Role::TextInput | Role::SpinButton | Role::CheckBox | Role::RadioButton)
+            })
+            .count();
+        for _ in 0..=stops {
+            if h.query_all_by_role(Role::RadioButton)
+                .any(|node| node.is_focused() && matches!(node.accesskit_node().label().as_deref(), Some("Left to Right" | "Right to Left")))
+            {
+                return;
+            }
+            kit::key(h, egui::Key::Tab, egui::Modifiers::NONE);
+        }
+        panic!("natural Tab did not reach Table Direction");
+    }
+
+    /// Table Setup shows Table Direction only with Show Right-to-Left Features on, or for a table that is already right to
+    /// left; Right to Left and OK make the table right to left.
+    #[test]
+    fn table_options_direction_follows_show_right_to_left_features() {
+        let mut app = options_app();
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        kit::open(&mut app, "app.tableOptionsDialog");
+        let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+        assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
+        h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::RadioButton], "Right to Left", 0);
+        ok(&mut h);
+        assert_eq!(options(&mut h)["direction"], "rightToLeft");
+        h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        kit::reopen(&mut h, "app.tableOptionsDialog");
+        let _ = h.get_by_role_and_label(Role::RadioButton, "Right to Left");
+    }
+
+    /// Picking the direction the table has sends nothing; Right to Left by keyboard is one `table.options {direction}`
+    /// and one undo step. Alternating row fills switch on and off, and Repeat Header toggles, each as one edit.
+    #[test]
+    fn table_options_direction_noop_and_option_toggles_keep_identity_payloads_and_undo() {
+        let mut app = options_app();
+        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        let before = app.run("table.get", json!({})).unwrap();
+        kit::open(&mut app, "app.tableOptionsDialog");
+        let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+        let doc = h.state().session.doc().unwrap().doc.clone();
+        let undo = kit::undo_steps(&h);
+        let journal = kit::journal(&h, "table.options").len();
+        kit::click(&mut h, &[Role::RadioButton], "Left to Right", 0);
+        ok(&mut h);
+        assert_eq!(kit::journal(&h, "table.options").len(), journal, "the direction the table has is no edit");
+        assert!(std::sync::Arc::ptr_eq(&h.state().session.doc().unwrap().doc, &doc));
+        assert_eq!(kit::undo_steps(&h), undo);
+
+        kit::reopen(&mut h, "app.tableOptionsDialog");
+        tab_to_direction(&mut h);
+        kit::key(&mut h, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert!(h.get_by_role_and_label(Role::RadioButton, "Right to Left").is_focused(), "the arrow moves within the choice");
+        kit::key(&mut h, egui::Key::Space, egui::Modifiers::NONE);
+        assert_eq!(kit::draft(&h).s("direction"), "rightToLeft");
+        ok(&mut h);
+        let sent: Vec<Value> = kit::journal(&h, "table.options")[journal..].iter().map(|(_, p)| p.clone()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["direction"], "rightToLeft");
+        let keys: Vec<&String> = sent[0].as_object().unwrap().keys().filter(|k| !matches!(k.as_str(), "story" | "table")).collect();
+        assert_eq!(keys, ["direction"], "only the edited option is sent");
+        assert_eq!(kit::undo_steps(&h), undo + 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state_mut().run("table.get", json!({})).unwrap(), before);
+
+        let journal = kit::journal(&h, "table.options").len();
+        open_on(&mut h, "fills");
+        kit::pick(&mut h, "Alternating Row Fills", "Every Other Row");
+        ok(&mut h);
+        assert!(options(&mut h)["altRows"].is_object());
+        assert_eq!(kit::undo_steps(&h), undo + 1);
+        open_on(&mut h, "fills");
+        kit::pick(&mut h, "Alternating Row Fills", "None");
+        ok(&mut h);
+        assert!(options(&mut h)["altRows"].is_null());
+        assert_eq!(kit::journal(&h, "table.options").len(), journal + 2);
+
+        let journal = kit::journal(&h, "table.options").len();
+        let undo = kit::undo_steps(&h);
+        let repeat = options(&mut h)["repeatHeader"].as_bool().unwrap();
+        open_on(&mut h, "headers");
+        kit::pick(&mut h, "Repeat Header", if repeat { "Don't Repeat" } else { "Every Text Column" });
+        ok(&mut h);
+        let sent: Vec<Value> = kit::journal(&h, "table.options")[journal..].iter().map(|(_, p)| p.clone()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["repeatHeader"], json!(!repeat));
+        assert_eq!(options(&mut h)["repeatHeader"], json!(!repeat));
+        assert_eq!(kit::undo_steps(&h), undo + 1);
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::journal(&h, "table.options").len(), journal + 1, "idle cannot repeat the edit");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(options(&mut h)["repeatHeader"], json!(repeat));
     }
 }
