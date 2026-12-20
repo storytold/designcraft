@@ -4030,31 +4030,22 @@ fn cell_options_params(d: &Dialog) -> Map<String, Value> {
     params
 }
 
-/// Whether the target table of the open Cell Options has the grid it had when the dialog opened (the same rows,
-/// columns and merged cells) in the active document, and its target cells the same text, so its saved range still
-/// names the same cells after an edit elsewhere (a stroke style deleted while the dialog was open). Rows sorted, or a
-/// row inserted above and another deleted, keep the grid but move other text into the range.
+/// Whether the target table of the open Cell Options is the table it was when the dialog opened, in the active
+/// document, so its saved range still names the same cells after an edit elsewhere (a stroke style deleted while the
+/// dialog was open). Cells have no identity of their own: rows sorted, or a row inserted above and another deleted,
+/// keep the grid and can keep the target cells' text while other cells move into the range, so any edit to the table
+/// refuses.
 fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
     let cells = d.fields.get("cells");
     let id = |k: &str| cells.and_then(|c| c.get(k)).and_then(Value::as_u64);
-    let (Some(story), Some(table), Some(range), Some(before)) = (id("story"), id("table"), cells.and_then(cell_range_of), d.contents.as_ref()) else {
+    let (Some(story), Some(table), Some(before)) = (id("story"), id("table"), d.contents.as_ref()) else {
         return false;
     };
-    let grid = |doc: &designcraft_doc::Document| {
-        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.find_table(table)).map(|t| {
-            let texts: Vec<Option<String>> = t.selected_owners(range).into_iter().map(|(r, c)| t.cell(r, c).map(|x| x.text.text.clone())).collect();
-            (t.nrows(), t.ncols(), t.owners(), texts)
-        })
-    };
-    let now = app.session.active().and_then(|st| grid(&st.doc));
-    now.is_some() && now == grid(before)
-}
-
-/// The `rows: [a, b]` and `cols: [a, b]` of a dialog's target cells.
-fn cell_range_of(cells: &Value) -> Option<designcraft_doc::CellRange> {
-    let pair = |k: &str| cells.get(k)?.as_array().and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
-    let ((r0, r1), (c0, c1)) = (pair("rows")?, pair("cols")?);
-    Some(designcraft_doc::CellRange { r0, c0, r1, c1 })
+    fn table_of(doc: &designcraft_doc::Document, story: u64, table: u64) -> Option<&designcraft_doc::Table> {
+        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.find_table(table))
+    }
+    let now = app.session.active().and_then(|st| table_of(&st.doc, story, table));
+    now.is_some() && now == table_of(before, story, table)
 }
 
 /// Whether a refused Cell Options stays open to be corrected: its document is open and its cells are still there.
