@@ -1703,10 +1703,9 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         };
         let cand = folder.and_then(|f| folder_candidate(stored, &f, ext.as_deref()));
         if let Some(cand) = cand.filter(|c| crate::io::exists(c)) {
-            // A link that already names this file is left alone (Update reads a changed one).
-            let linked = a.link.as_deref().and_then(|l| crate::io::document_path(l, document).ok());
-            let real = |p: &Path| crate::io::canonicalize(p).ok();
-            let already = linked.is_some_and(|l| l == cand || real(&l).is_some_and(|l| real(&cand) == Some(l)));
+            // A link that already names this file is left alone (Update reads a changed one). Compared
+            // by its text only: a relink to a folder reads nothing outside that folder.
+            let already = a.link.as_deref().is_some_and(|l| Path::new(l) == cand);
             if !already {
                 todo.push((a.id, cand));
             }
