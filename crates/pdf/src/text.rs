@@ -418,7 +418,9 @@ impl Exporter<'_> {
         } else if let Some(cft) = c.text.frames.first() {
             s.push_transform(&tf(c.text_xf()));
             let area = std::mem::replace(&mut self.text_area, lines_area(cft));
-            let clip = c.rect - c.origin.to_vec2();
+            // The cell's rectangle in its text's own space, which turned text turns: tables nested
+            // in the cell show only inside it.
+            let clip = c.text_xf().inverse().transform_rect_bbox(c.rect);
             self.frame_text_clipped(s, &c.text, cft, &c.source, None, Some(clip));
             self.text_area = area;
             s.pop();
