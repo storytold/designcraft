@@ -1,0 +1,48 @@
+//! FND-INTER: `button.press` runs on the preview state, never on the document.
+
+use designcraft_doc::ItemId;
+use designcraft_engine::Session;
+use serde_json::{Value, json};
+
+fn frame(s: &mut Session, x: f64) -> u64 {
+    s.execute("frame.create", &json!({"rect": [x, 72, x + 60, 120]})).unwrap()["id"].as_u64().unwrap()
+}
+
+fn preview(s: &mut Session) -> Value {
+    s.execute("button.previewState", &json!({})).unwrap()
+}
+
+#[test]
+fn presses_step_states_and_show_objects_without_editing_the_document() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let parts: Vec<u64> = [72.0, 144.0, 216.0].map(|x| frame(&mut s, x)).to_vec();
+    let m = s.execute("states.create", &json!({"ids": &parts})).unwrap()["id"].as_u64().unwrap();
+    let (next, looping, hidden, shower) = (frame(&mut s, 300.0), frame(&mut s, 372.0), frame(&mut s, 444.0), frame(&mut s, 516.0));
+    s.execute("button.addAction", &json!({"ids": [next], "action": "nextState", "object": m})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [looping], "action": "nextState", "object": m, "wrap": true})).unwrap();
+    s.execute("button.set", &json!({"ids": [hidden], "action": "firstPage"})).unwrap();
+    s.execute("button.hiddenUntilTriggered", &json!({"ids": [hidden], "hidden": true})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": hidden, "show": true}]})).unwrap();
+
+    let st = s.doc().unwrap();
+    let (revision, undo_depth, dirty) = (st.revision, st.history.undo.len(), st.is_dirty());
+    let state = |s: &mut Session| preview(s)["states"][m.to_string()].as_u64().unwrap();
+    let last = (parts.len() - 1) as u64;
+
+    let first = state(&mut s);
+    for _ in 0..3 {
+        s.execute("button.press", &json!({"id": next})).unwrap();
+    }
+    assert_eq!(state(&mut s), last, "Next without Loop stops at the last state");
+    s.execute("button.press", &json!({"id": looping})).unwrap();
+    assert_eq!(state(&mut s), first, "Next with Loop goes round to the first state");
+
+    assert_eq!(preview(&mut s)["shown"][hidden.to_string()], false, "Hidden Until Triggered starts hidden");
+    s.execute("button.press", &json!({"id": shower})).unwrap();
+    assert_eq!(preview(&mut s)["shown"][hidden.to_string()], true, "the show/hide press shows it");
+
+    let st = s.doc().unwrap();
+    assert_eq!((st.revision, st.history.undo.len(), st.is_dirty()), (revision, undo_depth, dirty), "presses leave the document alone");
+    assert!(!st.doc.item(ItemId(hidden)).unwrap().hidden, "the document keeps drawing the object");
+}
