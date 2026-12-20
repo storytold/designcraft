@@ -4821,3 +4821,91 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
 }
+
+/// A 3×2 table in a text frame, its first column "first", "second", "third" and its first row's second cell "other",
+/// the first cell selected; and the `table.insert` result naming it.
+fn table_menu_app() -> (DesignApp, Value) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+    let made = app.run("table.insert", json!({"rows": 3, "cols": 2})).unwrap();
+    for (r, c, text) in [(0, 0, "first"), (1, 0, "second"), (2, 0, "third"), (0, 1, "other")] {
+        app.run("table.setCell", json!({"row": r, "col": c, "text": text})).unwrap();
+    }
+    select_cells(&mut app, &made, [0, 0], [0, 0]);
+    (app, made)
+}
+
+fn select_cells(app: &mut DesignApp, made: &Value, rows: [usize; 2], cols: [usize; 2]) {
+    app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": rows, "cols": cols})).unwrap();
+}
+
+fn menu_table(app: &DesignApp, made: &Value) -> designcraft_doc::Table {
+    let story = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let id = made["table"].as_u64().unwrap();
+    (**app.session.active().unwrap().doc.story(story).unwrap().tables.get(&id).unwrap()).clone()
+}
+
+fn journal_calls(app: &DesignApp, from: usize, id: &str) -> Vec<Value> {
+    app.session.journal[from..].iter().filter(|(command, _)| command == id).map(|(_, params)| params.clone()).collect()
+}
+
+fn undo_len(app: &DesignApp) -> usize {
+    app.session.active().unwrap().history.undo.len()
+}
+
+/// Table › Insert Row Below, Insert Column Right, Delete › Row and Column, Merge Cells and Unmerge Cells (the Table
+/// panel's buttons before): each changes that table, keeps its identity, sends its command once with no parameters
+/// and is one undo step that Undo reverses.
+#[test]
+fn table_menu_insert_delete_merge_and_unmerge_keep_command_payloads_and_one_step_undo() {
+    for command in ["table.insertRowBelow", "table.insertColumnRight", "table.deleteRow", "table.deleteColumn", "table.merge", "table.unmerge"] {
+        let (mut app, made) = table_menu_app();
+        if matches!(command, "table.merge" | "table.unmerge") {
+            select_cells(&mut app, &made, [0, 1], [0, 1]);
+        }
+        if command == "table.unmerge" {
+            app.run("table.merge", json!({})).unwrap();
+        }
+        let before = menu_table(&app, &made);
+        let undo = undo_len(&app);
+        let journal = app.session.journal.len();
+        assert!(menu_enabled(&app, command), "{command} is enabled in the table");
+        activate(&mut app, command, &Value::Null);
+        let after = menu_table(&app, &made);
+        assert_ne!(after, before, "{command} changes the actual table");
+        assert_eq!(after.id, before.id);
+        assert_eq!(journal_calls(&app, journal, command), [json!({})], "{command}");
+        assert_eq!(undo_len(&app), undo + 1, "{command} is one Undo");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(menu_table(&app, &made), before, "Undo restores {command}");
+    }
+}
+
+/// Table › Convert Cell to Text Cell turns a graphic cell back into a text cell with its text, as one undo step; Convert
+/// Cell to Graphic Cell… only asks for a file and changes nothing until one is picked.
+#[test]
+fn table_menu_graphic_cell_request_is_nonediting_and_text_conversion_is_undoable() {
+    let (mut app, made) = table_menu_app();
+    let png = designcraft_render::Rendered { width: 2, height: 2, pixels: [255, 0, 0, 255].repeat(4) }.to_png();
+    app.run("table.placeGraphic", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
+    let before = menu_table(&app, &made);
+    assert!(before.cell(0, 0).unwrap().graphic.is_some());
+    let undo = undo_len(&app);
+    let journal = app.session.journal.len();
+    assert!(menu_enabled(&app, "table.textCell"));
+    activate(&mut app, "table.textCell", &Value::Null);
+    assert!(menu_table(&app, &made).cell(0, 0).unwrap().graphic.is_none());
+    assert_eq!(menu_table(&app, &made).cell(0, 0).unwrap().text, before.cell(0, 0).unwrap().text);
+    assert_eq!(journal_calls(&app, journal, "table.textCell"), [json!({})]);
+    assert_eq!(undo_len(&app), undo + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(menu_table(&app, &made), before);
+    let asked = app.asked.len();
+    activate(&mut app, "app.graphicCell", &Value::Null);
+    assert_eq!(app.asked.len(), asked + 1, "the file request is queued, never shown by this headless fixture");
+    assert_eq!(menu_table(&app, &made), before);
+    assert_eq!(undo_len(&app), undo);
+    assert!(journal_calls(&app, journal, "table.placeGraphic").is_empty());
+}
