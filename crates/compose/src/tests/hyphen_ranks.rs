@@ -27,8 +27,11 @@ fn paragraph_composer_prefers_the_better_ranked_break() {
     for width in (40..=160).step_by(2).map(f64::from) {
         let a = cuts(&text, width, ParaAttrs::default(), &p_best);
         let b = cuts(&text, width, ParaAttrs::default(), &q_best);
-        let (a_at_q, b_at_p) = (a.contains(&(q, true)), b.contains(&(p, true)));
-        assert!(!(a_at_q && b_at_p), "at {width} pt the poorer point won both times: {a:?} {b:?}");
+        // At very narrow measures a line can end at both points; the poorer one winning means it
+        // is used while the better one is not.
+        let a_poorer = a.contains(&(q, true)) && !a.contains(&(p, true));
+        let b_poorer = b.contains(&(p, true)) && !b.contains(&(q, true));
+        assert!(!(a_poorer && b_poorer), "at {width} pt the poorer point won both times: {a:?} {b:?}");
         decided |= a.contains(&(p, true)) && b.contains(&(q, true));
     }
     assert!(decided, "no measure where both points fit and the rank chose between them");
