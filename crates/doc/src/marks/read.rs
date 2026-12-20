@@ -92,8 +92,12 @@ impl Story {
             if c.table == FOOTNOTE_TABLE {
                 st.note(c.row as u64).map(|n| &n.text)
             } else {
-                // A covered position of a merged cell names its owner.
+                // A covered position of a merged cell names its owner; `owner` reads a flat grid,
+                // so a column past the last one would land in the next row.
                 let t = st.tables.get(&c.table)?;
+                if c.row >= t.nrows() || c.col >= t.ncols() {
+                    return None;
+                }
                 let (row, col) = t.owner(c.row, c.col);
                 t.cell(row, col).map(|x| &x.text)
             }
