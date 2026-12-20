@@ -182,6 +182,17 @@ fn same_document(old: &Document, new: &Document) -> bool {
 fn supported(mode: DcBlend) -> bool {
     !matches!(mode, DcBlend::Hue | DcBlend::Saturation | DcBlend::Color | DcBlend::Luminosity)
 }
+/// Whether every effect that is on blends in a mode the ink passes can evaluate.
+fn effects_supported(e: &designcraft_doc::Effects) -> bool {
+    [
+        (e.drop_shadow.on, e.drop_shadow.mode),
+        (e.inner_shadow.on, e.inner_shadow.mode),
+        (e.outer_glow.on, e.outer_glow.mode),
+        (e.inner_glow.on, e.inner_glow.mode),
+    ]
+    .into_iter()
+    .all(|(on, mode)| !on || supported(mode))
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pipeline {
     Rgb,
@@ -232,7 +243,11 @@ fn inspect_item(doc: &Document, it: &Item, opts: &RenderOptions, depth: usize, t
         return true;
     }
     let mut levels = crate::fx::PART_LEVELS.into_iter().filter_map(|l| crate::fx::level_of(it, l));
-    if depth >= 64 || !supported(it.blend) || levels.clone().any(|t| !supported(t.blend)) {
+    if depth >= 64
+        || !supported(it.blend)
+        || !effects_supported(&it.effects)
+        || levels.clone().any(|t| !supported(t.blend) || !effects_supported(&t.effects))
+    {
         return false;
     }
     *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout || levels.any(|t| t.any());
@@ -829,5 +844,22 @@ mod tests {
         doc.item_mut(id).unwrap().blend = DcBlend::ColorDodge;
         draw(&doc, &mut renderer);
         assert_eq!(renderer.cmyk_passes, 2);
+    }
+
+    /// A nonseparable mode in a level's effect falls back like one in the level's own blend.
+    #[test]
+    fn cmyk_nonseparable_effect_modes_on_a_level_use_the_rgb_approximation() {
+        let mut doc = document();
+        let id = dodge(&mut doc, SpreadRef::Doc(0));
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        let shadow = &mut doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow;
+        shadow.on = true;
+        shadow.mode = DcBlend::Hue;
+        draw(&doc, &mut renderer);
+        assert_eq!(renderer.cmyk_passes, 0, "a Hue inner shadow must not be evaluated on CMY channels");
+        doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow.mode = DcBlend::Multiply;
+        draw(&doc, &mut renderer);
+        assert!(renderer.cmyk_passes > 0, "a separable inner shadow keeps the ink passes");
     }
 }

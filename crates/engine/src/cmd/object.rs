@@ -3502,7 +3502,7 @@ fn effects_all(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 patches.push((level, LevelPatch::read(v)?));
             }
-            let ids = level_objects(s, p)?;
+            let ids = level_objects(s, p, ID)?;
             let d = &s.doc()?.doc;
             for (level, _) in &patches {
                 with_level(d, &ids, *level, ID)?;
@@ -3568,9 +3568,26 @@ fn from_type_tool(s: &Session, p: &Value) -> bool {
         && s.doc().is_ok_and(|st| st.selection.items.is_empty() && st.selection.text.is_some())
 }
 
+/// An error when `ids` is present but not a list of object ids, or `id` is present but not an
+/// object id: a malformed selector must not read as absent and fall back to the Type-tool target.
+/// An empty `ids` list is valid and names nothing.
+fn check_selector(p: &Value, cmd: &str) -> Result<()> {
+    if let Some(v) = p.get("ids") {
+        if !v.as_array().is_some_and(|a| a.iter().all(|x| x.as_u64().is_some())) {
+            return Err(bad(cmd, format!("ids must be a list of object ids, not {v}")));
+        }
+    } else if let Some(v) = p.get("id")
+        && v.as_u64().is_none()
+    {
+        return Err(bad(cmd, format!("id must be an object id, not {v}")));
+    }
+    Ok(())
+}
+
 /// The objects a transparency command acts on: the named or selected objects, or with the Type
 /// tool every frame that shows part of the selected text (a caret: the frame it is drawn in).
-fn level_objects(s: &Session, p: &Value) -> Result<Vec<ItemId>> {
+fn level_objects(s: &Session, p: &Value, cmd: &str) -> Result<Vec<ItemId>> {
+    check_selector(p, cmd)?;
     if from_type_tool(s, p) { Ok(text_frame_options_frames(s)) } else { targets(s, p) }
 }
 
@@ -3586,8 +3603,9 @@ fn with_level(d: &Document, ids: &[ItemId], level: Level, cmd: &str) -> Result<V
 /// The level a transparency command acts on (its `level`, else Text from the Type tool, else
 /// Object) and the targets that have it.
 fn level_targets(s: &Session, p: &Value, cmd: &str) -> Result<(Level, Vec<ItemId>)> {
+    check_selector(p, cmd)?;
     let level = level_param(p, cmd)?.unwrap_or(if from_type_tool(s, p) { Level::Text } else { Level::Object });
-    let ids = level_objects(s, p)?;
+    let ids = level_objects(s, p, cmd)?;
     let ids = with_level(&s.doc()?.doc, &ids, level, cmd)?;
     Ok((level, ids))
 }
@@ -3641,7 +3659,7 @@ fn clear_effects(s: &mut Session, p: &Value) -> Result<Value> {
             Some(_) => false,
         };
     let (levels, ids) = if all {
-        (Level::ALL.to_vec(), level_objects(s, p)?)
+        (Level::ALL.to_vec(), level_objects(s, p, ID)?)
     } else if let Some(listed) = listed {
         if p.get("level").is_some_and(|v| !v.is_null()) {
             return Err(bad(ID, "give level or levels, not both"));
@@ -3655,7 +3673,7 @@ fn clear_effects(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let first = *levels.first().ok_or_else(|| bad(ID, "levels must name at least one level"))?;
-        let ids = level_objects(s, p)?;
+        let ids = level_objects(s, p, ID)?;
         let d = &s.doc()?.doc;
         // A listed level no target has is skipped; with none of them anywhere, the first one's error.
         if !levels.iter().any(|l| ids.iter().any(|id| d.item(*id).is_some_and(|it| it.transparency(*l).is_some()))) {
@@ -3714,7 +3732,7 @@ fn effect_names(fx: &Effects) -> Vec<&'static str> {
 /// `object.levels`: each level's opacity, blend and effects across the targets, null where they
 /// differ.
 fn levels_info(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = level_objects(s, p)?;
+    let ids = level_objects(s, p, "object.levels")?;
     let st = s.doc()?;
     let content = p.get("content").and_then(Value::as_bool).unwrap_or(st.selection.content);
     let items: Vec<&Item> = ids.iter().filter_map(|id| st.doc.item(*id)).collect();
@@ -7718,6 +7736,26 @@ mod type_tool_frame_options_tests {
         assert!(e.contains("no object with id 99999"), "{e}");
         assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
         assert_eq!((options(&s, a).columns, options(&s, b).columns), (1, 1));
+    }
+
+    /// With a text caret and nothing selected, a malformed `ids` or `id` on a transparency command
+    /// is an error, not the Type-tool target.
+    #[test]
+    fn malformed_selector_on_opacity_with_a_caret_is_an_error() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+        let f = ItemId(r["id"].as_u64().unwrap());
+        assert!(s.doc().unwrap().selection.items.is_empty() && s.doc().unwrap().selection.text.is_some());
+        let before = s.doc().unwrap().doc.clone();
+        let text_level = |s: &Session| s.doc().unwrap().doc.item(f).and_then(|i| i.transparency(Level::Text));
+        let was = text_level(&s);
+        for p in [json!({"ids": "bad", "opacity": 0.4}), json!({"ids": [1, "x"], "opacity": 0.4}), json!({"id": "bad", "opacity": 0.4})] {
+            let e = s.execute("object.opacity", &p).unwrap_err().to_string();
+            assert!(e.contains("must be"), "{p}: {e}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
+        assert_eq!(text_level(&s), was);
     }
 
     /// An `ids` that is not a list of object ids is refused, not read as the selected frame or the

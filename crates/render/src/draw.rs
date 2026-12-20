@@ -316,7 +316,10 @@ impl Renderer {
     /// effects. Each part is drawn at its level ([`Renderer::draw_level`]).
     pub(crate) fn draw_body(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
         let body = Body { it, bp, xf, page };
-        self.draw_level(ctx, f, body, Level::Fill, |_, ctx| draw_body_fill(ctx, f, it, bp, xf));
+        // With no fill there is nothing for the Fill level's effects to apply to; they stay stored.
+        if !it.fill.is_none() {
+            self.draw_level(ctx, f, body, Level::Fill, |_, ctx| draw_body_fill(ctx, f, it, bp, xf));
+        }
         // Content.
         match &it.content {
             Content::Graphic(g) => {

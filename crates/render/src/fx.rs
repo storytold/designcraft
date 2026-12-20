@@ -438,6 +438,12 @@ impl Renderer {
         }
     }
 
+    /// Whether the item being drawn is a Stroke or Text level's proxy, whose inner effects are
+    /// limited to what it paints (the stroke's band, the glyphs) rather than to its path.
+    fn proxy_paints_coverage(&self) -> bool {
+        matches!(self.proxy, Some(Level::Stroke | Level::Text))
+    }
+
     /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
     pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
         let doc = f.doc;
@@ -449,7 +455,9 @@ impl Renderer {
         self.draw_below(ctx, f, Caster { it, bp, xf, page }, reach.inflate(margin, margin));
         let fading = fades(it);
         self.draw_faded(ctx, f, it, bp, xf, page);
-        if !it.path.is_closed() {
+        // The inner effects of an open path's own shape have no inside; a Stroke or Text level's
+        // follow what it paints, which an open path has too.
+        if !it.path.is_closed() && !self.proxy_paints_coverage() {
             return;
         }
         // The feathers fade the inner effects with the object: each one is faded in its own
@@ -459,7 +467,7 @@ impl Renderer {
         // follow what is painted when the frame holds a graphic. On the Stroke and Text levels'
         // proxies they follow what that level paints: the band of the stroke, the glyphs. The
         // Fill level's edge is the path, as the object level's is, so its choke applies.
-        let painted = (matches!(self.proxy, Some(Level::Stroke | Level::Text)) || matches!(it.content, Content::Graphic(_))).then_some((it, page));
+        let painted = (self.proxy_paints_coverage() || matches!(it.content, Content::Graphic(_))).then_some((it, page));
         // Inner shadow, clipped to the shape.
         if e.inner_shadow.on
             && let Some(c) = doc.resolve_color(&e.inner_shadow.color, 1.0)
@@ -740,9 +748,10 @@ impl Renderer {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, Some(BlendMode::new(mix, Compose::SrcOver)), None, None, None);
         }
-        // A level's proxy keeps its inner effects where it paints, which a stroke or glyphs do
-        // past the frame's path too.
-        self.with_filters(ctx, f, reach, sigma, self.proxy.is_none().then_some(clip), draw);
+        // The Stroke and Text levels' proxies keep their inner effects where they paint, which a
+        // stroke or glyphs do past the frame's path too. Every other inner effect draws shapes
+        // that reach outside the path and needs its clip.
+        self.with_filters(ctx, f, reach, sigma, (!self.proxy_paints_coverage()).then_some(clip), draw);
         if let Some(it) = fade {
             self.fade(ctx, f, it, clip.0, clip.1, reach);
         }

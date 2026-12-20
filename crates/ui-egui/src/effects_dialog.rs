@@ -234,12 +234,33 @@ pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<
     if let Some(fx) = d.fields.get_mut("fx") {
         turn_on(fx, page);
     }
+    mark_forced(&mut d, page, true);
     crate::dialogs::replace_dialog(app, d);
     Ok(())
 }
 
 /// Every level as the dialog opened on it, to tell which ones the draft changed.
 const OPENED: &str = "_opened";
+
+/// The `level/effect` pairs the user turned on by choosing or ticking the effect. The dialog opens
+/// on the first object's values, so turning on an effect that object already has on leaves the
+/// draft equal to what it opened with; these pairs still send the effect as on, for the other
+/// objects of the selection.
+const FORCED: &str = "_forced";
+
+/// Records (`on`) or forgets the user's explicit switch of `page` on the shown level.
+fn mark_forced(d: &mut Dialog, page: &str, on: bool) {
+    if page == "transparency" {
+        return;
+    }
+    let key = format!("{}/{page}", d.fields.get("level").and_then(Value::as_str).unwrap_or("object"));
+    let mut forced: Vec<Value> = d.fields.get(FORCED).and_then(Value::as_array).cloned().unwrap_or_default();
+    forced.retain(|k| k.as_str() != Some(key.as_str()));
+    if on {
+        forced.push(json!(key));
+    }
+    d.fields.insert(FORCED.into(), Value::Array(forced));
+}
 
 /// The draft of every level, the shown one as its pages have it (`fx`, `opacity`, `blend`). A
 /// draft without levels (Object Style Options' shape) is the object level alone.
@@ -333,6 +354,7 @@ pub(crate) fn switch(fx: &mut Value, page: &str, on: bool) {
 /// object has it. A level the dialog has no opened values for gets all three.
 pub fn params(d: &Dialog) -> Value {
     let opened = d.fields.get(OPENED).and_then(Value::as_object);
+    let forced = d.fields.get(FORCED).and_then(Value::as_array).cloned().unwrap_or_default();
     let levels: serde_json::Map<String, Value> = draft_levels(d)
         .into_iter()
         .filter_map(|(k, v)| {
@@ -340,14 +362,23 @@ pub fn params(d: &Dialog) -> Value {
                 let p = json!({"effects": v["fx"].clone(), "opacity": v["opacity"].as_f64().unwrap_or(1.0), "blend": v["blend"].as_str().unwrap_or("Normal")});
                 return Some((k, p));
             };
-            let diff = changed_fields(&v, was)?;
+            let diff = changed_fields(&v, was).unwrap_or(Value::Null);
             let mut p = serde_json::Map::new();
             for (from, to) in [("fx", "effects"), ("opacity", "opacity"), ("blend", "blend")] {
                 if let Some(x) = diff.get(from) {
                     p.insert(to.into(), x.clone());
                 }
             }
-            Some((k, Value::Object(p)))
+            // An effect the user turned on is sent as on even when the first object already had it.
+            for page in forced.iter().filter_map(|f| f.as_str()?.strip_prefix(k.as_str())?.strip_prefix('/')).filter(|page| is_on(&v["fx"], page)) {
+                let effects = p.entry("effects").or_insert_with(|| json!({}));
+                if page == "feather" {
+                    effects["feather"] = v["fx"]["feather"].clone();
+                } else {
+                    effects[page]["on"] = json!(true);
+                }
+            }
+            (!p.is_empty()).then_some((k, Value::Object(p)))
         })
         .collect();
     let mut p = json!({"ids": d.fields.get("ids").cloned().unwrap_or(json!([])), "levels": levels});
@@ -561,7 +592,9 @@ pub(crate) const FORM: crate::dialogs::framework::Form = crate::dialogs::framewo
 /// The Effects dialog on the framework's components, and the controls its pages share with Object Style Options,
 /// which shows the same effect pages. Every control edits the dialog's draft only; OK and Cancel stay the host's.
 pub(crate) mod form {
-    use super::{FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, num, preview, set, show_level, summary, switch, turn_on};
+    use super::{
+        FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, mark_forced, num, preview, set, show_level, summary, switch, turn_on,
+    };
     use crate::DesignApp;
     use crate::dialogs::Dialog;
     use craft_behavior::{
@@ -1113,6 +1146,9 @@ pub(crate) mod form {
                             switch(f, key, *on);
                         }
                     }
+                    for (key, on) in &picked.switched {
+                        mark_forced(d, key, *on);
+                    }
                     if let Some(page) = picked.page.filter(|page| *page != shown) {
                         d.fields.insert("page".into(), json!(page));
                         // Choosing an effect turns it on, unless its own box was just turned off in the same pass.
@@ -1120,6 +1156,7 @@ pub(crate) mod form {
                             && let Some(f) = d.fields.get_mut("fx")
                         {
                             turn_on(f, &page);
+                            mark_forced(d, &page, true);
                         }
                     }
                     Text::new(summary(&lang, d)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -1161,6 +1198,20 @@ mod tests {
         assert_eq!(d.fields.get("fx"), Some(&json!({"dropShadow": {"distance": 7.0}})));
         set(&mut d, &["dropShadow", "size"], json!(3.0));
         assert_eq!(num(&d, &["dropShadow", "size"]), 3.0);
+    }
+
+    /// Across a selection whose first object already has an effect on, turning that effect on in the
+    /// dialog still sends it as on, so the other objects get it.
+    #[test]
+    fn turning_on_an_effect_the_first_object_has_is_still_sent() {
+        let fill = json!({"opacity": 1.0, "blend": "Normal", "fx": {"dropShadow": {"on": true, "distance": 7.0}}});
+        let mut d = Dialog::new(ID, json!({"ids": [1, 2], "level": "fill", "levels": {}, "opacity": 1.0, "blend": "Normal", "fx": fill["fx"]}));
+        d.fields.insert(OPENED.into(), json!({ "fill": fill }));
+        assert!(!changes(&params(&d)), "an untouched draft changes nothing");
+        mark_forced(&mut d, "dropShadow", true);
+        assert_eq!(params(&d)["levels"]["fill"]["effects"], json!({"dropShadow": {"on": true}}));
+        mark_forced(&mut d, "dropShadow", false);
+        assert!(!changes(&params(&d)), "switching it off again forgets the choice");
     }
 
     fn app_with_frame() -> (DesignApp, u64) {

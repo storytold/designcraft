@@ -841,3 +841,76 @@ fn a_text_level_shadow_follows_the_glyphs_not_the_frame() {
     }
     assert!(beside > 0, "the glyphs cast a shadow");
 }
+
+/// A red square whose Fill level has an inner shadow (or not), on white.
+fn fill_level_shadow(fill: Fill, shadow: bool) -> Rendered {
+    let mut d = doc();
+    d.swatches.push(designcraft_color::swatch::Swatch::color("Red", designcraft_color::Color::rgb8(255, 0, 0)));
+    let id = rect_item(&mut d, Rect::new(40.0, 40.0, 120.0, 120.0), "Red");
+    let it = d.item_mut(id).unwrap();
+    it.fill = fill;
+    let s = &mut it.levels.fill.effects.inner_shadow;
+    s.on = shadow;
+    s.distance = 8.0;
+    s.size = 8.0;
+    render(&d)
+}
+
+/// The Fill level's inner shadow darkens the inside of the shape and nothing outside it.
+#[test]
+fn a_fill_level_inner_shadow_stays_inside_the_shape() {
+    let red = || Fill::swatch("Red");
+    let (plain, shadowed) = (fill_level_shadow(red(), false), fill_level_shadow(red(), true));
+    let mut inside = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (a, b) = (lum(plain.pixel(x, y)), lum(shadowed.pixel(x, y)));
+            let outside = !(38..=122).contains(&x) || !(38..=122).contains(&y);
+            if outside {
+                assert!(a.abs_diff(b) < 30, "inner shadow painted outside the fill at {x},{y}");
+            } else if b + 30 < a {
+                inside += 1;
+            }
+        }
+    }
+    assert!(inside > 0, "the inner shadow darkens the fill");
+}
+
+/// A frame without a fill draws nothing for its Fill level's effects.
+#[test]
+fn a_fill_level_inner_shadow_without_a_fill_paints_nothing() {
+    let (plain, shadowed) = (fill_level_shadow(Fill::none(), false), fill_level_shadow(Fill::none(), true));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            assert_eq!(lum(shadowed.pixel(x, y)), lum(plain.pixel(x, y)), "Fill-level effect painted without a fill at {x},{y}");
+        }
+    }
+}
+
+/// An open line's Stroke level takes inner effects: a light inner glow lightens the black stroke's
+/// band, and only there.
+#[test]
+fn an_open_paths_stroke_level_inner_glow_lightens_the_stroke() {
+    let line = |glow: bool| {
+        let mut d = doc();
+        let id = ItemId(d.alloc());
+        let path = shapes::line(designcraft_geom::Point::new(20.0, 80.0), designcraft_geom::Point::new(140.0, 80.0));
+        let mut it = Item::new(id, d.default_layer(), Shape::GraphicLine, path);
+        it.stroke = designcraft_doc::Stroke { swatch: designcraft_color::swatch::BLACK.into(), weight: 16.0, ..Default::default() };
+        it.levels.stroke.effects.inner_glow.on = glow;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        render(&d)
+    };
+    let (plain, glowing) = (line(false), line(true));
+    let mut lit = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (a, b) = (lum(plain.pixel(x, y)), lum(glowing.pixel(x, y)));
+            if b > a + 30 {
+                lit += 1;
+                assert!((70..=90).contains(&y) && (18..=142).contains(&x), "glow away from the stroke at {x},{y}");
+            }
+        }
+    }
+    assert!(lit > 0, "the inner glow lightens the stroke");
+}
