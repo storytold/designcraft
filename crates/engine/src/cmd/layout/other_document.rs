@@ -8,8 +8,8 @@ use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId
 use designcraft_geom::Vec2;
 
 use super::registry::{apply_parent_pages, distinct_pages};
-use crate::cmd::object::CopySource;
 use super::{CommandSpec, Result, Session, Value, bad, cmd, json};
+use crate::cmd::object::CopySource;
 
 const MOVE: &str = "layout.pages.moveToDocument";
 const COPY: &str = "layout.pages.copyFromDocument";

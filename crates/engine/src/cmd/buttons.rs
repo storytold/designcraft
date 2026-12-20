@@ -150,7 +150,9 @@ fn event_param(cmd: &str, p: &Value) -> Result<ButtonEvent> {
 fn usize_param(cmd: &str, p: &Value, key: &str) -> Result<Option<usize>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a whole number from 0"))),
+        Some(v) => {
+            v.as_u64().and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a whole number from 0")))
+        }
     }
 }
 
@@ -204,11 +206,9 @@ fn state_index(cx: &ParseCtx, p: &Value, object: &Item) -> Result<usize> {
     match p.get("state") {
         None | Some(Value::Null) => Ok(0),
         Some(Value::String(name)) => object.states.iter().position(|s| s == name).ok_or_else(|| bad(cx.cmd, format!("no state `{name}`"))),
-        Some(v) => v
-            .as_u64()
-            .and_then(|i| usize::try_from(i).ok())
-            .filter(|i| *i < object.states.len())
-            .ok_or_else(|| bad(cx.cmd, format!("no state {v}"))),
+        Some(v) => {
+            v.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < object.states.len()).ok_or_else(|| bad(cx.cmd, format!("no state {v}")))
+        }
     }
 }
 
@@ -663,18 +663,26 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!("form.clear", "Convert to Object", [], None, "{ids?} — no longer a form field, and its button actions go too", has_selection, |s, p| {
-            let ids = targets(s, p)?;
-            s.edit(|d, _| {
-                for id in &ids {
-                    if let Some(it) = d.item_mut(*id) {
-                        it.form_field = None;
-                        it.button = None;
+        cmd!(
+            "form.clear",
+            "Convert to Object",
+            [],
+            None,
+            "{ids?} — no longer a form field, and its button actions go too",
+            has_selection,
+            |s, p| {
+                let ids = targets(s, p)?;
+                s.edit(|d, _| {
+                    for id in &ids {
+                        if let Some(it) = d.item_mut(*id) {
+                            it.form_field = None;
+                            it.button = None;
+                        }
                     }
-                }
-                Ok(Value::Null)
-            })
-        }),
+                    Ok(Value::Null)
+                })
+            }
+        ),
         cmd!(query "form.list", "Form Fields", [], None, "{} → [{id, kind, name, value, options}]", super::has_doc, |s, _| {
             let d = &s.doc()?.doc;
             Ok(Value::Array(

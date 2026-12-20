@@ -554,7 +554,9 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
                 write_file(path, &bytes)?;
                 Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings}))
             }
-            None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings})),
+            None => {
+                Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings}))
+            }
         };
     }
     let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);

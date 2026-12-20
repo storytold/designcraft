@@ -20,11 +20,22 @@ const HISTORY_LIMIT: usize = 256;
 #[serde(rename_all = "camelCase")]
 pub enum Effect {
     /// Show this 0-based page.
-    GoToPage { page: usize, zoom: Zoom },
-    OpenUrl { url: String },
-    Zoom { view: ViewZoom },
+    GoToPage {
+        page: usize,
+        zoom: Zoom,
+    },
+    OpenUrl {
+        url: String,
+    },
+    Zoom {
+        view: ViewZoom,
+    },
     /// The action at `index` of the event's list did not run; the rest of the list did.
-    Skipped { index: usize, kind: &'static str, reason: SkipReason },
+    Skipped {
+        index: usize,
+        kind: &'static str,
+        reason: SkipReason,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
