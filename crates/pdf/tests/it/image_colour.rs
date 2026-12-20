@@ -224,3 +224,36 @@ fn images_with_their_own_profiles_take_the_jpeg_codec_and_stay_apart() {
         }
     }
 }
+
+/// An RGB image with a profile of its own takes the Compression class of its pixels: neutral
+/// pixels keep the grey class's lossless codec while colour ones take the colour class's JPEG,
+/// and both keep the RGB profile.
+#[test]
+fn neutral_pixels_with_their_own_rgb_profile_take_the_grey_compression() {
+    let png = |rgb: [u8; 3]| {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        let mut bytes = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    };
+    let compression = CompressionSettings {
+        color: ImageCompression { compression: ImageCodec::Jpeg, ..Default::default() },
+        gray: ImageCompression { compression: ImageCodec::Zip, ..Default::default() },
+        ..Default::default()
+    };
+    let export = |data: Vec<u8>| {
+        let d = doc_with(data, "photo.png", "image/png", Some(named(cms::ADOBE_RGB)));
+        export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, compression: compression.clone(), ..Default::default() }).unwrap()
+    };
+    let (colour, neutral) = (export(png([200, 60, 30])), export(png([128, 128, 128])));
+    assert_eq!(image_filters(&colour), ["DCTDecode"], "colour pixels take the colour class's JPEG");
+    let filters = image_filters(&neutral);
+    assert_eq!(filters.len(), 1, "one image");
+    assert_ne!(filters[0], "DCTDecode", "neutral pixels stay lossless");
+    let want = cms::profile_icc(cms::ADOBE_RGB).unwrap();
+    for bytes in [&colour, &neutral] {
+        let written = image_profiles(bytes);
+        assert_eq!(written.len(), 1);
+        assert!(craft_cms::Profile::parse(&written[0]).unwrap().same_colors(&want), "the RGB profile stays");
+    }
+}

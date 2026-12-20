@@ -1077,12 +1077,27 @@ pub(super) fn with_own_profile(
             // As stored: read through sRGB itself, which leaves the values as they are.
             let srgb = SourceChoice::Profile(Arc::new(craft_cms::Builtin::Srgb.profile().clone()));
             let raw = || designcraft_images::decode_rgba_in(data, &ReadAs { choice: srgb.clone(), intent: None }, &display);
+            // Unconverted pixels take the Compression class they fall in, as on the stored path
+            // (neutral RGB pixels keep their RGB profile, with the grey settings): resampled and
+            // at the JPEG quality of that class. A JPEG passes through without being decoded when
+            // no class leaves the size it has.
+            let unchanged_in_any_class = [Class::Color, Class::Gray, Class::Mono].into_iter().all(|k| jpeg_at_its_size(data, k, c));
+            let classed = || {
+                let img = image::DynamicImage::ImageRgba8(raw()?);
+                let class = classify(&img);
+                Some((class, c.plan(class, (img.width(), img.height()), is_jpeg), img))
+            };
             let (img, converted) = match icc {
                 // PDF/X-4 (PDF 1.6) drops a profile newer than ICC 4.1: sRGB pixels instead.
                 Some(icc) if mode.tag_rgb && !pdf16_accepts_rgb_icc(&icc) => (shown().and_then(resampled).and_then(converted_srgb), true),
                 Some(icc) => {
                     let icc = icc_for_pdf17(icc);
-                    if let Some(img) = passed(Class::Color, Some(icc.to_vec())) {
+                    let pass = |class: Class| passed(class, Some(icc.to_vec()));
+                    if unchanged_in_any_class && let Some(img) = pass(Class::Color) {
+                        return (Some(img), false);
+                    }
+                    let Some((class, plan, img)) = classed() else { return (None, false) };
+                    if let Some(img) = pass(class) {
                         return (Some(img), false);
                     }
                     let tagged = |rgba: image::RgbaImage| {
@@ -1090,10 +1105,15 @@ pub(super) fn with_own_profile(
                             .map(|s| TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc.clone() })
                             .and_then(|i| Image::from_custom(i, mode.interpolate).ok())
                     };
-                    (raw().and_then(resampled).and_then(|rgba| rgb_jpeg_or(rgba, Some(icc.as_slice()), quality, mode, tagged)), false)
+                    let quality = plan.quality;
+                    (plan.resample(img).and_then(|img| rgb_jpeg_or(img.into_rgba8(), Some(icc.as_slice()), quality, mode, tagged)), false)
                 }
                 None => {
-                    if let Some(img) = passed(Class::Color, None) {
+                    if unchanged_in_any_class && let Some(img) = passed(Class::Color, None) {
+                        return (Some(img), false);
+                    }
+                    let Some((class, plan, img)) = classed() else { return (None, false) };
+                    if let Some(img) = passed(class, None) {
                         return (Some(img), false);
                     }
                     let lossless = |rgba: image::RgbaImage| {
@@ -1103,7 +1123,8 @@ pub(super) fn with_own_profile(
                         let (w, h) = rgba.dimensions();
                         Some(Image::from_rgba8(rgba.into_raw(), w, h))
                     };
-                    (raw().and_then(resampled).and_then(|rgba| rgb_jpeg_or(rgba, None, quality, mode, lossless)), false)
+                    let quality = plan.quality;
+                    (plan.resample(img).and_then(|img| rgb_jpeg_or(img.into_rgba8(), None, quality, mode, lossless)), false)
                 }
             };
             (img.map(OrientedImage::upright), converted)
