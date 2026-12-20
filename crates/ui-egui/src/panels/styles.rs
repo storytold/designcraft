@@ -431,6 +431,18 @@ pub(crate) mod framework {
         changes
     }
 
+    /// Delete or Backspace in a style list (`CollectionEvent::Delete`, which names the selected rows when the focused row is
+    /// selected, else that row): the Delete Style dialog for its styles, built-in ones left out. Nothing while
+    /// select-by-name takes the keys, or when no style is left.
+    pub(in crate::panels) fn delete_key(kind: StyleKind, event: &CollectionEvent<StyleRow>, names: &NameSelect) -> Option<Act> {
+        let CollectionEvent::Delete(keys) = event else { return None };
+        if names.armed() {
+            return None;
+        }
+        let styles: Vec<String> = keys.iter().filter_map(StyleRow::style).filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect();
+        (!styles.is_empty()).then(|| Act::Delete(kind, styles))
+    }
+
     /// What the selected rows of a style panel give its menus.
     pub(in crate::panels) struct Picked {
         /// The selected styles a group command moves: no built-in one.
@@ -669,6 +681,7 @@ pub(crate) mod framework {
                     .id(list_id)
                     .activate(ActivateOn::Click)
                     .tree(true)
+                    .deletable(true)
                     .natural_height(true)
                     .sizing(Sizing::FillWidth)
                     .current(current_row)
@@ -715,6 +728,7 @@ pub(crate) mod framework {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
                             }
                         }
+                        CollectionEvent::Delete(_) => acts.extend(delete_key(kind, event, &names_sel)),
                         CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
                         _ => {}
                     }
@@ -900,6 +914,7 @@ pub(crate) mod framework {
                     .id(list_id)
                     .activate(ActivateOn::Click)
                     .tree(true)
+                    .deletable(true)
                     .natural_height(true)
                     .sizing(Sizing::FillWidth)
                     .current(current.as_ref().map(|(n, _)| StyleRow::Style(n.clone())))
@@ -953,6 +968,7 @@ pub(crate) mod framework {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }
                         }
+                        CollectionEvent::Delete(_) => acts.extend(delete_key(kind, event, &names_sel)),
                         CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
                         _ => {}
                     }
@@ -1893,5 +1909,31 @@ mod tests {
         assert!(h.state().session.active().unwrap().doc.styles.para("H/A").is_some(), "the group is renamed");
         assert!(!open(&h, "H"), "the renamed group stays collapsed");
         assert!(!open(&h, "H/S"), "and so does its subgroup");
+    }
+
+    /// Delete with two styles selected in the list opens the Delete Style dialog for both, as the panel's Delete does.
+    #[test]
+    fn paragraph_styles_delete_key_asks_to_delete_the_selected_styles() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["Alpha", "Beta", "Gamma"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let mut h = panel_harness(app, vec2(380.0, 520.0), true, keys_then_paragraph);
+        text_style_row_press(&mut h, "Alpha", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_row_press(&mut h, "Beta", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        let mut picked = picked_paragraph_styles(&h);
+        picked.sort();
+        assert_eq!(picked, ["Alpha", "Beta"], "both rows are selected");
+        assert!(h.state().ui.dialog.is_none());
+
+        text_style_type(&mut h, egui::Key::Delete, None);
+        text_style_steps(&mut h, 2);
+        let dialog = h.state().ui.dialog.as_ref().expect("Delete opens the Delete Style dialog");
+        assert_eq!(dialog.id, "deleteParagraphStyle");
+        let mut names: Vec<String> = dialog.fields["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+        names.sort();
+        assert_eq!(names, ["Alpha", "Beta"], "for every selected style");
+        assert!(h.state().session.active().unwrap().doc.styles.para("Alpha").is_some(), "the dialog only asks");
     }
 }

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::styles::StyleRow;
 use super::styles::framework::{
-    Act, Kit, Picked, StyleLine, before_list, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect, last_rect,
+    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect, last_rect,
     list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items, style_text,
 };
 use crate::DesignApp;
@@ -438,6 +438,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                 .id(list_id)
                 .activate(ActivateOn::Click)
                 .tree(true)
+                .deletable(true)
                 .natural_height(true)
                 .sizing(Sizing::FillWidth)
                 .current(panel.current.map(|n| StyleRow::Style(n.to_owned())))
@@ -470,6 +471,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                             steps.extend(click_steps(&panel, n, out.activation_clicks >= 2, (mods.alt, mods.shift)));
                         }
                     }
+                    CollectionEvent::Delete(_) => steps.extend(delete_key(style_kind, event, &names_sel).map(Step::Framework)),
                     CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
                     _ => {}
                 }
