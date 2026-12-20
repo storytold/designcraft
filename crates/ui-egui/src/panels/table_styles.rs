@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 use super::styles::StyleRow;
 use super::styles::framework::{
-    Act, Kit, Picked, StyleLine, before_list, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect, last_rect,
-    list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items, style_text,
+    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, glyph_button, group_events, group_menu, item, keep_rect,
+    last_rect, list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items, style_text,
 };
 use crate::DesignApp;
 use crate::dialogs::table_style_forms;
@@ -362,7 +362,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let target = current.is_some();
     let current_name = current.as_ref().and_then(Current::name).map(str::to_owned);
     let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
-    reveal_current(app, &ctx, style_kind, identity, current_name.as_deref());
+    reveal_current(app, style_kind, identity, current_name.as_deref());
     let doc = app.session.active().map(|st| {
         let styles = &st.doc.styles;
         let held: Vec<(String, String)> = if kind.is_cell() {
@@ -415,7 +415,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let mut create = None;
     let store = app.ui.lists.styles(style_kind).of(identity);
     ui.push_id(("framework-table-styles", kind, identity), |ui| {
-        Stack::new().id_salt("table_styles").fill_width().show(ui, |ui, _| {
+        Stack::new().id_salt("table_styles").fill().show(ui, |ui, _| {
             match &current {
                 Some(c) => {
                     Text::new(caption(&lang, c, over)).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
@@ -438,8 +438,8 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                 .id(list_id)
                 .activate(ActivateOn::Click)
                 .tree(true)
-                .natural_height(true)
-                .sizing(Sizing::FillWidth)
+                .deletable(true)
+                .sizing(Sizing::Fill)
                 .current(panel.current.map(|n| StyleRow::Style(n.to_owned())))
                 .selection(Bind::bound(store.bound()))
                 .show_items(ui, lines, &mut |_, icx| {
@@ -470,6 +470,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                             steps.extend(click_steps(&panel, n, out.activation_clicks >= 2, (mods.alt, mods.shift)));
                         }
                     }
+                    CollectionEvent::Delete(_) => steps.extend(delete_key(style_kind, event, &names_sel).map(Step::Framework)),
                     CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
                     _ => {}
                 }

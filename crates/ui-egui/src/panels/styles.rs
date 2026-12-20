@@ -378,19 +378,14 @@ pub(crate) mod framework {
         }
     }
 
-    /// The temp-data key of the style a panel showed as current last pass.
-    fn current_id(kind: StyleKind, identity: (u64, u64)) -> egui::Id {
-        egui::Id::unique(("style_panel_current", kind.id(), identity))
-    }
-
-    /// When the current style changed since the last pass, the groups holding it open.
-    pub(in crate::panels) fn reveal_current(app: &mut DesignApp, ctx: &egui::Context, kind: StyleKind, identity: (u64, u64), current: Option<&str>) {
-        let id = current_id(kind, identity);
-        let last: Option<Option<String>> = ctx.data(|d| d.get_temp(id));
-        if last.as_ref().map(Option::as_deref) == Some(current) {
+    /// When the current style changed since the last pass, the groups holding it open. A rename of the current style
+    /// (or of a group holding it) is no change: [`crate::list_select::styles_moved`] follows it.
+    pub(in crate::panels) fn reveal_current(app: &mut DesignApp, kind: StyleKind, identity: (u64, u64), current: Option<&str>) {
+        let shown = current.map(str::to_owned);
+        if app.ui.style_current_shown.get(&(kind, identity)) == Some(&shown) {
             return;
         }
-        ctx.data_mut(|d| d.insert_temp(id, current.map(str::to_owned)));
+        app.ui.style_current_shown.insert((kind, identity), shown);
         let group = current.map(designcraft_doc::group_of).unwrap_or_default();
         if group.is_empty() {
             return;
@@ -434,6 +429,18 @@ pub(crate) mod framework {
             }
         }
         changes
+    }
+
+    /// Delete or Backspace in a style list (`CollectionEvent::Delete`, which names the selected rows when the focused row is
+    /// selected, else that row): the Delete Style dialog for its styles, built-in ones left out. Nothing while
+    /// select-by-name takes the keys, or when no style is left.
+    pub(in crate::panels) fn delete_key<E>(kind: StyleKind, event: &CollectionEvent<StyleRow, E>, names: &NameSelect) -> Option<Act> {
+        let CollectionEvent::Delete(keys) = event else { return None };
+        if names.armed() {
+            return None;
+        }
+        let styles: Vec<String> = keys.iter().filter_map(StyleRow::style).filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect();
+        (!styles.is_empty()).then_some(Act::Delete(kind, styles))
     }
 
     /// What the selected rows of a style panel give its menus.
@@ -629,7 +636,7 @@ pub(crate) mod framework {
             })
             .unwrap_or(0);
         let ctx = ui.ctx().clone();
-        reveal_current(app, &ctx, kind, identity, current.as_deref());
+        reveal_current(app, kind, identity, current.as_deref());
         let lang = app.ui.language.clone();
         let Some(st) = app.session.active() else { return };
         let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
@@ -663,7 +670,7 @@ pub(crate) mod framework {
         before_list(app, &ctx, list_id);
         let store = app.ui.lists.styles(kind).of(identity);
         ui.push_id(("framework-styles", para, identity), |ui| {
-            Stack::new().id_salt("styles").fill_width().show(ui, |ui, _| {
+            Stack::new().id_salt("styles").fill().show(ui, |ui, _| {
                 Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
                 let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
@@ -674,8 +681,8 @@ pub(crate) mod framework {
                     .id(list_id)
                     .activate(ActivateOn::Click)
                     .tree(true)
-                    .natural_height(true)
-                    .sizing(Sizing::FillWidth)
+                    .deletable(true)
+                    .sizing(Sizing::Fill)
                     .current(current_row)
                     .selection(Bind::bound(store.bound()))
                     .show_items(ui, lines, &mut |_, icx| {
@@ -724,6 +731,7 @@ pub(crate) mod framework {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
                             }
                         }
+                        CollectionEvent::Delete(_) => acts.extend(delete_key(kind, event, &names_sel)),
                         CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
                         _ => {}
                     }
@@ -877,7 +885,7 @@ pub(crate) mod framework {
         let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
         let current = object_style_of_selection(app);
         let ctx = ui.ctx().clone();
-        reveal_current(app, &ctx, kind, identity, current.as_ref().map(|(n, _)| n.as_str()));
+        reveal_current(app, kind, identity, current.as_ref().map(|(n, _)| n.as_str()));
         let Some(st) = app.session.active() else { return };
         let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
         let (default_graphic, default_text) = (st.doc.styles.default_graphic_frame.clone(), st.doc.styles.default_text_frame.clone());
@@ -897,7 +905,7 @@ pub(crate) mod framework {
         before_list(app, &ctx, list_id);
         let store = app.ui.lists.styles(kind).of(identity);
         ui.push_id(("framework-object-styles", identity), |ui| {
-            Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
+            Stack::new().id_salt("object_styles").fill().show(ui, |ui, _| {
                 if !summary.is_empty() {
                     Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 }
@@ -909,8 +917,8 @@ pub(crate) mod framework {
                     .id(list_id)
                     .activate(ActivateOn::Click)
                     .tree(true)
-                    .natural_height(true)
-                    .sizing(Sizing::FillWidth)
+                    .deletable(true)
+                    .sizing(Sizing::Fill)
                     .current(current.as_ref().map(|(n, _)| StyleRow::Style(n.clone())))
                     .selection(Bind::bound(store.bound()))
                     .show_items(ui, lines, &mut |_, icx| {
@@ -962,6 +970,7 @@ pub(crate) mod framework {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }
                         }
+                        CollectionEvent::Delete(_) => acts.extend(delete_key(kind, event, &names_sel)),
                         CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
                         _ => {}
                     }
@@ -1927,5 +1936,109 @@ mod tests {
         text_style_row_press(&mut h, "Cedar", egui::PointerButton::Primary, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
         assert_eq!(applied(&h).last().map(|(_, p)| p.clone()), Some(json!({"name": "Cedar", "clearOverrides": true})), "Alt+Shift applies, clearing");
         assert_eq!(picked_paragraph_styles(&h), vec!["Cedar".to_owned()], "and selects the row alone");
+    }
+
+    /// The Paragraph Styles panel, then the window's dialogs, in the order the app draws them.
+    fn paragraph_and_dialogs(app: &mut DesignApp, ui: &mut egui::Ui) {
+        paragraph(app, ui);
+        crate::dialogs::show(app, &ui.ctx().clone());
+    }
+
+    /// A document with paragraph styles `names`, and a text frame whose caret sits in text styled `current`.
+    fn grouped_styles_app(names: &[&str], current: &str) -> DesignApp {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({})).unwrap();
+        for name in names {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Words"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+        app.run("style.paragraph.apply", json!({"name": current})).unwrap();
+        app
+    }
+
+    /// A collapsed group renamed through Rename Style Group stays collapsed, and so does its collapsed subgroup, though
+    /// the current style sits in it and changes name with it.
+    #[test]
+    fn a_group_renamed_through_its_dialog_keeps_its_collapsed_state() {
+        use crate::dialogs::framework::style_forms::tests::{click, type_into};
+        use designcraft_doc::StyleKind;
+        let app = grouped_styles_app(&["G/A", "G/S/B"], "G/A");
+        let mut h = panel_harness(app, vec2(1000.0, 800.0), true, paragraph_and_dialogs);
+        let open = |h: &Harness<'_, DesignApp>, group: &str| framework::is_open(&h.state().ui.style_groups_open, StyleKind::Paragraph, group);
+        for group in ["G", "G/S"] {
+            h.state_mut().ui.style_groups_open.insert((StyleKind::Paragraph, group.to_owned()), false);
+        }
+        text_style_steps(&mut h, 3);
+        assert!(!open(&h, "G") && !open(&h, "G/S"), "both groups start collapsed");
+
+        crate::dialogs::framework::style_forms::open_rename_group(h.state_mut(), StyleKind::Paragraph, "G");
+        text_style_steps(&mut h, 3);
+        type_into(&mut h, egui::accesskit::Role::TextInput, "Name:", "H");
+        click(&mut h, egui::accesskit::Role::Button, "OK");
+        text_style_steps(&mut h, 3);
+
+        assert!(h.state().session.active().unwrap().doc.styles.para("H/A").is_some(), "the group is renamed");
+        assert!(!open(&h, "H"), "the renamed group stays collapsed");
+        assert!(!open(&h, "H/S"), "and so does its subgroup");
+    }
+
+    /// Delete with two styles selected in the list opens the Delete Style dialog for both, as the panel's Delete does.
+    #[test]
+    fn paragraph_styles_delete_key_asks_to_delete_the_selected_styles() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["Alpha", "Beta", "Gamma"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let mut h = panel_harness(app, vec2(380.0, 520.0), true, keys_then_paragraph);
+        text_style_row_press(&mut h, "Alpha", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        text_style_row_press(&mut h, "Beta", egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        let mut picked = picked_paragraph_styles(&h);
+        picked.sort();
+        assert_eq!(picked, ["Alpha", "Beta"], "both rows are selected");
+        assert!(h.state().ui.dialog.is_none());
+
+        text_style_type(&mut h, egui::Key::Delete, None);
+        text_style_steps(&mut h, 2);
+        let dialog = h.state().ui.dialog.as_ref().expect("Delete opens the Delete Style dialog");
+        assert_eq!(dialog.id, "deleteParagraphStyle");
+        let mut names: Vec<String> = dialog.fields["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+        names.sort();
+        assert_eq!(names, ["Alpha", "Beta"], "for every selected style");
+        assert!(h.state().session.active().unwrap().doc.styles.para("Alpha").is_some(), "the dialog only asks");
+    }
+
+    /// With more styles than the panel has room for, the list scrolls and the footer keeps its place inside the panel.
+    #[test]
+    fn a_long_style_list_leaves_the_footer_inside_the_panel() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for n in 1..=30 {
+            app.run("style.paragraph.create", json!({"name": format!("Style {n}")})).unwrap();
+        }
+        let size = vec2(380.0, 300.0);
+        let h = panel_harness(app, size, true, paragraph);
+        let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let menu = h.query_all_by_label("Paragraph Styles Menu").next().expect("the footer's menu button").rect();
+        assert!(menu.height() > 0.0 && menu.width() > 0.0, "the footer's menu button is shown: {menu:?}");
+        assert!(panel.contains_rect(menu), "and lies inside the panel: {menu:?} in {panel:?}");
+    }
+
+    /// The current style's row tells a screen reader it is current (AccessKit `aria-current`), apart from the selection;
+    /// another row does not.
+    #[test]
+    fn the_current_style_row_reports_itself_current() {
+        use egui::accesskit::{AriaCurrent, Role};
+        let h = text_style_harness(grouped_styles_app(&["Body", "Other"], "Body"), true, true);
+        let current = |name: &str| {
+            h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|label| names_row(&label, name)))
+                .accesskit_node()
+                .aria_current()
+        };
+        assert!(current("Body").is_some_and(|state| state != AriaCurrent::False), "the current style's row is current");
+        assert!(current("Other").is_none_or(|state| state == AriaCurrent::False), "another row is not");
+        assert!(picked_paragraph_styles(&h).is_empty(), "though no row is selected");
     }
 }

@@ -24,7 +24,7 @@ use craft_ui_widgets::text::TextField;
 use designcraft_doc::StyleKind;
 use egui::Ui;
 use serde_json::{Map, Value, json};
-use text_forms::{field, heading, line, message, pick, pick_list, push, toggle};
+use text_forms::{field, heading, line, message, pick, pick_list_described, push, toggle};
 
 /// Paragraph Style Options, with its live preview.
 pub(crate) const PARAGRAPH_STYLE_OPTIONS: Form = Form::new(paragraph_style_options).width(760.0).footer(preview);
@@ -1043,14 +1043,14 @@ fn confirm_group_name(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     r
 }
 
-/// Copy To Group: where the copies go, "[Root]" or a group, each group indented by its depth.
+/// Copy To Group: where the copies go, "[Root]" or a group, in the panel's tree order, each group by its last level
+/// indented by its depth; a screen reader hears its full path described, so two groups of one name differ.
 fn copy_to_group(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let kind = kind_of(d)?;
     let groups = app.session.active().map(|st| st.doc.styles.groups_of(kind)).unwrap_or_default();
     let mut targets: Vec<String> = vec![String::new()];
-    let mut sorted = groups;
-    sorted.sort_by_key(|g| g.to_lowercase());
-    targets.extend(sorted);
+    targets.extend(groups);
+    let paths: Vec<Option<String>> = targets.iter().map(|g| (!g.is_empty()).then(|| shown_path(g))).collect();
     let captions: Vec<String> = targets
         .iter()
         .map(|g| {
@@ -1067,7 +1067,7 @@ fn copy_to_group(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
     let label = tr(app, "Copy To Group");
     let lang = app.ui.language.clone();
     Stack::new().id_salt("copy_to_group").fill_width().show(ui, |ui, _| {
-        if let Some(picked) = pick_list(ui, "copy_to_group_targets", &label, &captions, at, 12) {
+        if let Some(picked) = pick_list_described(ui, "copy_to_group_targets", &label, &captions, &paths, at, 12) {
             d.fields.insert("group".into(), json!(targets[picked]));
         }
         status_line(ui, d, &lang);
@@ -2036,5 +2036,34 @@ pub(crate) mod tests {
         let sent = journal(&h, "style.group.delete");
         assert_eq!(sent.len(), 1, "one command for the whole group");
         assert!(names.iter().all(|n| sent[0]["replace"].get(*n).is_some()), "every style has its replacement: {sent:?}");
+    }
+
+    /// Copy To Group lists the groups as the panel's tree does: a subgroup after its parent and before the next top-level
+    /// group, by its last level, with its full path in its description so two groups of one name differ.
+    #[test]
+    fn copy_to_group_lists_groups_in_tree_order() {
+        use egui_kittest::kittest::NodeT as _;
+        let mut app = app_of();
+        for name in ["G/A", "G/S/B", "G copy/C", "G copy/S/D", "Loose"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        open_copy_to_group(&mut app, StyleKind::Paragraph, vec!["Loose".to_owned()], Vec::new());
+        let h = open(app);
+        let mut rows: Vec<(f32, String, Option<String>)> = h
+            .query_all_by_role(Role::ListItem)
+            .map(|node| {
+                let item = node.accesskit_node();
+                (node.rect().top(), item.label().unwrap_or_default().trim().to_owned(), item.description())
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let at = |label: &str, path: Option<&str>| {
+            rows.iter().position(|(_, l, d)| l == label && d.as_deref() == path).unwrap_or_else(|| panic!("no row {label} ({path:?}) in {rows:?}"))
+        };
+        let (root, g, g_s, copy, copy_s) =
+            (at("[Root]", None), at("G", Some("G")), at("S", Some("G › S")), at("G copy", Some("G copy")), at("S", Some("G copy › S")));
+        assert!(root < g, "[Root] comes first: {rows:?}");
+        assert!(g < g_s && g_s < copy, "a subgroup follows its parent, before the next top-level group: {rows:?}");
+        assert!(copy < copy_s, "{rows:?}");
     }
 }

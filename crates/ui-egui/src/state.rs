@@ -462,6 +462,10 @@ pub struct UiState {
     /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
     #[serde(skip)]
     pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
+    /// The style each style panel showed as current on its last pass, by kind and document identity: when the current
+    /// style changes, the groups holding it open (session-only).
+    #[serde(skip)]
+    pub style_current_shown: std::collections::HashMap<(designcraft_doc::StyleKind, (u64, u64)), Option<String>>,
     /// A change the style dialogs made away from the panel's focus (a load's result, a deleted group), for the next pass
     /// of the window to announce through the polite live region.
     #[serde(skip)]
@@ -760,6 +764,7 @@ impl Default for UiState {
             pages_selection: None,
             lists: Default::default(),
             style_groups_open: Default::default(),
+            style_current_shown: Default::default(),
             style_announcement: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
