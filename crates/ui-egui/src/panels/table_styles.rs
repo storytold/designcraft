@@ -362,7 +362,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let target = current.is_some();
     let current_name = current.as_ref().and_then(Current::name).map(str::to_owned);
     let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
-    reveal_current(app, &ctx, style_kind, identity, current_name.as_deref());
+    reveal_current(app, style_kind, identity, current_name.as_deref());
     let doc = app.session.active().map(|st| {
         let styles = &st.doc.styles;
         let held: Vec<(String, String)> = if kind.is_cell() {

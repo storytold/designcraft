@@ -245,13 +245,22 @@ impl ListSelections {
 pub fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, to: &str) {
     let Some(kind) = StyleKind::parse(kind) else { return };
     let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
+    current_renamed(app, kind, doc, from, to);
     app.ui.lists.styles(kind).of(doc).rename(&StyleRow::Style(from.to_owned()), StyleRow::Style(to.to_owned()));
+}
+
+/// The style a panel last showed as current follows its rename, so the panel doesn't take the new name for a new
+/// current style and open the groups holding it.
+fn current_renamed(app: &mut crate::DesignApp, kind: StyleKind, doc: (u64, u64), from: &str, to: &str) {
+    if let Some(shown) = app.ui.style_current_shown.get_mut(&(kind, doc)).and_then(Option::as_mut).filter(|shown| shown.as_str() == from) {
+        to.clone_into(shown);
+    }
 }
 
 /// After a command that moved or renamed styles and groups of `kind` (`style.group`, `style.group.create`,
 /// `style.group.rename`): every selected row follows its new name, and each moved group, with the groups inside it,
-/// keeps whether the panel shows it open. `result["renamed"]` maps old style names to new ones; `groups` maps old group
-/// paths to new ones.
+/// keeps whether the panel shows it open; a renamed current style is not taken for a new one. `result["renamed"]` maps
+/// old style names to new ones; `groups` maps old group paths to new ones.
 pub fn styles_moved(app: &mut crate::DesignApp, kind: StyleKind, result: &Value, groups: &[(String, String)]) {
     // A path's new place: by the longest moved group that is the path or holds it.
     let moved = |path: &str| {
@@ -277,11 +286,14 @@ pub fn styles_moved(app: &mut crate::DesignApp, kind: StyleKind, result: &Value,
         open.insert((kind, new), on);
     }
     let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
+    let renamed: Vec<(&String, &str)> =
+        result.get("renamed").and_then(Value::as_object).into_iter().flatten().filter_map(|(from, to)| Some((from, to.as_str()?))).collect();
+    for (from, to) in &renamed {
+        current_renamed(app, kind, doc, from, to);
+    }
     let list = app.ui.lists.styles(kind).of(doc);
-    for (from, to) in result.get("renamed").and_then(Value::as_object).into_iter().flatten() {
-        if let Some(to) = to.as_str() {
-            list.rename(&StyleRow::Style(from.clone()), StyleRow::Style(to.to_owned()));
-        }
+    for (from, to) in renamed {
+        list.rename(&StyleRow::Style(from.clone()), StyleRow::Style(to.to_owned()));
     }
     for (from, to) in groups {
         list.rename(&StyleRow::Group(from.clone()), StyleRow::Group(to.clone()));

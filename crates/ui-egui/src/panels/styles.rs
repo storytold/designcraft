@@ -378,19 +378,14 @@ pub(crate) mod framework {
         }
     }
 
-    /// The temp-data key of the style a panel showed as current last pass.
-    fn current_id(kind: StyleKind, identity: (u64, u64)) -> egui::Id {
-        egui::Id::unique(("style_panel_current", kind.id(), identity))
-    }
-
-    /// When the current style changed since the last pass, the groups holding it open.
-    pub(in crate::panels) fn reveal_current(app: &mut DesignApp, ctx: &egui::Context, kind: StyleKind, identity: (u64, u64), current: Option<&str>) {
-        let id = current_id(kind, identity);
-        let last: Option<Option<String>> = ctx.data(|d| d.get_temp(id));
-        if last.as_ref().map(Option::as_deref) == Some(current) {
+    /// When the current style changed since the last pass, the groups holding it open. A rename of the current style
+    /// (or of a group holding it) is no change: [`crate::list_select::styles_moved`] follows it.
+    pub(in crate::panels) fn reveal_current(app: &mut DesignApp, kind: StyleKind, identity: (u64, u64), current: Option<&str>) {
+        let shown = current.map(str::to_owned);
+        if app.ui.style_current_shown.get(&(kind, identity)) == Some(&shown) {
             return;
         }
-        ctx.data_mut(|d| d.insert_temp(id, current.map(str::to_owned)));
+        app.ui.style_current_shown.insert((kind, identity), shown);
         let group = current.map(designcraft_doc::group_of).unwrap_or_default();
         if group.is_empty() {
             return;
@@ -629,7 +624,7 @@ pub(crate) mod framework {
             })
             .unwrap_or(0);
         let ctx = ui.ctx().clone();
-        reveal_current(app, &ctx, kind, identity, current.as_deref());
+        reveal_current(app, kind, identity, current.as_deref());
         let lang = app.ui.language.clone();
         let Some(st) = app.session.active() else { return };
         let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
@@ -873,7 +868,7 @@ pub(crate) mod framework {
         let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
         let current = object_style_of_selection(app);
         let ctx = ui.ctx().clone();
-        reveal_current(app, &ctx, kind, identity, current.as_ref().map(|(n, _)| n.as_str()));
+        reveal_current(app, kind, identity, current.as_ref().map(|(n, _)| n.as_str()));
         let Some(st) = app.session.active() else { return };
         let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
         let (default_graphic, default_text) = (st.doc.styles.default_graphic_frame.clone(), st.doc.styles.default_text_frame.clone());
@@ -1852,5 +1847,51 @@ mod tests {
         assert!(styles.para("One").is_none() && styles.para("Two").is_none());
         assert_eq!(groupings(&h), runs + 1, "one command moves them");
         assert_eq!(text_style_undo_len(&h), undo + 1);
+    }
+
+    /// The Paragraph Styles panel, then the window's dialogs, in the order the app draws them.
+    fn paragraph_and_dialogs(app: &mut DesignApp, ui: &mut egui::Ui) {
+        paragraph(app, ui);
+        crate::dialogs::show(app, &ui.ctx().clone());
+    }
+
+    /// A document with paragraph styles `names`, and a text frame whose caret sits in text styled `current`.
+    fn grouped_styles_app(names: &[&str], current: &str) -> DesignApp {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({})).unwrap();
+        for name in names {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Words"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+        app.run("style.paragraph.apply", json!({"name": current})).unwrap();
+        app
+    }
+
+    /// A collapsed group renamed through Rename Style Group stays collapsed, and so does its collapsed subgroup, though
+    /// the current style sits in it and changes name with it.
+    #[test]
+    fn a_group_renamed_through_its_dialog_keeps_its_collapsed_state() {
+        use crate::dialogs::framework::style_forms::tests::{click, type_into};
+        use designcraft_doc::StyleKind;
+        let app = grouped_styles_app(&["G/A", "G/S/B"], "G/A");
+        let mut h = panel_harness(app, vec2(1000.0, 800.0), true, paragraph_and_dialogs);
+        let open = |h: &Harness<'_, DesignApp>, group: &str| framework::is_open(&h.state().ui.style_groups_open, StyleKind::Paragraph, group);
+        for group in ["G", "G/S"] {
+            h.state_mut().ui.style_groups_open.insert((StyleKind::Paragraph, group.to_owned()), false);
+        }
+        text_style_steps(&mut h, 3);
+        assert!(!open(&h, "G") && !open(&h, "G/S"), "both groups start collapsed");
+
+        crate::dialogs::framework::style_forms::open_rename_group(h.state_mut(), StyleKind::Paragraph, "G");
+        text_style_steps(&mut h, 3);
+        type_into(&mut h, egui::accesskit::Role::TextInput, "Name:", "H");
+        click(&mut h, egui::accesskit::Role::Button, "OK");
+        text_style_steps(&mut h, 3);
+
+        assert!(h.state().session.active().unwrap().doc.styles.para("H/A").is_some(), "the group is renamed");
+        assert!(!open(&h, "H"), "the renamed group stays collapsed");
+        assert!(!open(&h, "H/S"), "and so does its subgroup");
     }
 }
