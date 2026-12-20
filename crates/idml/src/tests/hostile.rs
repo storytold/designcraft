@@ -128,3 +128,25 @@ fn ordinary_nesting_imports_whole() {
     assert!(!imported.warnings.iter().any(|w| w.contains("nested too deeply")), "{:?}", imported.warnings);
     assert_eq!(imported.document.spreads[0].items.iter().map(|i| group_depth(i)).max(), Some(20));
 }
+
+/// Opacity that isn't a number or lies outside 0–100 % in a level's `BlendingSetting` is dropped
+/// or clamped: the fill level stays a finite opacity in 0–1.
+#[test]
+fn out_of_range_level_opacity_is_clamped_or_dropped() {
+    let rect = |name: &str, opacity: &str| {
+        format!(
+            r#"<Rectangle Self="{name}" Name="{name}"><FillTransparencySetting><BlendingSetting Opacity="{opacity}"/></FillTransparencySetting></Rectangle>"#
+        )
+    };
+    let spread = [rect("nan", "NaN"), rect("negative", "-50"), rect("huge", "1e9")].concat();
+    let imported = import_on_a_small_stack(in_spread(&spread)).unwrap();
+    let fill = |name: &str| {
+        let it =
+            imported.document.spreads.iter().flat_map(|s| s.items.iter()).find(|i| i.name == name).unwrap_or_else(|| panic!("{name} not imported"));
+        it.levels.fill.opacity
+    };
+    for name in ["nan", "negative", "huge"] {
+        assert!(fill(name).is_finite() && (0.0..=1.0).contains(&fill(name)), "{name}: {}", fill(name));
+    }
+    assert!(fill("negative") < fill("huge"));
+}
