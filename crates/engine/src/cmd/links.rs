@@ -40,7 +40,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink…",
             ["Window", "Links"],
             None,
-            "{path: string, exactly one of asset: id | item: id | story: id, preserveDimensions?: bool (default: the Relink Preserves Image Dimensions preference), findOthers?: bool (default false)} → {name, warnings, asset?, item?, others?: {relinked, notFound: [names]}} — asset relinks every placement of a graphic; item relinks only that placed graphic; asset/item graphic relink keeps the selected PDF page and errors if it is missing. Each relinked placement takes the new file's size: a frame with auto-fit fits it again; else with preserveDimensions it fits the old graphic's box, centred and undistorted; else it keeps its scale, rotation and top-left corner and the frame crops it. A relink to a flat raster (JPEG, PNG, GIF, WebP, BMP, by the file's bytes; a TIFF may have layers) clears the relinked placements' layer options, and an asset relink fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. story imports another text file into the linked story. findOthers, when the relinked graphic was missing: every other missing graphic is relinked in the same undo step, with the same size and layer-options rules, to the first file found where the relink's folder change moves its link, else to a file of its name in the new file's folder; a file counts when it is a regular file this session may read and holds the bytes the graphic recorded (a same-named file with other contents stays missing); `others` counts those relinked and names those still missing",
+            "{path: string, asset|item|story (exactly one, an id), preserveDimensions?: bool (default: the Relink Preserves Image Dimensions preference), findOthers?: bool (default false)} → {name, warnings, asset?, item?, others?: {relinked, notFound: [names]}} — asset relinks every placement of a graphic; item relinks only that placed graphic; asset/item graphic relink keeps the selected PDF page and errors if it is missing. Each relinked placement takes the new file's size: a frame with auto-fit fits it again; else with preserveDimensions it fits the old graphic's box, centred and undistorted; else it keeps its scale, rotation and top-left corner and the frame crops it. A relink to a flat raster (JPEG, PNG, GIF, WebP, BMP, by the file's bytes; a TIFF may have layers) clears the relinked placements' layer options, and an asset relink fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. story imports another text file into the linked story. findOthers, when the relinked graphic was missing: every other missing graphic is relinked in the same undo step, with the same size and layer-options rules, to the first file found where the relink's folder change moves its link, else to a file of its name in the new file's folder; a file counts when it is a regular file this session may read and holds the bytes the graphic recorded (a same-named file with other contents stays missing); `others` counts those relinked and names those still missing",
             has_doc,
             relink
         ),
@@ -96,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Unlink",
             ["Window", "Links"],
             None,
-            "{exactly one of asset: id | item: id | story: id} → {name, asset?, warning?} — the graphic stops following its file: the bytes the document has (a modified file's newer bytes are not read) become embedded with no link record; a missing file's preview (at most 1024 px) is kept instead, with a warning, and with no preview it fails; item unlinks only that placement (a shared graphic's other placements stay linked); story stops following its text file (as links.embed {story})",
+            "{asset|item|story (exactly one, an id)} → {name, asset?, warning?} — the graphic stops following its file: the bytes the document has (a modified file's newer bytes are not read) become embedded with no link record; a missing file's preview (at most 1024 px) is kept instead, with a warning, and with no preview it fails; item unlinks only that placement (a shared graphic's other placements stay linked); story stops following its text file (as links.embed {story})",
             has_doc,
             unlink::unlink
         ),
@@ -110,7 +110,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             search::find_missing
         ),
-        cmd!(noundo "links.goTo", "Go To Link", ["Window", "Links"], None, "{exactly one of asset: id | item: id | story: id} — selects all frames showing an asset, one placed graphic, or the linked text", has_doc, |s, p| {
+        cmd!(noundo "links.goTo", "Go To Link", ["Window", "Links"], None, "{asset|item|story (exactly one, an id)} — selects all frames showing an asset, one placed graphic, or the linked text", has_doc, |s, p| {
             let selector = link_selector(p, "links.goTo")?;
             let st = s.doc_mut()?;
             let ids = match selector {
