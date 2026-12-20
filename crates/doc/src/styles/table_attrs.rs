@@ -244,6 +244,8 @@ impl CellStrokeAttrs {
             kind: self.kind.as_ref().map(|_| stroke.kind.clone()),
             gap_color: self.gap_color.as_ref().map(|_| stroke.gap_color.clone()),
             gap_tint: self.gap_tint.map(|_| stroke.gap_tint),
+            overprint: self.overprint.map(|_| stroke.overprint),
+            gap_overprint: self.gap_overprint.map(|_| stroke.gap_overprint),
         }
     }
 }
@@ -258,6 +260,8 @@ impl CellStrokeAttrs {
             kind: self.kind.clone().filter(|v| *v != stroke.kind),
             gap_color: self.gap_color.clone().filter(|v| *v != stroke.gap_color),
             gap_tint: self.gap_tint.filter(|v| !same_tint(*v, stroke.gap_tint)),
+            overprint: self.overprint.filter(|v| *v != stroke.overprint),
+            gap_overprint: self.gap_overprint.filter(|v| *v != stroke.gap_overprint),
         }
     }
 
@@ -270,6 +274,8 @@ impl CellStrokeAttrs {
             kind: self.kind.clone().filter(|_| mask.kind.is_none()),
             gap_color: self.gap_color.clone().filter(|_| mask.gap_color.is_none()),
             gap_tint: self.gap_tint.filter(|_| mask.gap_tint.is_none()),
+            overprint: self.overprint.filter(|_| mask.overprint.is_none()),
+            gap_overprint: self.gap_overprint.filter(|_| mask.gap_overprint.is_none()),
         }
     }
 }

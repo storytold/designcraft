@@ -202,6 +202,8 @@ fn stroke_attrs(stroke: &CellStroke) -> designcraft_doc::CellStrokeAttrs {
         kind: Some(stroke.kind.clone()),
         gap_color: Some(stroke.gap_color.clone()),
         gap_tint: Some(stroke.gap_tint),
+        overprint: Some(stroke.overprint),
+        gap_overprint: Some(stroke.gap_overprint),
     }
 }
 
