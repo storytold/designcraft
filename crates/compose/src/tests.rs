@@ -17492,6 +17492,28 @@ fn footer_rows_follow_where_the_table_continues() {
     assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
     let frag = &cs.frames[0].tables[0];
     assert!(frag.cell(0, 0).is_none() && frag.cell(2, 0).is_some(), "no header, both body rows");
+
+    // Headers and footers once per frame, two 100 pt columns: the 80 pt row goes on in the
+    // second column, which shows no header and holds the row and the last footer, so the first
+    // column ends with no footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([30.0, 30.0, 80.0, 20.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.header_break = Break::OncePerFrame;
+    t.options.footer_break = Break::OncePerFrame;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags = &cs.frames[0].tables;
+    assert_eq!(frags.len(), 2, "one fragment per column");
+    assert!(frags[0].cell(3, 0).is_none(), "the first column ends with no footer");
+    assert!(frags[1].cell(0, 0).is_none() && frags[1].cell(3, 0).is_some(), "the second column: no header, the footer");
 }
 
 #[test]
