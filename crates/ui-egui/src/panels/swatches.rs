@@ -931,6 +931,13 @@ mod framework {
         if count > 1 { tr(lang, "Delete {n} Swatches").replace("{n}", &count.to_string()) } else { tr(lang, "Delete Swatch").to_owned() }
     }
 
+    /// Why Delete Swatch refuses the selection `keys`: it holds both swatch rows and colour group rows.
+    fn mixed(lang: &str, keys: &[RowKey]) -> Option<String> {
+        let groups = keys.iter().any(|k| matches!(k, RowKey::Group(_)));
+        let swatches = keys.iter().any(|k| matches!(k, RowKey::Swatch { .. }));
+        (groups && swatches).then(|| tr(lang, "Select swatches or color groups, not both").to_owned())
+    }
+
     /// Why `names` can't be deleted: one of them is a special swatch.
     fn undeletable(lang: &str, doc: &designcraft_doc::Document, names: &[String]) -> Option<String> {
         names.iter().any(|n| doc.swatch(n).is_some_and(|w| w.locked)).then(|| tr(lang, "Special swatches can't be deleted").to_owned())
@@ -1163,7 +1170,8 @@ mod framework {
                     }
                     Divider::horizontal().show(ui);
                     let delete = MenuItem::new(delete_label(lang, selected.len())).id_salt("Delete Swatch");
-                    let delete = match undeletable(lang, doc, &selected) {
+                    let refusal = if picked.contains(key) { mixed(lang, picked.keys()) } else { None };
+                    let delete = match refusal.or_else(|| undeletable(lang, doc, &selected)) {
                         Some(reason) => delete.disabled_reason(reason),
                         None => delete,
                     };
@@ -1236,7 +1244,7 @@ mod framework {
     fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, identity: (u64, u64), fill_cur: Option<&str>) {
         let lang = app.ui.language.clone();
         let selected: Vec<String> = swatch_names(app.ui.lists.swatches.of(identity).keys()).into_iter().filter(|n| doc.swatch(n).is_some()).collect();
-        let reason = undeletable(&lang, doc, &selected);
+        let reason = mixed(&lang, app.ui.lists.swatches.of(identity).keys()).or_else(|| undeletable(&lang, doc, &selected));
         let front = if app.ui.stroke_front { "stroke" } else { "fill" };
         let button = |ui: &mut Ui, action: FooterAction, targets: &[String], label: String, enabled: bool, reason: Option<String>| {
             let tip = TooltipSpec::new(label.clone()).disabled_text(reason.clone().unwrap_or_else(|| label.clone()));
@@ -4018,7 +4026,8 @@ mod framework_panel_tests {
     }
 
     /// A plain click applies its swatch; Cmd- and Shift-clicks only select, so the object's fill stays. The footer's
-    /// Delete then removes every selected swatch in one `swatch.delete` and one undo step, which Undo restores.
+    /// Delete then removes every selected swatch in one `swatch.delete` and one undo step, which Undo restores. With a
+    /// colour group row also picked, Delete is disabled.
     #[test]
     fn installed_modified_clicks_only_select_and_delete_takes_every_selected_swatch_in_one_undo() {
         let mut app = app_with_frame();
@@ -4060,6 +4069,26 @@ mod framework_panel_tests {
         h.state_mut().app.run("edit.undo", json!({})).unwrap();
         steps(&mut h, 2);
         assert_eq!(h.state().app.session.active().unwrap().doc.swatches, before);
+
+        // A colour group row picked with a swatch row: Delete refuses, says why, and deletes nothing.
+        use egui_kittest::kittest::NodeT as _;
+        h.state_mut().app.run("swatch.newColorGroup", json!({"name": "Kit"})).unwrap();
+        steps(&mut h, 2);
+        wait(&mut h);
+        let at = chip(&h, "Port Two");
+        click_holding(&mut h, at, Modifiers::COMMAND);
+        wait(&mut h);
+        let at = row(&h, "Kit").expect("the group's row").center();
+        click_holding(&mut h, at, Modifiers::COMMAND);
+        let delete = h.get_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Delete")));
+        assert!(delete.accesskit_node().is_disabled(), "a mixed selection disables Delete");
+        let reason = "Select swatches or color groups, not both";
+        assert!(delete.accesskit_node().description().is_some_and(|d| d.contains(reason)), "and says why");
+        let groups = h.state().app.session.active().unwrap().doc.color_groups.len();
+        let at = delete.rect().center();
+        click_at(&mut h, at);
+        let doc = &h.state().app.session.active().unwrap().doc;
+        assert!(doc.swatch("Port Two").is_some() && doc.color_groups.len() == groups, "nothing goes");
     }
 
     /// The Gradient panel's Type is a framework Select: Radial makes the selection's gradient radial.
