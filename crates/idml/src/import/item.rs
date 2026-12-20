@@ -433,7 +433,8 @@ impl<'r> Importer<'r> {
     /// Object › Image Color Settings of a placed raster image: its `ImageRenderingIntent` and
     /// its `<Properties><Profile>`. `UseColorSettings` is the document's image intent; `$ID/None`,
     /// an empty or no profile is no profile setting, `$ID/Embedded` the file's own profile and any
-    /// other value a profile by name. `None` when the image sets neither.
+    /// other value a profile by name. `None` when the image sets neither, or only `$ID/Embedded`
+    /// (which is what no setting reads).
     fn image_color(&mut self, g: &El) -> Option<designcraft_doc::ImageColor> {
         use designcraft_color::cms::Intent;
         use designcraft_doc::{ImageColor, ImageProfile};
@@ -461,8 +462,9 @@ impl<'r> Importer<'r> {
         };
         // With an intent but no profile setting the profile is `Embedded`: like no setting, it
         // reads the file's own profile when it has a usable one and the document's otherwise.
+        // `Embedded` without an intent of its own is no setting.
         match (profile, intent) {
-            (None, None) => None,
+            (None | Some(ImageProfile::Embedded), None) => None,
             (profile, intent) => Some(ImageColor { profile: profile.unwrap_or(ImageProfile::Embedded), intent }),
         }
     }

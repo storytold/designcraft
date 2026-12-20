@@ -441,8 +441,13 @@ impl<'a> Ex<'a> {
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
         }
-        if let Some(designcraft_doc::ImageProfile::Named(name)) = color.map(|c| &c.profile) {
-            props.push(p("Profile", "string", name.clone()));
+        match color.map(|c| &c.profile) {
+            Some(designcraft_doc::ImageProfile::Named(name)) => props.push(p("Profile", "string", name.clone())),
+            Some(designcraft_doc::ImageProfile::DocumentDefault) => self.warnings.push(format!(
+                "image {}: Image Color Settings' Use Document Default is not written to IDML; the image reads its embedded profile when opened again",
+                asset.name
+            )),
+            _ => {}
         }
         let [left, top, right, bottom] = bounds;
         props.push(El::new("GraphicBounds").attr("Left", num(left)).attr("Top", num(top)).attr("Right", num(right)).attr("Bottom", num(bottom)));

@@ -610,8 +610,9 @@ fn an_embedded_wmf_draws_its_bitmap() {
 }
 
 /// Object › Image Color Settings (`ImageRenderingIntent`, `<Properties><Profile>`): an intent and
-/// a named profile come in and go back out; `UseColorSettings` and `$ID/None` are no setting,
-/// and an image without a setting writes neither.
+/// a named profile come in and go back out; `UseColorSettings`, `$ID/None` and `$ID/Embedded`
+/// without an intent are no setting, and an image without a setting writes neither. Use
+/// Document Default isn't written: a save reports it as a loss.
 #[test]
 fn image_colour_settings_survive_a_round_trip() {
     use designcraft_color::cms::Intent;
@@ -631,6 +632,7 @@ fn image_colour_settings_survive_a_round_trip() {
         frame(2, 100.0, 0.0, &set(2, "UseColorSettings", "$ID/None")),
         frame(3, 200.0, 0.0, &set(3, "AbsoluteColorimetric", "$ID/Embedded")),
         frame(4, 300.0, 0.0, &image(4, PHOTO, None)),
+        frame(5, 400.0, 0.0, &set(5, "UseColorSettings", "$ID/Embedded")),
     ];
     let colors = |d: &Document| {
         let mut v: Vec<(f64, Option<ImageColor>)> =
@@ -643,16 +645,28 @@ fn image_colour_settings_survive_a_round_trip() {
         None,
         Some(ImageColor { profile: ImageProfile::Embedded, intent: Some(Intent::AbsoluteColorimetric) }),
         None,
+        None,
     ];
     let d = import_idml_with(&package(&frames), &reader).unwrap();
     assert_eq!(colors(&d), want);
+    assert!(!crate::unwritten(&d).color_profiles);
 
     let out = export_idml_with(&d, &ExportOptions::default());
     let spreads = zip_text(&out, "Spreads/");
     let images: Vec<&str> = spreads.split("<Image ").skip(1).map(|s| s.split('>').next().unwrap_or("")).collect();
-    assert_eq!(images.len(), 4);
+    assert_eq!(images.len(), 5);
     assert_eq!(images.iter().filter(|e| e.contains("ImageRenderingIntent=")).count(), 2, "{images:?}");
     assert_eq!(spreads.matches("<Profile").count(), 1, "{spreads}");
     assert!(spreads.contains(&format!(r#"<Profile type="string">{FOGRA}</Profile>"#)), "{spreads}");
     assert_eq!(colors(&import_idml_with(&out, &reader).unwrap()), want);
+
+    let mut d = d;
+    for it in &mut std::sync::Arc::make_mut(&mut d.spreads[0]).items {
+        if let Content::Graphic(g) = &mut std::sync::Arc::make_mut(it).content {
+            g.color = Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None });
+        }
+    }
+    assert!(crate::unwritten(&d).color_profiles, "Use Document Default is an IDML loss");
+    let (_, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.iter().any(|w| w.contains("Use Document Default")), "{warnings:?}");
 }
