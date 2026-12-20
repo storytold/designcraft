@@ -238,7 +238,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Row",
             [],
             Some("Cmd+9"),
-            "{where?: above|below, count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{where?: above|below, count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_row(s, p, None)
         ),
@@ -247,7 +247,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Row Above",
             ["Table", "Insert"],
             None,
-            "{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_row(s, p, Some(true))
         ),
@@ -256,7 +256,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Row Below",
             ["Table", "Insert"],
             None,
-            "{count? (1; a whole number from 1 to 1000), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_row(s, p, Some(false))
         ),
@@ -265,7 +265,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Column",
             [],
             Some("Cmd+Alt+9"),
-            "{where?: left|right, count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{where?: left|right, count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_col(s, p, None)
         ),
@@ -274,7 +274,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Column Left",
             ["Table", "Insert"],
             None,
-            "{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_col(s, p, Some(true))
         ),
@@ -283,7 +283,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Insert Column Right",
             ["Table", "Insert"],
             None,
-            "{count? (1; a whole number from 1 to 1000), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             |s, p| insert_col(s, p, Some(false))
         ),

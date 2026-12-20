@@ -409,7 +409,7 @@ pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn insert_row(s: &mut Session, p: &Value, above: Option<bool>) -> Result<Value> {
     let g = target(s, p, "table.insertRow")?;
     let above = above.unwrap_or(str_param(p, "where") == Some("above"));
-    let n = count(p, "table.insertRow")?;
+    let n = count(p, "table.insertRow", designcraft_doc::MAX_TABLE_ROWS)?;
     // The new rows copy the target's first row above it, its last below it.
     let (at, src) = if above { (g.range.r0, g.range.r0) } else { (g.range.r1 + 1, g.range.r1) };
     edit_table_inserting(s, &g, "table.insertRow", (at, n, true), |t| {
@@ -471,7 +471,7 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
         .story(g.story)
         .and_then(|st| st.find_table(g.table))
         .is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft);
-    let n = count(p, "table.insertColumn")?;
+    let n = count(p, "table.insertColumn", designcraft_doc::MAX_TABLE_COLS)?;
     // In logical order: the new columns copy the target's first column before it, its last after it.
     let (at, src) = if left != rtl { (g.range.c0, g.range.c0) } else { (g.range.c1 + 1, g.range.c1) };
     let width = p.get("width").and_then(Value::as_f64);
