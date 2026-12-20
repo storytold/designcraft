@@ -9,11 +9,17 @@ use designcraft_doc::{Asset, AssetId};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, cmd, has_doc, str_param};
-use crate::{Result, Session};
+use crate::{Result, Session, presets};
 
-fn state() -> Value {
+/// The first preset (built-ins, then user presets) that `st` equals, by `presets::matches`.
+fn matching_preset(s: &Session, st: &ColorSettings) -> Option<String> {
+    presets::names::<ColorSettings>(s).into_iter().map(|l| l.name).find(|name| presets::matches(s, name, st))
+}
+
+fn state(s: &Session) -> Value {
     let st = cms::working();
     json!({
+        "preset": matching_preset(s, &st),
         "rgb": st.rgb,
         "cmyk": st.cmyk,
         "intent": st.intent.id(),
@@ -34,7 +40,11 @@ fn policy(p: &Value, key: &str) -> Result<Option<Policy>> {
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut st: ColorSettings = cms::working();
+    // A named preset applies first; the other params then override it.
+    let mut st: ColorSettings = match str_param(p, "preset") {
+        Some(name) => presets::get::<ColorSettings>(s, name).ok_or_else(|| bad("color.settings", format!("unknown preset `{name}`")))?,
+        None => cms::working(),
+    };
     if let Some(v) = str_param(p, "rgb") {
         st.rgb = v.to_string();
     }
@@ -70,7 +80,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     cms::set_working(&st).map_err(|e| bad("color.settings", e.to_string()))?;
     s.sync_color();
-    Ok(state())
+    Ok(state(s))
 }
 
 /// A colour model's name in messages.
@@ -194,7 +204,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Settings",
             [],
             None,
-            "{rgb?: working RGB profile, cmyk?: working CMYK profile, intent?: perceptual|relative|saturation|absolute, bpc?: bool, enabled?: bool (colour management on; off: sRGB and Device CMYK, profiles ignored), rgbPolicy?: off|preserve|convert, cmykPolicy?: off|preserve|preserveNumbers|convert, askOpenMismatch?: bool, askPasteMismatch?: bool, askOpenMissing?: bool} → {rgb, cmyk, intent, bpc, enabled, rgbPolicy, cmykPolicy, askOpenMismatch, askPasteMismatch, askOpenMissing, engine, profiles} — the working settings; documents' own profiles apply on top of them",
+            "{rgb?: working RGB profile, cmyk?: working CMYK profile, intent?: perceptual|relative|saturation|absolute, bpc?: bool, enabled?: bool (colour management on; off: sRGB and Device CMYK, profiles ignored), rgbPolicy?: off|preserve|convert, cmykPolicy?: off|preserve|preserveNumbers|convert, askOpenMismatch?: bool, askPasteMismatch?: bool, askOpenMissing?: bool, preset?: name of a Color Settings preset (applies first; the other params override it)} → {preset: the preset the settings equal, or null, rgb, cmyk, intent, bpc, enabled, rgbPolicy, cmykPolicy, askOpenMismatch, askPasteMismatch, askOpenMissing, engine, profiles} — the working settings; documents' own profiles apply on top of them",
             always,
             set
         ),
