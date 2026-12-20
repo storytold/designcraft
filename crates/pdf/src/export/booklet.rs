@@ -145,6 +145,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         variants: HashMap::new(),
         kept_layers: HashMap::new(),
         has_optional_content: false,
+        show_groups: HashMap::new(),
         #[cfg(test)]
         pdf_preparations: 0,
         layer_error: None,

@@ -361,6 +361,13 @@ pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
     #[cfg(test)]
     crate::export::registration_tests::REGISTRATIONS.with(|count| count.set(count.get() + 1));
     let pdf = Pdf::new(bytes.to_vec()).map_err(|_| invalid())?;
+    let root = pdf.xref().root_id();
+    let catalog = pdf.xref().get::<Dict<'_>>(root).ok_or_else(invalid)?;
+    // Groups the export itself starts hidden (a Hidden Until Triggered button's) stay hidden.
+    let off: HashSet<ObjectIdentifier> = match catalog.get::<Dict<'_>>(b"OCProperties").and_then(|p| p.get::<Dict<'_>>(b"D")) {
+        Some(config) => references(&config, b"OFF")?.into_iter().collect(),
+        None => HashSet::new(),
+    };
     let mut groups = Vec::new();
     let mut changes = Vec::new();
     for object in pdf.objects() {
@@ -371,7 +378,7 @@ pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
         // Resource-only OCGs without a catalog configuration are visible by default.
         let hidden = if dict.contains_key(MARKER) { dict.get::<bool>(MARKER).ok_or_else(invalid)? } else { false };
         let id = dict.obj_id().ok_or_else(invalid)?;
-        groups.push((id, hidden));
+        groups.push((id, hidden || off.contains(&id)));
         changes.push((id, edited(&dict, &[(MARKER, b"")])?));
     }
     if groups.is_empty() {
@@ -388,8 +395,6 @@ pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
     };
     let all = refs(false);
     let properties = format!("<</OCGs[{all}]/D<</Name(Placed PDF layers)/BaseState/ON/OFF[{}]/Order[{all}]>>>>", refs(true));
-    let root = pdf.xref().root_id();
-    let catalog = pdf.xref().get::<Dict<'_>>(root).ok_or_else(invalid)?;
     changes.push((root, edited(&catalog, &[(b"OCProperties", properties.as_bytes())])?));
     append(bytes, &changes, root)
 }

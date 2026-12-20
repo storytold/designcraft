@@ -99,6 +99,9 @@ pub(crate) struct Exporter<'a> {
     /// layers and named layers: refusals are remembered too, so they aren't prepared again.
     kept_layers: HashMap<(AssetId, Vec<String>, Vec<String>), bool>,
     has_optional_content: bool,
+    /// Interactive PDF: the optional content group of each item a button shows or hides, or that
+    /// starts hidden (Hidden Until Triggered); the walk draws the item inside it.
+    pub(crate) show_groups: HashMap<designcraft_doc::ItemId, krilla::optional_content::OcgId>,
     #[cfg(test)]
     pdf_preparations: usize,
     layer_error: Option<PdfError>,
