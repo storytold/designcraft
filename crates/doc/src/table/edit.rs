@@ -35,7 +35,7 @@ impl Table {
         if at == 0 && row.kind == RowKind::Footer {
             row.kind = RowKind::Body;
         }
-        let template: Vec<Cell> = (0..nc).map(|c| self.cell(src, c).map(Cell::new_like).unwrap_or_default()).collect();
+        let template: Vec<Cell> = (0..nc).map(|c| self.cell(src, c).map(new_track_cell).unwrap_or_default()).collect();
         let regions: Vec<_> = self
             .regions()
             .into_iter()
@@ -157,13 +157,13 @@ impl Table {
         for r in 0..self.nrows() {
             for c in 0..nc {
                 if c == at {
-                    let t = self.cells[r * nc + src].new_like();
+                    let t = new_track_cell(&self.cells[r * nc + src]);
                     cells.extend(std::iter::repeat_n(t, n));
                 }
                 cells.push(self.cells[r * nc + c].clone());
             }
             if at == nc {
-                let t = self.cells[r * nc + src].new_like();
+                let t = new_track_cell(&self.cells[r * nc + src]);
                 cells.extend(std::iter::repeat_n(t, n));
             }
         }
@@ -614,4 +614,10 @@ impl Table {
         }
         Ok((n, new_side))
     }
+}
+
+/// A cell of an added row or column, formatted like `like` but empty: no text and no picture,
+/// and linked to its table style's region styles.
+fn new_track_cell(like: &Cell) -> Cell {
+    Cell { graphic: None, ..like.new_like() }
 }

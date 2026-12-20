@@ -159,16 +159,9 @@ fn radios(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, entries: &[(Strin
 /// OK: sorts the rows the dialog was opened for. A refusal keeps the dialog open with the reason as its status line,
 /// announced.
 pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    // The table belongs to the document the dialog was opened for: that document becomes active first, and when it
-    // has closed, nothing is sorted. A reverted or edited document is refused.
-    let has_uid = d.fields.get("uid").and_then(Value::as_u64).is_some();
-    match super::table_forms::draft_document(app, &d)? {
-        Some(i) if app.session.active_index() != Some(i) => {
-            app.run("file.activate", json!({"index": i}))?;
-        }
-        None if has_uid => return Ok(Value::Null),
-        _ => {}
-    }
+    // The table belongs to the document the dialog was opened for: that document becomes active first. A closed,
+    // reverted or edited document is refused.
+    super::table_forms::activate_draft_document(app, &d, "Sort")?;
     let column = |key: &str| d.s(key).parse::<u64>().map_or(Value::Null, |c| json!(c));
     let p = json!({
         "story": d.fields.get("story"),
