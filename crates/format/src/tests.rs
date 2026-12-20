@@ -127,7 +127,7 @@ fn one_version_4_reader_keeps_both_explicit_all_on_and_graphic_layer_options() {
     let options = GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() };
     let set_options = |d: &mut Document, value: Option<GraphicLayerOptions>| {
         let Some(Content::Graphic(g)) = d.item_mut(layered).map(|it| &mut it.content) else { panic!("placed graphic") };
-        g.layer_options = value;
+        g.layer_options = value.map(Box::new);
     };
     set_options(&mut d, Some(options.clone()));
     d.item_mut(all_on).unwrap().pdf_layer_override = true;
@@ -139,7 +139,7 @@ fn one_version_4_reader_keeps_both_explicit_all_on_and_graphic_layer_options() {
     let reopened = load(&bytes).unwrap();
     let it = reopened.item(all_on).unwrap();
     assert!(it.pdf_layer_override && it.pdf_hidden_layers.is_empty(), "explicit all-on survives");
-    assert_eq!(reopened.item(layered).unwrap().graphic().unwrap().layer_options.as_ref(), Some(&options), "graphic layer options survive");
+    assert_eq!(reopened.item(layered).unwrap().graphic().unwrap().layer_options.as_deref(), Some(&options), "graphic layer options survive");
     assert_eq!(required_version(&reopened), 4);
     // Either feature alone needs version 4; dropping both restores the older requirement.
     set_options(&mut d, None);
@@ -212,7 +212,7 @@ fn one_place_picks_the_oldest_reader_that_keeps_the_document() {
     let id = place(&mut d, aid, 0.0);
     assert_eq!(required_version(&d), 3, "EPS sources alone keep the version 3 reader");
     let Some(Content::Graphic(g)) = d.item_mut(id).map(|it| &mut it.content) else { panic!("placed graphic") };
-    g.layer_options = Some(GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() });
+    g.layer_options = Some(Box::new(GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() }));
     assert_eq!(required_version(&d), 4, "retained graphic layer options need version 4 even with EPS");
     assert_eq!(required_version(&load(&save(&d).unwrap()).unwrap()), 4);
 }

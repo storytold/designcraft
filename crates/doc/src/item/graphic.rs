@@ -73,7 +73,7 @@ impl GraphicLayerOptions {
 #[serde(rename_all = "camelCase")]
 pub struct Graphic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_options: Option<GraphicLayerOptions>,
+    pub layer_options: Option<Box<GraphicLayerOptions>>,
     pub asset: AssetId,
     /// Natural size of the graphic in points (pixels at its resolution, or PDF page size).
     pub size: (f64, f64),
@@ -103,6 +103,10 @@ pub struct Graphic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<ImageColor>,
 }
+
+// A nested IDML import builds items on the stack at each level, so a larger Graphic (the largest
+// Content variant) overflows the importer's hostile-nesting test.
+const _: () = assert!(std::mem::size_of::<Graphic>() <= 344);
 
 /// A placed raster image's own colour settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

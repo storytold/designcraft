@@ -257,7 +257,7 @@ impl Exporter<'_> {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
         // A choice of our own takes precedence, so the kept options aren't honoured: warn too.
-        let imported = g.layer_options.as_ref();
+        let imported = g.layer_options.as_deref();
         // PDF/A-2b keeps its raster path for layer choices: archival validation was not extended
         // to optional-content changes, so a choice kept from import isn't rewritten into the file.
         let opts = imported.filter(|_| hidden.is_none() && self.opts.standard != Standard::PdfA2b);

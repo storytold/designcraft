@@ -607,7 +607,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             pending.extend(it.children().iter().rev().map(|child| (child.as_ref(), xf)));
             let page = page_of(d, SpreadRef::Doc(si), it, parent);
             if let Content::Graphic(g) = &it.content
-                && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+                && g.layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
             {
                 out.push(Issue {
                     severity: "warning",

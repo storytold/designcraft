@@ -194,7 +194,7 @@ fn malformed_native_graphic_layer_parents_cannot_cycle_or_overflow_xml_depth() {
         options.parents.push(Some(i.saturating_sub(1)));
     }
     options.parents[1] = Some(usize::MAX);
-    g.layer_options = Some(options);
+    g.layer_options = Some(Box::new(options));
     let reopened = import_idml(&export_idml(&d)).unwrap();
     assert_eq!(reopened.spreads[0].items[0].graphic().unwrap().layer_options.as_ref().unwrap().layers.len(), 300);
 }
@@ -205,11 +205,11 @@ fn closed_graphic_layer_subtrees_cannot_reorder_native_layers() {
     let Content::Graphic(g) = &mut std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut d.spreads[0]).items[0]).content else {
         panic!("graphic")
     };
-    g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+    g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions {
         layers: ["A", "B", "C", "D"].into_iter().map(|name| std::collections::BTreeMap::from([("Name".into(), name.into())])).collect(),
         parents: vec![None, None, Some(0), Some(2)],
         ..Default::default()
-    });
+    }));
     let reopened = import_idml(&export_idml(&d)).unwrap();
     let options = reopened.spreads[0].items[0].graphic().unwrap().layer_options.as_ref().unwrap();
     assert_eq!(options.layers.iter().map(|a| a["Name"].as_str()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
@@ -228,7 +228,8 @@ fn graphic_layer_attributes_from_native_data_cannot_inject_xml_or_self_ids() {
         ("xmlns".into(), "urn:injected".into()),
         ("bad\" injected=\"true".into(), "invalid".into()),
     ]);
-    g.layer_options = Some(designcraft_doc::GraphicLayerOptions { attributes: attributes.clone(), layers: vec![attributes], ..Default::default() });
+    g.layer_options =
+        Some(Box::new(designcraft_doc::GraphicLayerOptions { attributes: attributes.clone(), layers: vec![attributes], ..Default::default() }));
     let out = export_idml(&d);
     let xml = zip_text(&out, "Spreads/");
     assert!(!xml.contains("injected-id") && !xml.contains("injected=") && !xml.contains("urn:injected"));

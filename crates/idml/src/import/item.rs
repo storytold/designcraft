@@ -468,12 +468,14 @@ impl<'r> Importer<'r> {
     }
 
     fn graphic(&mut self, g: &El, model: &craft_idml::model::Graphic) -> Content {
-        let layer_options = model.layer_options().map(|options| designcraft_doc::GraphicLayerOptions {
-            attributes: options.attributes.into_iter().collect(),
-            layers: options.layers.into_iter().map(IntoIterator::into_iter).map(Iterator::collect).collect(),
-            parents: options.parents,
+        let layer_options = model.layer_options().map(|options| {
+            Box::new(designcraft_doc::GraphicLayerOptions {
+                attributes: options.attributes.into_iter().collect(),
+                layers: options.layers.into_iter().map(IntoIterator::into_iter).map(Iterator::collect).collect(),
+                parents: options.parents,
+            })
         });
-        if layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
+        if layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
             self.warnings.push(format!("graphic {}: {}", model.self_id().unwrap_or("(unnamed)"), designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING));
         }
         let gxf = Affine::new(model.item_transform());

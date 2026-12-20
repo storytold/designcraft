@@ -521,7 +521,7 @@ fn an_anchored_placement_in_a_rasterised_frame_still_warns_of_its_layer_choice()
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
-            layer_options: Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer], ..Default::default() }),
+            layer_options: Some(Box::new(designcraft_doc::GraphicLayerOptions { layers: vec![layer], ..Default::default() })),
             color: None,
         });
         let layer = d.default_layer();
@@ -588,7 +588,7 @@ fn a_placement_under_a_flattened_region_still_warns_of_its_layer_choice() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
-            layer_options: Some(designcraft_doc::GraphicLayerOptions { layers, ..Default::default() }),
+            layer_options: Some(Box::new(designcraft_doc::GraphicLayerOptions { layers, ..Default::default() })),
             color: None,
         });
         d.insert_item(SpreadRef::Doc(0), placed, None).unwrap();

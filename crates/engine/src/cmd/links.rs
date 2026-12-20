@@ -2809,7 +2809,7 @@ mod relink_layer_options_tests {
         s.edit(|d, _| {
             for id in &ids {
                 if let Some(Content::Graphic(g)) = d.item_mut(*id).map(|it| &mut it.content) {
-                    g.layer_options = Some(hidden_layer());
+                    g.layer_options = Some(Box::new(hidden_layer()));
                 }
             }
             Ok(json!({}))
