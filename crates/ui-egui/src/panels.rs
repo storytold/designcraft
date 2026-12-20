@@ -663,7 +663,12 @@ fn show_font_field(
     let catalog = craft_font_catalog::Catalog::global();
     let view = fonts.catalog_view();
     let generation = view.as_ref().map_or_else(|| catalog.generation(), |v| v.generation());
-    let added = recently_added(&ctx, (font_scope(app), generation), || view.as_ref().map_or_else(|| catalog.faces(), |v| v.faces()));
+    // Reading the faces waits for the first font scan: until it ends the set stays empty and unread.
+    let added = if catalog.is_ready() {
+        recently_added(&ctx, (font_scope(app), generation), || view.as_ref().map_or_else(|| catalog.faces(), |v| v.faces()))
+    } else {
+        std::sync::Arc::new(Vec::new())
+    };
     let sets = [FamilySet::new("recentlyAdded", crate::i18n::tr(lang, "Recently Added").to_owned(), &added)];
     let sample = memory.selected.and_then(|(_, text)| text).unwrap_or_else(|| crate::i18n::tr(lang, "Sample").to_owned());
     let labels: Vec<String> = FONT_SAMPLES.iter().map(|(_, label)| crate::i18n::tr(lang, label).to_owned()).collect();
