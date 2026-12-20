@@ -32,9 +32,10 @@ enum Change {
 /// `e.paragraphs` long.
 pub(super) fn apply(s: &mut Session, g: &Tgt, e: &CaptionEdit) -> Result<()> {
     // An edit that changes nothing leaves the document as it is: no undo step, no unsaved mark.
-    let unchanged = s.doc()?.doc.story(g.story).and_then(|st| {
-        let position = st.tables.get(&g.table)?.options.caption_position;
-        let n = st.caption_paras(g.table).len();
+    // The table may be nested in a cell: its caption sits in the host story.
+    let unchanged = s.doc()?.doc.story(g.story).and_then(|root| {
+        let position = root.find_table(g.table)?.options.caption_position;
+        let n = root.table_host(g.table)?.caption_paras(g.table).len();
         Some(e.position.is_none_or(|p| p == position) && e.paragraphs.is_none_or(|k| k == n))
     });
     if unchanged == Some(true) {

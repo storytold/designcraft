@@ -3354,3 +3354,15 @@ fn table_options_refuses_growth_past_the_cell_limit_and_leaves_the_table_alone()
     assert!(err.to_string().contains("cells"), "{err}");
     assert!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap() == &before);
 }
+
+#[test]
+fn an_unchanged_caption_edit_on_a_nested_table_adds_no_undo_step() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let caption = json!({"table": inner, "caption": {"paragraphs": 1, "position": "before"}});
+    s.execute("table.options", &caption).unwrap();
+    let undo = s.doc().unwrap().history.undo.len();
+    s.execute("table.options", &caption).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+}
