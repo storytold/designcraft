@@ -168,7 +168,10 @@ fn graphic_cell(d: &mut Document, table: &mut Table, p: &ImportedPicture) -> boo
     let fresh = AssetId(d.alloc());
     let aid = d.add_asset(Asset { id: fresh, ..asset });
     let Some(cell) = table.cell_mut(p.row, p.col) else { return false };
-    cell.graphic = Some(crate::cmd::table::cell_graphic(aid, (nw, nh), xf, designcraft_doc::Fitting::FitProportionally));
+    // The colour policy applies as it does to a picture placed into a cell.
+    let color = crate::cmd::file::policy_color(&p.bytes);
+    cell.graphic =
+        Some(designcraft_doc::Graphic { color, ..crate::cmd::table::cell_graphic(aid, (nw, nh), xf, designcraft_doc::Fitting::FitProportionally) });
     true
 }
 
@@ -207,4 +210,26 @@ fn requote(story: &mut Story, marks: [char; 4]) {
     }
     story.text = curled;
     story.rev = story.rev.wrapping_add(1);
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use designcraft_doc::build::NewDocument;
+    use designcraft_doc::{ImageColor, ImageProfile, Table};
+    use designcraft_textimport::ImportedPicture;
+
+    /// A spreadsheet picture follows the colour policy as a picture placed into a cell does: with
+    /// RGB set to convert, it is read with the document's profile.
+    #[test]
+    fn a_spreadsheet_picture_follows_the_colour_policy() {
+        let _settings = crate::colormgmt::lock_settings();
+        let mut s = crate::Session::new();
+        s.execute("color.settings", &serde_json::json!({"enabled": true, "rgbPolicy": "convert"})).unwrap();
+        let bytes = designcraft_render::Rendered { width: 4, height: 4, pixels: [200, 90, 30, 255].repeat(16) }.to_png();
+        let mut d = designcraft_doc::Document::new(&NewDocument::default());
+        let mut table = Table::new(1, 1, 1, 0, 0, 100.0);
+        assert!(super::graphic_cell(&mut d, &mut table, &ImportedPicture { row: 0, col: 0, mime: "image/png".into(), bytes }));
+        let color = table.cell(0, 0).and_then(|c| c.graphic.as_ref()).and_then(|g| g.color.clone());
+        assert_eq!(color, Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None }));
+    }
 }
