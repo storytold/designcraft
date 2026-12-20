@@ -67,6 +67,7 @@ pub(super) const CONTEXT_TEXT: &[&str] = &[
     "cmd:type.fillWithPlaceholder",
     "-",
     "menu:Type/Change Case",
+    "ui:app.loadGlyphInFind",
     "-",
     "ui:view.hiddenCharacters",
     "ui:app.storyEditor",
