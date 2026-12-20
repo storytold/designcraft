@@ -139,25 +139,38 @@ mod framework {
             g.dedup();
             g
         };
-        let state = (current.as_deref(), overrides > 0);
         let mut acts: Vec<Act> = Vec::new();
-        let mut create = false;
+        let (mut create, mut trash) = (false, None::<String>);
         ui.push_id(("framework-styles", para, identity), |ui| {
+            // Without text selected, clicking a row picks it in the panel so Delete can target unused styles.
+            let picked_id = ui.make_persistent_id("picked");
+            let mut picked =
+                if current.is_some() { None } else { ui.data(|d| d.get_temp::<String>(picked_id)).filter(|n| names.iter().any(|x| x == n)) };
             Stack::new().id_salt("styles").fill_width().show(ui, |ui, _| {
                 Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 for n in names.iter().filter(|n| !n.contains('/')) {
                     if para && n == designcraft_doc::NO_PARA_STYLE {
                         continue;
                     }
-                    text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
+                    text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), (current.as_deref(), overrides > 0, &mut picked), &groups, &mut acts);
                 }
                 for g in &groups {
                     Section::new(g.clone()).id_salt(("style_group", para, g)).show(ui, |ui, _| {
                         for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                            text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
+                            text_row(
+                                &lang,
+                                ui,
+                                para,
+                                (n.as_str(), shortcuts.get(n)),
+                                (current.as_deref(), overrides > 0, &mut picked),
+                                &groups,
+                                &mut acts,
+                            );
                         }
                     });
                 }
+                let deletable =
+                    current.as_deref().or(picked.as_deref()).filter(|n| !n.starts_with('[') && names.iter().any(|x| x == n)).map(str::to_owned);
                 Row::new().id_salt("styles_footer").fill_width().show(ui, |ui, _| {
                     let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
                     Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
@@ -176,9 +189,22 @@ mod framework {
                             }
                         });
                     create |= create_button(app_label(&lang), ui, para, identity);
+                    if glyph_button(ui, "styles_delete", "trash", &tr("Delete Style"), deletable.is_some(), false).clicked() {
+                        trash = deletable.clone();
+                    }
                 });
             });
+            ui.data_mut(|d| match picked {
+                Some(n) => {
+                    d.insert_temp(picked_id, n);
+                }
+                None => d.remove::<String>(picked_id),
+            });
         });
+        if let Some(n) = trash {
+            let dialog = if para { "deleteParagraphStyle" } else { "deleteCharacterStyle" };
+            acts.push(Act::Delete(dialog, n));
+        }
         if create {
             let cmd = if para { "style.paragraph.create" } else { "style.character.create" };
             let base = if para { "Paragraph Style 1" } else { "Character Style 1" };
@@ -202,15 +228,15 @@ mod framework {
             .clicked()
     }
 
-    /// One text style: a click applies it (⌥ clears overrides), a double click edits it, and the context menu holds
-    /// edit, apply, redefine, break link, move to group and delete. Its shortcut, as (shown, spoken), is dimmed at the
-    /// row's end, as a menu row shows one.
+    /// One text style: a click applies it (⌥ clears overrides) or picks it when no text is selected, a double click
+    /// edits it, and the context menu holds edit, apply, redefine, break link, move to group and delete. Its shortcut,
+    /// as (shown, spoken), is dimmed at the row's end, as a menu row shows one.
     fn text_row(
         lang: &str,
         ui: &mut egui::Ui,
         para: bool,
         (n, shortcut): (&str, Option<&(String, String)>),
-        (current, overridden): (Option<&str>, bool),
+        (current, overridden, picked): (Option<&str>, bool, &mut Option<String>),
         groups: &[String],
         acts: &mut Vec<Act>,
     ) {
@@ -218,6 +244,7 @@ mod framework {
         let shown = n.rsplit('/').next().unwrap_or(n);
         let label = if n.contains('/') { shown } else { crate::i18n::style_name(lang, shown) };
         let is_current = current == Some(n);
+        let is_selected = is_current || picked.as_deref() == Some(n);
         let row_label = format!("{label}{}", if is_current && overridden { "+" } else { "" });
         let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
         let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
@@ -225,7 +252,7 @@ mod framework {
         let button = || {
             let b = Button::new(row_label.clone())
                 .id_salt(("style_row", para, n.to_owned()))
-                .variant(if is_current { CURRENT } else { Variant::GHOST })
+                .variant(if is_selected { CURRENT } else { Variant::GHOST })
                 .align(HAlign::Start)
                 .sizing(Sizing::FillWidth);
             match shortcut {
@@ -250,7 +277,12 @@ mod framework {
         if out.clicks >= 2 && editable {
             acts.push(Act::Options(para, n.to_owned()));
         } else if out.clicked() {
-            acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": out.mods.alt})));
+            if current.is_some() {
+                acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": out.mods.alt})));
+            } else if picked.as_deref() != Some(n) {
+                *picked = Some(n.to_owned());
+                ui.ctx().request_repaint();
+            }
         }
         let _ = Menu::context(row_label, &out.response).id_salt(("style_menu", para, n.to_owned())).show(ui, |ui, _| {
             if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", label), true) {
@@ -1128,5 +1160,126 @@ mod tests {
             let styles = &h.state().session.doc().unwrap().doc.styles;
             assert!(if para { styles.para("Paragraph Style 1").is_none() } else { styles.char_style("Character Style 1").is_none() });
         }
+    }
+
+    /// With no text selected, clicking an unused style picks it without error and enables the trash button;
+    /// built-in styles stay non-deletable, and picks or open delete dialogs do not carry across documents.
+    #[test]
+    fn text_styles_panel_trash_deletes_unused_style_without_selection_and_guards_builtins() {
+        for para in [true, false] {
+            let (create_cmd, builtin, dialog_id) = if para {
+                ("style.paragraph.create", designcraft_doc::BASIC_PARAGRAPH, "deleteParagraphStyle")
+            } else {
+                ("style.character.create", designcraft_doc::NO_CHAR_STYLE, "deleteCharacterStyle")
+            };
+            let has_style = |h: &Harness<'_, DesignApp>, name: &str| {
+                let styles = &h.state().session.active().unwrap().doc.styles;
+                if para { styles.para(name).is_some() } else { styles.char_style(name).is_some() }
+            };
+            let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({})).unwrap();
+            app.run(create_cmd, json!({"name": "Unused"})).unwrap();
+            app.run("file.new", json!({})).unwrap();
+            app.run(create_cmd, json!({"name": "Unused"})).unwrap();
+            app.run("file.activate", json!({"index": 0})).unwrap();
+            let mut h = text_style_harness(app, para, true);
+
+            let trash_disabled =
+                |h: &Harness<'_, DesignApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Style").accesskit_node().is_disabled();
+            assert!(trash_disabled(&h), "disabled until a deletable style is picked");
+
+            // Picking a built-in style does not apply or error and keeps Delete Style disabled.
+            text_style_click(&mut h, builtin);
+            assert!(trash_disabled(&h), "built-in styles cannot be deleted");
+            assert!(h.state().ui.status.is_empty(), "clicking without text selected must not fail apply");
+
+            // Picking a custom unused style enables Delete Style, but only for this document.
+            text_style_click(&mut h, "Unused");
+            assert!(!trash_disabled(&h));
+            assert!(h.state().ui.status.is_empty());
+
+            h.state_mut().run("file.activate", json!({"index": 1})).unwrap();
+            text_style_steps(&mut h, 3);
+            assert!(trash_disabled(&h), "a pick on doc 0 must not leak to doc 1");
+
+            // Open the delete dialog on doc 0, switch to doc 1, and verify confirmation is refused.
+            h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+            text_style_steps(&mut h, 3);
+            text_style_click(&mut h, "Delete Style");
+            let dialog = h.state().ui.dialog.as_ref().expect("the delete dialog opens");
+            assert_eq!((dialog.id.as_str(), dialog.s("name")), (dialog_id, "Unused".to_string()));
+            h.state_mut().run("file.activate", json!({"index": 1})).unwrap();
+            assert!(crate::dialogs::confirm(h.state_mut()).is_err());
+            assert!(has_style(&h, "Unused"), "doc 1's style must remain intact");
+
+            // Confirming on doc 0 deletes the unused style and disables the trash button again.
+            h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+            crate::dialogs::confirm(h.state_mut()).unwrap();
+            text_style_steps(&mut h, 3);
+            assert!(!has_style(&h, "Unused"));
+            assert!(trash_disabled(&h));
+        }
+    }
+
+    /// With text selected, the trash button targets the selected text's custom style and reassigns text on confirm;
+    /// without text selected, keyboard Tab and Space pick an unused style and open the delete dialog via the trash button.
+    #[test]
+    fn text_styles_panel_trash_deletes_selected_text_style_and_works_by_keyboard() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Title"})).unwrap();
+        let story = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        app.run("style.paragraph.create", json!({"name": "Heading"})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Body"})).unwrap();
+        text_style_select(&mut app, story, 0, 5);
+        let mut h = text_style_harness(app, true, true);
+
+        let trash_disabled =
+            |h: &Harness<'_, DesignApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Style").accesskit_node().is_disabled();
+        // Selected text starts in [Basic Paragraph], which cannot be deleted.
+        assert!(trash_disabled(&h));
+
+        // Applying Heading makes it the active style and enables Delete Style.
+        text_style_click(&mut h, "Heading");
+        assert!(!trash_disabled(&h));
+        text_style_click(&mut h, "Delete Style");
+        let dialog = h.state().ui.dialog.as_ref().expect("the delete dialog opens");
+        assert_eq!((dialog.id.as_str(), dialog.s("name")), ("deleteParagraphStyle", "Heading".to_string()));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("replaceWith".into(), json!("Body"));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        text_style_steps(&mut h, 3);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert!(doc.styles.para("Heading").is_none());
+        assert_eq!(doc.story(story).unwrap().paras[0].style, "Body");
+
+        // Clear selection and delete an unused style purely via Tab and Space.
+        h.state_mut().run("edit.deselectAll", json!({})).unwrap();
+        h.state_mut().run("style.paragraph.create", json!({"name": "Temp"})).unwrap();
+        text_style_steps(&mut h, 3);
+        assert!(trash_disabled(&h));
+
+        let tab_to = |h: &mut Harness<'_, DesignApp>, label: &str| {
+            for _ in 0..32 {
+                if h.get_by_role_and_label(egui::accesskit::Role::Button, label).is_focused() {
+                    return;
+                }
+                for pressed in [true, false] {
+                    text_style_event(
+                        h,
+                        egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE },
+                    );
+                }
+                text_style_steps(h, 2);
+            }
+            panic!("Tab did not reach `{label}`");
+        };
+
+        tab_to(&mut h, "Temp");
+        text_style_space(&mut h);
+        assert!(!trash_disabled(&h), "Space on the row picked Temp");
+        tab_to(&mut h, "Delete Style");
+        text_style_space(&mut h);
+        let dialog = h.state().ui.dialog.as_ref().expect("Space on Delete Style opens the delete dialog");
+        assert_eq!((dialog.id.as_str(), dialog.s("name")), ("deleteParagraphStyle", "Temp".to_string()));
     }
 }

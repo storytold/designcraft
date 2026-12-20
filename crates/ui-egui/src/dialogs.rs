@@ -4359,11 +4359,28 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// Refuse confirming a delete-style dialog if the active document changed after it opened.
+fn check_delete_style_doc(app: &mut DesignApp, d: &Dialog, title: &str, require_key: bool) -> Result<(), String> {
+    let doc = d.fields.get("doc");
+    if !require_key && doc.is_none() {
+        return Ok(());
+    }
+    if app.session.active().is_none_or(|st| doc != Some(&json!([st.uid, st.identity_epoch]))) {
+        let message = format!("the active document changed after {title} opened");
+        let mut d = d.clone();
+        d.fields.insert("status".into(), json!(message));
+        app.ui.dialog = Some(d);
+        return Err(message);
+    }
+    Ok(())
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
         id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
         "deleteParagraphStyle" => {
+            check_delete_style_doc(app, &d, "Delete Paragraph Style", false)?;
             let name = d.s("name");
             let replace = d.s("replaceWith");
             app.run(
@@ -4470,13 +4487,7 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "deleteObjectStyle" => {
-            if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
-                let message = "the active document changed after Delete Object Style opened".to_string();
-                let mut d = d;
-                d.fields.insert("status".into(), json!(message));
-                app.ui.dialog = Some(d);
-                return Err(message);
-            }
+            check_delete_style_doc(app, &d, "Delete Object Style", true)?;
             let name = d.s("name");
             let replace = d.s("replaceWith");
             app.run(
@@ -4485,6 +4496,7 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             )
         }
         "deleteCharacterStyle" => {
+            check_delete_style_doc(app, &d, "Delete Character Style", false)?;
             let name = d.s("name");
             let replace = d.s("replaceWith");
             app.run(
