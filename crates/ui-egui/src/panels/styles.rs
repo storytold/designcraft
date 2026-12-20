@@ -440,7 +440,7 @@ pub(crate) mod framework {
             return None;
         }
         let styles: Vec<String> = keys.iter().filter_map(StyleRow::style).filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect();
-        (!styles.is_empty()).then(|| Act::Delete(kind, styles))
+        (!styles.is_empty()).then_some(Act::Delete(kind, styles))
     }
 
     /// What the selected rows of a style panel give its menus.
