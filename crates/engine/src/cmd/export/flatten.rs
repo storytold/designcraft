@@ -158,9 +158,10 @@ fn level_effects(it: &designcraft_doc::Item) -> bool {
         || it.graphic().is_some_and(|g| g.transparency.effects.any())
 }
 
-/// A copy of `d` where spread-level objects with soft effects are 300 ppi images of their whole
-/// appearance (transparent around them, so they composite over what's behind). Objects in `skip`
-/// stay as they are.
+/// A copy of `d` where spread-level objects with soft effects, on themselves or on an object
+/// inside them, are 300 ppi images of their whole appearance (transparent around them, so they
+/// composite over what's behind). Objects in `skip` stay as they are, and so do objects holding a
+/// frame of a threaded story. Parent items are drawn by the PDF writer, without these effects.
 pub(super) fn rasterize_effects(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -174,7 +175,44 @@ fn effects_image(
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
     it: &designcraft_doc::Item,
 ) -> bool {
-    raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
+    raster_effects_within(it) && !threaded_within(d, it, 0) && !skip.contains_key(&it.id)
+}
+
+/// Whether `it` or an object a printing render draws inside it has [`raster_effects`]: the PDF
+/// writer draws a group's or frame's items with their opacity and blend, but not those effects.
+fn raster_effects_within(it: &designcraft_doc::Item) -> bool {
+    let mut soft = raster_effects(it);
+    walk_printed(it, &mut |x| soft |= raster_effects(x));
+    soft
+}
+
+/// Whether `it` or an item in it is a frame of a threaded story ([`threaded`]): replacing the
+/// object would take the frame out of the thread.
+fn threaded_within(d: &designcraft_doc::Document, it: &designcraft_doc::Item, depth: usize) -> bool {
+    threaded(d, it) || (depth < MAX_STAND_IN_DEPTH && it.children().iter().any(|c| threaded_within(d, c, depth + 1)))
+}
+
+/// The area an effects image of `it` covers: its bounds grown by its soft effects and stroke, and
+/// those of each object drawn inside it, through that object's transform.
+fn effects_reach(it: &designcraft_doc::Item) -> designcraft_geom::Rect {
+    fn grow(x: &designcraft_doc::Item) -> f64 {
+        designcraft_render::effect_outset(x) + x.stroke.extent() + 2.0
+    }
+    fn inside(it: &designcraft_doc::Item, xf: designcraft_geom::Affine, reach: &mut designcraft_geom::Rect, depth: usize) {
+        if depth > MAX_STAND_IN_DEPTH {
+            return;
+        }
+        for c in it.children().iter().filter(|c| !c.hidden && !c.nonprinting) {
+            let xf = xf * c.xf;
+            let g = grow(c);
+            *reach = reach.union(xf.transform_rect_bbox(c.local_bounds().inflate(g, g)));
+            inside(c, xf, reach, depth + 1);
+        }
+    }
+    let g = grow(it);
+    let mut reach = it.bounds().inflate(g, g);
+    inside(it, it.xf, &mut reach, 0);
+    reach
 }
 
 /// Whether the renderer draws `asset` into an effects image: a raster too large to decode in full
@@ -360,10 +398,7 @@ fn rasterize_where_with_links(
     let mut n = 0;
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
-        let reach = it.bounds().inflate(
-            designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0,
-            designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0,
-        );
+        let reach = effects_reach(it);
         // Just this object on its spread, no paper.
         let mut solo = d.clone();
         let sp = std::sync::Arc::make_mut(&mut solo.spreads[si]);
