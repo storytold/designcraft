@@ -256,12 +256,12 @@ impl Table {
         self.insert_rows(body.end, add);
         // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
         let nc = self.ncols();
-        // The added rows don't repeat its Start Row option.
+        // The added rows don't repeat its Start Row option and are linked to the region styles.
         let row = Row { start: StartParagraph::Anywhere, ..self.rows[last].clone() };
         for r in body.end..body.end + add {
             self.rows[r] = row.clone();
             for c in 0..nc {
-                self.cells[r * nc + c] = self.cells[last * nc + c].blank_like();
+                self.cells[r * nc + c] = self.cells[last * nc + c].new_like();
             }
         }
         self.clear_graphics(body.end..body.end + add, 0..nc);
