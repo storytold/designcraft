@@ -59,6 +59,9 @@ pub(crate) fn reset_key(page: &str) -> String {
     format!("reset.{page}")
 }
 
+/// The Type settings whose factory value is to follow the interface language.
+pub(crate) const FOLLOW_LANGUAGE: [&str; 2] = ["cjkFeatures", "rtlFeatures"];
+
 /// Where a draft's values come from: the app as it is, or the factory values (Reset Section).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Source {
@@ -504,6 +507,11 @@ impl PreferencesModel for Host<'_> {
         let factory = crate::menus::run::preferences_draft(self.app, Source::Defaults);
         for (key, value) in factory {
             if section.owns(&key) {
+                // The language can change before OK, so a box that follows the language remembers the value the reset
+                // gave it: left at that value, it still follows the language at OK.
+                if FOLLOW_LANGUAGE.contains(&key.as_str()) {
+                    self.d.fields.insert(format!("{key}.reset"), value.clone());
+                }
                 self.d.fields.insert(key, value);
             }
         }
@@ -1471,7 +1479,7 @@ mod tests {
     }
 
     /// Reset Section on Type puts Show CJK Features back to following the interface language, not to a saved choice
-    /// that happens to match the language now.
+    /// that happens to match the language now, also when the language changes between the reset and OK.
     #[test]
     fn reset_section_on_type_follows_the_language_again() {
         let mut app = with_preferences("type");
@@ -1483,6 +1491,8 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "Reset Section").scroll_to_me();
         steps(&mut h, 2);
         click(&mut h, Role::Button, "Reset Section");
+        // A language picked after the reset, before OK, doesn't turn the reset box into a saved choice.
+        h.state_mut().ui.language = "ja".into();
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().session.prefs.cjk_features, None, "follows the language");

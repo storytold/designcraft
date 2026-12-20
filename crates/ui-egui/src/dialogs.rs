@@ -5250,11 +5250,10 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                         let (a, b) = (a.trim().to_lowercase(), b.trim().to_string());
                         (!a.is_empty() && !b.is_empty()).then(|| json!([a, b]))
                     }).collect::<Vec<_>>()});
-            // After Reset Section on Type, a box left as the language sets it goes back to following the language.
+            // After Reset Section on Type, a box left at the value the reset gave it goes back to following the language.
             let type_reset = d.b(&preferences::reset_key("type"));
-            for (key, by_language) in [("cjkFeatures", crate::i18n::is_cjk(&app.ui.language)), ("rtlFeatures", crate::i18n::is_rtl(&app.ui.language))]
-            {
-                if type_reset && d.b(key) == by_language {
+            for key in preferences::FOLLOW_LANGUAGE {
+                if type_reset && d.fields.get(&format!("{key}.reset")) == d.fields.get(key) {
                     prefs[key] = Value::Null;
                 } else if type_reset || d.b(key) != d.b(&format!("{key}.initial")) {
                     prefs[key] = json!(d.b(key));
