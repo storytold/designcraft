@@ -29,7 +29,7 @@ pub struct Metrics {
     /// Grid tracking ([`grid_track`]): what the glyph's em grows by.
     pub grid_aki: f64,
     /// Grid tracking: how far a mark moved back to stay on its base. Taken back when a line break
-    /// parts the two and the mark starts a line ([`edges`]).
+    /// parts the two and the mark is at the start of a line ([`edges`]).
     pub to_base: f64,
 }
 
@@ -133,9 +133,12 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
                 continue;
             }
             // A negative aki may close cells up, never turn an advance backwards: not the em's,
-            // and not what tracking has left of the advance. The em grows by what the width does.
+            // and not what tracking has left of the advance, the character's and its marks'
+            // (the last of them carries the tracking). The em grows by what the width does.
             let own = own_width(g, letter_space);
-            let least = -0.9 * unit.min(if own > 0.0 { g.adv * unit / own } else { 0.0 });
+            let advance = g.adv + cluster[i + 1..].iter().take_while(|m| is_mark(m)).map(|m| m.adv).sum::<f64>();
+            let g = &mut cluster[i];
+            let least = -0.9 * unit.min(if own > 0.0 { advance.max(0.0) * unit / own } else { 0.0 });
             let aki = aki.max(least);
             let extra = aki * own / unit;
             if !extra.is_finite() {
@@ -267,7 +270,12 @@ pub fn edges(line: &mut [Glyph]) {
     if let Some(g) = line.first_mut() {
         g.moji.at_start = true;
         g.adv += g.moji.start;
-        g.dx += g.moji.start + g.moji.to_base;
+        g.dx += g.moji.start;
+    }
+    // The marks a line break parted from their base start the line where they do without grid
+    // tracking.
+    for g in line.iter_mut().take_while(|g| is_mark(g)) {
+        g.dx += g.moji.to_base;
     }
     if let Some(g) = line.iter_mut().rev().find(|g| !crate::breaker::is_forced(g.ch)) {
         g.adv += g.moji.end;

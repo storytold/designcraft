@@ -741,16 +741,19 @@ mod grid_tracking {
             let off = line("漢字", 300.0, true, false, "Nothing", true);
             xs(&off[0])[1] - xs(&off[0])[0]
         };
-        let starts = |on: bool| {
-            // Five characters to a line, tracked or not.
-            let pitch = if on { em + 2.0 * em / 12.0 } else { em };
-            let lines = line_in("漢字漢字漢\u{301}字漢字漢字", Rect::new(0.0, 0.0, 400.0, 5.0 * pitch + 0.5), true, on, "Nothing", true);
-            let second = &lines[1];
-            (second[0].byte, second[0].x)
-        };
-        let (on, off) = (starts(true), starts(false));
-        assert_eq!((on.0, off.0), (12, 12), "the mark starts the second line");
-        assert!(close(on.1, off.1), "{} {}", on.1, off.1);
+        for marks in ["\u{301}", "\u{301}\u{301}"] {
+            // The marks that start the second line, tracked or not.
+            let starts = |on: bool| {
+                // Five characters to a line.
+                let pitch = if on { em + 2.0 * em / 12.0 } else { em };
+                let lines =
+                    line_in(&format!("漢字漢字漢{marks}字漢字漢字"), Rect::new(0.0, 0.0, 400.0, 5.0 * pitch + 0.5), true, on, "Nothing", true);
+                lines[1].iter().take_while(|g| g.byte == 12).map(|g| g.x).collect::<Vec<f64>>()
+            };
+            let (on, off) = (starts(true), starts(false));
+            assert_eq!((on.len(), off.len()), (marks.len() / 2, marks.len() / 2), "the marks start the second line");
+            assert!(on.iter().zip(&off).all(|(a, b)| close(*a, *b)), "{on:?} {off:?}");
+        }
     }
 
     /// A negative aki closes the cells up and never turns a character backwards, however little
@@ -763,5 +766,13 @@ mod grid_tracking {
         });
         let x = xs(&l[0]);
         assert!(x.windows(2).all(|w| w[1] > w[0]), "{x:?}");
+        // With marks, whose advance carries the tracking after their cluster.
+        let l = line_with("漢\u{301}字\u{301}漢\u{301}字", Rect::new(0.0, 0.0, 300.0, 400.0), true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -2.0, ..Default::default() });
+            st.format_chars(0..18, |f| f.over.tracking = Some(-900.0));
+        });
+        let bases: Vec<f64> = l[0].iter().filter(|g| g.rendered_char == '漢' || g.rendered_char == '字').map(|g| g.x).collect::<Vec<_>>();
+        let bases: Vec<f64> = bases.chunks(2).map(|c| c[0]).collect();
+        assert!(bases.len() == 4 && bases.windows(2).all(|w| w[1] > w[0]), "{bases:?}");
     }
 }
