@@ -148,8 +148,9 @@ const ACTION_ON: ColumnKey = ColumnKey::new("on");
 const ACTION_NAME: ColumnKey = ColumnKey::new("name");
 
 /// What "Check actions for" can name: the menu label, and the short name the row markers use.
-const TARGETS: [(ExportTarget, &str, &str); 4] = [
+const TARGETS: [(ExportTarget, &str, &str); 5] = [
     (ExportTarget::Pdf, "Interactive PDF", "PDF"),
+    (ExportTarget::Epub, "Reflowable EPUB", "EPUB"),
     (ExportTarget::EpubFixed, "Fixed Layout EPUB", "EPUB"),
     (ExportTarget::Html, "HTML", "HTML"),
     (ExportTarget::Preview, "Preview", "Preview"),

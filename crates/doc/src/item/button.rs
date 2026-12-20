@@ -309,7 +309,7 @@ impl ButtonAction {
 
     /// Whether `target` carries this action kind in this build.
     pub fn supported(&self, target: ExportTarget) -> bool {
-        use ExportTarget::{EpubFixed, Html, Pdf, Preview};
+        use ExportTarget::{Epub, EpubFixed, Html, Pdf, Preview};
         match self {
             ButtonAction::GoToPage { .. }
             | ButtonAction::GoToFirstPage { .. }
@@ -329,7 +329,7 @@ impl ButtonAction {
             ButtonAction::ViewZoom { view } => match target {
                 Pdf => true,
                 Preview => view.is_zoom(),
-                EpubFixed | Html => false,
+                Epub | EpubFixed | Html => false,
             },
         }
     }
@@ -425,6 +425,9 @@ impl Button {
 #[serde(rename_all = "camelCase")]
 pub enum ExportTarget {
     Pdf,
+    /// Reflowable EPUB.
+    Epub,
+    /// Fixed-layout EPUB.
     EpubFixed,
     Html,
     Preview,

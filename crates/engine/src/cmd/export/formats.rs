@@ -501,8 +501,8 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let ropts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
-    // Neither EPUB carries button actions yet: both warn as the fixed-layout target.
-    let mut warnings: Vec<String> = crate::cmd::buttons::export_warnings(&st.doc, designcraft_doc::ExportTarget::EpubFixed);
+    let target = if fixed { designcraft_doc::ExportTarget::EpubFixed } else { designcraft_doc::ExportTarget::Epub };
+    let mut warnings: Vec<String> = crate::cmd::buttons::export_warnings(&st.doc, target);
     // A cover image file (PNG or JPEG), else the first page rendered when `cover` asks for it.
     let cover = match p.get("coverImage").and_then(Value::as_str).filter(|_| !fixed) {
         Some(path) => {

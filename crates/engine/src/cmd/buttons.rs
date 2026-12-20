@@ -524,8 +524,8 @@ fn list_buttons(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 fn action_kinds(_: &mut Session, _: &Value) -> Result<Value> {
-    use ExportTarget::{EpubFixed, Html, Pdf, Preview};
-    let support = |on: &dyn Fn(ExportTarget) -> bool| json!({"pdf": on(Pdf), "epubFixed": on(EpubFixed), "html": on(Html), "preview": on(Preview)});
+    use ExportTarget::{Epub, EpubFixed, Html, Pdf, Preview};
+    let support = |on: &dyn Fn(ExportTarget) -> bool| json!({"pdf": on(Pdf), "epub": on(Epub), "epubFixed": on(EpubFixed), "html": on(Html), "preview": on(Preview)});
     let events: Vec<Value> =
         ButtonEvent::ALL.iter().map(|e| json!({"id": e.id(), "label": e.label(), "support": support(&|t| e.supported(t))})).collect();
     let actions: Vec<Value> = kinds()
@@ -558,6 +558,7 @@ fn list_issues(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn export_warnings(d: &Document, target: ExportTarget) -> Vec<String> {
     let format = match target {
         ExportTarget::Pdf => "PDF",
+        ExportTarget::Epub => "reflowable EPUB",
         ExportTarget::EpubFixed => "EPUB",
         ExportTarget::Html => "HTML",
         ExportTarget::Preview => "the preview",
@@ -752,7 +753,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Button Action Kinds",
             [],
             None,
-            "{} → {events: [{id, label, support: {pdf, epubFixed, html, preview}}], actions: [{id: the `action` param, kind, label, params, support}]} — what each export carries",
+            "{} → {events: [{id, label, support: {pdf, epub, epubFixed, html, preview}}], actions: [{id: the `action` param, kind, label, params, support}]} — what each export carries",
             super::always,
             action_kinds
         ),
@@ -761,7 +762,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Button Action Issues",
             [],
             None,
-            "{target?: pdf|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)",
+            "{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)",
             super::has_doc,
             list_issues
         ),
