@@ -1373,3 +1373,35 @@ fn an_old_link_without_a_sheet_updates_to_the_same_table() {
     assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
     assert_eq!(shape(&first_table(&s, sid)), before);
 }
+
+/// A spreadsheet placed into text on a path comes in as text, and Update Link keeps it text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_link_update_on_a_path_keeps_the_spreadsheet_as_text() {
+    let dir = TempDir::new("sheet-path");
+    let row = |v: &str| workbook(&format!(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{v}</t></is></c><c r="B1"><v>2</v></c></row>"#), &[]);
+    let path = dir.0.join("on-path.xlsx");
+    std::fs::write(&path, row("Tea")).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("type.onPath", &json!({"id": line, "text": ""})).unwrap();
+    // The path itself holds the text; placed into it with nothing selected, the story is linked.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let frame = line;
+    let placed =
+        s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "frame": frame, "sheet": {"table": "formatted"}})).unwrap();
+    let sid = StoryId(placed["story"].as_u64().unwrap());
+    let has_table =
+        |s: &Session| s.doc().unwrap().doc.story(sid).is_some_and(|st| !st.tables.is_empty() || st.text.contains(designcraft_doc::TABLE_ANCHOR));
+    assert!(s.doc().unwrap().doc.story(sid).unwrap().file_link.is_some(), "linked: {placed}");
+    assert!(!has_table(&s), "placed as text");
+
+    std::fs::write(&path, row("Coffee")).unwrap();
+    set_age(&path, 10);
+    let updated = s.execute("links.update", &json!({})).unwrap();
+    assert_eq!(updated["updated"], 1, "{updated}");
+    assert!(!has_table(&s), "still text after the update");
+    assert!(s.doc().unwrap().doc.story(sid).unwrap().text.contains("Coffee"));
+}

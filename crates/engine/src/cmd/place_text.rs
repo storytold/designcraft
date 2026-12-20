@@ -258,7 +258,15 @@ pub(crate) fn reimport(
     if spreadsheet {
         sheet::quotes(d, &mut imp.story, &options);
     }
-    let once = spreadsheet && options.table == designcraft_doc::SheetTable::FormattedOnce;
+    // Text on a path holds no tables, on update as on the first placement.
+    let on_path = crate::cmd::edit::story_on_path(d, sid);
+    if on_path {
+        let n = imp.story.tables_to_text().len();
+        if n > 0 {
+            imp.warnings.push(crate::cmd::edit::tables_as_text_warning(n));
+        }
+    }
+    let once = spreadsheet && !on_path && options.table == designcraft_doc::SheetTable::FormattedOnce;
     // A story without a table to refresh is rebuilt.
     let refreshed = match d.story_mut(sid) {
         Some(story) if once => refresh::refresh(story, &imp.story),
