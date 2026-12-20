@@ -272,7 +272,8 @@ pub(crate) fn open_image_color_settings(app: &mut DesignApp) -> Result<Value, St
 fn image_profile_options(lang: &str, graphics: &[Value], profiles: Option<&Value>) -> Vec<(String, String)> {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let mut options = vec![("default".to_owned(), tr("Use Document Default"))];
-    let embeddable = !graphics.is_empty() && graphics.iter().all(|g| matches!(g["kind"].as_str(), Some("rgb" | "cmyk" | "gray")) && g["embedded"].is_string());
+    let embeddable =
+        !graphics.is_empty() && graphics.iter().all(|g| matches!(g["kind"].as_str(), Some("rgb" | "cmyk" | "gray")) && g["embedded"].is_string());
     if embeddable {
         let caption = match common(graphics, |g| g["embedded"].as_str().unwrap_or_default().to_owned()) {
             Some(name) => tr("Use Embedded ({name})").replace("{name}", &name),
@@ -304,19 +305,21 @@ fn image_color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opt
             });
             let label = tr("Rendering Intent:");
             field(ui, &label, "intent", |ui| {
-                let look = Look {
-                    placeholder: Some(tr("Mixed")),
-                    enabled: intent_available,
-                    description: (!intent_available).then(|| unavailable.clone()),
-                };
+                let look =
+                    Look { placeholder: Some(tr("Mixed")), enabled: intent_available, description: (!intent_available).then(|| unavailable.clone()) };
                 pick(ui, d, "intent", &label, &intents, look);
             });
         });
         if !intent_available {
             message(ui, &unavailable);
+        } else if graphics.iter().any(|g| g["intentAvailable"] != true) {
+            message(ui, &tr("A rendering intent applies to the RGB and CMYK images only; the grayscale, bitmap and indexed images keep theirs."));
         }
         if skipped > 0 {
-            message(ui, &tr("{count} selected object(s) aren't placed raster images and keep their settings.").replace("{count}", &skipped.to_string()));
+            message(
+                ui,
+                &tr("{count} selected object(s) aren't placed raster images and keep their settings.").replace("{count}", &skipped.to_string()),
+            );
         }
         status(ui, d, &lang);
     });

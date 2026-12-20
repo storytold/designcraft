@@ -81,7 +81,9 @@ fn named(kind: ImageKind, name: &str) -> std::result::Result<String, String> {
         ImageKind::Rgb => ProfileKind::Rgb,
         ImageKind::Cmyk => ProfileKind::Cmyk,
         ImageKind::Gray => return Err(format!("`{name}` can't be used: grayscale images take the document default or their embedded profile")),
-        ImageKind::Indexed | ImageKind::Bitmap => return Err(format!("`{name}` can't be used: indexed and bitmap images take the document default only")),
+        ImageKind::Indexed | ImageKind::Bitmap => {
+            return Err(format!("`{name}` can't be used: indexed and bitmap images take the document default only"));
+        }
     };
     let known = cms::profiles().into_iter().find(|p| p.name == name).map(|p| p.kind);
     let icc = cms::profile_icc(name);
@@ -119,13 +121,16 @@ fn looks_raster(doc: &Document, id: ItemId) -> bool {
     }
 }
 
+/// Whether the active document's selection holds a placed raster graphic (for menu greying).
+pub fn selection_has_raster(s: &Session) -> bool {
+    s.active().is_some_and(|st| st.selection.items.iter().any(|id| looks_raster(&st.doc, *id)))
+}
+
+/// Enabled with a raster graphic selected. Without one it reports nothing selected, so a call
+/// with `ids` still runs; the run refuses targets that hold no raster image.
 fn has_raster(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    let Some(st) = s.active() else { return Err(NOTHING_SELECTED.into()) };
-    if st.selection.items.is_empty() {
-        return Err(NOTHING_SELECTED.into());
-    }
-    if st.selection.items.iter().any(|id| looks_raster(&st.doc, *id)) { Ok(()) } else { Err(RASTER_ONLY.into()) }
+    if selection_has_raster(s) { Ok(()) } else { Err(NOTHING_SELECTED.into()) }
 }
 
 fn report(id: ItemId, info: &ImageInfo, c: Option<&ImageColor>) -> Value {
@@ -162,9 +167,25 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if graphics.is_empty() {
         return Err(bad(ID, RASTER_ONLY));
     }
+    // An intent goes to the targets whose kind takes one; the others keep theirs and are listed.
+    // Refused only when no target takes one.
+    let sets_intent = intent.is_some_and(|i| i != "document");
+    if sets_intent && !graphics.iter().any(|(_, info, _)| info.kind.takes_intent()) {
+        return Err(bad(ID, NO_INTENT));
+    }
+    let mut intent_skipped = Vec::new();
     if profile.is_some() || intent.is_some() {
         let mut changes = Vec::new();
         for (id, info, current) in &mut graphics {
+            let intent = if sets_intent && !info.kind.takes_intent() {
+                intent_skipped.push(id.0);
+                None
+            } else {
+                intent
+            };
+            if profile.is_none() && intent.is_none() {
+                continue;
+            }
             let new = Some(apply(info, current.as_ref(), profile, intent).map_err(|e| bad(ID, e))?);
             if new != *current {
                 changes.push((*id, new.clone()));
@@ -188,6 +209,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !skipped.is_empty() {
         out["skipped"] = json!(skipped);
     }
+    if !intent_skipped.is_empty() {
+        out["intentSkipped"] = json!(intent_skipped);
+    }
     Ok(out)
 }
 
@@ -197,7 +221,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Image Color Settings",
         [],
         None,
-        "{ids?: [id], profile?: default|embedded|<profile name>, intent?: document|perceptual|relative|saturation|absolute} → {graphics: [{id, kind: rgb|cmyk|gray|indexed|bitmap, embedded: name|null, profile, intent, intentAvailable}], skipped?: [id]} — without profile and intent, a read",
+        "{ids?: [id], profile?: default|embedded|<profile name>, intent?: document|perceptual|relative|saturation|absolute} → {graphics: [{id, kind: rgb|cmyk|gray|indexed|bitmap, embedded: name|null, profile, intent, intentAvailable}], skipped?: [id], intentSkipped?: [id]} — without profile and intent, a read. skipped: targets that aren't placed raster images (refused when no target is one). An intent other than document goes to the RGB and CMYK images and leaves the grayscale, bitmap and indexed ones as they are, listed in intentSkipped; refused when no target takes an intent",
         has_raster,
         run
     )]

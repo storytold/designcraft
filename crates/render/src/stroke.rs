@@ -61,9 +61,13 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
         }
         // A proxy with the pixels this size needs stands in for the original, which isn't
         // decoded. Not under a fill: the proxy is in colour, so it would lose the swatch a
-        // greyscale or 1-bit image is coloured with. Its pixels are already in display colour,
-        // so the graphic's Image Color Settings don't apply to them.
-        None => match asset.proxy.as_ref().filter(|p| f.opts.proxies && g.fill.is_none() && f64::from(p.pixels.0) >= page_w * on_screen) {
+        // greyscale or 1-bit image is coloured with. Nor for a graphic with Image Color Settings:
+        // the proxy's pixels were decoded as stored, so they would show the wrong colours.
+        None => match asset
+            .proxy
+            .as_ref()
+            .filter(|p| f.opts.proxies && g.fill.is_none() && g.color.is_none() && f64::from(p.pixels.0) >= page_w * on_screen)
+        {
             Some(p) => Source::Want(images::Want { bytes: p.data.clone(), page: 0, width_pt: page_w, on_screen, look: images::Look::display() }),
             None => want(asset.data.clone(), images::Look::of(g.color.as_ref())),
         },

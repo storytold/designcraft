@@ -18,6 +18,8 @@ fn start(app: &mut DesignApp) {
 
 #[test]
 fn loaded_working_space_survives_restart() {
+    // Colour settings are process-wide: hold them for the test, restored when it ends.
+    let _settings = designcraft_engine::colormgmt::lock_settings();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("restart-test.icc");
     let mut profile = cms::icc_out::generic_cmyk_profile().unwrap().clone();
@@ -33,13 +35,13 @@ fn loaded_working_space_survives_restart() {
     let mut app = DesignApp::new(Session::new(), Services::default());
     app.ui = serde_json::from_value::<UiState>(saved).unwrap();
     start(&mut app);
-    let (working, active) = (cms::working(), cms::active_settings());
+    assert_eq!(cms::working(), chosen, "the loaded working space is the working space again");
+    assert_eq!(cms::active_settings(), chosen, "and the context of the shown work");
+
+    // A saved profile that can't be loaded any more is reported, not silently replaced: the
+    // second start begins from the default settings and keeps them.
     cms::set_working(&ColorSettings::default()).unwrap();
     cms::set_active(&ColorSettings::default()).unwrap();
-    assert_eq!(working, chosen, "the loaded working space is the working space again");
-    assert_eq!(active, chosen, "and the context of the shown work");
-
-    // A saved profile that can't be loaded any more is reported, not silently replaced.
     let gone = json!({"colorProfiles": [dir.path().join("gone.icc").to_string_lossy()], "colorSettings": ColorSettings { cmyk: "Gone CMYK".into(), ..Default::default() }});
     let mut app = DesignApp::new(Session::new(), Services::default());
     app.ui = serde_json::from_value::<UiState>(gone).unwrap();

@@ -196,6 +196,21 @@ impl ColorSettings {
         }
     }
 
+    /// These settings with the policies and Ask switches at their defaults: only what decides
+    /// how colours convert and display. The active and per-document contexts hold this part, so
+    /// a policy change doesn't count as a colour change; policies are read from [`working`].
+    pub fn conversion_only(&self) -> Self {
+        let d = Self::default();
+        Self {
+            rgb_policy: d.rgb_policy,
+            cmyk_policy: d.cmyk_policy,
+            ask_open_mismatch: d.ask_open_mismatch,
+            ask_paste_mismatch: d.ask_paste_mismatch,
+            ask_open_missing: d.ask_open_missing,
+            ..self.clone()
+        }
+    }
+
     /// Intent for raster images (placed images, image conversion).
     pub fn image_intent(&self) -> Intent {
         self.image_intent.unwrap_or(self.intent)
@@ -1009,8 +1024,10 @@ pub fn active_settings() -> ColorSettings {
     active().settings.clone()
 }
 
-/// Replace the active settings (fails, leaving them unchanged, if a profile is unknown).
+/// Replace the active settings (fails, leaving them unchanged, if a profile is unknown). They are
+/// kept [`ColorSettings::conversion_only`].
 pub fn set_active(settings: &ColorSettings) -> Result<(), CmsError> {
+    let settings = &settings.conversion_only();
     let cms = Cms::new(settings)?;
     let changed = active().settings != *settings;
     RGB_IS_SRGB.store(cms.rgb_is_srgb(), Ordering::Relaxed);
@@ -1052,7 +1069,7 @@ fn clear_document_cache() {
 /// The context of a document tagged `d` under the working settings, for code that writes that
 /// document (export, print) whichever document is shown.
 pub fn for_document(d: &DocProfiles) -> Arc<Cms> {
-    let (settings, _) = working().for_document(d);
+    let settings = working().for_document(d).0.conversion_only();
     let mut cache = DOCUMENT_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, c)) = cache.iter().find(|(k, _)| *k == settings) {
         return c.clone();

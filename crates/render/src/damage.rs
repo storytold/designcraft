@@ -28,6 +28,8 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         || old.swatches != new.swatches
         || old.layers != new.layers
         || old.settings != new.settings
+        // Assigning a profile (without converting) changes how every colour displays.
+        || old.color_profiles != new.color_profiles
         || old.sections != new.sections
         || old.title != new.title
         || old.text_variables != new.text_variables

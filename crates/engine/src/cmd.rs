@@ -11,6 +11,7 @@ pub(crate) mod changes;
 mod color_theme;
 mod colorsettings;
 pub(crate) mod imagecolor;
+pub use imagecolor::selection_has_raster;
 mod conditions;
 mod datamerge;
 mod edit;

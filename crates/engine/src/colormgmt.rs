@@ -122,7 +122,9 @@ fn known(kind: ProfileKind, name: &str) -> bool {
 
 /// The document's tags with their model.
 fn tags(doc: &Document) -> impl Iterator<Item = (ProfileKind, &DocProfile)> {
-    [(ProfileKind::Rgb, &doc.color_profiles.rgb), (ProfileKind::Cmyk, &doc.color_profiles.cmyk)].into_iter().filter_map(|(k, t)| Some((k, t.as_ref()?)))
+    [(ProfileKind::Rgb, &doc.color_profiles.rgb), (ProfileKind::Cmyk, &doc.color_profiles.cmyk)]
+        .into_iter()
+        .filter_map(|(k, t)| Some((k, t.as_ref()?)))
 }
 
 /// Offer the ICC bytes `doc` keeps for its tags to the profile registry, once per document and
@@ -172,6 +174,9 @@ pub(crate) fn sync(s: &mut Session) {
             settings
         }
     };
+    // Policies and Ask switches don't change how colours display: a toggle of one keeps the
+    // context (and every colour cache) as it is.
+    let settings = settings.conversion_only();
     if cms::active_settings() != settings
         && let Err(e) = cms::set_active(&settings)
     {

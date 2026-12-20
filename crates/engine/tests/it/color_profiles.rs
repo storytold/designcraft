@@ -113,9 +113,12 @@ fn the_colour_context_follows_the_document_shown() {
     s.execute("file.new", &json!({})).unwrap();
     let cyan = json!({"color": {"model": "cmyk", "c": 0.6, "m": 0.1, "y": 0.0, "k": 0.0}, "to": "rgb"});
     let untagged = s.execute("color.convert", &cyan).unwrap();
+    let working = cms::active_settings().cmyk;
     s.set_active(0);
     let tagged = s.execute("color.convert", &cyan).unwrap();
     assert_ne!(tagged, untagged, "the tagged document converts through its own CMYK profile");
+    assert_eq!(cms::active_settings().cmyk, other_cmyk(), "the active colour context is the tagged document's");
     s.set_active(1);
     assert_eq!(s.execute("color.convert", &cyan).unwrap(), untagged, "switching back restores the working space");
+    assert_eq!(cms::active_settings().cmyk, working, "the active colour context is the working space again");
 }
