@@ -2074,17 +2074,23 @@ fn search_cell<'a>(ft: &'a crate::FrameText, (table, row, col): (u64, usize, usi
 /// own coordinates into frame inner space and the part of the frame where it shows (see
 /// [`FoundCell`]).
 pub fn placed_table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, Affine, Option<Rect>)> {
+    placed_table_frags_repeat(ft, table).into_iter().map(|(t, xf, clip, _)| (t, xf, clip)).collect()
+}
+
+/// [`placed_table_frags`], each with whether the fragment is drawn inside a repeated header or
+/// footer cell of an enclosing table, which makes it a repeat too.
+pub fn placed_table_frags_repeat(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, Affine, Option<Rect>, bool)> {
     fn walk<'a>(
         ft: &'a crate::FrameText,
         table: u64,
-        xf: Affine,
-        clip: Option<Rect>,
+        at: (Affine, Option<Rect>, bool),
         depth: usize,
-        out: &mut Vec<(&'a TableFrag, Affine, Option<Rect>)>,
+        out: &mut Vec<(&'a TableFrag, Affine, Option<Rect>, bool)>,
     ) {
+        let (xf, clip, repeated) = at;
         for t in &ft.tables {
             if t.table == table {
-                out.push((t, xf, clip));
+                out.push((t, xf, clip, repeated));
             }
             if depth >= designcraft_doc::TABLE_LOOKUP_DEPTH {
                 continue;
@@ -2092,12 +2098,12 @@ pub fn placed_table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag,
             for c in &t.cells {
                 let Some(inner) = c.text.frames.first().filter(|f| c.graphic.is_none() && !f.tables.is_empty()) else { continue };
                 let (xf, clip) = nested_in(c, xf, clip);
-                walk(inner, table, xf, clip, depth + 1, out);
+                walk(inner, table, (xf, clip, repeated || c.repeated), depth + 1, out);
             }
         }
     }
     let mut out = Vec::new();
-    walk(ft, table, Affine::IDENTITY, None, 0, &mut out);
+    walk(ft, table, (Affine::IDENTITY, None, false), 0, &mut out);
     out
 }
 

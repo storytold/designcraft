@@ -3216,6 +3216,27 @@ fn table_layout_places_a_nested_table_inside_its_container_cell() {
     }
 }
 
+#[test]
+fn table_layout_reports_a_nested_table_in_a_repeated_header_as_repeated() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let id = |v: Value| v["id"].as_u64().unwrap();
+    let f1 = id(s.execute("frame.create", &json!({"rect": [72, 72, 320, 220], "content": "text", "text": ""})).unwrap());
+    let f2 = id(s.execute("frame.create", &json!({"rect": [72, 320, 320, 700], "content": "text", "text": ""})).unwrap());
+    let sid = s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 16, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the header row's first cell, so the second table goes into that cell.
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let out = s.execute("table.layout", &json!({"story": sid, "table": inner})).unwrap();
+    let cells = out["cells"].as_array().unwrap();
+    let second: Vec<_> = cells.iter().filter(|c| c["frame"] == f2).collect();
+    assert!(!second.is_empty(), "the outer header repeats in the second frame, with its nested table: {out}");
+    assert!(second.iter().all(|c| c["repeated"] == true), "the nested table's copy in a repeated header is a repeat: {out}");
+    assert!(cells.iter().filter(|c| c["frame"] == f1).all(|c| c["repeated"] == false), "the first copy is not");
+    assert!(out["rows"].as_array().unwrap().iter().filter(|r| r["frame"] == f2).all(|r| r["repeated"] == true));
+}
+
 /// Every table in `st`'s tree, with whether its caption paragraphs are linked to it.
 fn tables_in_tree(st: &doc::Story) -> Vec<(u64, bool)> {
     let mut out = Vec::new();
