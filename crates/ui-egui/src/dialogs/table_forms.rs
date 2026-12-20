@@ -1306,6 +1306,19 @@ mod tests {
         }
     }
 
+    /// Create Table's OK arms the table cursor in the document the dialog opened in: once another document is active
+    /// (the control channel can switch it), OK refuses and arms nothing.
+    #[test]
+    fn create_table_ok_refuses_once_another_document_is_active() {
+        let mut app = kit::app(1, false);
+        app.run("app.createTableDialog", json!({})).unwrap();
+        let d = app.ui.dialog.take().expect("Create Table opens its dialog");
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 612.0, "height": 792.0})).unwrap();
+        assert_eq!(app.session.documents().len(), 2);
+        assert!(super::confirm_insert_table(&mut app, d).is_err(), "the dialog's document is not the active one");
+        assert!(app.ui.table_cursor.is_none(), "no table cursor is armed for the other document");
+    }
+
     /// Guards Convert Text to Table: Number of Columns follows the separators as the native form did (dim until both are
     /// the same, which a typed name and a typed character both are), and OK runs `table.convertFromText` with them.
     #[test]
