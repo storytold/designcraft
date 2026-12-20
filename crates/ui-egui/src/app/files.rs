@@ -644,8 +644,14 @@ impl DesignApp {
     }
 
     /// [`Self::open_file`] for a command whose params don't name the file: `file` is shown in the
-    /// alert or warnings.
-    pub fn open_named_file(&mut self, cmd: &str, params: Value, file: String) -> Result<Value, String> {
+    /// alert or warnings. A document open asks the profile questions Color Settings turn on
+    /// (`askProfiles`); the alert shows before the warnings.
+    pub fn open_named_file(&mut self, cmd: &str, mut params: Value, file: String) -> Result<Value, String> {
+        if matches!(cmd, "file.open" | "file.openBytes" | "file.openRecent")
+            && let Some(o) = params.as_object_mut()
+        {
+            o.entry("askProfiles").or_insert(json!(true));
+        }
         let r = self.run(cmd, params);
         if let Err(e) = &r {
             let title = if cmd == "file.place" || cmd == "place.load" { "Can't Place the File" } else { "Can't Open the File" };
@@ -655,8 +661,55 @@ impl DesignApp {
             self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
             self.show_warnings("Import Warnings", &file, result);
+            self.ask_open_profiles(&file, result);
         }
         r
+    }
+
+    /// The `profileQuestions` of an open in the profile alert. The dialog the open showed already
+    /// (Import Warnings, Find Font) waits behind it and shows when the alert closes.
+    fn ask_open_profiles(&mut self, file: &str, result: &Value) {
+        let Some(questions) = result.get("profileQuestions").and_then(Value::as_array).filter(|q| !q.is_empty()) else { return };
+        let after = self.ui.dialog.take().map_or(Value::Null, |d| json!({"id": d.id, "fields": d.fields}));
+        let profiles = self.session.execute("color.settings", &json!({})).map(|s| s["profiles"].clone()).unwrap_or_default();
+        let extra = json!({"file": file, "after": after, "profiles": profiles});
+        let extra = extra.as_object().cloned().unwrap_or_default();
+        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(questions.clone(), extra));
+    }
+
+    /// A Paste chosen in the window asks before taking pasted colours into this document's
+    /// profiles, when Color Settings say so: `askProfiles` goes with a Paste that has no answers
+    /// yet. Scripts and the control channel don't ask.
+    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value) {
+        if id == "edit.paste"
+            && let Some(o) = params.as_object_mut()
+            && !o.contains_key("profiles")
+        {
+            o.insert("askProfiles".into(), json!(true));
+        }
+    }
+
+    /// A Paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
+    /// alert asks it, and its OK pastes again with the answers. Returns whether it asked.
+    pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Value) -> bool {
+        let Some(question) = result.get("profileQuestion").and_then(Value::as_object).filter(|_| id == "edit.paste") else { return false };
+        let questions: Vec<Value> = ["rgb", "cmyk"]
+            .into_iter()
+            .filter_map(|model| {
+                let q = question.get(model)?;
+                Some(json!({"model": model, "kind": "paste", "document": q["from"], "working": q["to"]}))
+            })
+            .collect();
+        if questions.is_empty() {
+            return false;
+        }
+        let mut again = params.clone();
+        if let Some(o) = again.as_object_mut() {
+            o.remove("askProfiles");
+        }
+        let extra = json!({"paste": true, "pasteParams": again}).as_object().cloned().unwrap_or_default();
+        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(questions, extra));
+        true
     }
 
     /// The `warnings` of an import or export `result` about `file`: in the status line, and in an

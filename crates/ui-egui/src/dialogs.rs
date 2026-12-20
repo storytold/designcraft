@@ -12,6 +12,7 @@ use crate::app::file_dialogs::{Bound, with_path};
 mod cell_options_form;
 pub(crate) mod char_sections;
 mod color_forms;
+pub(crate) mod colormgmt_forms;
 mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
@@ -3707,6 +3708,9 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
         "printBooklet" => crate::i18n::tr(&app.ui.language, "Print Booklet"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
+        "assignProfiles" => crate::i18n::tr(&app.ui.language, "Assign Profiles"),
+        "imageColorSettings" => crate::i18n::tr(&app.ui.language, "Image Color Settings"),
+        "profileAlert" => crate::i18n::tr(&app.ui.language, colormgmt_forms::profile_alert_title(d)),
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
         "colorPicker" => crate::i18n::tr(&app.ui.language, "Color Picker"),
         "swatchOptions" => crate::i18n::tr(&app.ui.language, "Swatch Options"),
@@ -3724,6 +3728,16 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         },
     };
     title.to_string()
+}
+
+/// Whether the dialog's footer has a Cancel button: an alert, and the profile alert of an open (the document is already
+/// open, so OK is all it offers; Escape keeps its defaults), have OK only.
+pub(crate) fn has_cancel(d: &Dialog) -> bool {
+    match d.id.as_str() {
+        "alert" => false,
+        "profileAlert" => colormgmt_forms::asks_paste(d),
+        _ => true,
+    }
 }
 
 /// The labels of the dialog's accept and cancel buttons.
@@ -3992,6 +4006,10 @@ pub fn cancel(app: &mut DesignApp) {
         end_dialog_preview(app, d);
     }
     app.cancel_pdf_import();
+    // The open's profile alert keeps its defaults; what the open queued behind it shows now.
+    if let Some(d) = d.as_ref().filter(|d| d.id == "profileAlert") {
+        colormgmt_forms::show_after_profile_alert(app, d);
+    }
     if d.as_ref().is_some_and(|d| d.id == "idmlLoss")
         && let Err(e) = crate::menus::answer_idml_loss(app, crate::menus::LossyAnswer::Cancel)
     {
@@ -4548,11 +4566,20 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.run("object.layerOptions", json!({"hidden": hidden, "useDefaults": use_defaults}))
         }
         "colorSettings" => {
-            let r = app.run("color.settings", json!({"rgb": d.s("rgb"), "cmyk": d.s("cmyk"), "intent": d.s("intent"), "bpc": d.b("bpc")}))?;
-            app.ui.color_settings = Some(designcraft_color::cms::active_settings());
+            let mut params = json!({"rgb": d.s("rgb"), "cmyk": d.s("cmyk"), "intent": d.s("intent"), "bpc": d.b("bpc")});
+            for key in ["enabled", "rgbPolicy", "cmykPolicy", "askOpenMismatch", "askPasteMismatch", "askOpenMissing"] {
+                if let Some(v) = d.fields.get(key) {
+                    params[key] = v.clone();
+                }
+            }
+            let r = app.run("color.settings", params)?;
+            app.ui.color_settings = Some(designcraft_color::cms::working());
             app.canvas.shown = None;
             Ok(r)
         }
+        "assignProfiles" => colormgmt_forms::confirm_assign_profiles(app, d),
+        "imageColorSettings" => colormgmt_forms::confirm_image_color_settings(app, d),
+        "profileAlert" => colormgmt_forms::confirm_profile_alert(app, d),
         "contactSheet" => {
             let result = (|| {
                 // A bare number means the ruler unit, as typed or as a JSON number (`Dialog::m`

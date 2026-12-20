@@ -33,15 +33,17 @@ fn loaded_working_space_survives_restart() {
     let mut app = DesignApp::new(Session::new(), Services::default());
     app.ui = serde_json::from_value::<UiState>(saved).unwrap();
     start(&mut app);
-    let active = cms::active_settings();
+    let (working, active) = (cms::working(), cms::active_settings());
+    cms::set_working(&ColorSettings::default()).unwrap();
     cms::set_active(&ColorSettings::default()).unwrap();
-    assert_eq!(active, chosen, "the loaded working space is active again");
+    assert_eq!(working, chosen, "the loaded working space is the working space again");
+    assert_eq!(active, chosen, "and the context of the shown work");
 
     // A saved profile that can't be loaded any more is reported, not silently replaced.
     let gone = json!({"colorProfiles": [dir.path().join("gone.icc").to_string_lossy()], "colorSettings": ColorSettings { cmyk: "Gone CMYK".into(), ..Default::default() }});
     let mut app = DesignApp::new(Session::new(), Services::default());
     app.ui = serde_json::from_value::<UiState>(gone).unwrap();
     start(&mut app);
-    assert_eq!(cms::active_settings(), ColorSettings::default());
+    assert_eq!(cms::working(), ColorSettings::default());
     assert!(app.ui.status.contains("Gone CMYK"), "{}", app.ui.status);
 }

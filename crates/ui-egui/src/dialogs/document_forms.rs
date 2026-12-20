@@ -71,14 +71,51 @@ fn color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     };
     let (rgb, cmyk) = (named("rgb"), named("cmyk"));
     let intents: Vec<(String, String)> = designcraft_color::cms::Intent::ALL.iter().map(|i| (i.id().to_owned(), tr(i.label()))).collect();
+    let policies = |rgb: bool| -> Vec<(String, String)> {
+        designcraft_color::cms::Policy::ALL
+            .iter()
+            .filter(|p| !rgb || **p != designcraft_color::cms::Policy::PreserveNumbers)
+            .map(|p| (p.id().to_owned(), tr(p.label())))
+            .collect()
+    };
+    let (rgb_policies, cmyk_policies) = (policies(true), policies(false));
+    let off_line = tr("Colours use uncalibrated formulas; profiles are ignored.");
     let mut load = false;
     Stack::new().id_salt("color_settings").fill_width().show(ui, |ui, _| {
-        FieldGroup::new(tr("Color Settings")).id_salt("color_settings_fields").show(ui, |ui, _| {
+        let was_on = d.b("enabled");
+        check(ui, d, "enabled", &tr("Enable Color Management"), true);
+        if !d.b("enabled") {
+            message(ui, &off_line);
+            // The line appears under the switch the user just turned off: say it, as a sighted user reads it.
+            if was_on {
+                craft_ui_widgets::contract::announce(ui.ctx(), off_line.clone(), craft_ui_widgets::contract::Politeness::Polite);
+            }
+        }
+        // With the switch off the rest stays editable: it applies when colour management is on again.
+        FieldGroup::new(tr("Working Spaces")).id_salt("color_settings_fields").show(ui, |ui, _| {
             field(ui, &tr("RGB:"), "rgb", |ui| in_column(ui, "rgb", |ui| cell_select(ui, d, "rgb", &tr("RGB:"), &rgb)));
             field(ui, &tr("CMYK:"), "cmyk", |ui| in_column(ui, "cmyk", |ui| cell_select(ui, d, "cmyk", &tr("CMYK:"), &cmyk)));
-            field(ui, &tr("Intent:"), "intent", |ui| in_column(ui, "intent", |ui| cell_select(ui, d, "intent", &tr("Intent:"), &intents)));
         });
-        check(ui, d, "bpc", &tr("Use Black Point Compensation"), true);
+        FieldGroup::new(tr("Color Management Policies")).id_salt("color_settings_policies").show(ui, |ui, _| {
+            let label = tr("RGB Policy:");
+            field(ui, &label, "rgbPolicy", |ui| in_column(ui, "rgbPolicy", |ui| cell_select(ui, d, "rgbPolicy", &label, &rgb_policies)));
+            let label = tr("CMYK Policy:");
+            field(ui, &label, "cmykPolicy", |ui| in_column(ui, "cmykPolicy", |ui| cell_select(ui, d, "cmykPolicy", &label, &cmyk_policies)));
+        });
+        GroupBox::new(tr("Profile Mismatches"), None).id_salt("color_settings_mismatches").show(ui, |ui, _| {
+            check(ui, d, "askOpenMismatch", &tr("Ask When Opening"), true);
+            check(ui, d, "askPasteMismatch", &tr("Ask When Pasting"), true);
+        });
+        GroupBox::new(tr("Missing Profiles"), None).id_salt("color_settings_missing").show(ui, |ui, _| {
+            check(ui, d, "askOpenMissing", &tr("Ask When Opening"), true);
+        });
+        GroupBox::new(tr("Conversion Options"), None).id_salt("color_settings_conversion").show(ui, |ui, _| {
+            Text::new(format!("{} craft-cms", tr("Engine:"))).show(ui);
+            FieldGroup::new(tr("Intent")).id_salt("color_settings_intent").show(ui, |ui, _| {
+                field(ui, &tr("Intent:"), "intent", |ui| in_column(ui, "intent", |ui| cell_select(ui, d, "intent", &tr("Intent:"), &intents)));
+            });
+            check(ui, d, "bpc", &tr("Use Black Point Compensation"), true);
+        });
         load |= Button::new(tr("Load Profile\u{2026}")).id_salt("color_settings_load").show(ui).clicked();
     });
     if load && let Err(e) = app.ask_open("icc", Bound::App, load_color_profile) {
