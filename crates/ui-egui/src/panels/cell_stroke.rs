@@ -24,7 +24,7 @@ pub type Edges = [bool; 6];
 pub const PROXY_SIZE: f32 = 64.0;
 const PROXY_INSET: f32 = 8.0;
 
-const WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
+pub(crate) const WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
 
 /// Stroke types offered for cell edges (all of them draw on table edges).
 const TYPES: &[&str] =
@@ -48,7 +48,7 @@ pub fn edges_from(v: &Value) -> Edges {
     }
 }
 
-const PROXY_HELP: &str =
+pub(crate) const PROXY_HELP: &str =
     "Click a line to include or exclude it. Double-click selects all outer or all inner lines; triple-click selects or clears all.";
 
 /// The proxy's lines (start, end) inside its rect, in [`EDGE_NAMES`] order.
@@ -199,7 +199,7 @@ fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &
 /// What a stroke field edits: the selected cells' edges (else the whole of the given story's table, when there is
 /// one), or a stroke the table keeps (a Table Options pattern), which needs no cell selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum StrokeOwner {
+pub(crate) enum StrokeOwner {
     Cells(Option<(StoryId, u64)>),
     Table,
 }
@@ -207,7 +207,7 @@ enum StrokeOwner {
 /// The framework's Type select over the stroke attributes `v`: at `at` in a native parent, else in the
 /// flow of a framework form. A cell stroke edits the selected cells, else the whole table `owner_kind` names when
 /// given. Returns the `type` payload of a committed pick. Named stroke styles come from the active document.
-fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, owner_kind: StrokeOwner) -> Option<Value> {
+pub(crate) fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, owner_kind: StrokeOwner) -> Option<Value> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
     let custom = &stroke_style_names(app);
     // Values are serialized type identities, never translated captions or row ordinals.
@@ -376,7 +376,7 @@ pub(crate) mod framework {
     const LINE: PartKey = PartKey::new("line");
 
     /// The proxy lines' names, in [`EDGE_NAMES`] order.
-    const EDGE_LABELS: [&str; 6] = ["Top", "Bottom", "Left", "Right", "Inner Horizontal", "Inner Vertical"];
+    pub(crate) const EDGE_LABELS: [&str; 6] = ["Top", "Bottom", "Left", "Right", "Inner Horizontal", "Inner Vertical"];
 
     /// The look of the edge proxy: a well around a cell grid, its lines in the solid accent colour while chosen.
     #[derive(Clone, Debug, PartialEq)]
