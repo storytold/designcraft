@@ -344,6 +344,35 @@ fn check_unlocked(s: &Session, sid: StoryId, k: usize, cmd: &str) -> Result<()> 
     Ok(())
 }
 
+pub(super) fn fit_graphic(s: &mut Session, anchor: AnchoredSel) -> Result<Value> {
+    const CMD: &str = "object.fit";
+    check_unlocked(s, anchor.story, anchor.index, CMD)?;
+    let object =
+        s.doc()?.doc.story(anchor.story).and_then(|story| story.objects.get(anchor.index)).ok_or_else(|| bad(CMD, "no such anchored object"))?;
+    let item = &object.item;
+    let graphic = item.graphic().ok_or_else(|| bad(CMD, "the anchored object is not a graphic"))?;
+    // Fit to the actual frame so existing fitting offsets cannot extend the image past its edge.
+    let mut fitted = graphic.clone();
+    fitted.crop = [0.0; 4];
+    let xf = fitted
+        .fitted(item.inner_bounds(), designcraft_doc::Fitting::FitProportionally)
+        .filter(|&xf| valid_graphic_transform(xf))
+        .ok_or_else(|| bad(CMD, "the image or frame has invalid dimensions for fitting"))?;
+    if xf == graphic.xf {
+        return super::ok();
+    }
+
+    s.edit(|d, _| {
+        let object =
+            d.story_mut(anchor.story).and_then(|story| story.objects.get_mut(anchor.index)).ok_or_else(|| bad(CMD, "no such anchored object"))?;
+        let Content::Graphic(graphic) = &mut Arc::make_mut(object).item.content else {
+            return Err(bad(CMD, "the anchored object is not a graphic"));
+        };
+        graphic.xf = xf;
+        super::ok()
+    })
+}
+
 /// `{story, index}`, else the selected anchored object, else the one at (or just before) the text
 /// insertion point.
 fn object_ref(s: &Session, p: &Value, cmd: &str) -> Result<(StoryId, usize)> {
