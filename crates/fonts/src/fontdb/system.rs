@@ -700,17 +700,18 @@ impl FontDb {
                 }
             }
         }
-        // One face per file, installed files before those bundled in applications.
+        // One face per file, every copy of a face included: another file's may cover what the
+        // listed one lacks. Installed files come before those bundled in applications.
         let mut files: Vec<FaceInfo> = Vec::new();
         {
+            let listed: Vec<FaceInfo> = self.read_catalog().iter().cloned().collect();
             let mut seen = std::collections::HashSet::new();
-            for f in self.read_catalog().iter() {
+            for f in self.with_versions(&listed) {
                 if f.path.as_ref().is_some_and(|p| seen.insert(p.clone())) {
-                    files.push(f.clone());
+                    files.push(f);
                 }
             }
         }
-        files.sort_by_key(|f| f.path.as_deref().is_some_and(bundled_in_app));
         #[cfg(all(test, target_os = "linux"))]
         {
             let hook = self.fallback_snapshot_hook.lock().unwrap_or_else(PoisonError::into_inner).take();
