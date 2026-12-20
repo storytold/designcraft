@@ -8,6 +8,7 @@
 //! ([`kinds`], [`kind`]); Rust callers use the typed functions ([`get`], [`save`], [`names`],
 //! [`saved`], [`default`], [`matches`]).
 
+mod color_settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod transfer;
@@ -23,6 +24,7 @@ use craft_host::{MemorySections, SectionStore};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::presets::PRESETS_DIR;
 use craft_settings::presets::{MAX_FILE_BYTES, MAX_NAME_CHARS, PresetFolder, PresetFolderError};
+use designcraft_color::cms::ColorSettings;
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::presets::{PresetEntry, same_name};
 use serde::de::DeserializeOwned;
@@ -164,9 +166,10 @@ impl<T> Kind<T> {
 }
 
 #[cfg(not(any(test, feature = "testing")))]
-static KINDS: &[&dyn KindOps] = &[&Kind::<NewDocument>::NEW, &Kind::<ExportJob>::NEW];
+static KINDS: &[&dyn KindOps] = &[&Kind::<NewDocument>::NEW, &Kind::<ExportJob>::NEW, &Kind::<ColorSettings>::NEW];
 #[cfg(any(test, feature = "testing"))]
-static KINDS: &[&dyn KindOps] = &[&Kind::<NewDocument>::NEW, &Kind::<ExportJob>::NEW, &Kind::<testing::Travelling>::NEW];
+static KINDS: &[&dyn KindOps] =
+    &[&Kind::<NewDocument>::NEW, &Kind::<ExportJob>::NEW, &Kind::<ColorSettings>::NEW, &Kind::<testing::Travelling>::NEW];
 
 /// Every registered kind.
 pub fn kinds() -> &'static [&'static dyn KindOps] {
