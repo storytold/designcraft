@@ -9,6 +9,8 @@ use super::face::{
     DocumentFonts, FontBytes, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES, MAX_DOCUMENT_FONTS_TOTAL, enumerate_faces, make_face,
 };
 #[cfg(not(target_arch = "wasm32"))]
+use super::document::unsupported_font_note;
+#[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SYSTEM_FALLBACKS;
 #[cfg(not(target_arch = "wasm32"))]
 use super::names::{catalog_wws, has_catalog_wws_family, norm};
@@ -204,18 +206,30 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     return Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process(), host_data_home());
-        dirs.extend(office_dirs());
+        let env = craft_font_catalog::FontEnv::from_process();
+        let mut dirs = font_dirs_in(&env, host_data_home());
+        dirs.extend(office_dirs(&env));
         dirs
     }
 }
 
 /// The folders DesignCraft adds to the shared catalog's own ([`craft_font_catalog::Catalog::set_app_dirs`]):
-/// in a Flatpak the host's font store (see [`font_dirs_in`]), and on macOS the Microsoft Office app
-/// fonts folder.
+/// in a Flatpak the host's font store (see [`font_dirs_in`]), and Microsoft Office's fonts folders
+/// on macOS and Windows. DesignCraft's own fonts folder joins them through
+/// [`FontDb::set_app_fonts_dir`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn app_font_dirs() -> Vec<std::path::PathBuf> {
-    host_store_in(&craft_font_catalog::FontEnv::from_process(), host_data_home()).into_iter().chain(office_dirs()).collect()
+    let env = craft_font_catalog::FontEnv::from_process();
+    host_store_in(&env, host_data_home()).into_iter().chain(office_dirs(&env)).collect()
+}
+
+/// The folders a database adds to its catalog's own: `base` (for [`FontDb::global`] the
+/// [`app_font_dirs`]; for a test's database the folders it was given) and DesignCraft's own fonts
+/// folder, `<settings folder>/Fonts`, when the app has named one.
+#[derive(Debug, Default)]
+pub(super) struct AppDirs {
+    pub(super) base: Vec<std::path::PathBuf>,
+    pub(super) fonts: Option<std::path::PathBuf>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -223,17 +237,22 @@ fn host_data_home() -> Option<std::path::PathBuf> {
     std::env::var_os("HOST_XDG_DATA_HOME").map(Into::into)
 }
 
-/// Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app on macOS; they are read
-/// in place from the first installed one (they share the same set).
+/// Microsoft Office's own fonts (Calibri, Cambria, Aptos, …), which other apps don't see. On macOS
+/// Office bundles them inside each app; they are read in place from the first installed one (they
+/// share the same set). On Windows they are the cloud fonts Office downloads
+/// ([`craft_font_catalog::office_font_dirs`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn office_dirs() -> Option<std::path::PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
+fn office_dirs(env: &craft_font_catalog::FontEnv) -> Vec<std::path::PathBuf> {
+    match env.os {
+        craft_font_catalog::Os::MacOs => ["Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"]
+            .iter()
+            .map(|app| std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")))
+            .find(|p| p.is_dir())
+            .into_iter()
+            .collect(),
+        craft_font_catalog::Os::Windows => craft_font_catalog::office_font_dirs(env),
+        _ => Vec::new(),
     }
-    ["Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"]
-        .iter()
-        .map(|app| std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")))
-        .find(|p| p.is_dir())
 }
 
 /// The font folders and the font store of the system `env` describes. In a Flatpak also the
@@ -275,6 +294,35 @@ impl FontDb {
         self.rescan();
         drop(held);
         Some(result)
+    }
+
+    /// Name DesignCraft's own fonts folder (`<settings folder>/Fonts`; `None`: there is none). Its
+    /// fonts are installed for DesignCraft alone: faces read from it carry [`FontSource::App`] and
+    /// are available to every document. The catalog reads it beside the folders it already adds,
+    /// from its next scan on: the app names it at start, before the first scan, and fonts copied
+    /// in later show after [`FontDb::reload_fonts`]. A missing folder is skipped, not created. The
+    /// browser has no folders, so the web build names none.
+    pub fn set_app_fonts_dir(&self, dir: Option<std::path::PathBuf>) {
+        let mut dirs = self.app_dirs.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        dirs.fonts = dir;
+        self.catalog.set_app_dirs(dirs.fonts.iter().chain(&dirs.base).cloned().collect());
+    }
+
+    /// DesignCraft's own fonts folder ([`FontDb::set_app_fonts_dir`]), whether or not it exists
+    /// yet.
+    pub fn app_fonts_dir(&self) -> Option<std::path::PathBuf> {
+        self.app_dirs.read().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.clone()
+    }
+
+    /// The source of an installed face read from the file at `path`: [`FontSource::App`] inside
+    /// DesignCraft's fonts folder (as named, or as the file system resolves it), else
+    /// [`FontSource::Installed`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn installed_source(&self, path: std::path::PathBuf) -> FontSource {
+        let in_app_folder = self
+            .app_fonts_dir()
+            .is_some_and(|dir| path.starts_with(&dir) || std::fs::canonicalize(&dir).is_ok_and(|real| path.starts_with(real)));
+        if in_app_folder { FontSource::App(path) } else { FontSource::Installed(path) }
     }
 
     /// Wait while [`FontDb::during_initial_catalog`] holds the first scan (testing builds only).
@@ -375,7 +423,7 @@ impl FontDb {
                 changed
             };
             if !changed.is_empty() {
-                let stale = |f: &FontFace| matches!(&f.source, FontSource::Installed(p) if changed.contains(p));
+                let stale = |f: &FontFace| matches!(&f.source, FontSource::Installed(p) | FontSource::App(p) if changed.contains(p));
                 let mut dropped = std::collections::HashSet::new();
                 self.faces.write().unwrap_or_else(PoisonError::into_inner).retain(|f| {
                     let keep = !stale(f);
@@ -454,7 +502,7 @@ impl FontDb {
                 continue;
             }
             read.push(bytes.clone());
-            for f in self.new_faces_in(FontBytes::Shared(bytes), FontSource::Installed(path)) {
+            for f in self.new_faces_in(FontBytes::Shared(bytes), self.installed_source(path)) {
                 if !out.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
                     out.push(f);
                 }
@@ -520,8 +568,9 @@ impl FontDb {
     /// [`FontDb::close_scope`]. A file loaded before and unchanged since (same length and
     /// modification time) isn't read again: its faces are shared. The files are untrusted: past
     /// [`MAX_DOCUMENT_FONT_FILES`] (in name order), files over [`MAX_DOCUMENT_FONT_BYTES`] or past
-    /// [`MAX_DOCUMENT_FONTS_TOTAL`] in all, and files that aren't fonts are skipped with a note. A
-    /// missing folder loads nothing (scope 0).
+    /// [`MAX_DOCUMENT_FONTS_TOTAL`] in all, and files that aren't fonts are skipped with a note, as
+    /// are fonts in a format document fonts can't use (`.pfb`, `.woff2`, …; other files are
+    /// ignored). A missing folder loads nothing (scope 0).
     ///
     /// The folder is named by a document, so this crate does not trust it: `allow` (`Ok`, or why a
     /// path may not be read) is asked about
@@ -537,9 +586,17 @@ impl FontDb {
         }
         let Ok(entries) = std::fs::read_dir(folder) else { return out };
         let mut files: Vec<std::path::PathBuf> = Vec::new();
-        for path in entries.flatten().map(|e| e.path()) {
+        let mut unsupported: Vec<String> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
             let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
             if !matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
+                // Named from the listing alone: the file itself isn't opened.
+                if !entry.file_type().is_ok_and(|t| t.is_dir())
+                    && let Some(note) = unsupported_font_note(&entry.file_name().to_string_lossy())
+                {
+                    unsupported.push(note);
+                }
                 continue;
             }
             // Each file is vetted before it is touched at all, a link out of the folder included.
@@ -549,6 +606,8 @@ impl FontDb {
                 Err(why) => out.skipped.push(why),
             }
         }
+        unsupported.sort();
+        out.skipped.extend(unsupported);
         files.sort();
         let mut total = 0u64;
         let mut own: Vec<Arc<FontFace>> = Vec::new();
@@ -718,7 +777,7 @@ impl FontDb {
             }
             let Some(data) = data.or_else(|| self.catalog.load(&f).ok().map(|d| d.bytes)) else { continue };
             self.installed_files.lock().unwrap_or_else(PoisonError::into_inner).insert(p.clone(), f.file_revision());
-            let faces = self.new_faces_in(FontBytes::Shared(data), FontSource::Installed(p));
+            let faces = self.new_faces_in(FontBytes::Shared(data), self.installed_source(p));
             if self.insert_faces(faces) > 0 && covered(self) {
                 return true;
             }
@@ -763,7 +822,7 @@ impl ScopedFonts<'_> {
                 .or_else(|| found.iter().find(|(_, f, _, _)| f.eq_ignore_ascii_case(family)))?
                 .clone();
             let (index, fam, st, coords) = pick;
-            let face = make_face(FontBytes::Shared(data), FontSource::Installed(path), index, fam, st, coords)?;
+            let face = make_face(FontBytes::Shared(data), self.db.installed_source(path), index, fam, st, coords)?;
             Some((face.kind(), face.added()))
         }
         #[cfg(target_arch = "wasm32")]

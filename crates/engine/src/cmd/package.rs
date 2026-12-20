@@ -405,7 +405,7 @@ fn copy_font(root: &OutputRoot, face: &FontFace, dir: &Path, copied: &mut Vec<Pa
     let from = match &face.source {
         FontSource::Bundled => return " — included with DesignCraft".into(),
         FontSource::Memory => return " — not copied: no font file".into(),
-        FontSource::Installed(p) | FontSource::Document(p) => p.clone(),
+        FontSource::Installed(p) | FontSource::App(p) | FontSource::Document(p) => p.clone(),
         // Named by its path in what was handed over: a key and a file name here, not a file to read.
         FontSource::DocumentContents(name) => PathBuf::from(name),
     };

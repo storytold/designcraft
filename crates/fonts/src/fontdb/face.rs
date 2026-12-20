@@ -56,6 +56,9 @@ pub enum FontSource {
     /// An installed font file (the system's or the user's font folders, or one the platform
     /// lists outside them).
     Installed(std::path::PathBuf),
+    /// A font file in DesignCraft's own fonts folder ([`FontDb::set_app_fonts_dir`]): installed
+    /// for DesignCraft alone, and available to every document like the installed fonts.
+    App(std::path::PathBuf),
     /// A font file in a document's `Document Fonts` folder ([`FontDb::load_document_fonts`]).
     Document(std::path::PathBuf),
     /// A font of a `Document Fonts` folder handed over as its contents (a browser's folder or a
@@ -77,7 +80,8 @@ pub const MAX_DOCUMENT_FONT_BYTES: u64 = 256 << 20;
 pub const MAX_DOCUMENT_FONTS_TOTAL: u64 = 512 << 20;
 
 /// What [`FontDb::load_document_fonts`] did: the scope the document looks its fonts up in (0 when
-/// the folder gave none), the faces in it, and a note for each file skipped.
+/// the folder gave none), the faces in it, and a note for each file skipped (font files in a
+/// format document fonts can't use included; other kinds of file are ignored without one).
 #[derive(Debug, Default)]
 pub struct DocumentFonts {
     pub scope: u32,

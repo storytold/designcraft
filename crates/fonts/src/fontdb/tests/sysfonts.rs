@@ -415,6 +415,28 @@ fn reloading_reads_changed_font_files_again_and_keeps_the_others() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A font in DesignCraft's own fonts folder is installed as the app's (the folders read before
+/// stay the system's), and is gone once its file is removed and the fonts reloaded.
+#[test]
+fn a_font_in_the_app_fonts_folder_is_the_apps_until_its_file_is_removed() {
+    let dir = font_dir("app-fonts");
+    let app = dir.with_file_name(format!("{}-app", dir.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::create_dir_all(&app).unwrap();
+    let file = app.join("Alder.ttf");
+    write_font(&file, &crate::testing::font_with("DC Test App Alder", &['a']).unwrap(), 10);
+    let db = FontDb::with_font_dirs(vec![dir.clone()]);
+    db.set_app_fonts_dir(Some(app.clone()));
+    let face = db.face("DC Test App Alder", "Regular");
+    assert!(matches!(&face.source, FontSource::App(p) if p.ends_with("Alder.ttf")), "{:?}", face.source);
+    assert!(matches!(db.face(FAMILY, "Regular").source, FontSource::Installed(_)), "outside the app's folder fonts stay installed");
+    std::fs::remove_file(&file).unwrap();
+    db.reload_fonts();
+    assert!(!db.has_family("DC Test App Alder"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&app);
+}
+
 #[test]
 fn reloading_lets_go_of_removed_fonts_and_finds_new_ones() {
     let dir = font_dir("reload-removed");

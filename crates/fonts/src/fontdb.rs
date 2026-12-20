@@ -20,7 +20,7 @@ impl FontSource {
     /// The font file, if the face was loaded from one.
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
-            FontSource::Installed(p) | FontSource::Document(p) => Some(p),
+            FontSource::Installed(p) | FontSource::App(p) | FontSource::Document(p) => Some(p),
             FontSource::Bundled | FontSource::Memory | FontSource::DocumentContents(_) => None,
         }
     }
@@ -99,6 +99,8 @@ pub struct FontDb {
     /// still installing, or left by an interrupted install, which are not installed fonts.
     #[cfg(not(target_arch = "wasm32"))]
     staging: Vec<std::path::PathBuf>,
+    /// The folders this database adds to the catalog's own, DesignCraft's fonts folder among them.
+    app_dirs: RwLock<system::AppDirs>,
     /// Each installed font file read into the shared fonts, with the catalog's revision of it when
     /// it was read: [`FontDb::reload_fonts`] reads again the files that changed since.
     #[cfg(not(target_arch = "wasm32"))]
@@ -127,7 +129,7 @@ mod outline;
 mod scoped;
 mod system;
 
-pub use document::is_document_font_name;
+pub use document::{is_document_font_name, is_unsupported_document_font_name};
 #[cfg(test)]
 pub(crate) use face::last_resort_face;
 pub use face::{
