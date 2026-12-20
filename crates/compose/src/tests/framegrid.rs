@@ -717,4 +717,28 @@ mod vertical {
         assert_eq!(on_last.len(), 2, "segments on the last row, of {} lines", wrapped.len());
         assert!(on_last[0].x1 < on_last[1].x0, "one on each side of the object");
     }
+
+    /// Above footnotes a justified line keeps its descenders clear, as when it was fitted: a
+    /// column's first line is fitted without its own note's room, so its em box is no measure of
+    /// where it may go (noted in review).
+    #[test]
+    fn a_justified_line_stays_clear_of_its_columns_footnotes() {
+        for extent in (240..=330).step_by(3).map(f64::from) {
+            let (mut d, sid, fid) = doc_with("AB", Rect::new(0.0, 0.0, extent, 400.0), aligned(R::EmCenter));
+            d.footnote_options.space_before = 20.0;
+            let st = d.story_mut(sid).unwrap();
+            st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+            st.vertical = true;
+            st.insert_note(1, "Synthetic footnote.", ParaFormat::default());
+            let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+            tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+            tf.options.vertical_justification = designcraft_doc::VerticalJustification::Bottom;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let ft = cs.frame(fid).unwrap();
+            assert_eq!(ft.notes.len(), 1, "{extent} pt");
+            let limit = ft.notes[0].rect.y0 - d.footnote_options.space_before;
+            let l = ft.lines.last().unwrap();
+            assert!(l.baseline + l.descent <= limit + 0.01, "{extent} pt: the line reaches {} past {limit}", l.baseline + l.descent);
+        }
+    }
 }

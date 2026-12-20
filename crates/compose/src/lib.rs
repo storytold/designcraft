@@ -8019,8 +8019,10 @@ fn vertical_justify(
         };
         // How far under its baseline a line has to stay inside the text area: what it was fitted
         // with, so a line on a vertical frame grid's row can take the last row although the face's
-        // descender passes its edge.
-        let fit_descent = |i: usize| ft.lines[i].row_fit.unwrap_or(ft.lines[i].descent);
+        // descender passes its edge. Above footnotes that is the descender: a column's first line
+        // is fitted without its own note's room, so its em box says nothing of the notes' edge.
+        let noted = note_top.is_finite();
+        let fit_descent = |i: usize| ft.lines[i].row_fit.filter(|_| !noted).unwrap_or(ft.lines[i].descent);
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + fit_descent(i)).fold(tables, f64::max);
         // Segments of one line (beside an object) share a row and move together.
         let rows: Vec<usize> = idx
