@@ -511,10 +511,13 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
         }
-        "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.cellOptionsTextDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("text")),
+        "app.cellOptionsGraphicsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("graphics")),
+        "app.cellOptionsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("strokesFills")),
+        "app.cellOptionsRowsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("rowsColumns")),
+        "app.diagonalLinesDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("diagonalLines")),
         "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
         "app.tableOptionsDialog" => crate::dialogs::open_table_options(app, p),
-        "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
             let hide = p.get("hidden").and_then(Value::as_bool).unwrap_or(true);

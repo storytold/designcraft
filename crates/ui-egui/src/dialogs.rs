@@ -101,7 +101,7 @@ pub struct Dialog {
     /// from when it opened, so a bare `50` means what it did then. `None` falls back to `unit`.
     #[serde(skip)]
     pub vertical_unit: Option<Unit>,
-    /// The document contents the dialog opened with (Diagonal Lines), held while it is open: an
+    /// The document contents the dialog opened with (Cell Options), held while it is open: an
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
@@ -258,7 +258,22 @@ impl Dialog {
             self.fields.remove("status");
             self.announce_status = false;
         }
-        self.fields.insert(key.into(), value);
+        // Cell Options keeps its Diagonal Lines values in `diagonal`: `lines` and `inFront` are only there, and
+        // `diagonal.<key>` names its stroke keys, which share names with the Strokes and Fills keys.
+        let diagonal_key = match key {
+            "lines" | "inFront" => Some(key),
+            _ => key.strip_prefix("diagonal."),
+        };
+        match diagonal_key {
+            Some(k) if self.id == "cellOptions" => {
+                if let Some(Value::Object(diagonal)) = self.fields.get_mut("diagonal") {
+                    diagonal.insert(k.into(), value);
+                }
+            }
+            _ => {
+                self.fields.insert(key.into(), value);
+            }
+        }
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
         })
@@ -3639,7 +3654,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
-        "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
+        "cellOptions" => crate::i18n::tr(&app.ui.language, "Cell Options"),
         table_forms::TABLE_OPTIONS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         table_forms::INSERT_ROWS_ID => crate::i18n::tr(&app.ui.language, "Insert Rows"),
         table_forms::INSERT_COLUMNS_ID => crate::i18n::tr(&app.ui.language, "Insert Columns"),
@@ -3779,31 +3794,155 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     }
 }
 
-/// Cell Options keys (`table.getCellStroke` names) and whether each belongs to the stroke.
-const CELL_OPTION_KEYS: [(&str, bool); 8] =
-    [("weight", true), ("type", true), ("color", true), ("tint", true), ("gapColor", true), ("gapTint", true), ("fill", false), ("fillTint", false)];
+/// Cell Options keys of Strokes and Fills (`table.getCellStroke` names) and whether each belongs to the stroke.
+const CELL_OPTION_KEYS: [(&str, bool); 11] = [
+    ("weight", true),
+    ("type", true),
+    ("color", true),
+    ("tint", true),
+    ("gapColor", true),
+    ("gapTint", true),
+    ("overprint", true),
+    ("gapOverprint", true),
+    ("fill", false),
+    ("fillTint", false),
+    ("fillOverprint", false),
+];
 
-/// Table › Cell Options › Strokes and Fills… for the target cells. The fields start from the
-/// cells' values (`seed`); OK applies the fields that differ from it.
+/// Cell Options keys of the Text, Graphics and Rows and Columns tabs: the `table.getCellOptions` name, and the
+/// `table.setCell` key it is sent as (`rowOptions.*` for a row option, `columnOptions.*` for a column option).
+const CELL_FIELD_KEYS: [(&str, &str); 12] = [
+    ("vj", "vj"),
+    ("paragraphSpacingLimit", "paragraphSpacingLimit"),
+    ("firstBaseline", "firstBaseline"),
+    ("firstBaselineMin", "firstBaselineMin"),
+    ("rotation", "rotation"),
+    ("clipText", "clipText"),
+    ("clipGraphic", "clipGraphic"),
+    ("rowHeight", "rowOptions.height"),
+    ("rowMode", "rowOptions.mode"),
+    ("maxHeight", "rowOptions.maxHeight"),
+    ("keepWithNext", "rowOptions.keepWithNext"),
+    ("start", "rowOptions.start"),
+];
+
+/// The column width field and its `table.setCell` key.
+const COLUMN_WIDTH_KEY: (&str, &str) = ("columnWidth", "columnOptions.width");
+
+/// The inset sides, in `[t, l, b, r]` order: the `table.setCell` side name and the draft field of the cell insets
+/// (Text) and of the graphic insets (Graphics).
+pub(super) const CELL_INSET_SIDES: [(&str, &str, &str); 4] = [
+    ("top", "insetTop", "graphicInsetTop"),
+    ("left", "insetLeft", "graphicInsetLeft"),
+    ("bottom", "insetBottom", "graphicInsetBottom"),
+    ("right", "insetRight", "graphicInsetRight"),
+];
+
+/// The Cell Options tabs: the `tab` field's value and its caption.
+pub(super) const CELL_OPTIONS_TABS: [(&str, &str); 5] = [
+    ("text", "Text"),
+    ("graphics", "Graphics"),
+    ("strokesFills", "Strokes and Fills"),
+    ("rowsColumns", "Rows and Columns"),
+    ("diagonalLines", "Diagonal Lines"),
+];
+
+/// Table › Cell Options › Strokes and Fills….
 pub fn open_cell_options(app: &mut DesignApp) -> Result<Value, String> {
-    let edges = crate::panels::cell_stroke::edges_param(&[true; 6]);
-    let cur = app.session.execute("table.getCellStroke", &json!({"edges": edges})).map_err(|e| e.to_string())?;
-    let mut fields = Map::new();
-    for (k, _) in CELL_OPTION_KEYS {
-        fields.insert(k.into(), cur[k].clone());
-    }
-    fields.insert("seed".into(), Value::Object(fields.clone()));
-    fields.insert("edges".into(), edges);
-    app.ui.dialog = Some(Dialog::new("cellOptions", Value::Object(fields)));
+    open_cell_options_at(app, "strokesFills")
+}
+
+/// Table › Cell Options at `tab` (a `CELL_OPTIONS_TABS` value; another one opens Text).
+pub fn open_cell_options_at(app: &mut DesignApp, tab: &str) -> Result<Value, String> {
+    app.ui.dialog = Some(cell_options_dialog(app, json!({"tab": tab}))?);
     Ok(Value::Null)
+}
+
+/// The Cell Options dialog for the target cells. Its fields start from the cells' values, which it also keeps as
+/// `seed`; OK applies the fields that differ from them. `params` (from `ui.dialog.open`) may name the `tab` and enter
+/// field values in place of the cells' values, with the Diagonal Lines values in a `diagonal` object. The dialog keeps
+/// the document it opened in (`document`: uid and identity epoch, and `Dialog::contents`) and its target cells
+/// (`cells`), so OK edits those cells or nothing.
+pub fn cell_options_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog, String> {
+    let opts = app.session.execute("table.getCellOptions", &json!({})).map_err(|e| e.to_string())?;
+    let cells = json!({"story": opts["story"], "table": opts["table"], "rows": opts["rows"], "cols": opts["cols"]});
+    let edges = crate::panels::cell_stroke::edges_param(&[true; 6]);
+    let mut stroke_query = cells.clone();
+    stroke_query["edges"] = edges.clone();
+    let stroke = app.session.execute("table.getCellStroke", &stroke_query).map_err(|e| e.to_string())?;
+    let diagonal = app.session.execute("table.getCellDiagonal", &cells).map_err(|e| e.to_string())?;
+    let st = app.session.active().ok_or("no document open")?;
+    let document = json!({"uid": st.uid, "epoch": st.identity_epoch});
+    let contents = st.doc.clone();
+    let mut fields = Map::new();
+    for (k, is_stroke) in CELL_OPTION_KEYS {
+        fields.insert(k.into(), if is_stroke { stroke[k].clone() } else { opts[k].clone() });
+    }
+    for (k, _) in CELL_FIELD_KEYS.into_iter().chain([COLUMN_WIDTH_KEY]) {
+        fields.insert(k.into(), opts[k].clone());
+    }
+    for (i, (_, inset, graphic)) in CELL_INSET_SIDES.into_iter().enumerate() {
+        fields.insert(inset.into(), opts["insets"][i].clone());
+        fields.insert(graphic.into(), opts["graphicInsets"][i].clone());
+    }
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().map(|k| ((*k).to_owned(), diagonal[*k].clone())).collect();
+    fields.insert("diagonal".into(), Value::Object(diagonal));
+    fields.insert("seed".into(), Value::Object(fields.clone()));
+    if let Value::Object(given) = params {
+        for (k, v) in given {
+            if matches!(k.as_str(), "seed" | "document" | "cells" | "edges" | "_overset" | "_graphicCells" | "_cellCount") {
+                continue;
+            }
+            if k == "diagonal" {
+                if let (Value::Object(d), Some(Value::Object(held))) = (v, fields.get_mut("diagonal")) {
+                    held.extend(d.into_iter().filter(|(k, _)| DIAGONAL_KEYS.contains(&k.as_str())));
+                }
+                continue;
+            }
+            fields.insert(k, v);
+        }
+    }
+    let tab = fields.get("tab").and_then(Value::as_str).filter(|t| CELL_OPTIONS_TABS.iter().any(|(id, _)| id == t)).unwrap_or("text").to_owned();
+    fields.insert("tab".into(), json!(tab));
+    fields.insert("edges".into(), edges);
+    // "Make all settings the same" starts on for cells whose four insets are one value.
+    let insets = opts["insets"].as_array().cloned().unwrap_or_default();
+    let even = insets.first().is_some_and(|first| !first.is_null() && insets.iter().all(|side| side == first));
+    fields.entry("insetLinked").or_insert(json!(even));
+    fields.insert("_overset".into(), opts["overset"].clone());
+    fields.insert("_graphicCells".into(), opts["graphicCells"].clone());
+    let range = |k: &str| opts[k].as_array().and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
+    let count = match (range("rows"), range("cols"), opts["story"].as_u64(), opts["table"].as_u64()) {
+        (Some((r0, r1)), Some((c0, c1)), Some(sid), Some(tid)) => st
+            .doc
+            .story(designcraft_doc::StoryId(sid))
+            .and_then(|story| story.tables.get(&tid))
+            .map_or(0, |t| t.selected_owners(designcraft_doc::CellRange { r0, c0, r1, c1 }).len()),
+        _ => 0,
+    };
+    fields.insert("_cellCount".into(), json!(count));
+    fields.insert("document".into(), document);
+    fields.insert("cells".into(), cells);
+    let mut d = Dialog::new("cellOptions", Value::Object(fields));
+    d.contents = Some(contents);
+    d.unit = doc_unit(app);
+    Ok(d)
 }
 
 /// Cell Options with a new edge choice: the stroke fields the user hasn't changed show the
 /// chosen edges' values, and every stroke field's seed becomes those values, so OK applies
 /// exactly the fields that differ from what the chosen edges show.
 fn cell_options_edges_changed(app: &mut DesignApp, d: &mut Dialog, edges: &crate::panels::cell_stroke::Edges) {
-    d.fields.insert("edges".into(), crate::panels::cell_stroke::edges_param(edges));
-    let cur = crate::panels::cell_stroke::current(app, edges);
+    let param = crate::panels::cell_stroke::edges_param(edges);
+    d.fields.insert("edges".into(), param.clone());
+    let cur = match d.fields.get("cells") {
+        Some(Value::Object(cells)) if edges.iter().any(|on| *on) => {
+            let mut query = cells.clone();
+            query.insert("edges".into(), param);
+            app.session.execute("table.getCellStroke", &Value::Object(query)).unwrap_or(Value::Null)
+        }
+        _ => crate::panels::cell_stroke::current(app, edges),
+    };
     let mut seed = d.fields.get("seed").and_then(Value::as_object).cloned().unwrap_or_default();
     for (k, stroke) in CELL_OPTION_KEYS {
         if !stroke {
@@ -3826,22 +3965,27 @@ fn same_cell_value(seed: Option<&Value>, k: &str, v: &Value) -> bool {
     seed == Some(v) || (k == "type" && v.as_str().is_some_and(|name| seed == Some(&json!({"kind": name}))))
 }
 
-/// Apply the Cell Options fields that differ from the cells' values, as one `table.setCell`.
-fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
-    let mut stroke = Map::new();
+/// The `table.setCell` parameters of the Cell Options fields that differ from the cells' values (`seed`): every tab's,
+/// without the target cells.
+fn cell_options_params(d: &Dialog) -> Map<String, Value> {
+    let empty = Map::new();
+    let seed = d.fields.get("seed").and_then(Value::as_object).unwrap_or(&empty);
+    let changed = |fields: &Map<String, Value>, seed: &Map<String, Value>, k: &str| {
+        fields.get(k).filter(|v| !v.is_null() && !same_cell_value(seed.get(k), k, v)).cloned()
+    };
     let mut params = Map::new();
+    let mut stroke = Map::new();
     for (k, is_stroke) in CELL_OPTION_KEYS {
-        let Some(v) = d.fields.get(k).filter(|v| !v.is_null() && !same_cell_value(seed.get(k), k, v)) else { continue };
+        let Some(v) = changed(&d.fields, seed, k) else { continue };
         match (is_stroke, k) {
             (true, _) => {
-                stroke.insert(k.into(), v.clone());
+                stroke.insert(k.into(), v);
             }
             (false, "fillTint") => {
-                params.insert("tint".into(), v.clone());
+                params.insert("tint".into(), v);
             }
             _ => {
-                params.insert(k.into(), v.clone());
+                params.insert(k.into(), v);
             }
         }
     }
@@ -3849,10 +3993,107 @@ fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String
         stroke.insert("edges".into(), d.fields.get("edges").cloned().unwrap_or(json!("all")));
         params.insert("stroke".into(), Value::Object(stroke));
     }
-    if params.is_empty() {
+    for (k, to) in CELL_FIELD_KEYS.into_iter().chain([COLUMN_WIDTH_KEY]) {
+        let Some(v) = changed(&d.fields, seed, k) else { continue };
+        match to.split_once('.') {
+            Some((group, key)) => {
+                if let Value::Object(g) = params.entry(group).or_insert_with(|| json!({})) {
+                    g.insert(key.into(), v);
+                }
+            }
+            None => {
+                params.insert(to.into(), v);
+            }
+        }
+    }
+    // Only the sides that changed, so one side applies to cells whose other sides differ.
+    for (param, graphic) in [("insets", false), ("graphicInsets", true)] {
+        let sides: Map<String, Value> = CELL_INSET_SIDES
+            .iter()
+            .filter_map(|side| {
+                let key = if graphic { side.2 } else { side.1 };
+                changed(&d.fields, seed, key).map(|v| (side.0.to_owned(), v))
+            })
+            .collect();
+        if !sides.is_empty() {
+            params.insert(param.into(), Value::Object(sides));
+        }
+    }
+    let fields = d.fields.get("diagonal").and_then(Value::as_object).unwrap_or(&empty);
+    let seed = seed.get("diagonal").and_then(Value::as_object).unwrap_or(&empty);
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().filter_map(|k| changed(fields, seed, k).map(|v| ((*k).to_owned(), v))).collect();
+    if !diagonal.is_empty() {
+        params.insert("diagonal".into(), Value::Object(diagonal));
+    }
+    params
+}
+
+/// Whether the target table of the open Cell Options has the grid it had when the dialog opened (the same rows,
+/// columns and merged cells) in the active document, and its target cells the same text, so its saved range still
+/// names the same cells after an edit elsewhere (a stroke style deleted while the dialog was open). Rows sorted, or a
+/// row inserted above and another deleted, keep the grid but move other text into the range.
+fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
+    let cells = d.fields.get("cells");
+    let id = |k: &str| cells.and_then(|c| c.get(k)).and_then(Value::as_u64);
+    let (Some(story), Some(table), Some(range), Some(before)) = (id("story"), id("table"), cells.and_then(cell_range_of), d.contents.as_ref()) else {
+        return false;
+    };
+    let grid = |doc: &designcraft_doc::Document| {
+        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table)).map(|t| {
+            let texts: Vec<Option<String>> = t.selected_owners(range).into_iter().map(|(r, c)| t.cell(r, c).map(|x| x.text.text.clone())).collect();
+            (t.nrows(), t.ncols(), t.owners(), texts)
+        })
+    };
+    let now = app.session.active().and_then(|st| grid(&st.doc));
+    now.is_some() && now == grid(before)
+}
+
+/// The `rows: [a, b]` and `cols: [a, b]` of a dialog's target cells.
+fn cell_range_of(cells: &Value) -> Option<designcraft_doc::CellRange> {
+    let pair = |k: &str| cells.get(k)?.as_array().and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
+    let ((r0, r1), (c0, c1)) = (pair("rows")?, pair("cols")?);
+    Some(designcraft_doc::CellRange { r0, c0, r1, c1 })
+}
+
+/// Whether a refused Cell Options stays open to be corrected: its document is open and its cells are still there.
+fn cell_options_correctable(app: &DesignApp, d: &Dialog) -> bool {
+    match dialog_document(app, d) {
+        DialogDocument::Ready | DialogDocument::Inactive => true,
+        DialogDocument::Changed => same_cell_grid(app, d),
+        DialogDocument::Gone => false,
+    }
+}
+
+/// Apply the Cell Options fields that differ from the cells' values, as one `table.setCell` on the cells the dialog
+/// opened for, in the document it opened in; the change is announced.
+fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    match dialog_document(app, d) {
+        DialogDocument::Ready => {}
+        DialogDocument::Changed if same_cell_grid(app, d) => {}
+        DialogDocument::Inactive => return Err("Cell Options: the document the dialog opened in is not the active document".into()),
+        DialogDocument::Changed => return Err("Cell Options: the document changed while the dialog was open".into()),
+        DialogDocument::Gone => return Err("Cell Options: the document the dialog opened in was closed or reverted".into()),
+    }
+    let Some(Value::Object(cells)) = d.fields.get("cells") else {
+        return Err("Cell Options: the dialog has no target cells".into());
+    };
+    let edits = cell_options_params(d);
+    if edits.is_empty() {
         return Ok(Value::Null);
     }
-    app.run("table.setCell", Value::Object(params))
+    let mut params = cells.clone();
+    params.extend(edits);
+    let before = app.session.active().map(|st| st.doc.clone());
+    let r = app.run("table.setCell", Value::Object(params))?;
+    // The cells may already have every value: then the document is the one it was and there is nothing to announce.
+    if before.zip(app.session.active()).is_some_and(|(b, st)| std::sync::Arc::ptr_eq(&b, &st.doc)) {
+        return Ok(r);
+    }
+    let lang = app.ui.language.clone();
+    let n = d.fields.get("_cellCount").and_then(Value::as_u64).unwrap_or(0);
+    let changed = crate::i18n::tr(&lang, "{n} cells changed").replace("{n}", &n.to_string());
+    app.status(format!("{}: {changed}", crate::i18n::tr(&lang, "Cell Options")));
+    Ok(r)
 }
 
 /// The line buttons of Cell Options › Diagonal Lines: the `diagonal.lines` name and its label.
@@ -3863,43 +4104,23 @@ const DIAGONAL_LINES: [(&str, &str); 4] = [
     ("crossed", "Crossed Diagonal Lines"),
 ];
 
-/// Cell Options › Diagonal Lines keys (`table.getCellDiagonal` names).
-const DIAGONAL_KEYS: [&str; 8] = ["lines", "weight", "type", "color", "tint", "gapColor", "gapTint", "inFront"];
+/// Cell Options › Diagonal Lines keys (`table.getCellDiagonal` names), held in the dialog's `diagonal` field.
+pub(super) const DIAGONAL_KEYS: [&str; 10] =
+    ["lines", "weight", "type", "color", "tint", "gapColor", "gapTint", "overprint", "gapOverprint", "inFront"];
 
-/// Table › Cell Options › Diagonal Lines… for the target cells. The fields start from the
-/// cells' values (`seed`); OK applies the fields that differ from it. The dialog keeps the
-/// document it opened in (`document`: uid and identity epoch, and `Dialog::contents`) and its
-/// target cells (`cells`).
+/// Table › Cell Options › Diagonal Lines….
 pub fn open_diagonal_lines(app: &mut DesignApp) -> Result<Value, String> {
-    app.ui.dialog = Some(diagonal_lines_dialog(app, Value::Null)?);
-    Ok(Value::Null)
+    open_cell_options_at(app, "diagonalLines")
 }
 
-/// The Diagonal Lines dialog for the target cells, with the `DIAGONAL_KEYS` values in `params`
-/// (from `ui.dialog.open`) entered in place of the cells' values.
+/// `ui.dialog.open` with id `diagonalLines`: Cell Options at Diagonal Lines, with the `DIAGONAL_KEYS` values in
+/// `params` entered in place of the cells' values.
 pub fn diagonal_lines_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog, String> {
-    let cur = app.session.execute("table.getCellDiagonal", &json!({})).map_err(|e| e.to_string())?;
-    let st = app.session.active().ok_or("no document open")?;
-    let document = json!({"uid": st.uid, "epoch": st.identity_epoch});
-    let contents = st.doc.clone();
-    let mut fields = Map::new();
-    for k in DIAGONAL_KEYS {
-        fields.insert(k.into(), cur[k].clone());
-    }
-    fields.insert("seed".into(), Value::Object(fields.clone()));
-    for k in DIAGONAL_KEYS {
-        if let Some(v) = params.get(k) {
-            fields.insert(k.into(), v.clone());
-        }
-    }
-    fields.insert("document".into(), document);
-    fields.insert("cells".into(), json!({"story": cur["story"], "table": cur["table"], "rows": cur["rows"], "cols": cur["cols"]}));
-    let mut d = Dialog::new("diagonalLines", Value::Object(fields));
-    d.contents = Some(contents);
-    Ok(d)
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().filter_map(|k| params.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect();
+    cell_options_dialog(app, json!({"tab": "diagonalLines", "diagonal": diagonal}))
 }
 
-/// Where the document a dialog that targets cells or a table opened in is now (Diagonal Lines,
+/// Where the document a dialog that targets cells or a table opened in is now (Cell Options,
 /// Table Options): the dialog keeps `fields["document"]` (uid and identity epoch) and its
 /// `contents`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -3932,33 +4153,6 @@ pub(super) fn dialog_document(app: &DesignApp, d: &Dialog) -> DialogDocument {
     } else {
         DialogDocument::Ready
     }
-}
-
-/// Apply the Diagonal Lines fields that differ from the cells' values, as one `table.setCell`
-/// on the cells the dialog opened for, in the document it opened in.
-fn confirm_diagonal_lines(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    match dialog_document(app, d) {
-        DialogDocument::Ready => {}
-        DialogDocument::Inactive => return Err("Diagonal Lines: the document the dialog opened in is not the active document".into()),
-        DialogDocument::Changed => return Err("Diagonal Lines: the document changed while the dialog was open".into()),
-        DialogDocument::Gone => return Err("Diagonal Lines: the document the dialog opened in was closed or reverted".into()),
-    }
-    let Some(Value::Object(cells)) = d.fields.get("cells") else {
-        return Err("Diagonal Lines: the dialog has no target cells".into());
-    };
-    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
-    let mut diagonal = Map::new();
-    for k in DIAGONAL_KEYS {
-        if let Some(v) = d.fields.get(k).filter(|v| !v.is_null() && !same_cell_value(seed.get(k), k, v)) {
-            diagonal.insert(k.into(), v.clone());
-        }
-    }
-    if diagonal.is_empty() {
-        return Ok(Value::Null);
-    }
-    let mut params = cells.clone();
-    params.insert("diagonal".into(), Value::Object(diagonal));
-    app.run("table.setCell", Value::Object(params))
 }
 
 /// Delete absolute pages `pages` as the Pages panel and Layout › Pages › Delete Page do: when
@@ -4273,21 +4467,12 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "cellOptions" => {
-            // On an error the dialog stays open to be corrected.
+            // On an error the dialog stays open to be corrected, unless the document it opened
+            // in was closed or reverted, or its target table changed shape.
             let r = confirm_cell_options(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
-                app.ui.dialog = Some(d);
-            }
-            r
-        }
-        "diagonalLines" => {
-            // On an error the dialog stays open to be corrected, unless the document it opened
-            // in was closed, reverted or edited.
-            let r = confirm_diagonal_lines(app, &d);
-            if let Err(e) = &r {
-                app.status(e.clone());
-                if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
+                if cell_options_correctable(app, &d) {
                     app.ui.dialog = Some(d);
                 }
             }
@@ -4517,7 +4702,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no colour")?.map(|v| v / 255.0);
                 json!({"model": "rgb", "r": r, "g": g, "b": b})
             };
-            app.run("object.color", json!({"color": color, "target": d.s("target"), "text": d.b("text")}))
+            let mut params = json!({"color": color, "target": d.s("target"), "text": d.b("text")});
+            // Opened with cells selected in container mode: the colour goes to those cells.
+            if d.b("cells") {
+                params["cells"] = json!(true);
+                params["edges"] = d.fields.get("edges").cloned().unwrap_or(Value::Null);
+            }
+            app.run("object.color", params)
         }
         "layerOptions" => {
             let hidden: Vec<Value> = d

@@ -154,7 +154,7 @@ fn graphic_cell(d: &mut Document, table: &mut Table, p: &ImportedPicture) -> boo
         return false;
     }
     raise_row(table, p, nw, nh);
-    let Ok(xf) = crate::cmd::table::fit_in_cell(table, (p.row, p.col), (nw, nh), false, "file.place") else { return false };
+    let Ok(xf) = crate::cmd::table::fit_in_cell(table, (p.row, p.col), (nw, nh), designcraft_doc::Fitting::FitProportionally, "file.place") else { return false };
     let mut asset = Asset {
         name: format!("Spreadsheet picture R{}C{}", p.row + 1, p.col + 1),
         mime: designcraft_render::image_mime(&p.bytes).to_string(),
@@ -166,7 +166,7 @@ fn graphic_cell(d: &mut Document, table: &mut Table, p: &ImportedPicture) -> boo
     let fresh = AssetId(d.alloc());
     let aid = d.add_asset(Asset { id: fresh, ..asset });
     let Some(cell) = table.cell_mut(p.row, p.col) else { return false };
-    cell.graphic = Some(crate::cmd::table::cell_graphic(aid, (nw, nh), xf, false));
+    cell.graphic = Some(crate::cmd::table::cell_graphic(aid, (nw, nh), xf, designcraft_doc::Fitting::FitProportionally));
     true
 }
 

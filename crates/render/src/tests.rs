@@ -843,6 +843,37 @@ fn a_nested_table_is_clipped_to_its_cell() {
     assert!(!cyan(beyond) && beyond[0] > 200, "nothing paints right of the container cell: {beyond:?}");
 }
 
+#[test]
+fn clip_contents_hides_text_past_the_cell_edge() {
+    // An unbreakable word wider than its cell overhangs into the empty cell to its right.
+    let ink_past_edge = |clip: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 300.0);
+        t.columns[0].width = 60.0;
+        t.columns[1].width = 200.0;
+        let cell = t.cell_mut(0, 0).unwrap();
+        cell.text.insert(0, "WWWWWWWWWWWW");
+        let len = cell.text.len();
+        cell.text.format_chars(0..len, |f| f.over.no_break = Some(true));
+        cell.clip_text = clip;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let cache = Cache::new();
+        let next = cache.get(&d, sid, None).frames[0].tables[0].cell(0, 1).unwrap().rect;
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        // Inside the next cell, clear of the edge strokes.
+        ((next.x0 + 3.0) as u32..(next.x1 - 3.0) as u32)
+            .flat_map(|x| ((next.y0 + 2.0) as u32..(next.y1 - 2.0) as u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y)[0] < 128)
+            .count()
+    };
+    assert!(ink_past_edge(false) > 0, "the word overhangs its cell");
+    assert_eq!(ink_past_edge(true), 0, "Clip Contents to Cell hides the overhang");
+}
+
 /// A one-page PDF (612 x 792 pt) that draws `content`.
 fn one_page_pdf(content: &str) -> Vec<u8> {
     let objects = [

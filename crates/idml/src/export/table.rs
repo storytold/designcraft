@@ -11,6 +11,12 @@ impl<'a> Ex<'a> {
             el.set(&format!("{prefix}StrokeGapColor"), self.sw(&s.gap_color));
             el.set(&format!("{prefix}StrokeGapTint"), tint_value(s.gap_tint));
         }
+        if s.overprint {
+            el.set(&format!("{prefix}StrokeOverprint"), "true");
+        }
+        if s.gap_overprint {
+            el.set(&format!("{prefix}StrokeGapOverprint"), "true");
+        }
     }
 
     /// `<Table>` with rows, columns and cells (cell names are `column:row`).
@@ -138,6 +144,7 @@ impl<'a> Ex<'a> {
                     .attr("FirstBaselineOffset", names::first_baseline_out(cell.first_baseline))
                     .attr("MinimumFirstBaselineOffset", num(cell.first_baseline_min))
                     .attr("RotationAngle", num(cell.rotation));
+                cell_option_attrs(&mut ce, cell);
                 for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
                     // Do not turn absent native defaults into explicit shared-edge candidates.
                     if cell.stroke_defined[i]
@@ -161,8 +168,6 @@ impl<'a> Ex<'a> {
                 if let Some(g) = &cell.graphic
                     && let Some(object) = self.cell_graphic_el(g)
                 {
-                    // The cell clips its graphic on screen and in PDF; IDML does so only when asked.
-                    ce.set("ClipContentToCell", bool_s(true));
                     let mut range = self.csr_el(&CharFormat::default());
                     range.push(object);
                     match paras.first_mut() {
@@ -209,6 +214,55 @@ impl<'a> Ex<'a> {
         el.set("Self", self.fresh());
         el.push(El::new("AnchoredObjectSetting").attr("AnchoredPosition", "InlinePosition").attr("AnchorYoffset", "0"));
         Some(el)
+    }
+}
+
+/// A table's `<Row>`: height and kind, Maximum, Start Row and Keep with Next Row.
+fn row_el(id: &str, r: usize, row: &designcraft_doc::Row) -> El {
+    let exact = row.mode == designcraft_doc::RowHeightMode::Exactly;
+    let mut re = El::new("Row")
+        .attr("Self", format!("{id}Row{r}"))
+        .attr("Name", r)
+        .attr("SingleRowHeight", num(row.height.max(3.0)))
+        .attr("MinimumHeight", num(row.height.max(0.0)))
+        .attr("AutoGrow", bool_s(!exact));
+    if row.start != designcraft_doc::StartParagraph::Anywhere {
+        re.set("StartRow", names::start_para_out(row.start));
+    }
+    if row.keep_with_next {
+        re.set("KeepWithNextRow", "true");
+    }
+    if row.max_height != designcraft_doc::DEFAULT_MAX_ROW_HEIGHT {
+        re.set("MaximumHeight", num(row.max_height));
+    }
+    re
+}
+
+/// A `<Cell>`'s fill overprint, graphic insets and Clip Contents to Cell switches.
+fn cell_option_attrs(ce: &mut El, cell: &designcraft_doc::Cell) {
+    if cell.fill_overprint {
+        ce.set("OverprintFill", "true");
+    }
+    // Paragraph Spacing Limit is read but not written: its IDML attribute name is not yet
+    // confirmed from a file the reference application wrote.
+    // A text cell keeps its graphic options for when it becomes a graphic cell.
+    let graphic = cell.graphic.is_some();
+    if graphic || cell.graphic_insets.is_some() {
+        let insets = cell.graphic_box_insets();
+        for (i, side) in ["Top", "Left", "Bottom", "Right"].iter().enumerate() {
+            ce.set(&format!("Graphic{side}Inset"), num(insets[i]));
+        }
+    }
+    if graphic || !cell.clip_graphic {
+        ce.set("ClipContentToGraphicCell", bool_s(cell.clip_graphic));
+    }
+    if graphic {
+        // Older readers know only `ClipContentToCell`. It is also read as the text switch when
+        // `ClipContentToTextCell` is absent, so a graphic cell states both.
+        ce.set("ClipContentToCell", bool_s(cell.clip_graphic));
+    }
+    if graphic || cell.clip_text {
+        ce.set("ClipContentToTextCell", bool_s(cell.clip_text));
     }
 }
 

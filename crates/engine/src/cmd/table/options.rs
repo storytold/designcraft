@@ -1,7 +1,7 @@
 use super::cell::StrokeEdit;
 use super::structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOTER_ROWS};
 use super::target::{Tgt, clamp_selection, color_param, target};
-use super::{AltFills, CellRange, Result, Selection, Session, StoryId, Table, Value, bad, f64_or, json};
+use super::{AltFills, CellRange, Result, Selection, Session, StoryId, Table, Value, bad, compose, f64_or, json};
 use designcraft_doc::{Break, CaptionPosition, CellStroke, HeaderSide, StrokeOrder};
 
 fn parse_alt(v: &Value) -> Option<AltFills> {
@@ -248,6 +248,23 @@ fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, 
     })
 }
 
+/// The owner cells, sorted and deduplicated, that any composed fragment of `t` marks overset
+/// (repeated header and footer copies included).
+pub(crate) fn overset_owners(cs: &compose::ComposedStory, t: &Table) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = cs
+        .frames
+        .iter()
+        .flat_map(|f| &f.tables)
+        .filter(|f| f.table == t.id)
+        .flat_map(|f| &f.cells)
+        .filter(|c| c.overset)
+        .map(|c| (c.row, c.col))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.get")?;
     let st = s.doc()?;
@@ -263,6 +280,7 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
         "bodyRows": t.nrows().saturating_sub(t.header_rows() + t.footer_rows()),
         "headerColumns": t.options.header_cols, "headerColumnsSide": t.options.header_cols_side,
         "options": t.options, "range": g.range, "style": t.style,
+        "oversetCells": overset_owners(&s.cache.get(&st.doc, g.story, None), t),
     });
     let host = st.doc.story(g.story);
     let ranges = host.map(designcraft_doc::Story::para_ranges).unwrap_or_default();

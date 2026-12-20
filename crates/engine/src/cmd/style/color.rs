@@ -133,6 +133,10 @@ pub(super) fn apply_color(s: &mut Session, p: &Value) -> Result<Value> {
     let color = p.get("color").and_then(parse_color).ok_or_else(|| bad("object.color", "missing or bad color"))?;
     let stroke = str_param(p, "target") == Some("stroke");
     let named = p.get("ids").is_some() || p.get("id").is_some();
+    // Formatting Affects Container with cells selected: the cells' fill or the chosen edges' stroke.
+    if !named && p.get("cells").and_then(Value::as_bool).unwrap_or(false) && s.doc()?.selection.cells.is_some() {
+        return color_cells(s, p, color, stroke);
+    }
     let text = !named
         && (p.get("text").and_then(Value::as_bool).unwrap_or(false) || s.doc()?.selection.text.is_some() || s.doc()?.selection.cells.is_some());
     // Nothing selected: the colour of new shapes (InDesign's document defaults).
@@ -172,6 +176,28 @@ pub(super) fn apply_color(s: &mut Session, p: &Value) -> Result<Value> {
         crate::cmd::text::format_chars(s, &attrs)?;
     }
     Ok(r)
+}
+
+/// `object.color` on the selected cells: the colour's swatch, then `table.setCell` with it (the fill,
+/// or the stroke of the `edges` given), in the one undo step of `object.color`.
+fn color_cells(s: &mut Session, p: &Value, color: designcraft_color::Color, stroke: bool) -> Result<Value> {
+    // Checked first: a refused edit leaves no new swatch behind.
+    if stroke {
+        crate::cmd::table::check_stroke_edges(p.get("edges"), "object.color")?;
+    }
+    let name = s.edit(|d, _| Ok(color_swatch(d, color)))?;
+    let cell = if stroke {
+        let mut st = json!({"color": name, "tint": 1.0});
+        if let Some(e) = p.get("edges").filter(|e| !e.is_null()) {
+            st["edges"] = e.clone();
+        }
+        json!({ "stroke": st })
+    } else {
+        json!({"fill": name, "tint": 1.0})
+    };
+    let set_cell = crate::cmd::find_command("table.setCell").ok_or_else(|| bad("object.color", "no table.setCell"))?;
+    (set_cell.run)(s, &cell)?;
+    Ok(json!({"swatch": name, "cells": true}))
 }
 
 /// A process swatch holding this colour to the precision its name shows (whole CMYK percents,

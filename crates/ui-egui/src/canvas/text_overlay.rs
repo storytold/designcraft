@@ -163,7 +163,7 @@ fn clipped(painter: &egui::Painter, xf: &Xf, m: Affine, clip: Option<designcraft
     painter.with_clip_rect(area.intersect(painter.clip_rect()))
 }
 
-/// Caret / text highlight inside a table cell (the cell's lines are offset by the cell origin).
+/// Caret / text highlight inside a table cell (its lines placed by the cell's text transform, turned with turned text).
 #[allow(clippy::too_many_arguments)]
 fn draw_cell_selection(
     app: &DesignApp,
@@ -177,18 +177,17 @@ fn draw_cell_selection(
 ) {
     // Footnote text or a cell: its composed story and where it sits in the frame.
     let found = match cell.footnote_id() {
-        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone(), None, false)),
-        None => {
-            compose::find_cell_placed(cs, cell.table, cell.row, cell.col).map(|f| (f.frame, f.origin(), f.cell.text.clone(), f.clip, f.is_clipped()))
-        }
+        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone(), None, false)),
+        None => compose::find_cell_placed(cs, cell.table, cell.row, cell.col)
+            .map(|f| (f.frame, Affine::translate(f.offset) * f.cell.text_xf(), f.cell.text.clone(), f.clip, f.is_clipped())),
     };
-    let Some((fi, origin, text, clip, hidden)) = found else { return };
+    let Some((fi, place, text, clip, hidden)) = found else { return };
     announce_hidden_cell(app, painter.ctx(), ts.story, cell, hidden);
     let Some(ft) = cs.frames.get(fi) else { return };
     let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { return };
     // The highlight and caret of a hidden cell of a nested table are clipped to its container.
     let painter = &clipped(painter, xf, a * doc.text_xf(it), clip);
-    let m = a * doc.text_xf(it) * designcraft_geom::Affine::translate(origin.to_vec2());
+    let m = a * doc.text_xf(it) * place;
     let range = ts.range();
     if !range.is_empty()
         && let Some(cft) = text.frames.first()
@@ -201,14 +200,15 @@ fn draw_cell_selection(
             }
         }
     }
+    // A cell's caret runs across its line, which turned text turns with it.
     if ts.is_caret()
-        && let Some((_, x, bl, asc, desc)) = match cell.footnote_id() {
-            Some(id) => compose::note_caret(cs, id, ts.focus),
-            None => compose::cell_caret(cs, cell.table, cell.row, cell.col, ts.focus),
+        && let Some((top, bottom)) = match cell.footnote_id() {
+            Some(id) => compose::note_caret(cs, id, ts.focus).map(|(_, x, bl, asc, desc)| (Point::new(x, bl - asc), Point::new(x, bl + desc))),
+            None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(_, _, pc)| pc.caret_line(ts.focus)),
         }
     {
         let m = a * doc.text_xf(it);
-        let (p0, p1) = (xf.to_screen(m * Point::new(x, bl - asc)), xf.to_screen(m * Point::new(x, bl + desc)));
+        let (p0, p1) = (xf.to_screen(m * top), xf.to_screen(m * bottom));
         if caret::visible(painter.ctx(), ts) {
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
         }

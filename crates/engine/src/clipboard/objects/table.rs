@@ -37,7 +37,7 @@ use crate::cmd::table::{MAX_TRACK, MIN_TRACK, composed_row_heights};
 /// Rows are as tall as `w.cache` lays them out in `host` (their stored height where it lays out
 /// none), fills and edges as the renderer resolves them. Lost, and flagged: diagonal lines,
 /// images in cells, cell text rotation, a first baseline other than the ascent, tables inside
-/// cells, striped, wavy and hashed edge types (written solid), the gap colour of dashed and dotted
+/// cells, Justify cells with two or more lines (written Top), striped, wavy and hashed edge types (written solid), the gap colour of dashed and dotted
 /// edges, and a top or left edge of a merged cell whose neighbours there take different strokes
 /// (written with the first one). Footer rows are written as body rows and flagged too, since a
 /// table split across frames repeats them. Not flagged, as they change nothing drawn: table and
@@ -49,7 +49,9 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
     let rtl = table.options.direction == TextDirection::RightToLeft;
     // Logical and drawn columns map to each other the same way.
     let flip = |c: usize| if rtl { nc - 1 - c } else { c };
-    let heights = composed_row_heights(&w.cache.get(w.doc, host, None), table);
+    let composed = w.cache.get(w.doc, host, None);
+    let heights = composed_row_heights(&composed, table);
+    let spread = spread_cells(&composed, table);
     let mut lost = false;
     let columns: Vec<f64> = (0..nc).map(|pc| table.columns[flip(pc)].width).collect();
     let rows = table
@@ -89,7 +91,8 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
                 || cell.rotation != 0.0
                 || !matches!(cell.first_baseline, FirstBaseline::Ascent | FirstBaseline::EmboxHeight)
                 || cell.first_baseline_min != 0.0
-                || !cell.text.tables.is_empty();
+                || !cell.text.tables.is_empty()
+                || (cell.vj == VerticalJustification::Justify && spread.contains(&(r, c)));
             let mut format = co::CellFormat::default();
             if let Some((swatch, tint)) = table.drawn_fill(r, c) {
                 let fill = Fill { swatch: swatch.to_string(), tint, ..Fill::none() };
@@ -116,7 +119,8 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
             format.vertical_align = match cell.vj {
                 VerticalJustification::Center => co::VerticalAlign::Centre,
                 VerticalJustification::Bottom => co::VerticalAlign::Bottom,
-                // DesignCraft sets a justified cell's text from the top.
+                // craft-objects has no Justify: its text is set from the top. A cell whose lines
+                // DesignCraft spreads is flagged lost (see `spread_cells`).
                 VerticalJustification::Top | VerticalJustification::Justify => co::VerticalAlign::Top,
             };
             let story = (cell.graphic.is_none() && !cell.text.text.is_empty()).then(|| {
@@ -152,6 +156,19 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
     (out, lost)
 }
 
+/// Cells of `table` laid out in `cs` with two or more lines: under Justify, their lines spread
+/// over the cell's depth, which a top-set copy loses.
+fn spread_cells(cs: &designcraft_compose::ComposedStory, table: &Table) -> std::collections::HashSet<(usize, usize)> {
+    cs.frames
+        .iter()
+        .flat_map(|f| &f.tables)
+        .filter(|f| f.table == table.id)
+        .flat_map(|f| &f.cells)
+        .filter(|c| c.text.frames.first().is_some_and(|f| f.lines.len() >= 2))
+        .map(|c| (c.row, c.col))
+        .collect()
+}
+
 /// Table fragment `frag` of a composed frame as nodes of the format's 1.0 kinds, as the renderer
 /// draws it: the cell fills, then each cell's diagonals, graphic or text, then the edges and the
 /// border. `xf` maps the frame's text space into the nodes' space. A text node's outline fallback
@@ -174,7 +191,13 @@ pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Nod
         if let Some(g) = &c.graphic {
             nodes.extend(cell_graphic(w, g, c.clip, xf));
         } else if let Some(cft) = c.text.frames.first() {
-            nodes.extend(text_nodes(w, &c.text, cft, xf * Affine::translate(c.origin.to_vec2())));
+            let text = text_nodes(w, &c.text, cft, xf * c.text_xf());
+            // Clip Contents to Cell: the text is cut at the cell's edges, as on screen.
+            if c.clip_contents && !text.is_empty() {
+                nodes.push(clipped_to(w, c.rect, xf, text));
+            } else {
+                nodes.extend(text);
+            }
         }
         if c.diagonals_in_front {
             diagonals(w, c, xf, &mut nodes);
@@ -202,11 +225,18 @@ fn diagonals(w: &mut Writer, c: &PlacedCell, xf: Affine, nodes: &mut Vec<co::Nod
     if c.diagonals.is_empty() {
         return;
     }
-    let mut children = vec![w.path(rect_subpaths(c.rect, xf), Vec::new(), Vec::new())];
+    let mut lines = Vec::new();
     for s in &c.diagonals {
-        edge(w, s, (s.a, s.b), xf, &mut children);
+        edge(w, s, (s.a, s.b), xf, &mut lines);
     }
-    nodes.push(w.node(co::NodeKind::Group(co::Group { children, clip: co::ClipMode::Outline, ..Default::default() })));
+    nodes.push(clipped_to(w, c.rect, xf, lines));
+}
+
+/// `children` in a group clipped to `rect`.
+fn clipped_to(w: &mut Writer, rect: Rect, xf: Affine, children: Vec<co::Node>) -> co::Node {
+    let mut all = vec![w.path(rect_subpaths(rect, xf), Vec::new(), Vec::new())];
+    all.extend(children);
+    w.node(co::NodeKind::Group(co::Group { children: all, clip: co::ClipMode::Outline, ..Default::default() }))
 }
 
 /// A cell's graphic at the top left of its inset box `clip`, clipped to it.

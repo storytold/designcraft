@@ -256,7 +256,14 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     }
     // The dialogs edit the selected cells; `table.setCell` also takes a table by id, so it is
     // enabled without one.
-    if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
+    if matches!(
+        id,
+        "app.cellOptionsTextDialog"
+            | "app.cellOptionsGraphicsDialog"
+            | "app.cellOptionsDialog"
+            | "app.cellOptionsRowsDialog"
+            | "app.diagonalLinesDialog"
+    ) {
         return enabled(app, "table.options");
     }
     if id == "app.insertIndentToHere" {

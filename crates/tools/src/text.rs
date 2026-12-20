@@ -492,21 +492,24 @@ fn clip_segment(a: Point, b: Point, k: Rect) -> Option<(Point, Point)> {
 /// space, with the clip of a nested table's cell; `None` when `pos` isn't composed (overset).
 fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<TextSeg> {
     let cs = cx.cache.get(cx.doc, ts.story, None);
+    // A cell's caret runs across its line, which turned text turns with it.
+    if let Some(c) = ts.cell.filter(|c| c.footnote_id().is_none()) {
+        let f = compose::find_cell_placed(&cs, c.table, c.row, c.col)?;
+        let m = text_canvas_xf(cx, cs.frames.get(f.frame)?.frame)?;
+        let (top, bottom) = f.cell.caret_line(pos);
+        // A cell of a nested table shows only inside its container cells.
+        return Some(TextSeg { a: top + f.offset, b: bottom + f.offset, m, clip: f.clip });
+    }
     let (fi, x, bl, asc, desc) = match ts.cell {
-        Some(c) => match c.footnote_id() {
-            Some(id) => compose::note_caret(&cs, id, pos)?,
-            None => compose::cell_caret(&cs, c.table, c.row, c.col, pos)?,
-        },
+        Some(c) => compose::note_caret(&cs, c.footnote_id()?, pos)?,
         None => compose::caret(&cs, pos)?,
     };
     let ft = cs.frames.get(fi)?;
     let m = text_canvas_xf(cx, ft.frame)?;
-    // A cell of a nested table shows only inside its container cells.
-    let clip = ts.cell.filter(|c| c.footnote_id().is_none()).and_then(|c| compose::find_cell_placed(&cs, c.table, c.row, c.col)).and_then(|f| f.clip);
     // Type on a path: the caret stands across the path where it is along it.
     let map = cx.doc.item(ft.frame).filter(|_| ts.cell.is_none()).and_then(|it| compose::PathTextMap::new(it, ft));
     let on = |p: Point| map.as_ref().map_or(p, |map| map.to_path(p));
-    Some(TextSeg { a: on(Point::new(x, bl - asc)), b: on(Point::new(x, bl + desc)), m, clip })
+    Some(TextSeg { a: on(Point::new(x, bl - asc)), b: on(Point::new(x, bl + desc)), m, clip: None })
 }
 
 /// The caret line (top, bottom) in canvas space at the moving end of the text selection (the end
@@ -521,13 +524,13 @@ pub fn text_caret(cx: &ToolContext) -> Option<(Point, Point)> {
 /// Underlines under bytes `r` of the selection's text, in their frames' text space.
 fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<TextSeg> {
     let mut out = Vec::new();
-    // `off`: where the lines' own space starts in the frame's text space.
-    let mut add = |lines: &[compose::Line], m: Affine, off: Vec2, clip: Option<Rect>| {
+    // `place`: takes the lines' own space into the frame's text space.
+    let mut add = |lines: &[compose::Line], m: Affine, place: Affine, clip: Option<Rect>| {
         for l in lines {
             let (s, e) = (r.start.max(l.range.start), r.end.min(l.range.end));
             if s < e {
                 for q in compose::highlight_quads(l, s, e, false) {
-                    out.push(TextSeg { a: q[3] + off, b: q[2] + off, m, clip });
+                    out.push(TextSeg { a: place * q[3], b: place * q[2], m, clip });
                 }
             }
         }
@@ -537,20 +540,21 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<TextSeg> {
         // A cell's or footnote's text is composed on its own and placed in the frame.
         Some(c) => {
             let found = match c.footnote_id() {
-                Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone(), None)),
-                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| (f.frame, f.origin(), f.cell.text.clone(), f.clip)),
+                Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone(), None)),
+                None => compose::find_cell_placed(&cs, c.table, c.row, c.col)
+                    .map(|f| (f.frame, Affine::translate(f.offset) * f.cell.text_xf(), f.cell.text.clone(), f.clip)),
             };
-            if let Some((fi, origin, text, clip)) = found
+            if let Some((fi, place, text, clip)) = found
                 && let Some(m) = cs.frames.get(fi).and_then(|ft| text_canvas_xf(cx, ft.frame))
                 && let Some(ft) = text.frames.first()
             {
-                add(&ft.lines, m, origin.to_vec2(), clip);
+                add(&ft.lines, m, place, clip);
             }
         }
         None => {
             for ft in &cs.frames {
                 if let Some(m) = text_canvas_xf(cx, ft.frame) {
-                    add(&ft.lines, m, Vec2::ZERO, None);
+                    add(&ft.lines, m, Affine::IDENTITY, None);
                 }
             }
         }

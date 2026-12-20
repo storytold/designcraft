@@ -531,7 +531,11 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             let fields = p.get("fields").cloned().unwrap_or(Value::Null);
             let d = match id {
                 "frameSize" => crate::dialogs::frame_size_dialog(app, fields),
-                // Bound to the target cells and document, as Table › Cell Options › Diagonal Lines… opens it.
+                // Bound to the target cells and document, as Table › Cell Options opens it.
+                "cellOptions" => match crate::dialogs::cell_options_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 "diagonalLines" => match crate::dialogs::diagonal_lines_dialog(app, fields) {
                     Ok(d) => d,
                     Err(e) => return err(e),

@@ -397,20 +397,33 @@ impl Exporter<'_> {
 
     /// One table cell's graphic, or its text composed in the cell's own area.
     fn table_cell(&mut self, s: &mut Surface, c: &designcraft_compose::PlacedCell) {
+        let clip = if c.clip_contents { to_path(&c.rect.to_path(0.1)) } else { None };
+        if let Some(clip) = &clip {
+            s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
+        }
         if let Some(g) = &c.graphic {
-            if let Some(clip) = to_path(&c.clip.to_path(0.1)) {
-                s.push_clip_path(&clip, &krilla::paint::FillRule::NonZero);
-                s.push_transform(&tf(Affine::translate((c.clip.x0, c.clip.y0))));
-                self.graphic(s, g, None);
-                s.pop();
+            // With Clip Contents to Cell on, Fill Proportionally crops the image to its content box, as
+            // graphic cells always did; off, it overhangs like any other fit.
+            let crop =
+                if c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally { to_path(&c.clip.to_path(0.1)) } else { None };
+            if let Some(crop) = &crop {
+                s.push_clip_path(crop, &krilla::paint::FillRule::NonZero);
+            }
+            s.push_transform(&tf(Affine::translate((c.clip.x0, c.clip.y0))));
+            self.graphic(s, g, None);
+            s.pop();
+            if crop.is_some() {
                 s.pop();
             }
         } else if let Some(cft) = c.text.frames.first() {
-            s.push_transform(&tf(Affine::translate(c.origin.to_vec2())));
+            s.push_transform(&tf(c.text_xf()));
             let area = std::mem::replace(&mut self.text_area, lines_area(cft));
             let clip = c.rect - c.origin.to_vec2();
             self.frame_text_clipped(s, &c.text, cft, &c.source, None, Some(clip));
             self.text_area = area;
+            s.pop();
+        }
+        if clip.is_some() {
             s.pop();
         }
     }
@@ -420,11 +433,13 @@ impl Exporter<'_> {
         for t in &ft.tables {
             for c in &t.cells {
                 if let Some((sw, tint)) = &c.fill {
-                    let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, ..designcraft_doc::Fill::none() };
+                    // The overprint flag also picks a gradient's colour space, so it goes in the paint too.
+                    let fill =
+                        designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, overprint: c.fill_overprint, ..designcraft_doc::Fill::none() };
                     if let Some(paint) = self.fill_paint(&fill, t.rect)
                         && let Some(path) = to_path(&c.rect.to_path(0.1))
                     {
-                        let op = self.overprints(sw, *tint, false);
+                        let op = self.overprints(sw, *tint, c.fill_overprint);
                         let pushed = self.push_overprint(s, op, false);
                         s.set_stroke(None);
                         s.set_fill(Some(paint_fill(paint)));
@@ -469,7 +484,7 @@ impl Exporter<'_> {
     fn cell_stroke(&mut self, s: &mut Surface, seg: &designcraft_compose::StrokeSeg, capped: (designcraft_geom::Point, designcraft_geom::Point)) {
         let st = &seg.stroke;
         let Some(col) = self.swatch_color(&st.color, st.tint) else { return };
-        let op = self.overprints(&st.color, st.tint, false);
+        let op = self.overprints(&st.color, st.tint, st.overprint);
         let kind = self.doc.stroke_kind(&st.kind);
         let mut bp = BezPath::new();
         bp.move_to(seg.a);
@@ -486,7 +501,7 @@ impl Exporter<'_> {
             && st.gap_color != designcraft_color::swatch::NONE
             && let Some(gap) = self.swatch_color(&st.gap_color, st.gap_tint)
         {
-            let gap_op = self.overprints(&st.gap_color, st.gap_tint, false);
+            let gap_op = self.overprints(&st.gap_color, st.gap_tint, st.gap_overprint);
             let pushed = self.push_overprint(s, gap_op, gap_op);
             s.set_fill(None);
             s.set_stroke(Some(Stroke { paint: gap.into(), width: st.weight as f32, line_cap: krilla::paint::LineCap::Butt, ..Default::default() }));
