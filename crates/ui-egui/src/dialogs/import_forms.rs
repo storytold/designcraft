@@ -200,13 +200,31 @@ pub(crate) fn is_cell_range(text: &str) -> bool {
 
 /// A range name picked from the Range Names list: its name goes into Cell Range, and a name kept
 /// by one sheet chooses that sheet too (the Sheet list's own change, which would put that sheet's
-/// used range in Cell Range, happens only when the list itself changes).
+/// used range in Cell Range, happens only when the list itself changes). Placing looks up the
+/// chosen sheet's own names first, so a workbook-wide name that sheet also keeps puts its sheet
+/// and cells in instead.
 fn pick_name(d: &mut Dialog, entry: &Value) {
     let Some(name) = entry["name"].as_str() else { return };
+    let chosen = d.s("sheet");
+    let shadowed = entry["sheet"].is_null()
+        && entries(d, "names").iter().any(|n| n["sheet"] == chosen.as_str() && n["name"].as_str().is_some_and(|o| o.eq_ignore_ascii_case(name)));
+    if shadowed && let Some((sheet, cells)) = entry["range"].as_str().and_then(split_range) {
+        d.fields.insert("sheet".into(), json!(sheet));
+        d.fields.insert("range".into(), json!(cells));
+        return;
+    }
     d.fields.insert("range".into(), json!(name));
     if let Some(sheet) = entry["sheet"].as_str() {
         d.fields.insert("sheet".into(), json!(sheet));
     }
+}
+
+/// `Sheet1!A1:G15` or `'My Sheet'!A1` (as `place.sheets` gives a name's range): its sheet
+/// and cells.
+fn split_range(range: &str) -> Option<(String, &str)> {
+    let (sheet, cells) = range.rsplit_once('!')?;
+    let sheet = sheet.strip_prefix('\'').and_then(|q| q.strip_suffix('\'')).map_or_else(|| sheet.to_owned(), |q| q.replace("''", "'"));
+    Some((sheet, cells))
 }
 
 fn spreadsheet_import_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {

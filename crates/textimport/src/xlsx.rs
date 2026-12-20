@@ -211,7 +211,8 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
 }
 
 /// The cells, looks, sizes, hidden rows and columns, merges and pictures of one worksheet, under
-/// the place caps; with a `window`, only its cells, so the caps count the range alone.
+/// the place caps; with a `window`, only its cells, so the caps count the range alone, and the
+/// top left cells outside it of the merges that reach into it.
 fn read_sheet(
     package: &mut craft_xlsx::Package,
     entry: &craft_xlsx::SheetEntry,
@@ -233,14 +234,22 @@ fn read_sheet(
     let mut picture_bytes = 0usize;
     let mut unusable = 0usize;
     let mut cut = false;
+    // The merges come after the cells: cells above and left of the window that could be a merge's
+    // top left cell wait here (text, kind, style), under caps of their own, until they are known.
+    let mut outside: Vec<(CellRef, String, Kind, u32)> = Vec::new();
+    let mut outside_bytes = 0usize;
     let result = package.sheet(entry, |row| {
         if row.hidden || row.height.is_some() {
             data.rows.insert(row.index, (row.hidden, row.height));
         }
-        for cell in row.cells.into_iter().filter(|c| window.is_none_or(|w| w.contains(c.at))) {
+        for cell in row.cells {
+            let inside = window.is_none_or(|w| w.contains(cell.at));
+            if !inside && !window.is_some_and(|w| cell.at.row <= w.last.row && cell.at.col <= w.last.col) {
+                continue;
+            }
             let in_cell = cell.value_metadata.and_then(|vm| cell_pictures.get((vm as usize).checked_sub(1)?)).and_then(Option::as_ref);
             let has_picture = in_cell.is_some();
-            if let Some(p) = in_cell {
+            if let Some(p) = in_cell.filter(|_| inside) {
                 match p.image_type() {
                     Some((mime, _)) if fits(&mut picture_bytes, p.image.len()) => {
                         data.pictures.push(Picture { at: cell.at, mime: mime.into(), bytes: p.image.clone() });
@@ -267,6 +276,14 @@ fn read_sheet(
                 craft_xlsx::Value::Error(e) => (e.to_string(), Kind::Error),
             };
             let kind = if text.is_empty() { Kind::Empty } else { kind };
+            if !inside {
+                let fits = outside.len() < MAX_PLACE_CELLS && outside_bytes.saturating_add(text.len()) <= MAX_PLACE_TEXT_BYTES;
+                if fits && (kind != Kind::Empty || formatted) {
+                    outside_bytes += text.len();
+                    outside.push((cell.at, text, kind, cell.style));
+                }
+                continue;
+            }
             let look = match (&styles, formatted) {
                 (Some(st), true) => *look_of.entry(cell.style).or_insert_with(|| {
                     let (look, family) = look_from(st, cell.style, theme.as_ref(), default_font.as_deref());
@@ -304,6 +321,20 @@ fn read_sheet(
             unusable += floating_pictures(package, &part, &mut data, &mut picture_bytes)?;
         }
         data.merges = part.merges;
+        let origins = sheet::outside_origins(window, &data.merges);
+        for (at, text, kind, style) in outside.into_iter().filter(|(at, ..)| origins.contains(at)) {
+            let look = match (&styles, formatted) {
+                (Some(st), true) => *look_of.entry(style).or_insert_with(|| {
+                    let (look, family) = look_from(st, style, theme.as_ref(), default_font.as_deref());
+                    other_family |= family;
+                    data.add_look(look)
+                }),
+                _ => None,
+            };
+            if kind != Kind::Empty || look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints) {
+                data.cells.push((at, GridCell { text, kind, look }));
+            }
+        }
         data.cols = part.columns.iter().map(|c| ColSpan { first: c.first, last: c.last, hidden: c.hidden, width: c.width }).collect();
         data.default_width = part.features.format.and_then(|f| f.default_col_width);
     }

@@ -684,6 +684,8 @@ pub(super) fn place_text(
                 d.adjust_text_ranges(t.story, r, ins_len);
             }
             sel.text = Some(TextSel { anchor: end, focus: end, ..t });
+            // A cell left selected would make the next keystroke replace the text just placed.
+            sel.cells = None;
             if link.is_some() {
                 warnings.push("not linked: a linked text file fills a whole story, not an insertion point".into());
             }

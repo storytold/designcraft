@@ -20,16 +20,19 @@ pub(super) fn refresh(story: &mut Story, from: &Story) -> Option<(Vec<String>, b
     let table = story.table_mut(id)?;
     let (rows, cols) = (source.nrows(), source.ncols());
     let (nr, nc) = (table.nrows(), table.ncols());
+    // Surplus rows and columns go first, so the table never holds the old height and the new width at once.
+    if nr > rows {
+        table.delete_rows(rows, nr - rows);
+    }
+    if nc > cols {
+        table.delete_cols(cols, nc - cols);
+    }
     if nr < rows {
         table.insert_rows(nr, rows - nr);
-    } else if nr > rows {
-        table.delete_rows(rows, nr - rows);
     }
     if nc < cols {
         let width = table.columns.last().map_or(72.0, |c| c.width);
         table.insert_cols(nc, cols - nc, width);
-    } else if nc > cols {
-        table.delete_cols(cols, nc - cols);
     }
     clear_added(table, nr, nc);
     let (dropped, replaced) = write_texts(table, source, (nr, nc));
