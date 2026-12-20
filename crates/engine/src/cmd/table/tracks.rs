@@ -153,10 +153,8 @@ pub fn duplicated_tracks(before: Option<(StoryId, u64, usize, usize)>, after: Op
     }
 }
 
-/// The change the open table gesture would commit, read before its pointer release.
-pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
-    let st = s.active()?;
-    let it = st.interaction.as_ref()?;
+/// The change interaction `it` commits with `doc` (the document its final preview left), when it is a table gesture.
+pub(crate) fn gesture_change(doc: &Document, it: &crate::Interaction) -> Option<TableGesture> {
     let (cmd, p) = it.preview.as_ref()?;
     match cmd.as_str() {
         "table.resizeTable" => {
@@ -167,7 +165,7 @@ pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
                 let t = d.story(story)?.find_table(table)?;
                 Some((t.columns.iter().map(|c| c.width).collect::<Vec<f64>>(), t.rows.iter().map(|r| r.height).collect::<Vec<f64>>()))
             };
-            (sizes(&st.doc)? != sizes(&it.doc)?).then_some(TableGesture::ResizedTable)
+            (sizes(doc)? != sizes(&it.doc)?).then_some(TableGesture::ResizedTable)
         }
         "table.dragTracks" => {
             let column = str_param(p, "axis")? == "column";
@@ -177,7 +175,7 @@ pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
                 let t = d.story(story)?.find_table(table)?;
                 isize::try_from(if column { t.ncols() } else { t.nrows() }).ok()
             };
-            let change = count(&st.doc)? - count(&it.doc)?;
+            let change = count(doc)? - count(&it.doc)?;
             (change != 0).then_some(TableGesture::Tracks { column, change })
         }
         _ => None,
