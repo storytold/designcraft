@@ -1005,7 +1005,7 @@ fn laid_out_in(cs: &designcraft_compose::ComposedStory, k: usize) -> Option<(Ite
 
 /// The frame laying out the anchored object (or the object inside one) `id` of a story; `None` for
 /// an item no story holds as an anchored object, and when overset.
-fn anchored_host(d: &Document, cache: &Cache, id: ItemId) -> Option<ItemId> {
+pub(crate) fn anchored_host(d: &Document, cache: &Cache, id: ItemId) -> Option<ItemId> {
     d.stories.values().find_map(|st| {
         let k = st.objects.iter().position(|o| {
             let mut found = false;

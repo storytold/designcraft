@@ -95,13 +95,20 @@ fn cell_points(text: String, pieces: &[(usize, &Story, std::ops::Range<usize>)])
             let blank = || K::blanks(&self.src, 1).pop().map(Arc::new);
             let mut list = Vec::new();
             let mut done = 0;
+            // The last piece's cell story, where its range ended and the markers before that end:
+            // a cell's pieces come in order, so each counts only from where the one before ended.
+            let mut prev: Option<(&Story, usize, usize)> = None;
             for (at, st, r) in self.pieces {
                 let gap = text.get(done..*at).map_or(0, |g| g.matches(K::CHAR).count());
                 list.extend((0..gap).filter_map(|_| blank()));
-                // A damaged cell may hold fewer payloads than markers.
-                let lo = st.text[..r.start].matches(K::CHAR).count();
+                let lo = match prev {
+                    Some((p, end, n)) if std::ptr::eq(p, *st) && end <= r.start => n + st.text[end..r.start].matches(K::CHAR).count(),
+                    _ => st.text[..r.start].matches(K::CHAR).count(),
+                };
                 let n = st.text[r.clone()].matches(K::CHAR).count();
+                // A damaged cell may hold fewer payloads than markers.
                 list.extend((lo..lo + n).filter_map(|k| K::list(st).get(k).cloned().or_else(blank)));
+                prev = Some((*st, r.end, lo + n));
                 done = at + r.len();
             }
             let gap = text.get(done..).map_or(0, |g| g.matches(K::CHAR).count());

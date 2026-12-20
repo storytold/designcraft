@@ -825,8 +825,8 @@ fn drop_into_cell(
 }
 
 /// Whether cell `at` of story `sid` shows in a frame that is hidden or locked, or on a hidden or
-/// locked layer, itself or a group around it. A cell composition hasn't placed counts with every
-/// frame of the story.
+/// locked layer, itself or a group around it, or inside an anchored object that is. A cell
+/// composition hasn't placed counts with every frame of the story.
 fn cell_frame_locked(s: &Session, sid: designcraft_doc::StoryId, at: designcraft_doc::CellAddr) -> Result<bool> {
     let d = &s.doc()?.doc;
     let cs = s.cache.get(d, sid, None);
@@ -834,17 +834,7 @@ fn cell_frame_locked(s: &Session, sid: designcraft_doc::StoryId, at: designcraft
         Some(f) => cs.frames.get(f.frame).map(|ft| ft.frame).into_iter().collect(),
         None => d.story(sid).map(|st| st.frames.clone()).unwrap_or_default(),
     };
-    let locked = |it: &Item| it.hidden || it.locked || d.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
-    Ok(frames.iter().any(|frame| {
-        let Some(mut loc) = d.find(*frame) else { return false };
-        while !loc.path.is_empty() {
-            if d.item_at(&loc).is_none_or(locked) {
-                return true;
-            }
-            loc.path.pop();
-        }
-        false
-    }))
+    Ok(crate::cmd::anchored::frames_locked(d, &s.cache, &frames))
 }
 
 /// Advance in file order, returning to selection when the queue is exhausted.

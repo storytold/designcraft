@@ -3360,6 +3360,42 @@ fn a_frame_pasted_at_a_cell_caret_is_anchored_in_that_cell() {
     assert!(caret.focus > 0);
 }
 
+#[test]
+fn a_frame_pasted_into_a_selected_cell_leaves_a_caret() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.select", &json!({"story": sid, "table": tid, "row": 1, "col": 0})).unwrap();
+    assert!(s.doc().unwrap().selection.cells.is_some());
+    s.execute("edit.paste", &json!({})).unwrap();
+    // A cell selection left behind would make the next Delete clear the whole cell.
+    let sel = &s.doc().unwrap().selection;
+    assert!(sel.cells.is_none());
+    assert_eq!(sel.text.unwrap().cell, Some(doc::CellAddr { table: tid, row: 1, col: 0 }));
+}
+
+#[test]
+fn an_object_in_a_cell_of_an_anchored_frame_in_a_locked_frame_is_left_alone() {
+    let (mut s, outer, frame) = session_with_frame();
+    // A text frame holding a table, with an object anchored in a cell, anchored in turn in the outer story.
+    let r = s.execute("frame.create", &json!({"rect": [400, 200, 560, 400], "content": "text", "text": ""})).unwrap();
+    let (inner_frame, inner) = (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": inner, "anchor": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    paste_frame_in_cell(&mut s, inner, tid, 0, 0);
+    s.execute("anchored.insert", &json!({"ids": [inner_frame], "story": outer, "pos": 0})).unwrap();
+    let object = json!({"story": inner, "index": 0, "table": tid, "row": 0, "col": 0});
+    s.execute("anchored.select", &object).unwrap();
+    s.edit(|d, _| {
+        d.item_mut(doc::ItemId(frame)).unwrap().locked = true;
+        Ok(Value::Null)
+    })
+    .unwrap();
+    assert!(s.execute("anchored.select", &object).is_err());
+}
+
 /// Paste a copied frame at the start of cell `(row, col)` of table `tid` in story `sid`, as an
 /// anchored object.
 fn paste_frame_in_cell(s: &mut Session, sid: u64, tid: u64, row: usize, col: usize) {

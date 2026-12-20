@@ -338,6 +338,8 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 // Once anchored, the copies can take their retargeted button actions.
                 super::object::retarget_pasted_buttons(d, &items, &copies, &ids, &stories, &mut copy);
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
+                // A caret, as after a text paste: Delete must not clear a cell selected before.
+                sel.cells = None;
                 Ok(super::object::with_dropped_actions(json!({"pos": end, "anchored": list.len()}), &copy))
             });
         }

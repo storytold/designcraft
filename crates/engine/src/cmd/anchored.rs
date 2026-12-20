@@ -420,16 +420,66 @@ fn is_locked(s: &Session, a: AnchoredSel) -> Result<bool> {
         Some(f) => vec![f],
         None => d.story(a.story).map(|st| st.frames.clone()).unwrap_or_default(),
     };
-    Ok(frames.iter().any(|frame| {
-        let Some(mut loc) = d.find(*frame) else { return false };
-        while !loc.path.is_empty() {
-            if d.item_at(&loc).is_none_or(locked) {
-                return true;
-            }
-            loc.path.pop();
+    Ok(frames_locked(d, &s.cache, &frames))
+}
+
+/// Whether any of `frames` is hidden or locked, or on a hidden or locked layer, itself or a group
+/// around it. A frame anchored in a story counts the anchored items around it and the frames
+/// laying that story out, through any number of anchored hosts.
+pub(crate) fn frames_locked(d: &Document, cache: &designcraft_compose::Cache, frames: &[ItemId]) -> bool {
+    // Anchoring can't loop; the limit only bounds a damaged document.
+    const LIMIT: usize = 256;
+    let locked = |it: &Item| it.hidden || it.locked || d.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
+    let mut todo = frames.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = todo.pop() {
+        if seen.len() >= LIMIT || !seen.insert(id) {
+            continue;
         }
-        false
-    }))
+        if let Some(mut loc) = d.find(id) {
+            while !loc.path.is_empty() {
+                if d.item_at(&loc).is_none_or(locked) {
+                    return true;
+                }
+                loc.path.pop();
+            }
+            continue;
+        }
+        let Some((owner, chain)) = anchored_chain(d, id) else { continue };
+        if chain.into_iter().any(locked) {
+            return true;
+        }
+        // Where composition laid it out; overset or in a note or cell, any frame of its story.
+        match super::links::anchored_host(d, cache, id) {
+            Some(host) => todo.push(host),
+            None => todo.extend(d.story(owner).map(|st| st.frames.clone()).unwrap_or_default()),
+        }
+    }
+    false
+}
+
+/// The top-level story holding item `id` as an anchored object (or inside one), in its own text,
+/// its notes or its table cells, and the items from that object down to `id`.
+fn anchored_chain(d: &Document, id: ItemId) -> Option<(StoryId, Vec<&Item>)> {
+    let mut stories: Vec<(StoryId, &Story)> = d.stories.iter().map(|(k, st)| (*k, st.as_ref())).collect();
+    while let Some((owner, st)) = stories.pop() {
+        stories.extend(st.notes.iter().chain(&st.endnotes).map(|n| (owner, &n.text)));
+        stories.extend(st.tables.values().flat_map(|t| t.cells.iter().map(|c| (owner, &c.text))));
+        for o in &st.objects {
+            // Depth-first with an explicit stack, so a deep group tree can't exhaust the call stack.
+            let mut chain: Vec<&Item> = Vec::new();
+            let mut stack: Vec<(&Item, usize)> = vec![(&o.item, 0)];
+            while let Some((it, depth)) = stack.pop() {
+                chain.truncate(depth);
+                chain.push(it);
+                if it.id == id {
+                    return Some((owner, chain));
+                }
+                stack.extend(it.children().iter().map(|c| (c.as_ref(), depth + 1)));
+            }
+        }
+    }
+    None
 }
 
 /// [`is_locked`] as the error a command returns; an object in a graphic cell is refused too.
