@@ -31,7 +31,10 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     // A data-merge preview's fill is session state: the unfilled template is exported (as
     // `file.serialize` and the saves write it).
     let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
-    let (bytes, warnings) = idml_bytes(doc, &opts)?;
+    let (bytes, mut warnings) = idml_bytes(doc, &opts)?;
+    if doc.placed_items().into_iter().any(|it| it.button.is_some() || it.form_field.is_some()) {
+        warnings.push("buttons and form fields are not written to IDML".into());
+    }
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]

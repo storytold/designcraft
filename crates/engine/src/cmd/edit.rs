@@ -546,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)} → objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -566,12 +566,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
+                let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &clip));
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
-                    let new = super::object::duplicate_from(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off))?;
+                    let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off), &mut copy)?;
                     *sel = Selection::items(new.clone());
-                    Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
+                    Ok(with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
                 })
             }
         ),
@@ -776,6 +777,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(super::bad("edit.pasteInto", "the clipboard holds no objects"));
     }
+    let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &clip));
     s.edit(|d, sel| {
         let loc = d.find(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         let frame = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(target))?.clone();
@@ -784,7 +786,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let world = d.parent_xf(&loc) * frame.xf;
         // Copies on the frame's spread (stories and images come along), then nested in the frame.
-        let new = super::object::duplicate_from(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO)?;
+        let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO, &mut copy)?;
         let mut kids = Vec::new();
         for id in &new {
             kids.push(d.remove_item_keep_story(*id)?);
@@ -804,8 +806,16 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         let it = d.item_mut(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         it.content = designcraft_doc::Content::Group { items: kids };
         *sel = Selection::items(vec![target]);
-        Ok(json!({"id": target.0, "items": new.len()}))
+        Ok(with_dropped_actions(json!({"id": target.0, "items": new.len()}), &copy))
     })
+}
+
+/// `result` with `droppedActions` when the pasted copies lost button actions.
+fn with_dropped_actions(mut result: Value, copy: &super::object::CopiedFieldNames) -> Value {
+    if let Some(fields) = result.as_object_mut().filter(|_| copy.dropped_actions() > 0) {
+        fields.insert("droppedActions".into(), json!(copy.dropped_actions()));
+    }
+    result
 }
 
 #[cfg(test)]
