@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink…",
             ["Window", "Links"],
             None,
-            "{path: string, exactly one of asset: id | item: id | story: id, preserveDimensions?: bool (default: the Relink Preserves Image Dimensions preference)} — asset relinks every placement of a graphic; item relinks only that placed graphic; asset/item graphic relink keeps the selected PDF page and errors if it is missing. Each relinked placement takes the new file's size: a frame with auto-fit fits it again; else with preserveDimensions it fits the old graphic's box, centred and undistorted; else it keeps its scale, rotation and top-left corner and the frame crops it. A relink to a flat raster (JPEG, PNG, GIF, WebP, BMP, by the file's bytes; a TIFF may have layers) clears the relinked placements' layer options, and an asset relink fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. story imports another text file into the linked story",
+            "{path: string, exactly one of asset: id | item: id | story: id, preserveDimensions?: bool (default: the Relink Preserves Image Dimensions preference), findOthers?: bool (default false)} → {name, warnings, asset?, item?, others?: {relinked, notFound: [names]}} — asset relinks every placement of a graphic; item relinks only that placed graphic; asset/item graphic relink keeps the selected PDF page and errors if it is missing. Each relinked placement takes the new file's size: a frame with auto-fit fits it again; else with preserveDimensions it fits the old graphic's box, centred and undistorted; else it keeps its scale, rotation and top-left corner and the frame crops it. A relink to a flat raster (JPEG, PNG, GIF, WebP, BMP, by the file's bytes; a TIFF may have layers) clears the relinked placements' layer options, and an asset relink fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. story imports another text file into the linked story. findOthers, when the relinked graphic was missing: every other missing graphic is relinked in the same undo step, with the same size and layer-options rules, to the first file found where the relink's folder change moves its link, else to a file of its name in the new file's folder; a file counts when it is a regular file this session may read and holds the bytes the graphic recorded (a same-named file with other contents stays missing); `others` counts those relinked and names those still missing",
             has_doc,
             relink
         ),
@@ -1382,6 +1382,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let selector = link_selector(p, "links.relink")?;
     let path = str_param(p, "path").ok_or_else(|| bad("links.relink", "missing path"))?.to_string();
     let preserve = size::preserve_param(s, p);
+    let find_others = p.get("findOthers").and_then(Value::as_bool).unwrap_or(false);
 
     if let LinkSelector::Story(sid) = selector {
         let (bytes, before) = read_text(&path)?;
@@ -1406,6 +1407,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             (aid, only_use, fresh, natural)
         };
         let flat = flat_raster(&fresh.mime);
+        let others = if find_others { others::find_others(s, aid, Path::new(&path))? } else { None };
 
         let r = s.edit(|d, _| {
             // Revalidate before mutating: a stale placement target must not allocate or add an asset.
@@ -1447,7 +1449,14 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             if replacement_id != aid && !d.used_assets().contains(&aid) {
                 d.assets.remove(&aid);
             }
-            Ok(json!({"name": name, "warnings": [], "item": iid.0, "asset": replacement_id.0}))
+            let mut r = json!({"name": name, "warnings": [], "item": iid.0, "asset": replacement_id.0});
+            if let Some(mut others) = others {
+                // A graphic already showing the new file took this placement; it isn't another.
+                others.found.retain(|(id, ..)| *id != replacement_id);
+                r["others"] = others_result(&others);
+                put_relinked(d, others.found, preserve, "links.relink")?;
+            }
+            Ok(r)
         })?;
         s.link_checks.images.clear();
         designcraft_doc::asset_data::links_changed();
@@ -1461,15 +1470,16 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
     let (fresh, natural) = relinked_file(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
-    let flat = flat_raster(&fresh.mime);
+    let others = if find_others { others::find_others(s, aid, Path::new(&path))? } else { None };
     let r = s.edit(|d, _| {
-        let name = fresh.name.clone();
-        d.assets.insert(aid, fresh);
-        size::apply_size_rule(d, &BTreeMap::from([(aid, natural)]), preserve, "links.relink")?;
-        if flat && !d.drop_layer_options(&BTreeSet::from([aid])) {
-            return Err(too_deep("links.relink"));
+        let mut r = json!({"name": fresh.name.clone(), "warnings": [], "asset": aid.0});
+        let mut batch = vec![(aid, fresh, natural)];
+        if let Some(others) = others {
+            r["others"] = others_result(&others);
+            batch.extend(others.found);
         }
-        Ok(json!({"name": name, "warnings": [], "asset": aid.0}))
+        put_relinked(d, batch, preserve, "links.relink")?;
+        Ok(r)
     })?;
     s.link_checks.images.clear();
     designcraft_doc::asset_data::links_changed();
@@ -1487,6 +1497,53 @@ fn too_deep(cmd: &str) -> EngineError {
 /// keeps them (drawing ignores them for rasters).
 fn flat_raster(mime: &str) -> bool {
     matches!(mime, "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp")
+}
+
+/// Puts relinked graphics into `d`: each asset of `fresh` takes the place of the one with its id,
+/// its placements take the new file's natural size (the size rule), and the placements of a
+/// graphic relinked to a flat raster lose their layer options, in one walk for the whole batch.
+/// Fails when a placement nests too deeply to be reached (`cmd` names the command); the
+/// caller's edit then changes nothing.
+fn put_relinked(d: &mut Document, fresh: Vec<(AssetId, Arc<Asset>, (f64, f64))>, preserve: bool, cmd: &str) -> Result<()> {
+    let (mut flat, mut natural) = (BTreeSet::new(), BTreeMap::new());
+    for (aid, a, n) in fresh {
+        if flat_raster(&a.mime) {
+            flat.insert(aid);
+        }
+        natural.insert(aid, n);
+        d.assets.insert(aid, a);
+    }
+    size::apply_size_rule(d, &natural, preserve, cmd)?;
+    if !d.drop_layer_options(&flat) {
+        return Err(too_deep(cmd));
+    }
+    Ok(())
+}
+
+/// The `others` of a `links.relink` result.
+fn others_result(others: &others::Others) -> Value {
+    json!({"relinked": others.found.len(), "notFound": others.not_found})
+}
+
+/// Where the file `name` (a graphic's stored file name, [`stored_file_name`], or its own name)
+/// would be in `folder`, with `extension` when given: craft-docpath's `folder_match`. Only a plain
+/// file name counts, directly in the folder as the file system resolves it: a name that resolves
+/// to another file name (a `file:` URL such as `file:%2Ftmp%2Fx.png`, a drive-relative `C:x.png`,
+/// a device) or a folder the stored-path rules read differently (`a\b` on Unix, `alias/..`
+/// through a symlink) could lead outside the folder. The path keeps the folder as given, made
+/// absolute (links are stored absolute) but not resolved through symlinks.
+fn folder_candidate(name: &str, folder: &Path, extension: Option<&str>) -> Option<std::path::PathBuf> {
+    // `folder_match` cuts a name at a `\`; here one is part of the name (on Unix, outside a
+    // Windows path), which is then no plain file name.
+    if name.contains(['/', '\\']) {
+        return None;
+    }
+    let link = craft_docpath::links::Link { key: (), name: String::new(), stored: name.to_string(), identity: None, page: None, embedded: false };
+    let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let c = craft_docpath::links::folder_match(&link, &folder, extension)?;
+    let real = |p: &Path| crate::io::canonicalize(p).ok();
+    let same_folder = c.parent().and_then(real).is_some_and(|p| real(&folder) == Some(p));
+    same_folder.then_some(c)
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
@@ -1529,32 +1586,22 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
             Some(link) => stored_file_name(link),
             None => Path::new(&a.name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&a.name),
         };
-        let mut name: std::ffi::OsString = if stored.is_empty() { a.name.clone().into() } else { stored.into() };
-        if let Some(e) = &ext {
-            name = std::path::Path::new(&name).with_extension(e).into_os_string();
-        }
+        let stored = if stored.is_empty() { a.name.as_str() } else { stored };
+        let name = match &ext {
+            Some(e) => Path::new(stored).with_extension(e).to_string_lossy().to_string(),
+            None => stored.to_string(),
+        };
         // The link's own folder only where the link may be followed; the name only as a plain
         // file name (not a device).
         let folder = match &dir {
             Some(dir) => Some(dir.clone()),
             None => a.link.as_deref().and_then(|l| crate::io::document_path(l, document).ok()).and_then(|p| p.parent().map(Path::to_path_buf)),
         };
-        let plain_name = name.to_str().filter(|n| !n.contains(['/', '\\']));
-        // A name that resolves to another file name (a `file:` URL such as `file:%2Ftmp%2Fx.png`,
-        // a drive-relative `C:x.png`) or a folder the stored-path rules read differently (`a\b`
-        // on Unix, `alias/..` through a symlink) could lead outside the folder, so only the name
-        // itself, directly in the folder as the file system resolves it, counts. The link keeps
-        // the folder as given.
-        let cand = folder.zip(plain_name).and_then(|(f, n)| {
-            let c = crate::io::folder_path(n, &f).ok()?;
-            let real = |p: &Path| crate::io::canonicalize(p).ok();
-            let same_folder = c.parent().and_then(real).is_some_and(|p| real(&f) == Some(p));
-            (c.file_name().is_some_and(|c| c == n) && same_folder).then_some(c)
-        });
+        let cand = folder.and_then(|f| folder_candidate(stored, &f, ext.as_deref()));
         if let Some(cand) = cand.filter(|c| crate::io::exists(c)) {
             todo.push((a.id, cand));
         } else {
-            not_found.push(name.to_string_lossy().to_string());
+            not_found.push(name);
         }
     }
     // Load every replacement before committing any of them: a bad file must not leave an
@@ -1574,23 +1621,7 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     }
     let n = fresh.len();
     if n > 0 {
-        let r = s.edit(|d, _| {
-            let (mut flat, mut natural) = (BTreeSet::new(), BTreeMap::new());
-            for (aid, a, n) in fresh {
-                if flat_raster(&a.mime) {
-                    flat.insert(aid);
-                }
-                natural.insert(aid, n);
-                d.assets.insert(aid, a);
-            }
-            // One reachability check and one walk for the whole batch.
-            size::apply_size_rule(d, &natural, preserve, "links.relinkFolder")?;
-            if !d.drop_layer_options(&flat) {
-                return Err(too_deep("links.relinkFolder"));
-            }
-            Ok(())
-        });
-        r?;
+        s.edit(|d, _| put_relinked(d, fresh, preserve, "links.relinkFolder"))?;
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
