@@ -99,6 +99,7 @@ impl Exporter<'_> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
     }
 
+    #[cfg(test)]
     pub(super) fn load_image(&mut self, id: AssetId) -> Option<OrientedImage> {
         self.load_image_as(id, &ImageColour::STORED)
     }
@@ -129,7 +130,7 @@ impl Exporter<'_> {
         }
     }
 
-    /// [`Self::load_image`] with the image's colour (Image Color Settings): images that go in as
+    /// [`Self::load_image_as`] with the image's colour (Image Color Settings): images that go in as
     /// stored share one conversion per asset; others are converted per asset and colour.
     pub(super) fn load_image_as(&mut self, id: AssetId, colour: &ImageColour) -> Option<OrientedImage> {
         let stored = colour.key() == 0;

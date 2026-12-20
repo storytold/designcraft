@@ -501,17 +501,12 @@ pub fn mip_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: 
     mip_with_bitmap_as(data, page, width_pt, on_screen, look).map(|(pm, _)| pm)
 }
 
-/// [`mip`], together with whether `data` is a 1-bit (bitmap mode) raster.
-pub(crate) fn mip_with_bitmap(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> Option<(Arc<Pixmap>, bool)> {
-    mip_with_bitmap_as(data, page, width_pt, on_screen, &Look::STORED)
-}
-
-/// [`mip_with_bitmap`] as `look` reads it.
+/// [`mip_as`], together with whether `data` is a 1-bit (bitmap mode) raster.
 pub(crate) fn mip_with_bitmap_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> Option<(Arc<Pixmap>, bool)> {
     mip_gated(data, page, width_pt, on_screen, false, look)
 }
 
-/// [`mip_with_bitmap`]; with `gate`, a decode first waits at [`GATE`] for its peak bytes
+/// [`mip_with_bitmap_as`]; with `gate`, a decode first waits at [`GATE`] for its peak bytes
 /// ([`reserve`]), counted for the decode path it takes.
 ///
 /// The bytes are loaded only when the level isn't cached (nor a finer one to halve). Gated, a
@@ -621,12 +616,7 @@ pub fn mip_now_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, lo
     }
 }
 
-/// [`mip_now`], returning the 1-bit bitmap flag recorded with the cached pixels.
-pub(crate) fn mip_now_entry(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> MipEntry {
-    mip_now_entry_as(data, page, width_pt, on_screen, &Look::STORED)
-}
-
-/// [`mip_now_entry`] as `look` reads it.
+/// [`mip_now`] as `look` reads it, returning the 1-bit bitmap flag recorded with the cached pixels.
 pub(crate) fn mip_now_entry_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> MipEntry {
     let id = look.key(data.key());
     if is_bad(id, page) || unavailable_now(data.key()).is_some() {
