@@ -2495,7 +2495,7 @@ How to read an entry:
 **Bevel and Emboss** · menu: Object › Effects
 
 ```text
-{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, ids?}
+{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.bringForward`
@@ -2520,6 +2520,14 @@ How to read an entry:
 
 ```text
 {text?: template (default "{name}"; variables {name} {path} {altText} {label} {ppi} {dimensions} {format}), position?: below|above|left|right, offset? (pt, 0), height? (pt, 24), style?: paragraph style, live?: bool (kept current as the source changes), ids?} → {ids}
+```
+
+### `object.clearEffects`
+
+**Clear Effects** · menu: Object › Effects
+
+```text
+{level?: object|fill|stroke|text|graphic|all (all: every level loses its effects and becomes Normal 100 %, the Effects panel's Clear All; without level: all with opaque, else the object level, or text with the Type tool and no ids), opaque?: bool (the level also becomes Normal 100 %), ids?} — removes a level's effects (the Effects panel's trash button)
 ```
 
 ### `object.clearFittingOptions`
@@ -2591,7 +2599,7 @@ How to read an entry:
 **Directional Feather** · menu: Object › Effects
 
 ```text
-{on?: bool, widths?: [top, left, bottom, right] | number, ids?}
+{on?: bool, widths?: [top, left, bottom, right] | number, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.distribute`
@@ -2607,7 +2615,7 @@ How to read an entry:
 **Drop Shadow** · menu: Object › Effects · shortcut: `Cmd+Alt+M`
 
 ```text
-{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), ids?}
+{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.effects`
@@ -2615,7 +2623,7 @@ How to read an entry:
 **Effects**
 
 ```text
-{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step
+{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, level?: object|fill|stroke|text|graphic (the level effects, opacity and blend go to; with the Type tool and no ids: text), levels?: {object?|fill?|stroke?|text?|graphic?: {effects?, opacity?, blend?}} (several levels at once, each merged as effects, opacity and blend are; not with level or the top-level effects, opacity and blend), globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step
 ```
 
 ### `object.exportOptions`
@@ -2631,7 +2639,7 @@ How to read an entry:
 **Basic Feather** · menu: Object › Effects
 
 ```text
-{width (0 = off), ids?}
+{width (0 = off), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.fill`
@@ -2711,7 +2719,7 @@ How to read an entry:
 **Inner Glow** · menu: Object › Effects
 
 ```text
-{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, ids?}
+{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.innerShadow`
@@ -2719,7 +2727,7 @@ How to read an entry:
 **Inner Shadow** · menu: Object › Effects
 
 ```text
-{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, ids?}
+{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.label`
@@ -2736,6 +2744,14 @@ How to read an entry:
 
 ```text
 {ids?, hidden: [layer name], useDefaults?: bool} — hide layers; useDefaults:false makes [] explicitly all on; legacy [] restores file defaults
+```
+
+### `object.levels`
+
+**Effects Levels**
+
+```text
+{content?: bool (the placed graphic, as a Direct Selection of it; default: the selection's), ids?} → {count, available: [level…] (the levels every target has, in Effects panel order), levels: [{level, opacity, blend, effects: [name…], mixed: {opacity, blend, effects}}…] (each level a target has; null where the targets differ)}
 ```
 
 ### `object.lock`
@@ -2767,7 +2783,7 @@ How to read an entry:
 **Opacity**
 
 ```text
-{opacity: 0..1, blend?: normal|multiply|…, ids?}
+{opacity?: 0..1 (with neither value, 1), blend?: normal|multiply|… (alone, keeps each level's opacity), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.outerGlow`
@@ -2775,7 +2791,7 @@ How to read an entry:
 **Outer Glow** · menu: Object › Effects
 
 ```text
-{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), ids?}
+{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.pathfinder`
@@ -2855,7 +2871,7 @@ How to read an entry:
 **Satin** · menu: Object › Effects
 
 ```text
-{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, ids?}
+{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}
 ```
 
 ### `object.sendBackward`
