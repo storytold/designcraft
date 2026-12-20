@@ -572,6 +572,8 @@ fn note_selected_text(app: &mut DesignApp, ctx: &egui::Context) {
 /// The families the font fields' sets and Type › Document Installed Fonts list, read from
 /// [`designcraft_fonts::ScopedFonts::family_entries`], so they hold the families `font.families {source: [..]}` returns.
 pub struct FontSets {
+    /// The font scope they were read for.
+    scope: u32,
     /// Every family the document sees, in Font menu order.
     entries: Vec<FamilyEntry>,
     /// Families with a font file added (created, else last modified) within [`ADDED_WITHIN`].
@@ -582,16 +584,27 @@ pub struct FontSets {
     added: Vec<String>,
     /// The document's own families.
     document: Vec<String>,
+    /// When the first family leaves Recently Added, its newest file then older than [`ADDED_WITHIN`].
+    #[cfg(not(target_arch = "wasm32"))]
+    recent_until: Option<std::time::SystemTime>,
 }
 
 impl FontSets {
-    fn of(entries: Vec<FamilyEntry>) -> FontSets {
+    fn of(scope: u32, entries: Vec<FamilyEntry>) -> FontSets {
         let names = |keep: &dyn Fn(&FamilyEntry) -> bool| entries.iter().filter(|e| keep(e)).map(|e| e.family.clone()).collect::<Vec<_>>();
         FontSets {
+            scope,
             recently_added: names(&|e| added_recently(e.added)),
             installed: names(&|e| e.has_source(FamilySource::Installed)),
             added: names(&|e| e.has_source(FamilySource::Added)),
             document: names(&|e| e.has_source(FamilySource::Document)),
+            #[cfg(not(target_arch = "wasm32"))]
+            recent_until: entries
+                .iter()
+                .filter(|e| added_recently(e.added))
+                .filter_map(|e| e.added)
+                .min()
+                .map(|at| std::time::UNIX_EPOCH + std::time::Duration::from_secs(at) + ADDED_WITHIN),
             entries,
         }
     }
@@ -599,6 +612,18 @@ impl FontSets {
     /// The active document's own families, in Font menu order.
     pub fn document_families(&self) -> impl Iterator<Item = &FamilyEntry> {
         self.entries.iter().filter(|e| e.has_source(FamilySource::Document))
+    }
+
+    /// Is Recently Added still as it was read (no family in it has grown too old since)?
+    fn current(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.recent_until.is_none_or(|until| std::time::SystemTime::now() < until)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            true
+        }
     }
 }
 
@@ -620,13 +645,26 @@ fn added_recently(added: Option<u64>) -> bool {
 /// What [`FontSets`] are read for: the font scope, the catalog generation and Show Font Names in English.
 type FontSetsKey = (u32, u64, bool);
 
-/// The font sets as read last: the key they were read for, and the sets, `None` while a background read runs.
-type FontSetsCache = Option<(FontSetsKey, Option<std::sync::Arc<FontSets>>)>;
+/// The font sets read last, the newest last, for a few keys (switching back to a document finds its sets): each with
+/// the key it was read for, `None` while a background read runs.
+type FontSetsCache = Vec<(FontSetsKey, Option<std::sync::Arc<FontSets>>)>;
 
-static FONT_SETS: std::sync::Mutex<FontSetsCache> = std::sync::Mutex::new(None);
+/// How many keys' font sets [`FontSetsCache`] keeps.
+const FONT_SETS_KEPT: usize = 8;
+
+static FONT_SETS: std::sync::Mutex<FontSetsCache> = std::sync::Mutex::new(Vec::new());
 
 fn lock_font_sets() -> std::sync::MutexGuard<'static, FontSetsCache> {
     FONT_SETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keep `sets` as the newest for `key`.
+fn store_font_sets(cache: &mut FontSetsCache, key: FontSetsKey, sets: Option<std::sync::Arc<FontSets>>) {
+    cache.retain(|(of, _)| *of != key);
+    cache.push((key, sets));
+    if cache.len() > FONT_SETS_KEPT {
+        cache.remove(0);
+    }
 }
 
 fn font_sets_key(app: &DesignApp) -> FontSetsKey {
@@ -635,45 +673,50 @@ fn font_sets_key(app: &DesignApp) -> FontSetsKey {
 }
 
 /// The font sets of the active document's fonts. Reading them reads every font file's date, so on the desktop it is done
-/// on a background thread when the scope, the catalog or the language of the names changes, and this is `None` until it
-/// ends (then `ctx` repaints). With `wait`, a read not yet done is done here instead. The web's fonts have no files, so
-/// it reads them here.
-pub fn font_sets(app: &DesignApp, ctx: &egui::Context, wait: bool) -> Option<std::sync::Arc<FontSets>> {
+/// on a background thread when the scope, the catalog or the language of the names changes, or a family has grown too
+/// old for Recently Added, and this is `None` until it ends (then `ctx` repaints). The web's fonts have no files, so it
+/// reads them here.
+pub fn font_sets(app: &DesignApp, ctx: &egui::Context) -> Option<std::sync::Arc<FontSets>> {
     let key = font_sets_key(app);
     let mut cache = lock_font_sets();
-    match cache.as_ref() {
-        Some((of, Some(sets))) if *of == key => return Some(sets.clone()),
-        Some((of, None)) if *of == key && !wait => return None,
+    match cache.iter().find(|(of, _)| *of == key) {
+        Some((_, Some(sets))) if sets.current() => return Some(sets.clone()),
+        Some((_, None)) => return None,
         _ => {}
     }
-    let read = move || std::sync::Arc::new(FontSets::of(designcraft_fonts::FontDb::global().scoped(key.0).family_entries(key.2)));
-    if wait || cfg!(target_arch = "wasm32") {
-        drop(cache);
+    let read = move || std::sync::Arc::new(FontSets::of(key.0, designcraft_fonts::FontDb::global().scoped(key.0).family_entries(key.2)));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
         let sets = read();
-        *lock_font_sets() = Some((key, Some(sets.clone())));
-        return Some(sets);
+        store_font_sets(&mut cache, key, Some(sets.clone()));
+        Some(sets)
     }
-    *cache = Some((key, None));
-    drop(cache);
     #[cfg(not(target_arch = "wasm32"))]
     {
+        store_font_sets(&mut cache, key, None);
+        drop(cache);
+        let finish = move |sets: std::sync::Arc<FontSets>| store_font_sets(&mut lock_font_sets(), key, Some(sets));
         let ctx = ctx.clone();
         let job = move || {
-            let sets = read();
-            let mut cache = lock_font_sets();
-            // Another key was asked for since, or a waiting caller read these already.
-            if matches!(cache.as_ref(), Some((of, None)) if *of == key) {
-                *cache = Some((key, Some(sets)));
-                drop(cache);
-                ctx.request_repaint();
-            }
+            finish(read());
+            ctx.request_repaint();
         };
-        // Without a thread to spare the sets stay empty until a caller waits for them.
-        let _ = std::thread::Builder::new().name("font-sets".into()).spawn(job);
+        if std::thread::Builder::new().name("font-sets".into()).spawn(job).is_ok() {
+            return None;
+        }
+        // Without a thread to spare they are read here.
+        let sets = read();
+        finish(sets.clone());
+        Some(sets)
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = ctx;
-    None
+}
+
+/// The font sets a font field shows while [`font_sets`] reads new ones: the newest read for `scope`, else the newest.
+fn last_font_sets(scope: u32) -> Option<std::sync::Arc<FontSets>> {
+    let cache = lock_font_sets();
+    let done = || cache.iter().rev().filter_map(|(_, sets)| sets.clone());
+    done().find(|sets| sets.scope == scope).or_else(|| done().next())
 }
 
 /// What a font field shows besides its family.
@@ -716,16 +759,19 @@ fn show_font_field(
     let fonts = fonts(app);
     let catalog = craft_font_catalog::Catalog::global();
     let view = fonts.catalog_view();
-    // Empty until the background read ends.
-    let read = font_sets(app, &ctx, false);
-    let set = |of: fn(&FontSets) -> &[String]| read.as_deref().map_or(&[][..], of);
-    let document = set(|s| s.document.as_slice());
+    // While new sets are read the last ones show, and Document Fonts waits for its document's.
+    let scope = font_scope(app);
+    let read = font_sets(app, &ctx);
+    let ready = read.is_some();
+    let shown = read.or_else(|| last_font_sets(scope));
+    let set = |of: fn(&FontSets) -> &[String]| shown.as_deref().map_or(&[][..], of);
+    let document = shown.as_deref().filter(|s| s.scope == scope).map_or(&[][..], |s| s.document.as_slice());
     let sets = [
         FamilySet::new("recentlyAdded", crate::i18n::tr(lang, "Recently Added").to_owned(), set(|s| s.recently_added.as_slice())),
         FamilySet::new("installed", crate::i18n::tr(lang, "Installed Fonts").to_owned(), set(|s| s.installed.as_slice())),
         FamilySet::new("added", crate::i18n::tr(lang, "Added Fonts").to_owned(), set(|s| s.added.as_slice())),
         FamilySet::new("document", crate::i18n::tr(lang, "Document Fonts").to_owned(), document)
-            .enabled(!document.is_empty())
+            .enabled(!ready || !document.is_empty())
             .hint(crate::i18n::tr(lang, "This document has no fonts of its own").to_owned()),
     ];
     let sample = memory.selected.and_then(|(_, text)| text).unwrap_or_else(|| crate::i18n::tr(lang, "Sample").to_owned());

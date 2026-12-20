@@ -4142,6 +4142,16 @@ fn open_recent_lists_the_files_then_clear() {
     assert!(menu_enabled(&app, "app.openRecent"));
 }
 
+/// Type › Open App Fonts Folder… is disabled in the menus where it can't run: here there is no system file manager to
+/// show the folder in.
+#[test]
+fn open_app_fonts_folder_is_disabled_without_a_file_manager() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    assert!(app.services.open_path.is_none());
+    assert!(!menu_enabled(&app, "app.openAppFontsFolder"));
+}
+
 /// Type › Document Installed Fonts lists the active document's own family; choosing it sets the selected text's family,
 /// and one undo puts the text's family back.
 #[test]
@@ -4160,9 +4170,17 @@ fn document_installed_fonts_applies_a_document_family_in_one_undo_step() {
     let sub = menu_bar_submenu(&menu_tree(), super::tree::DOCUMENT_FONTS).expect("Type › Document Installed Fonts");
     let mut h = open_menu(&mut app, vec![("Type", vec![sub])], egui::vec2(600.0, 400.0));
     let head = h.query_by_label("Document Installed Fonts").expect("the submenu row").rect();
-    h.hover_at(head.center());
-    h.run_steps(4);
-    let row = shown_rect(&h, Role::MenuItem, FAMILY).expect("the document's family is listed");
+    // The document's families are read in the background; the submenu opens once they are.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let row = loop {
+        h.hover_at(head.center());
+        h.run_steps(4);
+        if let Some(row) = shown_rect(&h, Role::MenuItem, FAMILY) {
+            break row;
+        }
+        assert!(std::time::Instant::now() < deadline, "the document's family is listed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     click(&mut h, row.center());
     drop(h);
     assert_eq!(family(&mut app), Some(json!(FAMILY)), "choosing the row sets the text's family");

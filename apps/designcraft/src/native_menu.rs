@@ -199,17 +199,11 @@ impl NativeMenu {
     }
 
     /// Put the active document's own families in Type › Document Installed Fonts when they changed: one disabled "No
-    /// Document Fonts" row when it has none, the submenu disabled without a document. The rows' enabled state follows
-    /// `type.char` with every other item's.
+    /// Document Fonts" row when it has none, the submenu empty and disabled without a document and while its families
+    /// are read (so another document's rows can't be chosen). The rows' enabled state follows `type.char` with every
+    /// other item's.
     fn refresh_document_fonts(&mut self, app: &DesignApp, ctx: &egui::Context) {
         let Some(f) = self.document_fonts.as_mut() else { return };
-        // A document with fonts of its own: wait for the background read of its families rather than read them here.
-        let pending = app.session.active().is_some()
-            && designcraft_ui_egui::panels::font_scope(app) != 0
-            && designcraft_ui_egui::panels::font_sets(app, ctx, false).is_none();
-        if pending {
-            return;
-        }
         let items = menus::document_font_items(app, ctx);
         let rows: Option<Vec<(String, Value)>> = items.as_ref().map(|items| {
             items
@@ -275,6 +269,8 @@ impl NativeMenu {
         }
         let now = designcraft_ui_egui::now_ms();
         if now - self.last_refresh < 250.0 {
+            // What changed meanwhile (a background read of the document's families ending) shows then.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((250.0 - (now - self.last_refresh)).max(0.0) / 1000.0));
             return;
         }
         self.last_refresh = now;

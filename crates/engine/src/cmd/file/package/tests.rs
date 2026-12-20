@@ -146,6 +146,20 @@ fn document_fonts_load_for_a_document_already_open() {
     assert_eq!(font_entry(&mut s, FAMILY)["missing"], false);
 }
 
+/// A Document Fonts folder holding only files that can't be document fonts doesn't hide the usable
+/// fonts elsewhere in the folder handed over; with nothing usable, the error names those files.
+#[test]
+fn document_fonts_skip_a_document_fonts_folder_without_a_usable_font() {
+    const FAMILY: &str = "Package Unusable Test Family";
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let unusable = s.execute("font.loadDocumentFonts", &json!({"files": files(&[("Proj/Document Fonts/Old.pfb", b"not read")])}));
+    assert!(unusable.unwrap_err().to_string().contains("Old.pfb"), "the error names the file");
+    let files = files(&[("Proj/Document Fonts/LICENSE", b"text"), ("Proj/Fonts/f.ttf", &font(FAMILY))]);
+    let r = s.execute("font.loadDocumentFonts", &json!({"files": files})).unwrap();
+    assert_eq!(r["documentFonts"], 1, "{r}");
+}
+
 /// A zipped package's fonts are read within the folder's limits as they're read: an entry is read
 /// only as far as the total leaves, so a zip that inflates can't take more.
 #[test]

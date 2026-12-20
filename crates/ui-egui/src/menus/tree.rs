@@ -250,13 +250,15 @@ pub(super) fn menu_items(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], pat
             Item::Sub(name, children) => {
                 let sub = format!("{path}/{name}");
                 let label = row_label(crate::i18n::tr(&app.ui.language, name));
-                let enabled = sub != DOCUMENT_FONTS || app.session.active().is_some();
+                // Type › Document Installed Fonts is disabled without a document, and while its families are read.
+                let document_fonts = (sub == DOCUMENT_FONTS).then(|| document_font_items(app, ui.ctx()));
+                let enabled = document_fonts.as_ref().is_none_or(Option::is_some);
                 let _ = Menu::submenu_row_enabled(ui, label, enabled, |ui, _| {
                     if sub == OPEN_RECENT {
                         recent_menu_items(app, ui, pick);
                     }
-                    if sub == DOCUMENT_FONTS {
-                        document_font_rows(app, ui, pick);
+                    if let Some(Some(items)) = &document_fonts {
+                        document_font_rows(app, ui, items, pick);
                     }
                     hidden += menu_items(app, ui, children, &sub, pick);
                 });
@@ -358,14 +360,14 @@ pub const NO_DOCUMENT_FONTS: &str = "No Document Fonts";
 
 /// Type › Document Installed Fonts' rows: the active document's own families in Font menu order, each named as the Font
 /// menu names it and setting the text's font to the family's Regular style (else its first) through `type.char`, as a
-/// Font menu pick does. Empty when the document has no fonts of its own; `None` without a document (the submenu is then
-/// disabled).
+/// Font menu pick does. Empty when the document has no fonts of its own; `None` without a document, and while its
+/// families are read in the background (the submenu is then disabled; `ctx` repaints when the read ends).
 pub fn document_font_items(app: &DesignApp, ctx: &egui::Context) -> Option<Vec<Item>> {
     app.session.active()?;
     if crate::panels::font_scope(app) == 0 {
         return Some(Vec::new());
     }
-    let sets = crate::panels::font_sets(app, ctx, true)?;
+    let sets = crate::panels::font_sets(app, ctx)?;
     let items = sets
         .document_families()
         .map(|e| {
@@ -381,12 +383,11 @@ pub fn document_font_items(app: &DesignApp, ctx: &egui::Context) -> Option<Vec<I
     Some(items)
 }
 
-/// The rows of Type › Document Installed Fonts ([`document_font_items`]): family names (not translated), enabled when
-/// `type.char` is, or the one disabled row [`NO_DOCUMENT_FONTS`].
-fn document_font_rows(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick>) {
+/// The rows of Type › Document Installed Fonts, `items` ([`document_font_items`]): family names (not translated),
+/// enabled when `type.char` is, or the one disabled row [`NO_DOCUMENT_FONTS`].
+fn document_font_rows(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], pick: &mut Option<Pick>) {
     use craft_ui::contract::{Props as _, Show as _};
     use craft_ui::menu::MenuItem;
-    let Some(items) = document_font_items(app, ui.ctx()) else { return };
     if items.is_empty() {
         let _ = MenuItem::new(row_label(crate::i18n::tr(&app.ui.language, NO_DOCUMENT_FONTS))).enabled(false).show(ui);
         return;
@@ -394,9 +395,9 @@ fn document_font_rows(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick
     let enabled = menu_enabled(app, "type.char");
     for it in items {
         if let Item::Cmd { label, id, params, .. } = it
-            && MenuItem::new(row_label(&label)).enabled(enabled).show(ui).ran
+            && MenuItem::new(row_label(label)).enabled(enabled).show(ui).ran
         {
-            *pick = Some(Pick::Run(id, params));
+            *pick = Some(Pick::Run(id.clone(), params.clone()));
         }
     }
 }

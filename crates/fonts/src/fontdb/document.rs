@@ -13,6 +13,7 @@ use super::face::{
     DocumentFonts, FontBytes, FontFace, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES, MAX_DOCUMENT_FONTS_TOTAL, enumerate_faces,
     make_face,
 };
+use super::names::same_face;
 
 /// Whether a `Document Fonts` folder loads a file named `name`: .ttf, .otf, .ttc and .otc, in
 /// any case. Web fonts (.woff, .woff2) aren't read.
@@ -95,9 +96,10 @@ impl FontDb {
             if let Err(e) = self.catalog.add_scoped_bytes(scope, data.to_vec(), Source::Document, &Self::document_limits()) {
                 log::warn!("{name}: not listed in the font menus: {e}");
             }
-            // A family and style the folder already gave stays with its first file.
+            // A face the folder already gave stays with its first file; a family's TrueType and CFF
+            // fonts (different PostScript names) are two faces, as the listing has them.
             for f in faces {
-                if !own.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
+                if !own.iter().any(|o| same_face(o, &f)) {
                     own.push(f);
                 }
             }

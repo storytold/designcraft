@@ -5,6 +5,8 @@ use craft_font_catalog::{FaceInfo, Source};
 use super::db::NEXT_SCOPE;
 #[cfg(not(target_arch = "wasm32"))]
 use super::document::unsupported_font_note;
+#[cfg(not(target_arch = "wasm32"))]
+use super::entries::Technology;
 use super::face::FontFace;
 #[cfg(not(target_arch = "wasm32"))]
 use super::face::{
@@ -326,9 +328,16 @@ impl FontDb {
     /// [`FontSource::Installed`].
     #[cfg(not(target_arch = "wasm32"))]
     fn installed_source(&self, path: std::path::PathBuf) -> FontSource {
-        let in_app_folder =
-            self.app_fonts_dir().is_some_and(|dir| path.starts_with(&dir) || std::fs::canonicalize(&dir).is_ok_and(|real| path.starts_with(real)));
-        if in_app_folder { FontSource::App(path) } else { FontSource::Installed(path) }
+        if self.in_app_fonts_dir()(&path) { FontSource::App(path) } else { FontSource::Installed(path) }
+    }
+
+    /// Whether a path lies in DesignCraft's fonts folder, as named or as the file system resolves
+    /// it: the folder is resolved once, for testing many paths.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn in_app_fonts_dir(&self) -> impl Fn(&std::path::Path) -> bool {
+        let dir = self.app_fonts_dir();
+        let real = dir.as_ref().and_then(|d| std::fs::canonicalize(d).ok());
+        move |p| dir.as_ref().is_some_and(|d| p.starts_with(d)) || real.as_ref().is_some_and(|r| p.starts_with(r))
     }
 
     /// Wait while [`FontDb::during_initial_catalog`] holds the first scan (testing builds only).
@@ -478,8 +487,9 @@ impl FontDb {
     }
 
     /// `faces` and every other installed copy of them, in the order they are tried when several
-    /// hold the same family and style: the catalog's (the font store's copy first), with fonts
-    /// bundled in applications after installed ones.
+    /// hold the same family and style: the catalog's (the font store's copy first), with the copies
+    /// in the folders DesignCraft adds (its own fonts folder, Office's) after the system's, and
+    /// fonts bundled in applications last.
     #[cfg(not(target_arch = "wasm32"))]
     fn with_versions(&self, faces: &[FaceInfo]) -> Vec<FaceInfo> {
         let mut all: Vec<FaceInfo> = faces
@@ -490,7 +500,7 @@ impl FontDb {
             })
             .filter(|f| self.is_installed(f))
             .collect();
-        all.sort_by_key(|f| f.path.as_deref().is_some_and(bundled_in_app));
+        all.sort_by_key(|f| (f.path.as_deref().is_some_and(bundled_in_app), f.source == Source::App));
         all
     }
 
@@ -543,6 +553,26 @@ impl FontDb {
         };
         let faces: Vec<FaceInfo> = self.installed_family(family).into_iter().filter(|c| named(c)).collect();
         // A file read already has given what it holds.
+        let faces: Vec<FaceInfo> = self.with_versions(&faces).into_iter().filter(|c| c.path.as_deref().is_some_and(|p| !self.is_read(p))).collect();
+        if faces.is_empty() {
+            return false;
+        }
+        let faces = self.read_files(&faces);
+        self.insert_faces(faces) > 0
+    }
+
+    /// Load the installed files of `family` in `technology` not read yet: a format suffix asks for
+    /// them when another copy of the family (a bundled one) is loaded. Returns whether any face was
+    /// added.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn load_cataloged_technology(&self, family: &str, technology: Technology) -> bool {
+        if !self.system_fonts_cataloged() {
+            return false;
+        }
+        let faces: Vec<FaceInfo> = self.installed_family(family).into_iter().filter(|c| Technology::of_info(c) == technology).collect();
+        if faces.is_empty() {
+            return false;
+        }
         let faces: Vec<FaceInfo> = self.with_versions(&faces).into_iter().filter(|c| c.path.as_deref().is_some_and(|p| !self.is_read(p))).collect();
         if faces.is_empty() {
             return false;
@@ -641,9 +671,9 @@ impl FontDb {
                 Ok((faces, len)) => {
                     total = total.saturating_add(len);
                     used.push(path);
-                    // A family and style the folder already gave stays with its first file.
+                    // A face the folder already gave stays with its first file.
                     for f in faces {
-                        if !own.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
+                        if !own.iter().any(|o| same_face(o, &f)) {
                             own.push(f);
                         }
                     }

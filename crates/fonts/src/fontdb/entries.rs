@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use craft_font_catalog::is_private_family;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_font_catalog::{FaceInfo, Outlines, Source};
 use skrifa::raw::types::Tag;
@@ -41,7 +42,7 @@ impl Technology {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn of_info(c: &FaceInfo) -> Technology {
+    pub(super) fn of_info(c: &FaceInfo) -> Technology {
         match c.outlines {
             Outlines::TrueType => Technology::TrueType,
             _ => Technology::Cff,
@@ -98,12 +99,15 @@ impl FamilySource {
         }
     }
 
+    /// The sources of a catalog face from `source`; `in_app_folder`: its file is in DesignCraft's fonts folder. The other
+    /// folders DesignCraft adds to the catalog (Office's fonts, a Flatpak host's font store) hold installed fonts.
     #[cfg(not(target_arch = "wasm32"))]
-    fn of_catalog(source: Source) -> &'static [FamilySource] {
+    fn of_catalog(source: Source, in_app_folder: bool) -> &'static [FamilySource] {
         match source {
             Source::System => &[FamilySource::Installed],
             Source::Store => &[FamilySource::Installed, FamilySource::Store, FamilySource::Added],
-            Source::App => &[FamilySource::Installed, FamilySource::App, FamilySource::Added],
+            Source::App if in_app_folder => &[FamilySource::Installed, FamilySource::App, FamilySource::Added],
+            Source::App => &[FamilySource::Installed],
             Source::Bundled => &[FamilySource::Bundled],
             Source::User => &[FamilySource::Added],
             Source::Document => &[FamilySource::Document],
@@ -187,7 +191,8 @@ struct Family<'a> {
 }
 
 impl<'a> Face<'a> {
-    fn loaded(f: &'a FontFace, own: bool) -> Face<'a> {
+    /// A loaded face, from `sources`.
+    fn loaded(f: &'a FontFace, own: bool, sources: &'static [FamilySource]) -> Face<'a> {
         Face {
             style: norm(&f.style),
             italic: f.italic,
@@ -195,14 +200,14 @@ impl<'a> Face<'a> {
             technology: Technology::of_face(f),
             postscript: f.postscript_name(),
             format: Format::Loaded(f),
-            sources: FamilySource::of_font_source(&f.source),
+            sources,
             file: f.source.path(),
             own,
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn installed(c: &'a FaceInfo) -> Face<'a> {
+    fn installed(c: &'a FaceInfo, sources: &'static [FamilySource]) -> Face<'a> {
         let format = if c.color {
             FontFormat::Color
         } else if c.variable {
@@ -219,7 +224,7 @@ impl<'a> Face<'a> {
             technology: Technology::of_info(c),
             postscript: c.postscript_name.as_deref(),
             format: Format::Known(format),
-            sources: FamilySource::of_catalog(c.source),
+            sources,
             file: c.path.as_deref(),
             own: false,
         }
@@ -241,11 +246,31 @@ impl ScopedFonts<'_> {
     /// The families this document sees (its own fonts, then the shared ones), in Font menu order
     /// ([`crate::sort_for_menu`], `english` as there), each as [`FamilyEntry`] describes it. The
     /// document's own faces stand in for the shared faces of the same family and style. A family
-    /// whose faces are two fonts in two technologies is two entries, one per technology.
+    /// whose faces are two fonts in two technologies is two entries, one per technology. Private
+    /// system families and the faces the platform leaves out of its list are not listed, as in the
+    /// Font menu.
     pub fn family_entries(&self, english: bool) -> Vec<FamilyEntry> {
         let shared = self.db.read_faces();
         #[cfg(not(target_arch = "wasm32"))]
         let installed = self.db.read_catalog();
+        // A face read from an installed file keeps the sources the catalog gives that file (a font
+        // store face stays the store's once loaded).
+        #[cfg(not(target_arch = "wasm32"))]
+        let in_app_folder = self.db.in_app_fonts_dir();
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_sources: HashMap<&std::path::Path, &'static [FamilySource]> = installed
+            .iter()
+            .filter_map(|c| Some((c.path.as_deref()?, FamilySource::of_catalog(c.source, c.path.as_deref().is_some_and(&in_app_folder)))))
+            .collect();
+        let sources_of = |f: &FontFace| -> &'static [FamilySource] {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let FontSource::Installed(p) | FontSource::App(p) = &f.source
+                && let Some(sources) = file_sources.get(p.as_path())
+            {
+                return sources;
+            }
+            FamilySource::of_font_source(&f.source)
+        };
         let mut families: Vec<Family<'_>> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
         let mut family_of = |name: &str, group: &dyn Fn() -> (FontGroup, Option<String>)| -> usize {
@@ -260,14 +285,14 @@ impl ScopedFonts<'_> {
         let own_styles: HashSet<(String, String)> = self.own().iter().map(|f| (f.family.to_lowercase(), norm(&f.style))).collect();
         let superseded = |family: &str, style: &str| own_styles.contains(&(family.to_lowercase(), norm(style)));
         for (f, own) in self.own().iter().map(|f| (f, true)).chain(shared.iter().map(|f| (f, false))) {
-            if f.style.contains('{') || (!own && superseded(&f.family, &f.style)) {
+            if f.style.contains('{') || (!own && (superseded(&f.family, &f.style) || is_private_family(&f.family))) {
                 continue;
             }
             let i = family_of(&f.family, &|| {
                 let (group, native) = f.menu_group();
                 (group, native.map(str::to_string))
             });
-            indexes.push((i, Face::loaded(f, own)));
+            indexes.push((i, Face::loaded(f, own, sources_of(f))));
         }
         #[cfg(not(target_arch = "wasm32"))]
         for c in installed.iter() {
@@ -277,11 +302,12 @@ impl ScopedFonts<'_> {
                     && norm(&f.style) == norm(&c.style)
                     && matches!((f.postscript_name(), c.postscript_name.as_deref()), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
             });
-            if loaded || superseded(&c.family, &c.style) {
+            if loaded || superseded(&c.family, &c.style) || is_private_family(&c.family) || c.is_hidden() {
                 continue;
             }
             let i = family_of(&c.family, &|| self.db.catalog_group(c));
-            indexes.push((i, Face::installed(c)));
+            let sources = FamilySource::of_catalog(c.source, c.path.as_deref().is_some_and(&in_app_folder));
+            indexes.push((i, Face::installed(c, sources)));
         }
         for (i, face) in indexes {
             families[i].faces.push(face);

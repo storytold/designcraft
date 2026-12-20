@@ -76,7 +76,6 @@ pub(super) fn has_face(faces: &[Arc<FontFace>], family: &str, style: &str, posts
 }
 
 /// Are `a` and `b` one face, as [`has_face`] tells them apart?
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn same_face(a: &FontFace, b: &FontFace) -> bool {
     a.family.eq_ignore_ascii_case(&b.family) && a.style.eq_ignore_ascii_case(&b.style) && same_postscript(a.postscript_name(), b.postscript_name())
 }

@@ -427,9 +427,14 @@ fn a_font_in_the_app_fonts_folder_is_the_apps_until_its_file_is_removed() {
     write_font(&file, &crate::testing::font_with("DC Test App Alder", &['a']).unwrap(), 10);
     let db = FontDb::with_font_dirs(vec![dir.clone()]);
     db.set_app_fonts_dir(Some(app.clone()));
+    let sources = |family: &str| db.scoped(0).family_entries(true).into_iter().find(|e| e.family == family).map(|e| e.sources);
+    let listed = (sources("DC Test App Alder"), sources(FAMILY));
+    assert!(listed.0.as_ref().is_some_and(|s| s.contains(&FamilySource::App)), "{listed:?}");
+    assert!(listed.1.as_ref().is_some_and(|s| !s.contains(&FamilySource::App)), "{listed:?}");
     let face = db.face("DC Test App Alder", "Regular");
     assert!(matches!(&face.source, FontSource::App(p) if p.ends_with("Alder.ttf")), "{:?}", face.source);
     assert!(matches!(db.face(FAMILY, "Regular").source, FontSource::Installed(_)), "outside the app's folder fonts stay installed");
+    assert_eq!((sources("DC Test App Alder"), sources(FAMILY)), listed, "loading a font keeps its family's sources");
     std::fs::remove_file(&file).unwrap();
     db.reload_fonts();
     assert!(!db.has_family("DC Test App Alder"));
@@ -592,9 +597,10 @@ fn a_family_installed_in_two_technologies_keeps_both_fonts() {
     let dir = std::env::temp_dir().join(format!("dc-sysfonts-twofold-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let font = |postscript: &str| font_with_names(&[(1, FAMILY), (2, "Regular"), (6, postscript)], &['a']).unwrap();
-    std::fs::write(dir.join("Twofold.ttf"), font("TwofoldSansTT-Regular")).unwrap();
-    std::fs::write(dir.join("Twofold.otf"), with_cff_outlines(&font("TwofoldSans-Regular")).unwrap()).unwrap();
+    let font = |style: &str, postscript: &str| font_with_names(&[(1, FAMILY), (2, style), (6, postscript)], &['a']).unwrap();
+    std::fs::write(dir.join("Twofold.ttf"), font("Regular", "TwofoldSansTT-Regular")).unwrap();
+    std::fs::write(dir.join("Twofold-Italic.ttf"), font("Italic", "TwofoldSansTT-Italic")).unwrap();
+    std::fs::write(dir.join("Twofold.otf"), with_cff_outlines(&font("Regular", "TwofoldSans-Regular")).unwrap()).unwrap();
     let db = FontDb::with_font_dirs(vec![dir.clone()]);
     db.set_system_fallback(false);
     let fonts = db.scoped(0);
@@ -608,5 +614,10 @@ fn a_family_installed_in_two_technologies_keeps_both_fonts() {
     assert!(tt.family == FAMILY && otf.family == FAMILY, "both suffixes find the family");
     assert_ne!(tt.kind().format, otf.kind().format, "each suffix finds its own font");
     assert!(both.iter().all(|t| duplicates(&fonts).contains(t)), "listed once loaded: {:?}", duplicates(&fonts));
+    // Only the TrueType font has an Italic: each suffix lists its own styles, and the CFF font's
+    // Italic is the TrueType one rather than its Regular.
+    let italic = |family: &str| fonts.styles(family).iter().any(|s| s == "Italic");
+    assert!(italic(&format!("{FAMILY} (TT)")) && !italic(&format!("{FAMILY} (OTF)")), "{:?}", fonts.styles(&format!("{FAMILY} (OTF)")));
+    assert_eq!(fonts.face(&format!("{FAMILY} (OTF)"), "Italic").style, "Italic");
     let _ = std::fs::remove_dir_all(&dir);
 }
