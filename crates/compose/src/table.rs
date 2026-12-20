@@ -625,19 +625,8 @@ pub(crate) fn place_table(
             first_frag = false;
         }
         let was_first = first_frag;
-        match forced.take() {
-            Some(start) => {
-                cur.start(start, cols, frames, doc);
-                started = Some(r);
-            }
-            None => {
-                cur.next_column(cols);
-                // The row didn't fit where its start option put it: it still has to start on a
-                // page of the asked parity, not on whatever frame comes next.
-                if met_here {
-                    cur.start_at_top(table.rows[r].start, frames, doc);
-                }
-            }
+        if move_on(cur, forced.take(), met_here.then(|| table.rows[r].start), (cols, frames, doc)) {
+            started = Some(r);
         }
         if !skip_path_frames(cur, frames) {
             return false;
@@ -689,6 +678,26 @@ fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
         cur.next_frame();
     }
     cur.fi < frames.len()
+}
+
+/// Moves on from a column the next row didn't fit: as its start option asks (`forced`; returns
+/// true), else to the next column. A row its start option already moved (`met`, that option) still
+/// has to start on a page of the asked parity there, not on whatever frame comes next.
+fn move_on(
+    cur: &mut Cursor,
+    forced: Option<StartParagraph>,
+    met: Option<StartParagraph>,
+    (cols, frames, doc): (&[Vec<Rect>], &[FrameSpec], &Document),
+) -> bool {
+    if let Some(start) = forced {
+        cur.start(start, cols, frames, doc);
+        return true;
+    }
+    cur.next_column(cols);
+    if let Some(start) = met {
+        cur.start_at_top(start, frames, doc);
+    }
+    false
 }
 
 /// Start Row: where a row must begin, unless it already begins there: at the top of a column
