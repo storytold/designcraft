@@ -103,7 +103,7 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .zip(&stats.inks)
         .map(|((_, ink), st)| {
-            json!({"name": ink.name(), "spot": ink.is_spot(), "print": d.inks.prints(ink.name()), "max": st.max, "mean": st.mean, "area": st.area})
+            json!({"name": ink.name(), "spot": ink.is_spot(), "print": designcraft_pdf::inks::prints(d, ink.name()), "max": st.max, "mean": st.mean, "area": st.area})
         })
         .collect();
     let mut warnings = sheet.warnings.clone();
