@@ -154,7 +154,9 @@ fn graphic_cell(d: &mut Document, table: &mut Table, p: &ImportedPicture) -> boo
         return false;
     }
     raise_row(table, p, nw, nh);
-    let Ok(xf) = crate::cmd::table::fit_in_cell(table, (p.row, p.col), (nw, nh), designcraft_doc::Fitting::FitProportionally, "file.place") else { return false };
+    let Ok(xf) = crate::cmd::table::fit_in_cell(table, (p.row, p.col), (nw, nh), designcraft_doc::Fitting::FitProportionally, "file.place") else {
+        return false;
+    };
     let mut asset = Asset {
         name: format!("Spreadsheet picture R{}C{}", p.row + 1, p.col + 1),
         mime: designcraft_render::image_mime(&p.bytes).to_string(),

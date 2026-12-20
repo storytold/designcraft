@@ -1,7 +1,7 @@
 use super::cell::{Cell, Column, HeaderSide, Row, RowKind};
 use super::grid::CellRange;
-use crate::StartParagraph;
 use super::{MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, Table};
+use crate::StartParagraph;
 
 const STRADDLED: &str = "unmerge the cells that span header, body and footer rows first";
 
