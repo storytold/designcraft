@@ -199,3 +199,59 @@ fn hostile_action_params_are_errors_that_leave_the_document_alone() {
     }
     assert_eq!(events(&mut s, b)[0].1.len(), 2, "a relative path and a local absolute path are accepted");
 }
+
+#[test]
+fn issues_report_a_missing_page_and_a_show_target_that_is_no_longer_a_button() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (b, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.set", &json!({"ids": [b], "action": "page", "page": 0})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "showHide", "targets": [{"id": target, "show": false}]})).unwrap();
+    let broken = |s: &mut Session| -> Vec<String> {
+        let r = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
+        r.as_array().unwrap().iter().filter(|i| i["id"] == b && i["reason"] == "broken").map(|i| i["action"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(broken(&mut s).is_empty(), "{:?}", broken(&mut s));
+
+    s.execute("button.editAction", &json!({"ids": [b], "index": 0, "action": "page", "page": 1})).unwrap();
+    s.execute("button.set", &json!({"ids": [target], "action": "none"})).unwrap();
+    assert_eq!(broken(&mut s), ["goToPage", "showHide"], "a page past the last and a plain object are gone targets");
+    s.execute("button.press", &json!({"id": b})).unwrap();
+    let shown = s.execute("button.previewState", &json!({})).unwrap()["shown"].clone();
+    assert!(shown.get(target.to_string()).is_none(), "the preview leaves the plain object alone: {shown}");
+}
+
+#[test]
+fn named_ids_reach_a_button_anchored_in_text_with_nothing_selected() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [10, 100, 200, 220], "content": "text", "text": "Host"})).unwrap();
+    let b = frame(&mut s, 300.0);
+    s.execute("anchored.insert", &json!({"ids": [b], "story": host["story"], "pos": 0})).unwrap();
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "firstPage"})).unwrap();
+    s.execute("button.hiddenUntilTriggered", &json!({"ids": [b], "hidden": true})).unwrap();
+    assert_eq!(kinds(&events(&mut s, b), "releaseOrTap"), ["goToFirstPage"]);
+}
+
+#[test]
+fn pasting_into_a_document_in_another_folder_keeps_relative_paths_naming_the_same_files() {
+    let root = std::env::temp_dir().join("fnd-inter-paths");
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.doc_mut().unwrap().path = Some(root.join("a").join("a.designcraft").to_string_lossy().into_owned());
+    let b = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "destination", "document": "target.designcraft", "anchorName": "Intro"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "openFile", "path": "docs/x.pdf"})).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.doc_mut().unwrap().path = Some(root.join("b").join("b.designcraft").to_string_lossy().into_owned());
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = r["ids"][0].as_u64().unwrap();
+    let actions = button(&mut s, pasted)["events"][0]["actions"].clone();
+    assert_eq!(actions[0]["action"]["document"], "../a/target.designcraft", "{actions}");
+    assert_eq!(actions[1]["action"]["path"], "../a/docs/x.pdf", "{actions}");
+}
