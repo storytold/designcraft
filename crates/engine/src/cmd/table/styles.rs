@@ -1749,7 +1749,7 @@ mod style_tests {
     }
 
     #[test]
-    fn deleting_a_cell_style_gives_its_cells_and_dependents_the_replacement() {
+    fn deleting_a_cell_style_gives_its_cells_the_replacement_and_its_children_keep_their_look() {
         let (mut s, sid) = with_table();
         s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]", "insets": 6})).unwrap();
         s.execute("style.cell.create", &json!({"name": "Shaded Note", "basedOn": "Shaded", "tint": 0.5})).unwrap();
@@ -1772,7 +1772,11 @@ mod style_tests {
         let t = table(&s, sid);
         let cell = |r, c| t.cell(r, c).unwrap();
         assert_eq!((cell(0, 0).style.as_str(), cell(0, 0).fill.as_str(), cell(0, 0).insets), ("Plain", "[Paper]", [2.0; 4]));
-        assert_eq!((cell(0, 1).style.as_str(), cell(0, 1).fill.as_str(), cell(0, 1).insets), ("Shaded Note", "[Paper]", [2.0; 4]));
+        assert_eq!(
+            (cell(0, 1).style.as_str(), cell(0, 1).fill.as_str(), cell(0, 1).insets),
+            ("Shaded Note", "[Black]", [6.0; 4]),
+            "a cell on a style based on the deleted one keeps its look"
+        );
         assert_eq!(cell(1, 1).fill, "[Black]", "cells already using the replacement keep their overrides");
 
         // [None] by default: the style goes, its cells keep their look.
@@ -1797,7 +1801,7 @@ mod style_tests {
     }
 
     #[test]
-    fn deleting_a_table_style_gives_its_tables_and_dependents_the_replacement() {
+    fn deleting_a_table_style_gives_its_tables_the_replacement_and_its_children_keep_their_look() {
         let (mut s, sid) = with_table();
         s.execute("style.table.create", &json!({"name": "Ruled", "border": {"weight": 2, "color": "[Black]"}})).unwrap();
         s.execute("style.table.create", &json!({"name": "Ruled Wide", "basedOn": "Ruled", "spaceBefore": 6})).unwrap();
@@ -1805,12 +1809,12 @@ mod style_tests {
         s.execute("style.table.apply", &json!({"name": "Ruled Wide"})).unwrap();
         assert_eq!(table(&s, sid).options.border.weight, 2.0);
 
-        // The table uses a style based on the deleted one: it follows the new parent.
+        // The table uses a style based on the deleted one: it keeps its look under the new parent.
         s.execute("style.table.delete", &json!({"name": "Ruled", "replaceWith": "Boxed"})).unwrap();
         let styles = s.doc().unwrap().doc.styles.clone();
         assert!(styles.table.iter().all(|t| t.name != "Ruled"));
         assert_eq!(styles.table.iter().find(|t| t.name == "Ruled Wide").unwrap().based_on.as_deref(), Some("Boxed"));
-        assert_eq!((table(&s, sid).style.as_str(), table(&s, sid).options.border.weight), ("Ruled Wide", 4.0));
+        assert_eq!((table(&s, sid).style.as_str(), table(&s, sid).options.border.weight), ("Ruled Wide", 2.0));
 
         // [Basic Table] by default: the style goes, its tables keep their look.
         s.execute("style.table.apply", &json!({"name": "Boxed"})).unwrap();
