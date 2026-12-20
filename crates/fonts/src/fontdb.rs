@@ -147,7 +147,7 @@ use outline::FlipPen;
 pub use scoped::ScopedFonts;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use system::font_dirs_in;
-pub use system::{ReloadedFonts, system_font_dirs};
+pub use system::{ReloadedFonts, file_added, system_font_dirs};
 
 impl FlipPen {
     /// Room for one more path element. A glyph that expands past [`outline::MAX_OUTLINE_ELEMENTS`]

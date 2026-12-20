@@ -603,7 +603,7 @@ fn recently_added(
                 if families.contains(&face.family) {
                     continue;
                 }
-                let added = std::fs::metadata(path).ok().and_then(|meta| meta.created().or_else(|_| meta.modified()).ok());
+                let added = designcraft_fonts::file_added(path);
                 if added.and_then(|t| t.elapsed().ok()).is_some_and(|age| age < ADDED_WITHIN) {
                     families.push(face.family.clone());
                 }

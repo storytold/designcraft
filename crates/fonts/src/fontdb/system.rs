@@ -20,15 +20,22 @@ impl FontFace {
     /// When the font file was added (created, else last modified): the font menus' Show Recently
     /// Added. `None` for fonts without a file.
     pub fn added(&self) -> Option<std::time::SystemTime> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let meta = std::fs::metadata(self.source.path()?).ok()?;
-            meta.created().or_else(|_| meta.modified()).ok()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            None
-        }
+        file_added(self.source.path()?)
+    }
+}
+
+/// When the font file at `path` was added (created, else last modified): the Font menu's Recently
+/// Added. `None` when it can't be read, and on the web.
+pub fn file_added(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let meta = std::fs::metadata(path).ok()?;
+        meta.created().or_else(|_| meta.modified()).ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
     }
 }
 
