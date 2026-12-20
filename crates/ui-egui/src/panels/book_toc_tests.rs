@@ -394,3 +394,33 @@ fn book_panel_generic_reminder_covers_pending_toc_and_reorder() {
     kit::steps(&mut h, 3);
     assert!(h.query_by_label(REMINDER).is_some(), "a reorder brings the reminder back");
 }
+
+/// The whole window, as the desktop shell runs each pass (`logic` then `ui`), with the Book panel showing.
+fn window_harness(mut app: DesignApp) -> Harness<'static, DesignApp> {
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
+    crate::panel_docking::command(&mut app, "window.panel", &json!({"panel": "book"})).unwrap().unwrap();
+    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1440.0, 900.0)).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.input_mut().max_texture_side = Some(8192);
+    kit::steps(&mut h, 6);
+    h
+}
+
+#[test]
+fn close_book_leaves_focus_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = book_without_toc(dir.path());
+    app.run("book.save", json!({})).unwrap();
+    let mut h = window_harness(app);
+    kit::click(&mut h, &[Role::Button], "Close Book", 0);
+    kit::steps(&mut h, 3);
+    assert!(h.state().session.book.is_none(), "the book closed");
+    assert!(h.get_by_role_and_label(Role::Button, "Open…").is_focused(), "Open… holds the focus");
+}
