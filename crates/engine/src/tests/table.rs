@@ -2497,6 +2497,26 @@ fn a_drawn_table_fits_its_new_frame() {
 }
 
 #[test]
+fn a_drawn_frame_of_the_insert_row_height_holds_rows_with_a_first_baseline_minimum() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Low", "firstBaselineMin": 60})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Low", "body": "Low"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2, "tableStyle": "Low"});
+    // A point to spare, as the table cursor's click gives.
+    let row = crate::cmd::table::insert_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2) + 1.0;
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2, "tableStyle": "Low"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = doc::StoryId(made["story"].as_u64().unwrap());
+    assert!(
+        doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()].cells.iter().all(|c| c.first_baseline_min > 0.0),
+        "the cells take the cell style's minimum"
+    );
+    assert!(crate::compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}
+
+#[test]
 fn table_options_and_insert_refuse_or_clamp_junk() {
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].clone();
