@@ -320,25 +320,34 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             moves.cols.push(Shift::of(before, t.ncols(), at, at));
             Ok(())
         };
-        // Columns first when they shrink, so the cell limit of the rows the header, footer and
-        // body counts add sees the final width; when they grow, last. The counts shift different
-        // axes, so their order changes nothing else.
+        let set_body = |t: &mut Table, moves: &mut Moves, n: usize| -> Result<()> {
+            let (body, before) = (t.body_rows(), t.nrows());
+            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
+            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+            Ok(())
+        };
+        // Every shrink before any growth, so the cell limit each growth checks sees the final
+        // size: columns that go, then header and footer counts that drop (their rows turn into
+        // body rows), then body rows that go; then header and footer rows that come, body rows
+        // that come, and columns that come.
         let shrink = columns.filter(|&n| n < t.ncols());
         if let Some(n) = shrink {
             set_columns(t, moves, n)?;
         }
-        // Header and footer counts before the body count: lowering one turns rows into body rows,
-        // which the body count then settles.
-        if header_rows.is_some() || footer_rows.is_some() {
-            let h = t.header_rows();
-            let header = header_rows.unwrap_or(h);
-            t.set_header_footer_counts(header, footer_rows.unwrap_or(t.footer_rows())).map_err(|e| bad(CMD, e))?;
+        let (h, f) = (t.header_rows(), t.footer_rows());
+        let (header, footer) = (header_rows.unwrap_or(h), footer_rows.unwrap_or(f));
+        if header < h || footer < f {
+            t.set_header_footer_counts(header.min(h), footer.min(f)).map_err(|e| bad(CMD, e))?;
+        }
+        if let Some(n) = body_rows.filter(|&n| n < t.body_rows().len()) {
+            set_body(t, moves, n)?;
+        }
+        if header > h || footer > f {
+            t.set_header_footer_counts(header, footer).map_err(|e| bad(CMD, e))?;
             moves.rows.push(Shift::Insert(0, header.saturating_sub(h)));
         }
-        if let Some(n) = body_rows {
-            let (body, before) = (t.body_rows(), t.nrows());
-            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
-            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+        if let Some(n) = body_rows.filter(|&n| n > t.body_rows().len()) {
+            set_body(t, moves, n)?;
         }
         if let Some(n) = columns.filter(|_| shrink.is_none()) {
             set_columns(t, moves, n)?;

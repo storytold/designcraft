@@ -44,8 +44,9 @@ fn table_style_in(
 
 /// The least row height of the table `table.insert` with parameters `p` makes in `doc`, with `header` and `footer`
 /// rows and `cols` columns: the largest top plus bottom cell inset with one line of the cell's paragraph style, under
-/// the table style the table takes, so a frame drawn for the table can be made tall enough for its rows. A drawn
-/// frame's cells start on the default paragraph style; a cell style with a paragraph style puts its cells on that.
+/// the table style the table takes, and the cell's first baseline minimum, so a frame drawn for the table can be made
+/// tall enough for its rows. A drawn frame's cells start on the default paragraph style; a cell style with a paragraph
+/// style puts its cells on that.
 pub fn insert_row_height(doc: &designcraft_doc::Document, p: &Value, header: usize, footer: usize, cols: usize) -> f64 {
     // Region styles differ by row kind and by first, middle or last column only, so a table with
     // at most one row of each kind and three columns holds every cell look of the full one.
@@ -72,7 +73,9 @@ pub fn insert_row_height(doc: &designcraft_doc::Document, p: &Value, header: usi
         .iter()
         .map(|c| {
             let style = c.text.paras.first().map_or(doc.styles.default_paragraph.as_str(), |para| para.style.as_str());
-            c.insets[0] + c.insets[2] + line(style)
+            // A first baseline minimum moves the line down from its own first baseline by at
+            // most the minimum.
+            c.insets[0] + c.insets[2] + line(style) + c.first_baseline_min.max(0.0)
         })
         .fold(0.0, f64::max)
 }

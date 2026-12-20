@@ -2497,6 +2497,26 @@ fn a_drawn_table_fits_its_new_frame() {
 }
 
 #[test]
+fn a_drawn_frame_of_the_insert_row_height_holds_rows_with_a_first_baseline_minimum() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Low", "firstBaselineMin": 60})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Low", "body": "Low"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2, "tableStyle": "Low"});
+    // A point to spare, as the table cursor's click gives.
+    let row = crate::cmd::table::insert_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2) + 1.0;
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2, "tableStyle": "Low"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = doc::StoryId(made["story"].as_u64().unwrap());
+    assert!(
+        doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()].cells.iter().all(|c| c.first_baseline_min > 0.0),
+        "the cells take the cell style's minimum"
+    );
+    assert!(crate::compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}
+
+#[test]
 fn table_options_and_insert_refuse_or_clamp_junk() {
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].clone();
@@ -3167,6 +3187,36 @@ fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
     check(&s);
 }
 
+#[test]
+fn a_moved_caption_holding_the_only_footnotes_keeps_all_their_ids() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // A footnote outside the caption takes the lowest id, then goes, so the caption's two
+    // footnotes hold the story's only ids and they don't start at the lowest.
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Gone"})).unwrap();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    let mark = doc::FOOTNOTE_REF.len_utf8();
+    for (k, text) in ["First", "Second"].into_iter().enumerate() {
+        s.execute("text.select", &json!({"story": sid, "anchor": at + k * mark})).unwrap();
+        s.execute("footnote.insert", &json!({"text": text})).unwrap();
+    }
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": mark})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let ids = |s: &Session| story(s).notes.iter().map(|n| (n.text.text.clone(), n.id)).collect::<Vec<_>>();
+    let before = ids(&s);
+    assert_eq!(before.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+    assert!(before.iter().all(|n| n.1 > 1), "the caption's footnotes don't hold the lowest id");
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    assert_eq!(story(&s).caption_paras(tid).len(), 1, "the caption moved");
+    assert_eq!(ids(&s), before, "each footnote keeps its id");
+    check(&s);
+}
+
 /// A frame whose story holds an `outer` table with an `inner` table nested in its first cell.
 fn nested_tables(outer: (usize, usize), inner: (usize, usize)) -> (Session, u64, u64, u64) {
     let (mut s, sid, _) = session_with_frame();
@@ -3536,9 +3586,9 @@ fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count()
 }
 
 #[test]
-fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
-    // 2500 rows of 100 columns fill the cell limit: the header row fits only at the final width
-    // of 50 columns (125,050 cells), not at the old one.
+fn header_rows_added_with_a_shrink_are_checked_at_the_final_size() {
+    // 2500 rows of 100 columns fill the cell limit: a header row added with a shrink fits only
+    // at the final size, not at the old one.
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
     s.edit(|d, _| {
@@ -3554,9 +3604,15 @@ fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
     };
     let (rows, cols, _) = table(&s);
     assert_eq!(rows * cols, designcraft_doc::MAX_TABLE_CELLS);
-    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": cols / 2})).unwrap();
+    // One body row fewer: the same number of rows in the end.
+    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "bodyRows": rows - 1})).unwrap();
+    assert_eq!(table(&s), (rows, cols, 1));
+    // The old table stays out of memory: one copy of the table at a time.
+    s.execute("edit.history.clear", &json!({})).unwrap();
+    // Half the columns: 2501 rows of 50 (125,050 cells).
+    s.execute("table.options", &json!({"table": tid, "headerRows": 2, "columns": cols / 2})).unwrap();
     let (nrows, ncols, header) = table(&s);
-    assert_eq!((ncols, header), (cols / 2, 1));
+    assert_eq!((ncols, header), (cols / 2, 2));
     assert!(nrows > rows, "the header row was added");
 }
 
