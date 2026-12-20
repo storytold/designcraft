@@ -106,18 +106,27 @@ fn graphic_clipped(c: &PlacedCell) -> bool {
     })
 }
 
+/// The segments on one grid line (its coordinate across), sorted along it.
+type GridLine<'a> = (f64, Vec<(f64, f64, &'a CellStroke)>);
+
 /// A fragment's stroke segments by the grid line they lie on, each line's segments sorted along it
-/// (segments on one line don't overlap), so each cell side looks up only its own stretch.
+/// (segments on one line don't overlap), so each cell side looks up only its own stretch. Lines
+/// are bucketed by [`line_key`]; lines closer than a bucket stay apart inside it.
 #[derive(Default)]
 struct StrokeIndex<'a> {
-    horizontal: HashMap<i64, Vec<(f64, f64, &'a CellStroke)>>,
-    vertical: HashMap<i64, Vec<(f64, f64, &'a CellStroke)>>,
+    horizontal: HashMap<i64, Vec<GridLine<'a>>>,
+    vertical: HashMap<i64, Vec<GridLine<'a>>>,
 }
 
-/// Grid lines come from the same row tops and column offsets as the cell rects, so they match
-/// to far better than this.
 fn line_key(v: f64) -> i64 {
     (v * 1e4).round() as i64
+}
+
+/// The grid line at `at`, looked up in its bucket and the buckets on either side, which a line
+/// within `EPS` of a bucket edge may have been rounded into.
+fn find_line<'m, 'a>(map: &'m HashMap<i64, Vec<GridLine<'a>>>, at: f64) -> Option<&'m [(f64, f64, &'a CellStroke)]> {
+    let k = line_key(at);
+    [k, k - 1, k + 1].iter().filter_map(|k| map.get(k)).flatten().find(|(c, _)| (c - at).abs() <= EPS).map(|(_, v)| v.as_slice())
 }
 
 impl<'a> StrokeIndex<'a> {
@@ -131,21 +140,26 @@ impl<'a> StrokeIndex<'a> {
             } else {
                 continue;
             };
-            map.entry(line_key(at)).or_default().push((a.min(b), a.max(b), &s.stroke));
+            let bucket = map.entry(line_key(at)).or_default();
+            let seg = (a.min(b), a.max(b), &s.stroke);
+            match bucket.iter_mut().find(|(c, _)| (c - at).abs() <= EPS) {
+                Some((_, line)) => line.push(seg),
+                None => bucket.push((at, vec![seg])),
+            }
         }
-        for v in ix.horizontal.values_mut().chain(ix.vertical.values_mut()) {
-            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, line) in ix.horizontal.values_mut().chain(ix.vertical.values_mut()).flatten() {
+            line.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         ix
     }
 
     /// The strokes drawn along one cell side: the side lies on `at` (y for a horizontal side, x
     /// for a vertical one) and spans `span`. Null when none is drawn; one stroke when a single
-    /// stroke covers the whole side; else each drawn stretch with its stroke and its `rect` on
-    /// the page (placed by `place`).
+    /// stroke covers the whole side; else each drawn stretch with its stroke, and its `page` and
+    /// `rect` (placed by `place`).
     fn side(&self, at: f64, span: (f64, f64), horizontal: bool, place: &dyn Fn(Rect) -> (Option<usize>, Value)) -> Value {
         let map = if horizontal { &self.horizontal } else { &self.vertical };
-        let Some(line) = map.get(&line_key(at)) else { return Value::Null };
+        let Some(line) = find_line(map, at) else { return Value::Null };
         let start = line.partition_point(|s| s.1 <= span.0 + EPS);
         let hits: Vec<(f64, f64, &CellStroke)> = line[start..]
             .iter()
@@ -164,7 +178,9 @@ impl<'a> StrokeIndex<'a> {
                 .map(|&(from, to, s)| {
                     let mut v = stroke_json(s);
                     let line = if horizontal { Rect::new(from, at, to, at) } else { Rect::new(at, from, at, to) };
-                    v["rect"] = place(line).1;
+                    let (page, rect) = place(line);
+                    v["page"] = json!(page);
+                    v["rect"] = rect;
                     v
                 })
                 .collect(),
