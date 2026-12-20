@@ -13,6 +13,19 @@ params = { name = "Body", fill = "[Black]", tint = 0.25, insets = 6 }
 cmd = "style.cell.apply"
 params = { name = "Body", story = "$t/story", table = "$t/table", rows = [1, 4], cols = [0, 2] }
 
+# Cell styles "Body" and "Head" and table style "Data" (body Body, header Head), none applied.
+[[p10-styles]]
+use = "table-5x3"
+[[p10-styles]]
+cmd = "style.cell.create"
+params = { name = "Body", fill = "[Black]", tint = 0.25, insets = 6 }
+[[p10-styles]]
+cmd = "style.cell.create"
+params = { name = "Head", fill = "[Black]", tint = 0.75 }
+[[p10-styles]]
+cmd = "style.table.create"
+params = { name = "Data", spaceBefore = 6, body = "Body", header = "Head" }
+
 # p10-body, plus cell style "Head" (Black, tint 0.75) and table style "Data" (body Body, header
 # Head), not yet applied.
 [[p10-data]]

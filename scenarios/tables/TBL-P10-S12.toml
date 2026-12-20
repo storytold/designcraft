@@ -5,8 +5,8 @@ observed_by = ["document", "a11y", "ui"]
 setup = "p10-applied"
 
 [[step]]
-request = { method = "app.save", params = { path = "/tmp/claude-scenario-p10-A.designcraft" } }
-note = "document A saved; .designcraft is the native extension (file.save appends it when missing). The /tmp parent exists."
+request = { method = "app.save", params = { path = "$out/p10-A.designcraft" } }
+note = "document A saved; .designcraft is the native extension (file.save appends it when missing)."
 [[step]]
 cmd = "file.new"
 note = "document B, becomes the active document"
@@ -27,14 +27,14 @@ note = "the menu item exists. Not clicked: it opens the OS file picker, which th
 key = "Escape"
 [[step]]
 cmd = "style.load.list"
-params = { path = "/tmp/claude-scenario-p10-A.designcraft" }
+params = { path = "$out/p10-A.designcraft" }
 save = "list"
 [[step]]
-expect = { query = "style.load.list", params = { path = "/tmp/claude-scenario-p10-A.designcraft" }, path = "/table", contains = { name = "Data" } }
+expect = { query = "style.load.list", params = { path = "$out/p10-A.designcraft" }, path = "/table", contains = { name = "Data" } }
 [[step]]
-expect = { query = "style.load.list", params = { path = "/tmp/claude-scenario-p10-A.designcraft" }, path = "/cell", contains = { name = "Body" } }
+expect = { query = "style.load.list", params = { path = "$out/p10-A.designcraft" }, path = "/cell", contains = { name = "Body" } }
 [[step]]
-dialog_open = { id = "loadStyles", fields = { path = "/tmp/claude-scenario-p10-A.designcraft", conflicts = "redefine", paragraph = [], character = [], table = "$list/table", cell = "$list/cell" } }
+dialog_open = { id = "loadStyles", fields = { path = "$out/p10-A.designcraft", conflicts = "redefine", paragraph = [], character = [], table = "$list/table", cell = "$list/cell" } }
 note = "what pick_styles(\"tableAndCell\") opens after the picker; field keys from app/files.rs. The rows from style.load.list are passed on unchanged."
 [[step]]
 expect = { query = "a11y", find = { role = "CheckBox", name = "Data" }, exists = true }

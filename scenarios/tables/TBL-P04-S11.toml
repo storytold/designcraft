@@ -12,7 +12,7 @@ params = { name = "Sky", gradient = { kind = "linear", stops = [ { location = 0,
 request = { method = "ui.set", params = { panel = "swatches" } }
 [[step]]
 cmd = "window.panel.float"
-params = { panel = "swatches", rect = [900, 300, 300, 420] }
+params = { panel = "swatches", x = 900, y = 300, width = 300, height = 420 }
 note = "the docked Swatches list is one row tall in the headless window; floated, every row is reachable"
 [[step]]
 select = { rows = [1, 2], cols = [0, 1] }

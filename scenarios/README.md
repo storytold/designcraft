@@ -191,6 +191,9 @@ Any action step may also carry:
   values as f32: a tint of 0.2 reads back as 0.20000000298).
 - `contains`, `not_contains`: a substring of a string; for an array, an element that matches
   (objects match when they have the given keys with those values); for an object, those keys.
+- A check that compares or searches a value (`equals`, `not_equals`, `contains`, `not_contains`,
+  `same`, `greater`, `less`) fails with "nothing at that path" when the path resolves to nothing, so
+  a misspelt path can't pass. To assert absence, use `exists = false`.
 - `exists = true | false`: the path holds a non-null value.
 - `length = n`: of an array, string or object.
 - `changed = "snap"`, `same = "snap"`: against the same path in a snapshot.

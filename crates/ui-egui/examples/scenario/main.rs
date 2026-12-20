@@ -73,6 +73,14 @@ fn main() {
     };
     if !a.only.is_empty() {
         scenarios.retain(|s| a.only.iter().any(|o| s.id.starts_with(o.as_str())));
+        if let Some(o) = a.only.iter().find(|o| !scenarios.iter().any(|s| s.id.starts_with(o.as_str()))) {
+            eprintln!("--only {o} matches no scenario");
+            std::process::exit(2);
+        }
+    }
+    if scenarios.is_empty() {
+        eprintln!("no scenarios found");
+        std::process::exit(2);
     }
     if a.check {
         // Load-check only: every file parsed above; list each scenario with its problems.
@@ -122,7 +130,11 @@ fn main() {
             }
         };
         driver_name = d.name();
-        let o = run::run(d, s, &setups, &a.out);
+        // A panic in the app under test fails that scenario; the others still run and report.
+        let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run::run(d, s, &setups, &a.out))).unwrap_or_else(|p| {
+            let msg = p.downcast_ref::<&str>().map(|m| m.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+            run::Outcome::panicked(msg)
+        });
         let detail = o.failure.as_ref().map(|f| format!(" ({}: expected {}; got {})", f.at, f.expected, f.actual)).unwrap_or_default();
         println!("{} {}{} [{:.1}s]", s.id, o.status.label(), detail, started.elapsed().as_secs_f32());
         entries.push(report::Entry { s, o });

@@ -52,6 +52,15 @@ pub struct Outcome {
     pub notes: Vec<String>,
 }
 
+impl Outcome {
+    /// A scenario during which the app or the runner panicked.
+    pub fn panicked(message: String) -> Self {
+        let failure =
+            Failure { at: "scenario".into(), dump: None, step: String::new(), expected: "no panic".into(), actual: format!("panic: {message}") };
+        Outcome { status: Status::Failed, failure: Some(failure), reason: None, shots: vec![], final_shot: None, notes: vec![] }
+    }
+}
+
 /// Why a step didn't pass.
 struct StepError {
     expected: String,
@@ -108,7 +117,6 @@ const ACTIONS: &[&str] = &[
 struct Runner<'a> {
     d: &'a mut dyn Driver,
     setups: &'a Setups,
-    out: &'a Path,
     /// `out` as an absolute path, for `$out` in step values.
     out_abs: PathBuf,
     id: String,
@@ -131,7 +139,7 @@ pub fn run(d: &mut dyn Driver, s: &Scenario, setups: &Setups, out: &Path) -> Out
         };
     }
     let out_abs = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
-    let mut r = Runner { d, setups, out, out_abs, id: s.id.clone(), vars: Map::new(), snaps: Map::new(), shots: vec![], menus: None, depth: 0 };
+    let mut r = Runner { d, setups, out_abs, id: s.id.clone(), vars: Map::new(), snaps: Map::new(), shots: vec![], menus: None, depth: 0 };
     let mut notes = Vec::new();
     let mut failure = None;
     let mut reason = None;
@@ -139,6 +147,9 @@ pub fn run(d: &mut dyn Driver, s: &Scenario, setups: &Setups, out: &Path) -> Out
     let mut result = Ok(());
     if let Some(name) = &s.setup {
         result = r.run_setup(name);
+    }
+    if result.is_ok() && s.steps.is_empty() {
+        result = Err(Box::new(("scenario".into(), String::new(), fail("at least one [[step]]", "none"))));
     }
     if result.is_ok() {
         // Announcements the setup made are not the scenario's.
@@ -162,7 +173,7 @@ pub fn run(d: &mut dyn Driver, s: &Scenario, setups: &Setups, out: &Path) -> Out
         }
     }
     let final_file = format!("shots/{}-final.png", s.id);
-    let final_shot = match r.d.screenshot(&out.join(&final_file)) {
+    let final_shot = match r.d.screenshot(&r.out_abs.join(&final_file)) {
         Ok(()) => Some(final_file),
         Err(e) => {
             notes.push(format!("final screenshot failed: {e}"));
@@ -214,6 +225,12 @@ pub fn check(s: &Scenario, setups: &Setups) -> Vec<String> {
             Some(st) => steps(st, &format!("setup {name} step"), setups, 1, &mut out),
             None => out.push(format!("no setup named {name}")),
         }
+    }
+    if s.steps.is_empty() {
+        out.push("no [[step]] (nothing would be checked)".into());
+    }
+    for k in &s.unknown_keys {
+        out.push(format!("unknown key `{k}`"));
     }
     steps(&s.steps, "step", setups, 0, &mut out);
     out.dedup();
@@ -269,7 +286,7 @@ impl Runner<'_> {
             "screenshot" | "person" => {
                 let n = self.shots.len() + 1;
                 let file = format!("shots/{}-{n:02}.png", self.id);
-                self.d.screenshot(&self.out.join(&file)).map_err(|e| from_err("screenshot", e))?;
+                self.d.screenshot(&self.out_abs.join(&file)).map_err(|e| from_err("screenshot", e))?;
                 let text = arg.as_str().unwrap_or_default().to_string();
                 let (label, person) = if action == "person" { (at.to_string(), Some(text)) } else { (text, None) };
                 self.shots.push(Shot { file, label, person });
@@ -285,6 +302,7 @@ impl Runner<'_> {
                 Ok(())
             }
             (Ok(v), Some(want)) => Err(fail(format!("an error containing \"{want}\""), format!("success: {}", short(&v, 200)))),
+            (Err(e), Some(_)) if e.not_scriptable => Err(e),
             (Err(e), Some(want)) if e.actual.contains(want) => Ok(()),
             (Err(e), Some(want)) => Err(fail(format!("an error containing \"{want}\""), e.actual)),
             (Err(e), None) => Err(e),
@@ -332,12 +350,14 @@ impl Runner<'_> {
                     Value::Array(xy) => json!({"x": xy.first(), "y": xy.get(1)}),
                     _ => arg.clone(),
                 };
+                need_object(&p, "click = [x, y] or { x, y, … }", arg)?;
                 self.canvas_to_screen(&mut p, &[("x", "y")])?;
                 merge_mods(&mut p, step);
                 self.req("ui.click", p)
             }
             "drag" => {
                 let mut p = arg.clone();
+                need_object(&p, "drag = { x, y, toX, toY, … }", arg)?;
                 self.canvas_to_screen(&mut p, &[("x", "y"), ("toX", "toY")])?;
                 merge_mods(&mut p, step);
                 self.req("ui.drag", p)
@@ -751,13 +771,13 @@ impl Runner<'_> {
             let ok = match k.as_str() {
                 "query" | "saved" | "save" | "params" | "path" | "find" | "note" => continue,
                 "equals" => actual.as_ref().is_some_and(|a| json_eq(a, want)),
-                "not_equals" => !actual.as_ref().is_some_and(|a| json_eq(a, want)),
+                "not_equals" => actual.as_ref().is_some_and(|a| !json_eq(a, want)),
                 "contains" => actual.as_ref().is_some_and(|a| contains(a, want)),
-                "not_contains" => !actual.as_ref().is_some_and(|a| contains(a, want)),
+                "not_contains" => actual.as_ref().is_some_and(|a| !contains(a, want)),
                 "exists" => actual.as_ref().is_some_and(|a| !a.is_null()) == want.as_bool().unwrap_or(true),
                 "length" => actual.as_ref().and_then(length).map(|n| n as f64) == want.as_f64(),
                 "changed" => actual != snap(want)?,
-                "same" => actual == snap(want)?,
+                "same" => actual.is_some() && actual == snap(want)?,
                 "greater" | "less" => {
                     let bound = if want.is_string() { snap(want)?.and_then(|v| v.as_f64()) } else { want.as_f64() };
                     match (actual.as_ref().and_then(Value::as_f64), bound) {
@@ -834,9 +854,18 @@ fn table_target(arg: &Value) -> Value {
     p
 }
 
+/// Fails a step whose pointer argument isn't a table.
+fn need_object(p: &Value, expected: &str, arg: &Value) -> Result<(), StepError> {
+    if p.is_object() { Ok(()) } else { Err(fail(expected, short(arg, 80))) }
+}
+
 /// The step's `button` and `count`, and its modifier flags as `mods` (held from the press; a
 /// `mods` the action already gives keeps its own keys).
 fn merge_mods(p: &mut Value, step: &Value) {
+    // A non-table value is rejected by the action or by the request; indexing it would panic.
+    if !p.is_object() {
+        return;
+    }
     for k in ["button", "count"] {
         if let Some(v) = step.get(k) {
             p[k] = v.clone();

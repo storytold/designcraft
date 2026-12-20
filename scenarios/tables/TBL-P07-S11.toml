@@ -32,8 +32,8 @@ note = "still the 2 x 2 table: no table inside a cell"
 expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "a" }
 note = "the other cells are untouched"
 [[step]]
-expect = { query = "document", path = "/items", same = "items0" }
-note = "verify: /items lists the frames; no new frame was made"
+expect = { query = "document", path = "/spreads/0/items", same = "items0" }
+note = "verify: /spreads/0/items lists the frames; no new frame was made"
 [[step]]
 expect = { query = "a11y", find = { name_contains = "tables were placed as tabbed text" }, exists = true }
 note = "verify: the Import Warnings alert's message is exposed with this text"

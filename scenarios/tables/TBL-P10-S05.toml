@@ -2,8 +2,8 @@ id = "TBL-P10-S05"
 title = "Applying a table style gives header cells the Head fill and body cells the Body fill"
 features = ["TBL-125"]
 observed_by = ["document", "a11y"]
-setup = "p10-data"
-note = "Body and Head are created by the setup, not through the New Cell Style dialog; Data is applied by clicking its row."
+setup = "p10-styles"
+note = "Body, Head and Data are created by the setup, not through the dialogs, and nothing is applied: the body cells take Body only from the table style, applied by clicking its row."
 
 [[step]]
 caret = { row = 1, col = 0, at = "end" }

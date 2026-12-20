@@ -44,7 +44,7 @@ note = "Delete Style, Create New Style, Cell Styles Menu, then Light: three step
 [[step]]
 key = "Shift+F10"
 [[step]]
-expect = { query = "a11y", find = { name_contains = "Edit" }, exists = true }
+expect = { query = "a11y", find = { name_contains = "Edit \"Light\"" }, exists = true }
 note = "the row menu's 'Edit \"Light\"…' item. verify: the key the runner sends for the context-menu key; egui has none, Shift+F10 is the panel's documented alternative"
 [[step]]
 key = "Escape"

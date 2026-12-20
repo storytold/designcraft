@@ -16,6 +16,8 @@ pub struct Scenario {
     pub differs_live: Option<String>,
     pub differs_later: Option<String>,
     pub file: PathBuf,
+    /// Top-level keys the format doesn't know (a misspelt `[[steps]]` would otherwise load as no steps).
+    pub unknown_keys: Vec<String>,
 }
 
 impl Scenario {
@@ -116,6 +118,8 @@ fn parse(f: &Path) -> Result<Scenario, String> {
         None => vec![],
         Some(_) => return Err(format!("{}: `step` must be a list of tables ([[step]])", f.display())),
     };
+    const KNOWN: [&str; 10] = ["id", "title", "features", "observed_by", "setup", "step", "not_scriptable", "differs_live", "differs_later", "note"];
+    let unknown_keys = v.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| !KNOWN.contains(&k.as_str())).collect();
     Ok(Scenario {
         title: s("title").unwrap_or_default(),
         features: list("features"),
@@ -126,6 +130,7 @@ fn parse(f: &Path) -> Result<Scenario, String> {
         differs_live: s("differs_live"),
         differs_later: s("differs_later"),
         file: f.to_path_buf(),
+        unknown_keys,
         id,
     })
 }

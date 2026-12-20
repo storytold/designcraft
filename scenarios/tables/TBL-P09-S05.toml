@@ -54,7 +54,7 @@ expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/tab
 [[step]]
 snapshot = { name = "drained", query = "announcements" }
 [[step]]
-key = "Ctrl+Alt+5"
+key = "Cmd+Alt+5"
 note = "verify: egui's key name for the digit 5 is 5; the caret must be in the new table (table.insert leaves it there)"
 [[step]]
 expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table", cells = false }, path = "/style", equals = "Table Style 1" }

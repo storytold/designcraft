@@ -37,8 +37,8 @@ note = "tabbed text in the cell whatever the Table picker says; fills and the pi
 expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", length = 4 }
 note = "still the 2 x 2 table"
 [[step]]
-expect = { query = "document", path = "/items", same = "items0" }
-note = "verify: /items lists the frames; no new frame"
+expect = { query = "document", path = "/spreads/0/items", same = "items0" }
+note = "verify: /spreads/0/items lists the frames; no new frame"
 [[step]]
 expect = { query = "a11y", find = { name_contains = "tables were placed as tabbed text" }, exists = true }
 [[step]]
