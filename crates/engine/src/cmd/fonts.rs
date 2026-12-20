@@ -1,6 +1,7 @@
 //! Type › Find/Replace Font: the fonts a document uses (missing ones flagged) and replacing one
 //! font with another everywhere — local formatting and style definitions. Type › Reload Fonts:
-//! the fonts installed, edited or removed since they were read.
+//! the fonts installed, edited or removed since they were read. DesignCraft's own fonts folder
+//! (`<settings folder>/Fonts`, `font.appFolder`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,7 +37,37 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             reload
         ),
+        cmd!(
+            query "font.appFolder",
+            "App Fonts Folder",
+            [],
+            None,
+            "{} → {path (DesignCraft's own fonts folder, <settings folder>/Fonts, whose fonts every document can use: copy fonts there, then font.reload; null when there is none), exists, available (false in the browser, which has no folder)}",
+            always,
+            |_, _| Ok(app_folder())
+        ),
     ]
+}
+
+/// `font.appFolder`: where DesignCraft's own fonts folder is, whether it exists yet, and whether
+/// this build has one at all.
+fn app_folder() -> Value {
+    let path = crate::profile::app_fonts_folder();
+    // The app's own folder, wherever an agent's roots are: whether it exists isn't one of its files.
+    let exists = path.as_deref().is_some_and(|p| crate::file_access::unconfined(|| crate::io::is_dir(p)));
+    let available = path.is_some();
+    json!({"path": path.map(|p| p.to_string_lossy().into_owned()), "exists": exists, "available": available})
+}
+
+/// `font.list`'s name for where a face came from.
+fn source_name(source: &FontSource) -> &'static str {
+    match source {
+        FontSource::Bundled => "bundled",
+        FontSource::Installed(_) => "installed",
+        FontSource::App(_) => "app",
+        FontSource::Document(_) | FontSource::DocumentContents(_) => "document",
+        FontSource::Memory => "added",
+    }
 }
 
 /// Fonts installed, edited or removed while the app runs (#328, #547): the font database reads
@@ -201,13 +232,7 @@ pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
             let replacement = db.replacement_face(&family, &style, &characters);
             let fs_type = (!missing).then(|| resolved.fs_type()).flatten();
             let bit = |mask: u16| fs_type.map(|t| t & mask != 0);
-            let source = (!missing).then(|| match db.face(&family, &style).source {
-                FontSource::Bundled => "bundled",
-                FontSource::Installed(_) => "installed",
-                FontSource::App(_) => "app",
-                FontSource::Document(_) | FontSource::DocumentContents(_) => "document",
-                FontSource::Memory => "added",
-            });
+            let source = (!missing).then(|| source_name(&db.face(&family, &style).source));
             let format = (!missing).then(|| db.family_format(&family)).flatten().map(format_name);
             UsedFont {
                 family,

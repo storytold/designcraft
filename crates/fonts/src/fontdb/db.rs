@@ -6,7 +6,7 @@ use super::names::{file_postscript_name, has_face};
 use super::names::has_wws_family;
 use super::outline::font_outline;
 use super::scoped::ScopedFonts;
-use super::system::system_font_dirs;
+use super::system::{AppDirs, system_font_dirs};
 #[cfg(not(target_arch = "wasm32"))]
 use super::system::{app_font_dirs, staging_dirs};
 use super::{Arc, AtomicU32, BezPath, Catalog, FontDb, HashMap, Mutex, PoisonError, RwLock};
@@ -30,7 +30,7 @@ impl FontDb {
     pub fn with_font_dirs(font_dirs: Vec<std::path::PathBuf>) -> Self {
         let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
         catalog.set_app_dirs(font_dirs.clone());
-        Self::over(Arc::new(catalog), font_dirs)
+        Self::over(Arc::new(catalog), font_dirs.clone(), font_dirs)
     }
 
     /// A database whose installed fonts are `catalog`'s (tests pass an isolated
@@ -41,11 +41,13 @@ impl FontDb {
         let env = catalog.env();
         let mut roots = craft_font_catalog::font_dirs(env);
         roots.extend(craft_font_catalog::font_store_dir(env));
-        Self::over(catalog, roots)
+        Self::over(catalog, roots, Vec::new())
     }
 
-    /// [`FontDb::with_catalog`], with the store's `.staging` folders looked for under `roots`.
-    fn over(catalog: Arc<Catalog>, roots: Vec<std::path::PathBuf>) -> Self {
+    /// [`FontDb::with_catalog`], with the store's `.staging` folders looked for under `roots`, and
+    /// `app_dirs` the folders the catalog was given as the app's own (kept beside DesignCraft's
+    /// fonts folder by [`FontDb::set_app_fonts_dir`]).
+    fn over(catalog: Arc<Catalog>, roots: Vec<std::path::PathBuf>, app_dirs: Vec<std::path::PathBuf>) -> Self {
         let mut faces = Vec::new();
         let craft = crate::japanese_document_fonts()
             .into_iter()
@@ -79,6 +81,7 @@ impl FontDb {
             catalog,
             #[cfg(not(target_arch = "wasm32"))]
             staging: staging_dirs(&roots),
+            app_dirs: RwLock::new(AppDirs { base: app_dirs, fonts: None }),
             #[cfg(not(target_arch = "wasm32"))]
             installed_files: Mutex::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -105,7 +108,8 @@ impl FontDb {
 
     /// Process-wide database: the bundled fonts, then the installed system fonts of the process's
     /// catalog (`Catalog::global`: the platform's font folders and font service, the suite's font
-    /// store, and [`app_font_dirs`]), scanned the first time a lookup by family name needs them
+    /// store, [`app_font_dirs`], and DesignCraft's fonts folder once the app names it with
+    /// [`FontDb::set_app_fonts_dir`]), scanned the first time a lookup by family name needs them
     /// (or ahead of time by [`FontDb::scan_in_background`]) and again only by
     /// [`FontDb::reload_fonts`]. Nothing follows font changes on its own.
     pub fn global() -> &'static FontDb {
@@ -116,8 +120,9 @@ impl FontDb {
             let dirs = app_font_dirs();
             #[cfg(target_arch = "wasm32")]
             let dirs = Vec::new();
-            let catalog = app::configure(AppFonts { dirs, full_rescan_every: std::time::Duration::MAX, store_poll: None, on_change: None });
-            FontDb::over(Arc::clone(catalog), system_font_dirs())
+            let catalog =
+                app::configure(AppFonts { dirs: dirs.clone(), full_rescan_every: std::time::Duration::MAX, store_poll: None, on_change: None });
+            FontDb::over(Arc::clone(catalog), system_font_dirs(), dirs)
         })
     }
 

@@ -21,6 +21,24 @@ pub fn is_document_font_name(name: &str) -> bool {
     matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc"))
 }
 
+/// Whether a file named `name` is a font in a format a `Document Fonts` folder can't load, so
+/// that skipping it gets a note: `.dfont`, `.pfb`, `.pfm`, `.afm`, `.woff`, `.woff2`, or no
+/// extension (older Mac font files have none). Other files (images, text) and hidden files
+/// (`.DS_Store`) are ignored without one.
+pub fn is_unsupported_document_font_name(name: &str) -> bool {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if file.is_empty() || file.starts_with('.') {
+        return false;
+    }
+    let ext = std::path::Path::new(file).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), None | Some("dfont" | "pfb" | "pfm" | "afm" | "woff" | "woff2"))
+}
+
+/// The note for skipping the file `name`, when [`is_unsupported_document_font_name`].
+pub(super) fn unsupported_font_note(name: &str) -> Option<String> {
+    is_unsupported_document_font_name(name).then(|| format!("{name}: this font format can't be a document font"))
+}
+
 impl FontDb {
     /// The limits on what the catalog reads of one document's fonts, for its list of them: those
     /// of a `Document Fonts` folder.
@@ -32,11 +50,14 @@ impl FontDb {
     /// to read: the files whose names [`is_document_font_name`] accepts load under a new scope,
     /// for one document alone, with the folder's limits ([`MAX_DOCUMENT_FONT_FILES`] in name
     /// order, [`MAX_DOCUMENT_FONT_BYTES`] each, [`MAX_DOCUMENT_FONTS_TOTAL`] in all). The contents
-    /// are untrusted: a file that isn't a font is skipped with a note, like one over a limit. No
-    /// font: scope 0.
+    /// are untrusted: a file that isn't a font is skipped with a note, like one over a limit, and
+    /// so is a font in a format document fonts can't use. No font: scope 0.
     pub fn load_document_font_files(&self, files: Vec<(String, Vec<u8>)>) -> DocumentFonts {
         let mut out = DocumentFonts::default();
-        let mut files: Vec<(String, Vec<u8>)> = files.into_iter().filter(|(name, _)| is_document_font_name(name)).collect();
+        let (mut files, others): (Vec<(String, Vec<u8>)>, Vec<_>) = files.into_iter().partition(|(name, _)| is_document_font_name(name));
+        let mut unsupported: Vec<String> = others.iter().filter_map(|(name, _)| unsupported_font_note(name)).collect();
+        unsupported.sort();
+        out.skipped.extend(unsupported);
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let count = files.len();
         let mut total = 0u64;

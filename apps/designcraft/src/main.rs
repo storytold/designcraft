@@ -588,6 +588,8 @@ fn main() -> std::process::ExitCode {
         }
     }
     designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
+    // Before the fonts are first scanned: the app fonts folder is one of the folders read.
+    designcraft_engine::profile::use_settings_fonts(profile::config_dir());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(designcraft_ui_egui::channel::name())

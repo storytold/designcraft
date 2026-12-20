@@ -113,6 +113,32 @@ fn damaged_oversized_and_other_files_are_skipped() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// Fonts in a format document fonts can't use are named in the notes, from a folder and from files
+/// handed over alike; other kinds of file are not.
+#[test]
+fn fonts_in_formats_document_fonts_cant_use_are_noted_and_other_files_are_not() {
+    let folder = temp_dir("unsupported");
+    write_font(&folder, "good.ttf", "DocFont Unsupported", &['u']);
+    for name in ["x.pfb", "y.woff2", "z.txt"] {
+        std::fs::write(folder.join(name), b"not read").unwrap();
+    }
+    let handed: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|e| (format!("{DOCUMENT_FONTS_FOLDER}/{}", e.file_name().to_string_lossy()), std::fs::read(e.path()).unwrap()))
+        .collect();
+
+    let db = FontDb::with_font_dirs(vec![]);
+    for r in [db.load_document_fonts(&folder, &|_| Ok(())), db.load_document_font_files(handed)] {
+        assert!(db.scoped(r.scope).has_family("DocFont Unsupported"), "the font loads");
+        for name in ["x.pfb", "y.woff2"] {
+            assert!(r.skipped.iter().any(|s| s.contains(name)), "{name}: {:?}", r.skipped);
+        }
+        assert!(!r.skipped.iter().any(|s| s.contains("z.txt")), "{:?}", r.skipped);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_number_of_files_read_is_capped() {
     let folder = temp_dir("cap");

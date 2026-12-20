@@ -18,6 +18,26 @@ pub fn settings_dir() -> Option<PathBuf> {
     config_dir_with(std::env::consts::OS, |key| std::env::var_os(key), executable_dir().as_deref())
 }
 
+/// Name DesignCraft's own fonts folder, `<settings>/Fonts`, where the fonts installed for
+/// DesignCraft alone go; called at start, before the fonts are first scanned. The desktop app
+/// passes its settings folder (a Nightly profile's own), `designcraft-cli` [`settings_dir`]. The
+/// folder isn't created here (Type › Open App Fonts Folder… makes it). Isolated runs
+/// (`DESIGNCRAFT_NO_PREFS`) and the browser have none.
+pub fn use_settings_fonts(settings: Option<PathBuf>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::var_os("DESIGNCRAFT_NO_PREFS").is_none() {
+        designcraft_fonts::FontDb::global().set_app_fonts_dir(settings.map(|dir| dir.join("Fonts")));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = settings;
+}
+
+/// DesignCraft's own fonts folder ([`use_settings_fonts`]), whether or not it exists yet; `None`
+/// when there is none (the browser, an isolated run, no settings folder).
+pub fn app_fonts_folder() -> Option<PathBuf> {
+    designcraft_fonts::FontDb::global().app_fonts_dir()
+}
+
 /// The folder that holds settings and recovery data instead of the user's profile, as
 /// [`root_with`] finds it for this process.
 pub fn root() -> Option<OsString> {
