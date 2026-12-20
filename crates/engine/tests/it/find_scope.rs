@@ -113,4 +113,9 @@ fn all_documents_change_all_refuses_before_changing_any_document() {
     assert_eq!(story_text(&s, 0, a), "one cat", "the document that has the style is left as it was");
     assert_eq!(story_text(&s, 1, b), "two cat");
     assert_eq!(undo_steps(&s), before, "no document gets an undo step");
+
+    // With `first`, only the first document with a match changes, so only it must have the style.
+    s.execute("find.change", &json!({"find": "cat", "change": "dog", "charStyle": "Loud", "scope": "allDocuments", "first": true})).unwrap();
+    assert_ne!(story_text(&s, 0, a), "one cat", "the document that has the style is changed");
+    assert_eq!(story_text(&s, 1, b), "two cat");
 }

@@ -74,12 +74,14 @@ impl DesignApp {
         if id == "find.change" {
             let uses_clipboard =
                 params.get("change").and_then(Value::as_str).is_some_and(|c| ["^c", "^C", "~c", "~C"].iter().any(|code| c.contains(code)));
+            // A clipboard that holds no text passes as empty, so a text copy made here that another
+            // application has since replaced is not inserted.
             if uses_clipboard
                 && params.get("clipboard").is_none()
-                && let Some(text) = self.services.clipboard_text.as_mut().and_then(|f| f())
+                && let Some(read) = self.services.clipboard_text.as_mut()
                 && let Some(o) = params.as_object_mut()
             {
-                o.insert("clipboard".into(), Value::String(text));
+                o.insert("clipboard".into(), Value::String(read().unwrap_or_default()));
             }
             return Pasted::Params { params, dropped: Vec::new() };
         }
@@ -1014,5 +1016,21 @@ mod tests {
             let tables = app.session.active().unwrap().doc.story(target).unwrap().tables.len();
             assert_eq!(tables > 0, formatted, "{paste_from}");
         }
+    }
+
+    /// Change to's `^c` doesn't insert a text copy made here once another application has replaced it
+    /// with something that isn't text.
+    #[test]
+    fn find_change_clipboard_code_skips_a_copy_another_app_replaced() {
+        let (mut app, clip) = app_over(None);
+        let f = app.session.execute("frame.create", &json!({"rect": [72, 72, 272, 132], "content": "text", "text": "cat dog"})).unwrap();
+        let story = f["story"].as_u64().unwrap();
+        app.session.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 3})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        crate::test_clipboard::copy_elsewhere(&clip, None, Some((4, 4)));
+        let r = app.run("find.change", json!({"find": "dog", "change": "^c"}));
+        assert!(r.is_err(), "the clipboard holds no text: {r:?}");
+        let text = &app.session.doc().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text;
+        assert!(text.ends_with("dog"), "nothing changed: {text:?}");
     }
 }

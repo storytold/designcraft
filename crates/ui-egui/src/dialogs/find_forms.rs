@@ -191,6 +191,13 @@ pub(super) fn find_change_status(lang: &str, status: &str) -> String {
     crate::i18n::tr(lang, status).to_string()
 }
 
+/// What the live region says for Find/Change's status: the status as the dialog shows it, and the note on clipboard
+/// objects left out when there is one.
+pub(super) fn find_change_announcement(lang: &str, d: &Dialog) -> String {
+    let status = find_change_status(lang, &d.s("status"));
+    if d.b(OBJECTS_LEFT_OUT) { format!("{status}. {}", crate::i18n::tr(lang, "Objects in the clipboard were left out")) } else { status }
+}
+
 /// Find/Change's Search picker, for text, GREP and glyph searches: a change of domain lets go of the bounds a Selection
 /// search keeps.
 pub(super) fn scope_field(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
@@ -261,7 +268,10 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Ok(v) => format!("{} replacement(s) made", v["count"]),
         Err(e) => e,
     };
+    // A Change that inserted the formatted clipboard without its objects says so under the count.
+    let left_out = |r: &Result<Value, String>| r.as_ref().is_ok_and(|v| v["clipboardObjectsLeftOut"] == json!(true));
     let mut status = None;
+    let mut note = false;
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
         if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
             let r = app.run("find.next", params.clone());
@@ -269,14 +279,18 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
         if Button::new(tr("Change")).id_salt("find_change").enabled(selected).show(ui).clicked() {
             let r = app.run("find.change", found.clone());
+            note = left_out(&r);
             status = Some(changed(r));
         }
         if Button::new(tr("Change All")).id_salt("find_change_all").show(ui).clicked() {
             let r = app.run("find.change", params.clone());
+            note = left_out(&r);
             status = Some(changed(r));
         }
         if Button::new(tr("Change/Find")).id_salt("find_change_find").enabled(selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone()).and_then(|_| app.run("find.next", params.clone()));
+            let r = app.run("find.change", found.clone());
+            note = left_out(&r);
+            let r = r.and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
         }
         if Button::new(tr("Count")).id_salt("find_count").show(ui).clicked() {
@@ -289,18 +303,28 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
     if let Some(status) = status {
         d.fields.insert("status".into(), json!(status));
+        d.fields.insert(OBJECTS_LEFT_OUT.into(), json!(note));
         d.announce_status = true;
     }
     let status = d.s("status");
     if !status.is_empty() {
         message(ui, &find_change_status(lang, &status));
     }
+    if d.b(OBJECTS_LEFT_OUT) {
+        message(ui, &tr("Objects in the clipboard were left out"));
+    }
 }
+
+/// The draft field that says the last Change left the clipboard's objects out.
+const OBJECTS_LEFT_OUT: &str = "statusObjectsLeftOut";
 
 #[derive(Clone, Default)]
 struct FieldCaret {
     text: String,
     caret: usize,
+    /// A pick from the special-character menu moved the caret: the field takes the keyboard back on the next pass, once the
+    /// menu has closed, so typing goes in at the caret.
+    refocus: bool,
 }
 
 /// Find/Change text field (`Find what:` / `Change to:`) with a special-character menu button that inserts into the
@@ -310,11 +334,11 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
     let find_field = matches!(mode, SpecialPickerMode::Text { find: true } | SpecialPickerMode::GrepFind);
     let caret_id = ui.make_persistent_id(("find_field_caret", key));
     let mut value = d.s(key);
-    let mut state = ui
-        .ctx()
-        .data(|data| data.get_temp::<FieldCaret>(caret_id))
-        .filter(|s| s.text == value)
-        .unwrap_or_else(|| FieldCaret { text: value.clone(), caret: value.len() });
+    let mut state = ui.ctx().data(|data| data.get_temp::<FieldCaret>(caret_id)).filter(|s| s.text == value).unwrap_or_else(|| FieldCaret {
+        text: value.clone(),
+        caret: value.len(),
+        refocus: false,
+    });
     let mut picked = None;
     Row::new().id_salt(("find_field_row", key)).show(ui, |ui, _| {
         let out = TextField::new(caption.to_owned(), Bind::given(value.clone()))
@@ -322,6 +346,10 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
             .id_salt(("frame_form_text", key))
             .limit(None::<usize>)
             .show(ui);
+        // A measuring run moves no focus, so the request stays until a run takes it.
+        if state.refocus && craft_ui_widgets::runtime::focus::request(ui.ctx(), craft_ui_widgets::runtime::focus::FocusTarget::Id(out.response.id)) {
+            state.refocus = false;
+        }
         if let Some(next) = out.events.landed().filter(|next| **next != value).cloned() {
             value = next;
             state.text = value.clone();
@@ -341,6 +369,7 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
     if let Some(pick) = picked {
         state.caret = insert_special_token(&mut value, state.caret, &pick.open, pick.close, mode.grep());
         state.text = value.clone();
+        state.refocus = true;
         d.fields.insert(key.into(), json!(value));
     }
     ui.ctx().data_mut(|data| data.insert_temp(caret_id, state));
@@ -1147,6 +1176,29 @@ mod tests {
         kit::key(&mut h, Key::ArrowDown, Modifiers::NONE);
         kit::key(&mut h, Key::Enter, Modifiers::NONE);
         assert_eq!(kit::draft(&h).s("find"), "a^nb");
+        // The field takes the keyboard back after the pick, so typing goes in at the caret.
+        kit::type_text(&mut h, "X");
+        assert_eq!(kit::draft(&h).s("find"), "a^nXb");
+    }
+
+    /// Change All with ^c inserts the formatted copy without its anchored object, and the dialog says so.
+    #[test]
+    fn find_change_says_when_clipboard_objects_were_left_out() {
+        let mut app = kit::app(1, false);
+        let f = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello x"})).unwrap();
+        let story = f["story"].clone();
+        let anchored = app.run("frame.create", json!({"rect": [0, 0, 20, 20]})).unwrap()["id"].clone();
+        app.run("anchored.insert", json!({"ids": [anchored], "story": story, "pos": 0})).unwrap();
+        // The mark and the letter after it.
+        let end = designcraft_doc::OBJECT_MARK.len_utf8() + 1;
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": end})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        let note = "Objects in the clipboard were left out";
+        let mut h = open(app, "findChange", json!({"find": "x", "change": "^c"}));
+        assert!(!kit::shows(&h, note));
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert!(kit::shows(&h, note), "status: {}", kit::draft(&h).s("status"));
     }
 
     /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token

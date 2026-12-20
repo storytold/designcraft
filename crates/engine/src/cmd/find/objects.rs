@@ -7,7 +7,7 @@
 
 use designcraft_doc::color::BlendMode;
 use designcraft_doc::geom::corners::CornerOptions;
-use designcraft_doc::{Content, Document, Effects, Fill, Item, ItemId, LayerId, Shape, Stroke, TextWrap};
+use designcraft_doc::{Content, Document, Effects, Fill, Item, ItemId, LayerId, Shape, Stroke, StrokeType, TextWrap};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -76,6 +76,25 @@ impl Root {
             Root::Wrap => to_json(&it.wrap),
             Root::Nonprinting => to_json(&it.nonprinting),
         }
+    }
+
+    /// [`Self::probe`], and for a stroke one more per stroke type with fields of its own (a dashed
+    /// stroke's pattern), so a path into those fields can be checked too.
+    fn probes(self) -> Vec<Value> {
+        let mut out = vec![self.probe()];
+        if self == Root::Stroke {
+            let kinds = [
+                StrokeType::Dashed { pattern: vec![3.0, 2.0] },
+                StrokeType::Stripes { bands: vec![(0.0, 1.0)] },
+                StrokeType::Style { name: "Style".into() },
+            ];
+            for kind in kinds {
+                let mut v = self.probe();
+                v["type"] = to_json(&kind);
+                out.push(v);
+            }
+        }
+        out
     }
 
     /// The field with every key its type serializes present (the defaults leave optional ones
@@ -288,6 +307,14 @@ impl Attr {
     /// Sets this value's path in `v`, the field as serialized.
     fn set(&self, v: &mut Value) -> bool {
         fill_missing(v, &self.root.template(), &self.path);
+        // A field of a tagged type (a dashed stroke's pattern) belongs only to the kinds that have it.
+        if let Some((last, parent)) = self.path.split_last()
+            && last != "kind"
+            && !parent.is_empty()
+            && v.pointer(&format!("/{}", parent.join("/"))).is_some_and(|p| p.get("kind").is_some() && p.get(last).is_none())
+        {
+            return false;
+        }
         set_path(v, &self.path, &self.value)
     }
 
@@ -316,8 +343,8 @@ fn parse_attrs(v: Option<&Value>, cmd: &str, what: &str) -> Result<Vec<Attr>> {
             return Err(bad(cmd, format!("{what} `{key}`: `{head}` isn't an object attribute; paths start with {roots}")));
         };
         let path: Vec<String> = segs.collect();
-        let probe = root.probe();
-        if path.iter().any(String::is_empty) || !has_path(&probe, &path) {
+        let probes: Vec<Value> = root.probes().into_iter().filter(|p| has_path(p, &path)).collect();
+        if path.iter().any(String::is_empty) || probes.is_empty() {
             return Err(bad(cmd, format!("{what} `{key}`: the object's {head} has no such field")));
         }
         // A kind's own fields (a dash pattern) aren't known here, so a kind is only checked for
@@ -325,8 +352,12 @@ fn parse_attrs(v: Option<&Value>, cmd: &str, what: &str) -> Result<Vec<Attr>> {
         let checked = if path.last().is_some_and(|l| l == "kind") {
             value.is_string().then_some(()).ok_or_else(|| "a kind is a name".to_string())
         } else {
-            let mut patched = probe;
-            if set_path(&mut patched, &path, value) { root.normalize(patched).map(drop) } else { Err("no such field".into()) }
+            // The value fits if one of the field's shapes that has the path takes it.
+            probes
+                .into_iter()
+                .map(|mut patched| if set_path(&mut patched, &path, value) { root.normalize(patched).map(drop) } else { Err("no such field".into()) })
+                .reduce(|a, b| a.or(b))
+                .unwrap_or_else(|| Err("no such field".into()))
         };
         if let Err(e) = checked {
             return Err(bad(cmd, format!("{what} `{key}` can't be {value}: {e}")));

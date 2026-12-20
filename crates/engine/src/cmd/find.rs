@@ -98,7 +98,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored), clipboard?: string (the system clipboard's text, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
@@ -674,9 +674,9 @@ fn cell_targets(sid: StoryId, st: &Story, depth: usize, out: &mut Vec<Target>) {
 /// Most matches `find.find` returns.
 const MAX_MATCHES: usize = 10_000;
 
-fn find(s: &mut Session, p: &Value) -> Result<Value> {
-    let rewritten = glyph::params(&s.doc()?.doc, p, false)?;
-    let p = rewritten.as_ref().unwrap_or(p);
+fn find(s: &mut Session, original: &Value) -> Result<Value> {
+    let rewritten = glyph::params(&s.doc()?.doc, original, false)?;
+    let p = rewritten.as_ref().unwrap_or(original);
     let re = search(p, &s.doc()?.doc)?;
     let all = all_documents::requested(p);
     if all {
@@ -690,7 +690,10 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
         // Each document's matches carry its index; the match limit is shared. The search is
         // built for each document (its fonts, and what its patterns refer to).
         for (i, st) in s.documents().iter().enumerate() {
-            let re = search(p, &st.doc)?;
+            // A glyph is resolved in each document's own fonts; a document whose fonts lack it
+            // has no match (the active document's error was returned above).
+            let Ok(own) = glyph::params(&st.doc, original, false) else { continue };
+            let re = search(own.as_ref().unwrap_or(original), &st.doc)?;
             if re.check(&st.doc.styles).is_ok() {
                 find_in(&re, &st.doc, &document_targets(&st.doc), Some(i), &mut out)?;
             }
@@ -772,7 +775,11 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
         out.slice = Some((sl, source.clone()));
     }
     if unformatted || out.slice.is_none() {
-        let text = given.map(str::to_string).or_else(|| copy.map(|(_, plain, _)| plain.clone()));
+        // An empty `clipboard` is a clipboard without text: the copy made here was replaced.
+        let text = match given {
+            Some(g) => Some(g.to_string()).filter(|g| !g.is_empty()),
+            None => copy.map(|(_, plain, _)| plain.clone()),
+        };
         let no_text = || bad("find.change", "the clipboard holds no text");
         out.plain = super::edit::outside_text(&text.ok_or_else(no_text)?).map_err(|_| no_text())?;
     }
