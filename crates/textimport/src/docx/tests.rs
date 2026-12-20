@@ -846,3 +846,103 @@ fn a_reference_inside_a_footnote_is_left_out_quietly() {
         assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
     }
 }
+
+#[test]
+fn paragraph_pagination_properties_are_imported() {
+    let document = format!(
+        r#"<w:document {W}><w:body>
+              <w:p><w:pPr><w:pageBreakBefore w:val="1"/><w:keepLines w:val="1"/></w:pPr><w:r><w:t>Next page and keep together</w:t></w:r></w:p>
+              <w:p><w:pPr><w:pageBreakBefore w:val="0"/><w:keepLines w:val="0"/></w:pPr><w:r><w:t>Anywhere and may split</w:t></w:r></w:p>
+              <w:p><w:r><w:t>Unspecified</w:t></w:r></w:p>
+            </w:body></w:document>"#
+    );
+    let i = import(&docx(&document, "", "")).unwrap();
+
+    let next = &i.story.paras[0].para;
+    assert_eq!(next.start_paragraph, Some(designcraft_doc::StartParagraph::NextPage));
+    assert_eq!(next.keep_lines_together, Some(true));
+    assert_eq!(next.keep_all_lines, Some(true));
+
+    let anywhere = &i.story.paras[1].para;
+    assert_eq!(anywhere.start_paragraph, Some(designcraft_doc::StartParagraph::Anywhere));
+    assert_eq!(anywhere.keep_lines_together, Some(false));
+    assert_eq!(anywhere.keep_all_lines, Some(false));
+
+    let unspecified = &i.story.paras[2].para;
+    assert_eq!(unspecified.start_paragraph, None);
+    assert_eq!(unspecified.keep_lines_together, None);
+    assert_eq!(unspecified.keep_all_lines, None);
+}
+
+#[test]
+fn paragraph_pagination_styles_and_direct_false_overrides_are_preserved() {
+    let styles = format!(
+        r#"<w:styles {W}>
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="paragraph" w:styleId="PaginationBase"><w:name w:val="Pagination Base"/><w:basedOn w:val="Normal"/>
+                <w:pPr><w:pageBreakBefore w:val="1"/><w:keepLines w:val="1"/></w:pPr></w:style>
+              <w:style w:type="paragraph" w:styleId="Chapter"><w:name w:val="Chapter"/><w:basedOn w:val="PaginationBase"/></w:style>
+            </w:styles>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body>
+              <w:p><w:pPr><w:pStyle w:val="Chapter"/></w:pPr><w:r><w:t>Inherited pagination</w:t></w:r></w:p>
+              <w:p><w:pPr><w:pStyle w:val="Chapter"/><w:pageBreakBefore w:val="0"/><w:keepLines w:val="0"/></w:pPr><w:r><w:t>Direct false overrides</w:t></w:r></w:p>
+            </w:body></w:document>"#
+    );
+    let i = import(&docx(&document, &styles, "")).unwrap();
+
+    let base = i.para_styles.iter().find(|s| s.name == "Pagination Base").unwrap();
+    assert_eq!(base.para.start_paragraph, Some(designcraft_doc::StartParagraph::NextPage));
+    assert_eq!(base.para.keep_lines_together, Some(true));
+    assert_eq!(base.para.keep_all_lines, Some(true));
+
+    let chapter = i.para_styles.iter().find(|s| s.name == "Chapter").unwrap();
+    assert_eq!(chapter.based_on.as_deref(), Some("Pagination Base"));
+    assert_eq!(chapter.para.start_paragraph, None);
+    assert_eq!(chapter.para.keep_lines_together, None);
+    assert_eq!(chapter.para.keep_all_lines, None);
+
+    let inherited = &i.story.paras[0];
+    assert_eq!(inherited.style, "Chapter");
+    assert_eq!(inherited.para.start_paragraph, None);
+    assert_eq!(inherited.para.keep_lines_together, None);
+    assert_eq!(inherited.para.keep_all_lines, None);
+
+    let mut styles = designcraft_doc::styles::Styles::default();
+    styles.default_paragraph = "Normal".into();
+    styles.paragraph.push(designcraft_doc::styles::ParagraphStyle {
+        name: "Normal".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    for style in [base, chapter] {
+        styles.paragraph.push(designcraft_doc::styles::ParagraphStyle {
+            name: style.name.clone(),
+            based_on: style.based_on.clone(),
+            next_style: None,
+            para: style.para.clone(),
+            chars: style.chars.clone(),
+            shortcut: String::new(),
+        });
+    }
+
+    let inherited_values = styles.resolve_para(inherited).0;
+    assert_eq!(inherited_values.start_paragraph, designcraft_doc::StartParagraph::NextPage);
+    assert!(inherited_values.keep_lines_together);
+    assert!(inherited_values.keep_all_lines);
+
+    let overridden = &i.story.paras[1];
+    assert_eq!(overridden.style, "Chapter");
+    assert_eq!(overridden.para.start_paragraph, Some(designcraft_doc::StartParagraph::Anywhere));
+    assert_eq!(overridden.para.keep_lines_together, Some(false));
+    assert_eq!(overridden.para.keep_all_lines, Some(false));
+
+    let overridden_values = styles.resolve_para(overridden).0;
+    assert_eq!(overridden_values.start_paragraph, designcraft_doc::StartParagraph::Anywhere);
+    assert!(!overridden_values.keep_lines_together);
+    assert!(!overridden_values.keep_all_lines);
+}

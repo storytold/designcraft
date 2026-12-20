@@ -274,6 +274,11 @@ fn para_attrs(p: &WordParaProps) -> ParaAttrs {
         first_line_indent: p.indent_first.map(f64::from).and_then(designcraft_doc::attrs::imported_measure),
         space_before: p.space_before.map(f64::from).and_then(designcraft_doc::attrs::imported_measure),
         space_after: p.space_after.map(f64::from).and_then(designcraft_doc::attrs::imported_measure),
+        keep_lines_together: p.keep_lines,
+        keep_all_lines: p.keep_lines,
+        start_paragraph: p
+            .page_break_before
+            .map(|before| if before { designcraft_doc::StartParagraph::NextPage } else { designcraft_doc::StartParagraph::Anywhere }),
         ..Default::default()
     }
 }
