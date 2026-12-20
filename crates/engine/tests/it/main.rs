@@ -4,6 +4,7 @@ mod book_export;
 mod book_safety;
 #[cfg(target_arch = "wasm32")]
 mod browser_print;
+mod button_preview;
 mod caret_line_end;
 mod character_style_from_selection;
 mod close_retention;
