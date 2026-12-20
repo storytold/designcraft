@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use designcraft_doc::SpreadRef;
-use designcraft_engine::separations::{MAX_DPI, MIN_DPI, Print, Sheet};
+use designcraft_engine::separations::{MAX_DPI, MIN_DPI, Print, Sheet, same_ink};
 use designcraft_geom::Point;
 use designcraft_tools::CanvasLayout;
 use egui::{Color32, pos2};
@@ -25,6 +25,40 @@ pub struct Separations {
     pub plate: Option<String>,
     /// Ink Limit: areas whose total ink is over this percentage show in red over gray.
     pub ink_limit: Option<f32>,
+    /// The inks hidden while no single plate is picked. Kept across spreads; a spread that
+    /// doesn't print one ignores it.
+    pub hidden: Vec<String>,
+}
+
+impl Separations {
+    /// Whether ink `name` is shown: the picked plate alone, or every ink not hidden.
+    pub fn shows(&self, name: &str) -> bool {
+        match &self.plate {
+            Some(p) => same_ink(p, name),
+            None => !self.hidden.iter().any(|h| same_ink(h, name)),
+        }
+    }
+
+    /// The names of `sheet`'s plates this view shows, process inks first.
+    pub fn shown(&self, sheet: &Sheet) -> Vec<String> {
+        let shown = sheet.shown(self.plate.as_deref(), &self.hidden);
+        sheet.inks().into_iter().zip(shown).filter(|(_, on)| *on).map(|((name, _), _)| name).collect()
+    }
+
+    /// Hides or shows ink `name` on `sheet`, the current spread's plates. With a plate picked,
+    /// every other plate of the sheet becomes hidden first and the pick ends, so toggling the
+    /// picked plate itself hides every plate. Hiding every plate leaves none shown.
+    pub fn toggle(&mut self, name: &str, sheet: &Sheet) {
+        if let Some(p) = self.plate.take() {
+            self.hidden = sheet.inks().into_iter().map(|(n, _)| n).filter(|n| !same_ink(n, &p)).collect();
+        }
+        if self.hidden.iter().any(|h| same_ink(h, name)) {
+            self.hidden.retain(|h| !same_ink(h, name));
+        } else {
+            let known = sheet.inks().into_iter().map(|(n, _)| n).find(|n| same_ink(n, name));
+            self.hidden.push(known.unwrap_or_else(|| name.to_string()));
+        }
+    }
 }
 
 /// Sheets kept when few spreads are visible (each holds one plane per ink).
@@ -293,9 +327,15 @@ pub fn inspect(app: &DesignApp) -> serde_json::Value {
             v
         })
         .collect();
+    let current = match crate::canvas::current_spread(app) {
+        Some(SpreadRef::Doc(si)) => preview.sheet(si).and_then(|s| s.as_ref().ok()),
+        _ => None,
+    };
     serde_json::json!({
         "plate": view.plate.as_deref().unwrap_or("all"),
         "inkLimit": view.ink_limit,
+        "hidden": view.hidden,
+        "shown": current.map(|sheet| view.shown(sheet)),
         "pending": preview.pending.len(),
         "lastMs": preview.last_ms,
         "sheets": sheets,
@@ -347,8 +387,7 @@ pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, 
         let texture = match &entry.texture {
             Some((v, tex)) if *v == view => tex.clone(),
             _ => {
-                let plate = view.plate.as_deref().and_then(|n| sheet.ink(n));
-                let rgba = sheet.image(plate, view.ink_limit);
+                let rgba = sheet.image(&sheet.shown(view.plate.as_deref(), &view.hidden), view.ink_limit);
                 let size = [sheet.plates.width as usize, sheet.plates.height as usize];
                 if size[0] == 0 || size[1] == 0 || rgba.len() != size[0] * size[1] * 4 {
                     continue;

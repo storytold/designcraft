@@ -110,6 +110,9 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.overprintPreview" => app.ui.overprint_preview,
         "view.separations" => {
             let sep = app.ui.separations.as_ref();
+            if let Some(ink) = params.get("toggle").and_then(Value::as_str) {
+                return Some(sep.is_some_and(|x| x.shows(ink)));
+            }
             match (params.get("plate"), params.get("inkLimit")) {
                 (Some(Value::Null), _) => sep.is_none(),
                 (Some(Value::String(s)), _) if s == "all" => sep.is_some_and(|x| x.plate.is_none()),
