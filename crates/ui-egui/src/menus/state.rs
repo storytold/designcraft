@@ -29,6 +29,9 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.exportBookPdf" {
         return app.session.book.is_some();
     }
+    if id == "app.inkManager" {
+        return app.session.active().is_some();
+    }
     if matches!(id, "links.editOriginal" | "links.reveal") {
         return app.services.open_path.is_some() && app.session.active().is_some();
     }

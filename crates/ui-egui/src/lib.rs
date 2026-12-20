@@ -32,6 +32,7 @@ pub mod export_batch_dialog;
 pub mod i18n;
 mod icon_data;
 pub mod icons;
+mod ink_manager;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
