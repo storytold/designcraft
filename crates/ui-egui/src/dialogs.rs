@@ -2347,6 +2347,20 @@ fn print_marks_error(d: &Dialog) -> Option<String> {
         .map(|(_, e)| e.to_string())
 }
 
+/// Why the Print dialog's Copies field can't print as typed: a value that isn't a whole number from
+/// 1 to 999. Left empty, the job prints one copy.
+fn print_copies_error(d: &Dialog) -> Option<String> {
+    let typed = match d.fields.get("copies") {
+        None | Some(Value::Null) => return None,
+        Some(Value::String(s)) if s.trim().is_empty() => return None,
+        Some(_) => d.n("copies"),
+    };
+    match typed {
+        Some(n) if n.fract() == 0.0 && (1.0..=999.0).contains(&n) => None,
+        _ => Some("Copies must be a whole number from 1 to 999.".to_string()),
+    }
+}
+
 /// A choice field as `file.print` takes it: a text as typed, a boolean or number as given, and `fallback` when it is
 /// missing, null or empty.
 fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
@@ -4920,8 +4934,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         }
         "pdfImport" => confirm_pdf_import_options(app, d),
         "print" => {
-            if let Some(e) = print_marks_error(&d) {
-                // Keep the dialog open, saying why, rather than print with the default weight or offset.
+            if let Some(e) = print_marks_error(&d).or_else(|| print_copies_error(&d)) {
+                // Keep the dialog open, saying why, rather than print with a default weight, offset or copy count.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
                 d.announce_status = true;

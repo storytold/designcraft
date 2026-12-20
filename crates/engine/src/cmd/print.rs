@@ -156,7 +156,14 @@ impl PageOrder {
 
 /// The job `p` asks for, as `id` (`file.print` or `file.printBooklet`) was asked.
 pub(crate) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
-    let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
+    let copies = match p.get("copies") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_f64().filter(|n| n.fract() == 0.0 && *n >= 0.0).map(|n| n as u64))
+            .ok_or_else(|| bad(id, format!("`copies` must be a whole number, not {v}")))?
+            .clamp(1, 999) as u32,
+    };
     let collate = bool_opt(id, p, "collate", true)?;
     // The booklet's `duplex` takes `auto` too; it has been made a concrete value by now, so only the list says so.
     let duplex_values = if id == "file.printBooklet" { "default, auto, off, longEdge, shortEdge" } else { "default, off, longEdge, shortEdge" };
