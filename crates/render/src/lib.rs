@@ -51,6 +51,7 @@ pub(crate) use color::{overprints, screen_color};
 use decode::halve;
 pub use decode::{decode_pixmap, decode_pixmap_page, image_mime, image_size, natural_size};
 pub use export_image::ImageColor;
+pub use fx::level_proxy;
 #[cfg(test)]
 use pdf_raster::PDF_RENDERS;
 pub use pdf_raster::{
@@ -194,6 +195,9 @@ pub struct Renderer {
     kept: fx::KeptEffects,
     /// Drawing a group's silhouette for its drop shadow or outer glow: objects without effects.
     bare: bool,
+    /// Drawing the proxy of this level's effects ([`level_proxy`]): its inner effects follow what
+    /// it paints, not the frame's path.
+    proxy: Option<designcraft_doc::Level>,
     #[cfg(test)]
     cmyk_passes: usize,
     /// Pixels the last ink pass covered (tests).

@@ -780,3 +780,63 @@ fn a_groups_shadow_does_not_count_its_objects_again() {
     ds.opacity = 1.0;
     assert_eq!(count(&d), plain);
 }
+
+/// A level is its own layer inside the object: a fill level at 0 % shows what is behind the frame
+/// while the stroke still draws; at 100 % the fill covers it.
+#[test]
+fn a_clear_fill_level_shows_whats_behind_and_keeps_the_stroke() {
+    let frame = |fill_opacity: f32| {
+        let mut d = doc();
+        d.swatches.push(designcraft_color::swatch::Swatch::color("Red", designcraft_color::Color::rgb8(255, 0, 0)));
+        d.swatches.push(designcraft_color::swatch::Swatch::color("Blue", designcraft_color::Color::rgb8(0, 0, 255)));
+        rect_item(&mut d, Rect::new(0.0, 0.0, 160.0, 160.0), "Blue");
+        let id = rect_item(&mut d, Rect::new(40.0, 40.0, 120.0, 120.0), "Red");
+        let it = d.item_mut(id).unwrap();
+        it.stroke = designcraft_doc::Stroke { swatch: "[Black]".into(), weight: 6.0, ..Default::default() };
+        it.levels.fill.opacity = fill_opacity;
+        render(&d)
+    };
+    let (clear, solid) = (frame(0.0), frame(1.0));
+    let (c, s) = (clear.pixel(80, 80), solid.pixel(80, 80));
+    assert!(c[2] > c[0] + 100, "blue shows through the clear fill: {c:?}");
+    assert!(s[0] > s[2] + 100, "the opaque fill is red: {s:?}");
+    // The stroke runs along x = 40 in both.
+    for p in [clear.pixel(40, 80), solid.pixel(40, 80)] {
+        assert!(lum(p) < 150, "stroke drawn: {p:?}");
+    }
+}
+
+/// The Text level's shadow is cast by the glyphs alone: it darkens the page beside them, not the
+/// frame's empty part or round its filled box.
+#[test]
+fn a_text_level_shadow_follows_the_glyphs_not_the_frame() {
+    let text = |shadow: bool| {
+        let mut d = doc();
+        let lid = d.default_layer();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 150.0, 150.0), lid, "Shadow", ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..6, |f| f.over.size = Some(40.0));
+        let it = d.item_mut(fid).unwrap();
+        it.fill = Fill::swatch(designcraft_color::swatch::PAPER);
+        if shadow {
+            let ds = &mut it.levels.text.effects.drop_shadow;
+            ds.on = true;
+            ds.angle = 135.0;
+            ds.distance = 4.0;
+            ds.size = 3.0;
+        }
+        render(&d)
+    };
+    let (plain, shadowed) = (text(false), text(true));
+    let mut beside = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (a, b) = (lum(plain.pixel(x, y)), lum(shadowed.pixel(x, y)));
+            if a == WHITE && b + 30 < a {
+                beside += 1;
+                // The one line of 40 pt text sits at the top of the frame.
+                assert!(y < 80, "shadow away from the glyphs at {x},{y}");
+            }
+        }
+    }
+    assert!(beside > 0, "the glyphs cast a shadow");
+}

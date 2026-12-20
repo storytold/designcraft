@@ -314,7 +314,16 @@ pub(crate) fn spread_blends(doc: &Document, sp: &designcraft_doc::Spread) -> boo
         let fx_blends = |e: &designcraft_doc::Effects| {
             (e.outer_glow.on && e.outer_glow.mode != Default::default()) || (e.drop_shadow.on && e.drop_shadow.mode != Default::default())
         };
-        it.walk(&mut |i| any |= i.blend != Default::default() || fx_blends(&i.effects));
+        // A level with a blend mode, or whose shadow or glow has one, blends with the objects below
+        // as well when the object itself doesn't make a layer.
+        it.walk(&mut |i| {
+            any |= i.blend != Default::default()
+                || fx_blends(&i.effects)
+                || crate::fx::PART_LEVELS
+                    .into_iter()
+                    .filter_map(|l| crate::fx::level_of(i, l))
+                    .any(|t| t.blend != Default::default() || fx_blends(&t.effects))
+        });
         any
     };
     sp.items.iter().any(|i| blends(i)) || doc.parents.iter().any(|p| p.items.iter().any(|i| blends(i)))

@@ -223,10 +223,11 @@ fn inspect_item(doc: &Document, it: &Item, opts: &RenderOptions, depth: usize, t
     if it.hidden || opts.hidden.contains(&it.id) || opts.printing_only && it.nonprinting {
         return true;
     }
-    if depth >= 64 || !supported(it.blend) {
+    let mut levels = crate::fx::PART_LEVELS.into_iter().filter_map(|l| crate::fx::level_of(it, l));
+    if depth >= 64 || !supported(it.blend) || levels.clone().any(|t| !supported(t.blend)) {
         return false;
     }
-    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout;
+    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout || levels.any(|t| t.any());
     if let Some(text) = it.text_frame()
         && let Some(story) = doc.story(text.story)
     {
