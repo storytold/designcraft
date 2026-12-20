@@ -228,6 +228,20 @@ fn edge_differs(attrs: &CellStrokeAttrs, stroke: &CellStroke) -> bool {
     !same_stroke(&want, stroke)
 }
 
+fn is_stroke(a: CellAttr) -> bool {
+    matches!(a, CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight)
+}
+
+/// The stroke attributes `edge` sets go back to `blank`'s on edge `i` of `cell`. The cell's other
+/// attributes on the edge stay, and the edge stays formatted while any of them differ from `blank`'s.
+fn reset_edge(edge: &CellStrokeAttrs, cell: &mut Cell, i: usize, blank: &Cell) {
+    edge.taken_from(&blank.strokes[i]).apply_to(&mut cell.strokes[i]);
+    if same_stroke(&cell.strokes[i], &blank.strokes[i]) {
+        cell.border_overrides[i] = blank.border_overrides[i];
+        cell.stroke_defined[i] = blank.stroke_defined[i];
+    }
+}
+
 /// The paragraph style all of `cell`'s paragraphs use, when they share one.
 fn uniform_paragraph_style(cell: &Cell) -> Option<&str> {
     let (first, rest) = cell.text.paras.split_first()?;
@@ -244,6 +258,30 @@ impl CellStrokeAttrs {
             kind: self.kind.as_ref().map(|_| stroke.kind.clone()),
             gap_color: self.gap_color.as_ref().map(|_| stroke.gap_color.clone()),
             gap_tint: self.gap_tint.map(|_| stroke.gap_tint),
+        }
+    }
+
+    /// The attributes set here whose value `stroke` doesn't hold.
+    fn differing_from(&self, stroke: &CellStroke) -> Self {
+        Self {
+            weight: self.weight.filter(|&v| !same(v, stroke.weight)),
+            color: self.color.clone().filter(|v| *v != stroke.color),
+            tint: self.tint.filter(|&v| !same_tint(v, stroke.tint)),
+            kind: self.kind.clone().filter(|v| *v != stroke.kind),
+            gap_color: self.gap_color.clone().filter(|v| *v != stroke.gap_color),
+            gap_tint: self.gap_tint.filter(|&v| !same_tint(v, stroke.gap_tint)),
+        }
+    }
+
+    /// The attributes set here that `other` doesn't set.
+    fn without(&self, other: &Self) -> Self {
+        Self {
+            weight: self.weight.filter(|_| other.weight.is_none()),
+            color: self.color.clone().filter(|_| other.color.is_none()),
+            tint: self.tint.filter(|_| other.tint.is_none()),
+            kind: self.kind.clone().filter(|_| other.kind.is_none()),
+            gap_color: self.gap_color.clone().filter(|_| other.gap_color.is_none()),
+            gap_tint: self.gap_tint.filter(|_| other.gap_tint.is_none()),
         }
     }
 }
@@ -552,14 +590,35 @@ impl CellStyle {
                 CellAttr::FirstBaseline => cell.first_baseline = blank.first_baseline,
                 CellAttr::FirstBaselineMin => cell.first_baseline_min = blank.first_baseline_min,
                 CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight => {
-                    let i = a.side();
-                    self.edge(i).taken_from(&blank.strokes[i]).apply_to(&mut cell.strokes[i]);
-                    if same_stroke(&cell.strokes[i], &blank.strokes[i]) {
-                        cell.border_overrides[i] = blank.border_overrides[i];
-                        cell.stroke_defined[i] = blank.stroke_defined[i];
-                    }
+                    reset_edge(&self.edge(a.side()), cell, a.side(), &blank);
                 }
                 CellAttr::ParagraphStyle => {}
+            }
+        }
+    }
+
+    /// Deleting the styles of `chain` (resolved, in the order they were applied) with their
+    /// formatting: what they set goes back to a new cell's values, except where `cell` overrides
+    /// the value the chain gave it; the cell keeps its style name. Overrides count against the
+    /// chain's winning values before anything is reset, so a lower style whose value equals the
+    /// cell's own doesn't reset what the cell set over a higher one. A stroke edge goes field by
+    /// field: the fields the cell overrides stay and the edge's other fields the chain sets reset.
+    pub fn reset_chain(chain: &[CellStyle], cell: &mut Cell) {
+        let mut effective = CellStyle::default();
+        for style in chain {
+            effective.merge(style);
+        }
+        let overridden = effective.differs(cell);
+        let kept: [CellStrokeAttrs; 4] = std::array::from_fn(|i| effective.edge(i).differing_from(&cell.strokes[i]));
+        let blank = Cell::default();
+        for style in chain {
+            let attrs: Vec<_> = style.defined().into_iter().filter(|&a| !is_stroke(a) && !overridden.contains(&a)).collect();
+            style.reset_only(cell, &attrs);
+            for (i, kept) in kept.iter().enumerate() {
+                let edge = style.edge(i).without(kept);
+                if !edge.is_empty() {
+                    reset_edge(&edge, cell, i, &blank);
+                }
             }
         }
     }

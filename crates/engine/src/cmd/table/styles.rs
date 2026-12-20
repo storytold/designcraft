@@ -530,6 +530,23 @@ fn check_no_loop(cmd: &str, name: &str, styles: &[(String, Option<String>)]) -> 
     if loops_back(name, styles) { Err(bad(cmd, "based-on would create a cycle")) } else { Ok(()) }
 }
 
+/// Refuse renames (`from`, `to`) of several styles whose final catalog has one of them based on itself.
+/// `before` and `after` are the catalog before and after the renames. As with an edit, a style already in
+/// a loop doesn't refuse its rename: a rename keeps a loop, it creates none through that style.
+pub(crate) fn check_renames_no_loop(
+    cmd: &str,
+    renames: &[(String, String)],
+    before: &[(String, Option<String>)],
+    after: &[(String, Option<String>)],
+) -> Result<()> {
+    for (from, to) in renames {
+        if !loops_back(from, before) {
+            check_no_loop(cmd, to, after)?;
+        }
+    }
+    Ok(())
+}
+
 /// Refuse an edit of the style `name` only for a loop the edit creates: a style already in a loop can still
 /// have its other settings edited.
 fn check_edit_no_loop<'a>(
@@ -968,18 +985,7 @@ fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String,
 /// overrides the value the chain gave it, and the cell loses the style name. Paragraphs keep their
 /// paragraph style.
 fn strip_cell_styles(chain: &[designcraft_doc::CellStyle], cell: &mut designcraft_doc::Cell) {
-    // Overrides count against the winning value of each attribute, before anything is reset: a
-    // lower style whose value equals the cell's own must not reset what the cell set over a
-    // higher one.
-    let mut effective = designcraft_doc::CellStyle::default();
-    for style in chain {
-        effective.merge(style);
-    }
-    let overridden = effective.differs(cell);
-    for style in chain {
-        let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
-        style.reset_only(cell, &attrs);
-    }
+    designcraft_doc::CellStyle::reset_chain(chain, cell);
     cell.style.clear();
 }
 
