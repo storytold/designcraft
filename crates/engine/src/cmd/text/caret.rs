@@ -177,7 +177,7 @@ impl Session {
         let st = self.active()?;
         let t = st.selection.text?;
         let c = t.cell.filter(|c| c.footnote_id().is_none())?;
-        let table = st.doc.story(t.story)?.tables.get(&c.table)?;
+        let table = st.doc.story(t.story)?.find_table(c.table)?;
         let text = match table.rows.get(c.row)?.kind {
             designcraft_doc::RowKind::Header if table.options.skip_first_header => "This row is hidden by Skip First",
             designcraft_doc::RowKind::Footer if table.options.skip_last_footer => "This row is hidden by Skip Last",
@@ -360,7 +360,7 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
 /// caret at the start of its empty text.
 fn select_graphic_cell(s: &mut Session, sid: StoryId, frame: ItemId, c: CellAddr) -> Result<Value> {
     let st = s.doc_mut()?;
-    let (row, col) = st.doc.story(sid).and_then(|x| x.tables.get(&c.table)).map_or((c.row, c.col), |t| t.owner(c.row, c.col));
+    let (row, col) = st.doc.story(sid).and_then(|x| x.find_table(c.table)).map_or((c.row, c.col), |t| t.owner(c.row, c.col));
     let cell = CellAddr { row, col, ..c };
     let range = designcraft_doc::CellRange::cell(row, col);
     st.selection = Selection {

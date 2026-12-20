@@ -78,7 +78,7 @@ fn copied_tracks_sel(st: &crate::DocState) -> Option<(designcraft_doc::TableSel,
         return None;
     }
     let cells = st.selection.cells?;
-    let table = st.doc.story(cells.story)?.tables.get(&cells.table)?;
+    let table = st.doc.story(cells.story)?.find_table(cells.table)?;
     let (nr, nc) = (table.nrows(), table.ncols());
     let r = cells.range;
     if r.r1 >= nr || r.c1 >= nc {
@@ -97,7 +97,7 @@ fn copied_tracks_sel(st: &crate::DocState) -> Option<(designcraft_doc::TableSel,
 /// tab between cells and newline between rows (for the system clipboard).
 fn track_copy(st: &crate::DocState) -> Option<crate::clipboard::TrackCopy> {
     let (cells, kind, lo, hi) = copied_tracks_sel(st)?;
-    let table = st.doc.story(cells.story)?.tables.get(&cells.table)?;
+    let table = st.doc.story(cells.story)?.find_table(cells.table)?;
     let part = table.extract_tracks(kind == crate::clipboard::TrackKind::Columns, lo, hi);
     let source = track_source(&st.doc, &part);
     Some(crate::clipboard::TrackCopy { kind, table: Arc::new(part), source: Arc::new(source) })

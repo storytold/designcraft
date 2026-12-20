@@ -65,7 +65,7 @@ pub(crate) fn start_caret_row(s: &mut Session, start: StartParagraph) -> Option<
         let st = s.doc().ok()?;
         let t = st.selection.text?;
         let c = t.cell.filter(|c| c.footnote_id().is_none())?;
-        let table = st.doc.story(t.story)?.tables.get(&c.table)?;
+        let table = st.doc.story(t.story)?.find_table(c.table)?;
         let (row, col) = table.owner(c.row, c.col);
         if table.rows.get(row)?.kind != RowKind::Body {
             return None;
@@ -85,7 +85,7 @@ pub(crate) fn start_caret_row(s: &mut Session, start: StartParagraph) -> Option<
 fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
     let (r0, r1) = (g.range.r0, g.range.r1);
     let groups = {
-        let t = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(cmd, "no table"))?;
+        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
         t.row_group_starts()
     };
     let start_at = |r: usize| start.filter(|_| groups.get(r).copied().unwrap_or(false));
@@ -93,7 +93,7 @@ fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: O
         row.kind == RowKind::Body && (start_at(r).is_some_and(|v| row.start != v) || keep.is_some_and(|v| row.keep_with_next != v))
     };
     let (body, applies, changed) = {
-        let t = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(cmd, "no table"))?;
+        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
         let rows = || (r0..=r1).zip(&t.rows[r0..=r1]).filter(|(_, row)| row.kind == RowKind::Body);
         let applies = rows().filter(|&(r, _)| keep.is_some() || start_at(r).is_some()).count();
         (rows().count(), applies, rows().filter(|&(r, row)| differs(r, row)).count())
@@ -289,7 +289,7 @@ pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
         crate::EngineError::BadParams { msg, .. } => bad(ID, msg),
         e => e,
     })?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let cs = s.cache.get(&st.doc, g.story, None);
     let mut frags = cs.frames.iter().flat_map(|f| &f.tables).filter(|f| f.table == g.table);
     if frags.any(|f| !(f.first && f.last)) {

@@ -79,7 +79,7 @@ pub(super) fn has_section_rows(s: &Session, section: &str) -> std::result::Resul
     super::target::in_table(s)?;
     let st = s.active().ok_or("no document open")?;
     let g = target(s, &Value::Null, "table.select").map_err(|e| e.to_string())?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or("no table")?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or("no table")?;
     match section_rows(section, t.header_rows(), t.footer_rows(), t.nrows()) {
         Some((_, n)) if n > 0 => Ok(()),
         _ => Err(format!("the table has no {section} rows")),
@@ -223,7 +223,7 @@ pub(crate) const GRAPHIC_CELL_HOLDS_NO_TEXT: &str = "a graphic cell holds no tex
 pub(crate) fn is_graphic_cell(doc: &designcraft_doc::Document, sid: StoryId, cell: Option<CellAddr>) -> bool {
     let Some(c) = cell.filter(|c| c.footnote_id().is_none()) else { return false };
     doc.story(sid)
-        .and_then(|x| x.tables.get(&c.table))
+        .and_then(|x| x.find_table(c.table))
         .and_then(|t| {
             let (row, col) = t.owner(c.row, c.col);
             t.cell(row, col)
@@ -235,7 +235,7 @@ pub(crate) fn is_graphic_cell(doc: &designcraft_doc::Document, sid: StoryId, cel
 /// hold a caret, is selected as a cell (a merged one whole) with the caret at its start.
 pub(super) fn entering(doc: &designcraft_doc::Document, text: TextSel) -> Selection {
     let graphic_cell = text.cell.filter(|c| is_graphic_cell(doc, text.story, Some(*c))).and_then(|c| {
-        let tb = doc.story(text.story)?.tables.get(&c.table)?;
+        let tb = doc.story(text.story)?.find_table(c.table)?;
         Some(TableSel { story: text.story, table: c.table, range: tb.expand_range(CellRange::cell(c.row, c.col)) })
     });
     match graphic_cell {

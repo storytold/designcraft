@@ -97,7 +97,7 @@ fn current(s: &Session, id: &str) -> Result<(TextSel, CellAddr)> {
 }
 
 fn table_of<'a>(s: &'a Session, story: StoryId, table: u64, id: &str) -> Result<&'a Table> {
-    s.doc()?.doc.story(story).and_then(|x| x.tables.get(&table)).map(|t| &**t).ok_or_else(|| bad(id, "no table"))
+    s.doc()?.doc.story(story).and_then(|x| x.find_table(table)).ok_or_else(|| bad(id, "no table"))
 }
 
 /// Where a cell covering rows `rows` is shown: in frame `prefer` when a fragment of the table there
@@ -291,12 +291,14 @@ pub(crate) fn leave_cell(s: &mut Session, arrow: Arrow) -> Result<Value> {
     Ok(json!({"pos": pos, "cell": {"row": row, "col": col}}))
 }
 
-/// The caret before the table, in the story that holds it: typing there starts a paragraph before
-/// the table.
+/// The caret before the table, in the story that holds it (the parent cell's for a nested table):
+/// typing there starts a paragraph before the table.
 fn before_table(s: &mut Session, t: TextSel, table: u64) -> Result<Value> {
     let st = s.doc_mut()?;
-    let pos = st.doc.story(t.story).and_then(|x| x.table_anchor(table)).ok_or_else(|| bad("text.move", "no table"))?;
-    st.selection = Selection::text(TextSel { anchor: pos, focus: pos, cell: None, ..t });
+    let story = st.doc.story(t.story);
+    let cell = story.and_then(|x| x.table_parent(table)).ok_or_else(|| bad("text.move", "no table"))?;
+    let pos = story.and_then(|x| x.table_host(table)).and_then(|x| x.table_anchor(table)).ok_or_else(|| bad("text.move", "no table"))?;
+    st.selection = Selection::text(TextSel { anchor: pos, focus: pos, cell, ..t });
     st.bump_revision();
     Ok(json!({"pos": pos, "left": "before"}))
 }

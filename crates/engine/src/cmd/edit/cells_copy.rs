@@ -16,7 +16,7 @@ use crate::{DocState, Result, Session};
 /// not count: the cells are what is selected.
 pub(super) fn selected_range(st: &DocState) -> Option<TableSel> {
     let cells = st.selection.cells?;
-    let table = st.doc.story(cells.story)?.tables.get(&cells.table)?;
+    let table = st.doc.story(cells.story)?.find_table(cells.table)?;
     let every_cell = CellRange::new(0, 0, table.nrows().checked_sub(1)?, table.ncols().checked_sub(1)?);
     (cells.range != every_cell).then_some(cells)
 }
@@ -26,7 +26,8 @@ pub(super) fn selected_range(st: &DocState) -> Option<TableSel> {
 pub(super) fn copy_cells(s: &mut Session) -> Result<Option<(String, TableSel)>> {
     let st = s.doc()?;
     let Some(sel) = selected_range(st) else { return Ok(None) };
-    let Some(story) = st.doc.story(sel.story) else { return Ok(None) };
+    // The story that anchors the table: the story's own text, or the parent cell's for a nested table.
+    let Some(story) = st.doc.story(sel.story).and_then(|x| x.table_host(sel.table)) else { return Ok(None) };
     let (Some(table), Some(anchor)) = (story.tables.get(&sel.table), story.table_anchor(sel.table)) else { return Ok(None) };
     let Some(cut) = table.sub_table(sel.range) else { return Ok(None) };
     // The range `sub_table` cut out (it clips to the table, then grows over merged cells).

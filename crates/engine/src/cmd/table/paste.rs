@@ -26,7 +26,7 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let copy = s.copied_tracks.clone().ok_or_else(|| bad(id, "copy whole rows or columns first"))?;
     let g = target(s, p, id)?;
     let (nr, nc) = {
-        let t = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(id, "no table"))?;
+        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(id, "no table"))?;
         (t.nrows(), t.ncols())
     };
     let r = g.range;
@@ -48,7 +48,7 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
     s.edit(|d, sel| {
         let src = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
-        let t = d.story_mut(story).and_then(|st| st.table_mut(table)).ok_or_else(|| bad(id, "no table"))?;
+        let t = d.story_mut(story).and_then(|st| st.find_table_mut(table)).ok_or_else(|| bad(id, "no table"))?;
         let n = t.insert_track_table(cols, at, nb, &src, turned).map_err(|e| bad(id, e))?;
         let range = t.track_range(cols, at, n);
         let (row, col) = t.owner(range.r0, range.c0);

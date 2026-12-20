@@ -39,7 +39,7 @@ pub(super) fn cell_target(s: &Session, caret_rule: bool) -> Option<CellTarget> {
             (t.story, c.table, CellRange::cell(c.row, c.col))
         }
     };
-    let tb = st.doc.story(story)?.tables.get(&table)?;
+    let tb = st.doc.story(story)?.find_table(table)?;
     if range.r0 >= tb.nrows() || range.c0 >= tb.ncols() {
         return None;
     }
@@ -85,7 +85,7 @@ fn fit_refusal(rows: &str, cols: &str, a: usize, b: usize) -> crate::EngineError
 }
 
 fn target_table<'a>(s: &'a Session, target: &CellTarget) -> Result<&'a Table> {
-    s.doc()?.doc.story(target.story).and_then(|x| x.tables.get(&target.table)).map(|t| &**t).ok_or_else(|| bad("no table"))
+    s.doc()?.doc.story(target.story).and_then(|x| x.find_table(target.table)).ok_or_else(|| bad("no table"))
 }
 
 /// P4: fill a `rows` × `cols` grid into the target table from `(target.r0, target.c0)`, as one
@@ -122,7 +122,7 @@ fn paste_over_with<T>(
     s.edit(|d, sel| {
         let ready = prep(d)?;
         let st = d.story_mut(story).ok_or_else(|| bad("no story"))?;
-        let t = st.table_mut(table).ok_or_else(|| bad("no table"))?;
+        let t = st.find_table_mut(table).ok_or_else(|| bad("no table"))?;
         let owners = t.owners();
         let nc = t.ncols();
         let (mut cells, mut skipped) = (0usize, 0usize);

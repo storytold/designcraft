@@ -2736,3 +2736,33 @@ fn merging_cells_keeps_a_nested_table() {
     let back = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
     back.check().unwrap();
 }
+
+#[test]
+fn rows_and_cells_copied_in_a_nested_table_paste_into_that_table() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the outer table's first cell, so the second table goes into that cell.
+    let inner = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Copied"})).unwrap();
+    let table = |s: &Session, id: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(id).unwrap().clone();
+    let (outer_before, inner_before) = (table(&s, outer), table(&s, inner));
+
+    s.execute("table.selectRow", &json!({"table": inner, "row": 0})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.pasteAfter", &json!({})).unwrap();
+    check(&s);
+    assert!(table(&s, inner).nrows() > inner_before.nrows(), "the nested table gained rows");
+    assert_eq!(table(&s, outer).nrows(), outer_before.nrows(), "the outer table did not");
+
+    // One cell copied and pasted over another cell of the nested table.
+    s.execute("table.select", &json!({"table": inner, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let t = table(&s, inner);
+    let (last_row, last_col) = (t.nrows() - 1, t.ncols() - 1);
+    assert!(!t.cell(last_row, last_col).unwrap().text.text.contains("Copied"));
+    s.execute("table.select", &json!({"table": inner, "row": last_row, "col": last_col, "what": "cell"})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    assert!(table(&s, inner).cell(last_row, last_col).unwrap().text.text.contains("Copied"), "the cell took the copied text");
+    assert_eq!(table(&s, outer).nrows(), outer_before.nrows());
+}

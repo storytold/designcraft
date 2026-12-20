@@ -61,7 +61,7 @@ pub(super) fn drag_tracks(s: &mut Session, p: &Value) -> Result<Value> {
         EngineError::BadParams { msg, .. } => bad(ID, msg),
         e => e,
     })?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width).collect()
     } else {
@@ -133,7 +133,7 @@ pub enum TableGesture {
 pub fn selected_table_size(s: &Session) -> Option<(StoryId, u64, usize, usize)> {
     let st = s.active()?;
     let sel = st.selection.cells?;
-    let t = st.doc.story(sel.story)?.tables.get(&sel.table)?;
+    let t = st.doc.story(sel.story)?.find_table(sel.table)?;
     Some((sel.story, sel.table, t.nrows(), t.ncols()))
 }
 
@@ -164,7 +164,7 @@ pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
             let table = p.get("table")?.as_u64()?;
             // A refused preview restores a copy of the document, so compare the sizes, not the documents.
             let sizes = |d: &Document| {
-                let t = d.story(story)?.tables.get(&table)?;
+                let t = d.story(story)?.find_table(table)?;
                 Some((t.columns.iter().map(|c| c.width).collect::<Vec<f64>>(), t.rows.iter().map(|r| r.height).collect::<Vec<f64>>()))
             };
             (sizes(&st.doc)? != sizes(&it.doc)?).then_some(TableGesture::ResizedTable)
@@ -174,7 +174,7 @@ pub fn table_gesture_change(s: &Session) -> Option<TableGesture> {
             let story = StoryId(p.get("story")?.as_u64()?);
             let table = p.get("table")?.as_u64()?;
             let count = |d: &Document| {
-                let t = d.story(story)?.tables.get(&table)?;
+                let t = d.story(story)?.find_table(table)?;
                 isize::try_from(if column { t.ncols() } else { t.nrows() }).ok()
             };
             let change = count(&st.doc)? - count(&it.doc)?;
