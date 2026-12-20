@@ -10659,7 +10659,7 @@ fn justification_alternates_fill_only_the_room_a_line_has() {
         });
         let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
         let lines = &cs.frame(fid).unwrap().lines;
-        assert_eq!(lines.len(), 1, "the text fits one line");
+        assert_eq!(lines.len(), 1 + text.matches('\u{2028}').count(), "a line ends only at a forced line break");
         lines[0].clone()
     };
     let compose = |width: f64, align: Align, alternates: bool, kashidas: bool| {
@@ -10693,6 +10693,12 @@ fn justification_alternates_fill_only_the_room_a_line_has() {
     let mut with_kashidas = swapped(&compose(natural + 40.0 * gain, Align::FullyJustified, true, true));
     with_kashidas.sort_unstable();
     assert_eq!(with_kashidas, ends);
+    // The word before a forced line break takes one like the line's other words.
+    let broken = format!("{text}\u{2028}بنن");
+    let mut before_break =
+        swapped(&compose_in(&broken, designcraft_doc::TextDirection::RightToLeft, natural + 40.0 * gain, Align::FullyJustified, true, false));
+    before_break.sort_unstable();
+    assert_eq!(before_break, ends, "the word before a forced line break takes an alternate too");
     // Left to right, a Latin line works the same way: one alternate, on the last word's last
     // letter, and none without the room for one.
     let latin = "onn onn onn onn";

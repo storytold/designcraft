@@ -5184,6 +5184,12 @@ fn insert_kashidas(line: &mut Vec<Glyph>, text: &str, pp: &ParaProps, seg: usize
     }
 }
 
+/// Whether a word of a line ends before `g`: at a space, and at a forced line break, the
+/// paragraph's end or a break character.
+fn ends_word(g: &Glyph) -> bool {
+    g.is_space() || matches!(g.ch, designcraft_doc::FORCED_LINE_BREAK | '\n') || designcraft_doc::is_break_char(g.ch)
+}
+
 /// A word of a line that can be shaped again: its glyphs `range` on the line, its text `src`
 /// (starting at byte `b0`), and that text shaped with no features (`plain`), which gave the
 /// glyphs on the line.
@@ -5201,10 +5207,8 @@ impl<'a> Word<'a> {
     /// features the default shaping doesn't use) or the word mixes faces or horizontal scales,
     /// so nothing is changed blindly.
     fn at(line: &'a [Glyph], text: &'a str, i: usize, seg: usize) -> Option<Self> {
-        // A word ends at a space, and at a forced line break or the paragraph's end on the line.
-        let ends = |g: &Glyph| g.is_space() || matches!(g.ch, designcraft_doc::FORCED_LINE_BREAK | '\n') || designcraft_doc::is_break_char(g.ch);
-        let start = (seg..=i).rev().take_while(|&j| !ends(&line[j])).last()?;
-        let end = (i + 1..line.len()).find(|&j| ends(&line[j])).unwrap_or(line.len());
+        let start = (seg..=i).rev().take_while(|&j| !ends_word(&line[j])).last()?;
+        let end = (i + 1..line.len()).find(|&j| ends_word(&line[j])).unwrap_or(line.len());
         let glyphs = line.get(start..end)?;
         let first = glyphs.first()?;
         // One face at one horizontal scale, so the word is measured as it is drawn.
@@ -5346,10 +5350,10 @@ fn insert_alternates(line: &mut Vec<Glyph>, text: &str, pp: &ParaProps, seg: usi
     }
     let mut end = line.len();
     while end > seg && *extra > 0.0 {
-        while end > seg && line[end - 1].is_space() {
+        while end > seg && ends_word(&line[end - 1]) {
             end -= 1;
         }
-        let Some(start) = (seg..end).rev().take_while(|&j| !line[j].is_space()).last() else { break };
+        let Some(start) = (seg..end).rev().take_while(|&j| !ends_word(&line[j])).last() else { break };
         if let Some((range, glyphs, added)) = widen_word(line, text, end - 1, seg, *extra) {
             line.splice(range, glyphs);
             *extra -= added;
