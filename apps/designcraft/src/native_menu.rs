@@ -28,6 +28,8 @@ pub struct NativeMenu {
     shown_for: (String, bool, bool),
     /// File › Open Recent, rebuilt when the list of recent files changes.
     recent: Option<RecentMenu>,
+    /// Type › Document Installed Fonts, rebuilt when the active document's own families change.
+    document_fonts: Option<DocumentFontsMenu>,
     /// The commands with key equivalents and the shortcut each was given: the menu is rebuilt
     /// when one changes, so a shortcut moved to another command leaves its old item.
     keys: Vec<(String, Option<String>)>,
@@ -39,6 +41,16 @@ struct RecentMenu {
     shown: Vec<String>,
     ids: Vec<String>,
     separator: Option<PredefinedMenuItem>,
+}
+
+struct DocumentFontsMenu {
+    submenu: Submenu,
+    /// The rows shown as (label, params), `None` without a document; `None` before the first refresh.
+    shown: Option<Option<Vec<(String, Value)>>>,
+    /// The native items standing for the families.
+    ids: Vec<String>,
+    /// The disabled "No Document Fonts" row, while it is shown.
+    empty: Option<MenuItem>,
 }
 
 /// Accelerator for "Cmd+Shift+]". Shortcuts the bar would never see, such as modifier-less ones
@@ -82,6 +94,7 @@ impl NativeMenu {
         let mut items = HashMap::new();
         let mut counter = 0usize;
         let mut recent = None;
+        let mut document_fonts = None;
         // Application menu: our own About splash (with the community links) instead of the stock
         // panel, and Settings… (Edit › Preferences… on the other platforms).
         let app_menu = Submenu::new("DesignCraft", true);
@@ -110,7 +123,7 @@ impl NativeMenu {
                 AppMenuItem::Appearance => {
                     let sub = Submenu::new(menu_title(app, menus::APPEARANCE), true);
                     let path = format!("DesignCraft/{}", menus::APPEARANCE);
-                    build(app, &sub, &menus::appearance_items(), &mut items, &mut counter, &path, &mut recent);
+                    build(app, &sub, &menus::appearance_items(), &mut items, &mut counter, &path, (&mut recent, &mut document_fonts));
                     app_menu.append(&sub)
                 }
                 AppMenuItem::Sep => app_menu.append(&PredefinedMenuItem::separator()),
@@ -123,7 +136,7 @@ impl NativeMenu {
         let _ = menu.append(&app_menu);
         for (title, entries) in menus::native_menu_tree() {
             let sub = Submenu::new(menu_title(app, title), true);
-            build(app, &sub, &entries, &mut items, &mut counter, title, &mut recent);
+            build(app, &sub, &entries, &mut items, &mut counter, title, (&mut recent, &mut document_fonts));
             let _ = menu.append(&sub);
         }
         menu.init_for_nsapp();
@@ -136,6 +149,7 @@ impl NativeMenu {
             .filter_map(|(id, sc)| sc.as_ref().filter(|sc| !recording && accel(sc).is_some()).map(|sc| (id.clone(), sc.clone())))
             .collect();
         let recent = recent.map(|submenu| RecentMenu { submenu, shown: Vec::new(), ids: Vec::new(), separator: None });
+        let document_fonts = document_fonts.map(|submenu| DocumentFontsMenu { submenu, shown: None, ids: Vec::new(), empty: None });
         Self {
             _menu: menu,
             items,
@@ -143,6 +157,7 @@ impl NativeMenu {
             last_refresh: 0.0,
             shown_for: (app.ui.language.clone(), designcraft_ui_egui::cjk_features(app), app.shortcut_recording()),
             recent,
+            document_fonts,
             keys,
         }
     }
@@ -183,6 +198,61 @@ impl NativeMenu {
         r.shown = app.session.prefs.recent_files.clone();
     }
 
+    /// Put the active document's own families in Type › Document Installed Fonts when they changed: one disabled "No
+    /// Document Fonts" row when it has none, the submenu disabled without a document. The rows' enabled state follows
+    /// `type.char` with every other item's.
+    fn refresh_document_fonts(&mut self, app: &DesignApp, ctx: &egui::Context) {
+        let Some(f) = self.document_fonts.as_mut() else { return };
+        // A document with fonts of its own: wait for the background read of its families rather than read them here.
+        let pending = app.session.active().is_some()
+            && designcraft_ui_egui::panels::font_scope(app) != 0
+            && designcraft_ui_egui::panels::font_sets(app, ctx, false).is_none();
+        if pending {
+            return;
+        }
+        let items = menus::document_font_items(app, ctx);
+        let rows: Option<Vec<(String, Value)>> = items.as_ref().map(|items| {
+            items
+                .iter()
+                .filter_map(|it| match it {
+                    Item::Cmd { label, params, .. } => Some((label.clone(), params.clone())),
+                    _ => None,
+                })
+                .collect()
+        });
+        if f.shown.as_ref() == Some(&rows) {
+            return;
+        }
+        for id in f.ids.drain(..) {
+            if let Some((_, _, Handle::Plain(item))) = self.items.remove(&id) {
+                let _ = f.submenu.remove(&item);
+            }
+        }
+        if let Some(row) = f.empty.take() {
+            let _ = f.submenu.remove(&row);
+        }
+        f.submenu.set_enabled(items.is_some());
+        match items {
+            Some(items) if items.is_empty() => {
+                let row = MenuItem::new(menu_title(app, menus::NO_DOCUMENT_FONTS), false, None);
+                let _ = f.submenu.append(&row);
+                f.empty = Some(row);
+            }
+            Some(items) => {
+                for (n, it) in items.into_iter().enumerate() {
+                    let Item::Cmd { label, id, params, .. } = it else { continue };
+                    let mid = format!("dc-docfont{n}");
+                    let item = MenuItem::with_id(mid.clone(), menus::native_label(&label), true, None);
+                    let _ = f.submenu.append(&item);
+                    self.items.insert(mid.clone(), (id, params, Handle::Plain(item)));
+                    f.ids.push(mid);
+                }
+            }
+            None => {}
+        }
+        f.shown = Some(rows);
+    }
+
     pub fn poll(&mut self, app: &mut DesignApp, ctx: &egui::Context) {
         app.poll_native_actions(ctx, || {
             loop {
@@ -216,6 +286,7 @@ impl NativeMenu {
             return;
         }
         self.refresh_recent(app);
+        self.refresh_document_fonts(app, ctx);
         for (cmd, params, h) in self.items.values() {
             let en = menus::native_menu_enabled(app, ctx, cmd);
             match h {
@@ -236,7 +307,7 @@ fn build(
     items: &mut HashMap<String, (String, Value, Handle)>,
     counter: &mut usize,
     path: &str,
-    recent: &mut Option<Submenu>,
+    (recent, document_fonts): (&mut Option<Submenu>, &mut Option<Submenu>),
 ) {
     for (i, e) in entries.iter().enumerate() {
         match e {
@@ -248,9 +319,12 @@ fn build(
             Item::Sub(label, children) => {
                 let sub = Submenu::new(menu_title(app, label), true);
                 let path = format!("{path}/{label}");
-                build(app, &sub, children, items, counter, &path, recent);
+                build(app, &sub, children, items, counter, &path, (&mut *recent, &mut *document_fonts));
                 if path == menus::OPEN_RECENT {
                     *recent = Some(sub.clone());
+                }
+                if path == menus::DOCUMENT_FONTS {
+                    *document_fonts = Some(sub.clone());
                 }
                 let _ = parent.append(&sub);
             }

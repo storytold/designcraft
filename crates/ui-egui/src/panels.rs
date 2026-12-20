@@ -39,6 +39,8 @@ use craft_font_manager::picker::{
     FamilySet, FilterLayout, FontFilters, FontPicker, FontPickerSettings, FontPreviewSize, FormatMarks, HostFontGroup, HostFontRow, SampleText,
 };
 
+use designcraft_fonts::{FamilyEntry, FamilySource};
+
 use crate::DesignApp;
 use crate::theme::Tokens;
 
@@ -567,61 +569,111 @@ fn note_selected_text(app: &mut DesignApp, ctx: &egui::Context) {
     edit_font_field_memory(ctx, |m| m.selected = Some((frame, text)));
 }
 
-/// Recently Added, as read last: the (scope, catalog generation) it was read for, and the families with a face whose
-/// file was added (created, else last modified) within [`ADDED_WITHIN`], as `FontFace::added` reads it.
-type RecentlyAdded = Option<((u32, u64), std::sync::Arc<Vec<String>>)>;
-
-static RECENTLY_ADDED: std::sync::Mutex<RecentlyAdded> = std::sync::Mutex::new(None);
-
-fn lock_recently_added() -> std::sync::MutexGuard<'static, RecentlyAdded> {
-    RECENTLY_ADDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+/// The families the font fields' sets and Type › Document Installed Fonts list, read from
+/// [`designcraft_fonts::ScopedFonts::family_entries`], so they hold the families `font.families {source: [..]}` returns.
+pub struct FontSets {
+    /// Every family the document sees, in Font menu order.
+    entries: Vec<FamilyEntry>,
+    /// Families with a font file added (created, else last modified) within [`ADDED_WITHIN`].
+    recently_added: Vec<String>,
+    /// Families with an installed face: the system's, the font store's or the app fonts folder's.
+    installed: Vec<String>,
+    /// Families with a face from the font store or the app fonts folder, or added while the app runs.
+    added: Vec<String>,
+    /// The document's own families.
+    document: Vec<String>,
 }
 
-/// The Recently Added families of the faces `faces` gives for `of` (scope, generation). Reading every file's date takes
-/// a while, so it is done on a background thread when `of` changes; the set is empty until then, and on the web, whose
-/// fonts have no files.
-fn recently_added(
-    ctx: &egui::Context,
-    of: (u32, u64),
-    faces: impl FnOnce() -> std::sync::Arc<[craft_font_catalog::FaceInfo]>,
-) -> std::sync::Arc<Vec<String>> {
-    let mut added = lock_recently_added();
-    if let Some((read, families)) = added.as_ref()
-        && *read == of
-    {
-        return families.clone();
+impl FontSets {
+    fn of(entries: Vec<FamilyEntry>) -> FontSets {
+        let names = |keep: &dyn Fn(&FamilyEntry) -> bool| entries.iter().filter(|e| keep(e)).map(|e| e.family.clone()).collect::<Vec<_>>();
+        FontSets {
+            recently_added: names(&|e| added_recently(e.added)),
+            installed: names(&|e| e.has_source(FamilySource::Installed)),
+            added: names(&|e| e.has_source(FamilySource::Added)),
+            document: names(&|e| e.has_source(FamilySource::Document)),
+            entries,
+        }
     }
-    *added = Some((of, std::sync::Arc::new(Vec::new())));
-    drop(added);
+
+    /// The active document's own families, in Font menu order.
+    pub fn document_families(&self) -> impl Iterator<Item = &FamilyEntry> {
+        self.entries.iter().filter(|e| e.has_source(FamilySource::Document))
+    }
+}
+
+/// Was a file added at `added` (seconds since the Unix epoch) within [`ADDED_WITHIN`]? The web's fonts have no files.
+fn added_recently(added: Option<u64>) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let (faces, ctx) = (faces(), ctx.clone());
+        let Some(at) = added else { return false };
+        // A date in the future is not an age.
+        (std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)).elapsed().is_ok_and(|age| age < ADDED_WITHIN)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = added;
+        false
+    }
+}
+
+/// What [`FontSets`] are read for: the font scope, the catalog generation and Show Font Names in English.
+type FontSetsKey = (u32, u64, bool);
+
+/// The font sets as read last: the key they were read for, and the sets, `None` while a background read runs.
+type FontSetsCache = Option<(FontSetsKey, Option<std::sync::Arc<FontSets>>)>;
+
+static FONT_SETS: std::sync::Mutex<FontSetsCache> = std::sync::Mutex::new(None);
+
+fn lock_font_sets() -> std::sync::MutexGuard<'static, FontSetsCache> {
+    FONT_SETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn font_sets_key(app: &DesignApp) -> FontSetsKey {
+    let generation = fonts(app).catalog_view().map_or_else(|| craft_font_catalog::Catalog::global().generation(), |v| v.generation());
+    (font_scope(app), generation, app.session.prefs.show_font_names_in_english)
+}
+
+/// The font sets of the active document's fonts. Reading them reads every font file's date, so on the desktop it is done
+/// on a background thread when the scope, the catalog or the language of the names changes, and this is `None` until it
+/// ends (then `ctx` repaints). With `wait`, a read not yet done is done here instead. The web's fonts have no files, so
+/// it reads them here.
+pub fn font_sets(app: &DesignApp, ctx: &egui::Context, wait: bool) -> Option<std::sync::Arc<FontSets>> {
+    let key = font_sets_key(app);
+    let mut cache = lock_font_sets();
+    match cache.as_ref() {
+        Some((of, Some(sets))) if *of == key => return Some(sets.clone()),
+        Some((of, None)) if *of == key && !wait => return None,
+        _ => {}
+    }
+    let read = move || std::sync::Arc::new(FontSets::of(designcraft_fonts::FontDb::global().scoped(key.0).family_entries(key.2)));
+    if wait || cfg!(target_arch = "wasm32") {
+        drop(cache);
+        let sets = read();
+        *lock_font_sets() = Some((key, Some(sets.clone())));
+        return Some(sets);
+    }
+    *cache = Some((key, None));
+    drop(cache);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let ctx = ctx.clone();
         let job = move || {
-            let mut families: Vec<String> = Vec::new();
-            for face in faces.iter() {
-                let Some(path) = &face.path else { continue };
-                if families.contains(&face.family) {
-                    continue;
-                }
-                let added = std::fs::metadata(path).ok().and_then(|meta| meta.created().or_else(|_| meta.modified()).ok());
-                if added.and_then(|t| t.elapsed().ok()).is_some_and(|age| age < ADDED_WITHIN) {
-                    families.push(face.family.clone());
-                }
-            }
-            let mut added = lock_recently_added();
-            // Another scope or generation was asked for since.
-            if added.as_ref().is_some_and(|(read, _)| *read == of) {
-                *added = Some((of, std::sync::Arc::new(families)));
-                drop(added);
+            let sets = read();
+            let mut cache = lock_font_sets();
+            // Another key was asked for since, or a waiting caller read these already.
+            if matches!(cache.as_ref(), Some((of, None)) if *of == key) {
+                *cache = Some((key, Some(sets)));
+                drop(cache);
                 ctx.request_repaint();
             }
         };
-        // Without a thread to spare the set stays empty.
-        let _ = std::thread::Builder::new().name("font-recently-added".into()).spawn(job);
+        // Without a thread to spare the sets stay empty until a caller waits for them.
+        let _ = std::thread::Builder::new().name("font-sets".into()).spawn(job);
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (faces, ctx);
-    std::sync::Arc::new(Vec::new())
+    let _ = ctx;
+    None
 }
 
 /// What a font field shows besides its family.
@@ -643,9 +695,9 @@ enum FontFieldPicked {
 
 /// A font field: the shared font picker over the fonts the active document sees (its own ahead of the shared ones), in
 /// `at` or in the flow. A family installed in two technologies lists as `"<family> (TT)"` and `"<family> (OTF)"`, and a
-/// pick stores that name, which the fonts resolve within its technology. Its list has the filter chips with Recently
-/// Added, the format icons, the sample texts of
-/// [`FONT_SAMPLES`] and the selected text as its preview. Returns what was picked, and the settings when the pass
+/// pick stores that name, which the fonts resolve within its technology. Its list has the filter chips with the sets
+/// Recently Added, Installed Fonts, Added Fonts and Document Fonts ([`font_sets`]), the format icons, the sample texts
+/// of [`FONT_SAMPLES`] and the selected text as its preview. Returns what was picked, and the settings when the pass
 /// changed them (stars, recent fonts, the sample text and size), for the caller to store.
 fn show_font_field(
     app: &DesignApp,
@@ -664,9 +716,18 @@ fn show_font_field(
     let fonts = fonts(app);
     let catalog = craft_font_catalog::Catalog::global();
     let view = fonts.catalog_view();
-    let generation = view.as_ref().map_or_else(|| catalog.generation(), |v| v.generation());
-    let added = recently_added(&ctx, (font_scope(app), generation), || view.as_ref().map_or_else(|| catalog.faces(), |v| v.faces()));
-    let sets = [FamilySet::new("recentlyAdded", crate::i18n::tr(lang, "Recently Added").to_owned(), &added)];
+    // Empty until the background read ends.
+    let read = font_sets(app, &ctx, false);
+    let set = |of: fn(&FontSets) -> &[String]| read.as_deref().map_or(&[][..], of);
+    let document = set(|s| s.document.as_slice());
+    let sets = [
+        FamilySet::new("recentlyAdded", crate::i18n::tr(lang, "Recently Added").to_owned(), set(|s| s.recently_added.as_slice())),
+        FamilySet::new("installed", crate::i18n::tr(lang, "Installed Fonts").to_owned(), set(|s| s.installed.as_slice())),
+        FamilySet::new("added", crate::i18n::tr(lang, "Added Fonts").to_owned(), set(|s| s.added.as_slice())),
+        FamilySet::new("document", crate::i18n::tr(lang, "Document Fonts").to_owned(), document)
+            .enabled(!document.is_empty())
+            .hint(crate::i18n::tr(lang, "This document has no fonts of its own").to_owned()),
+    ];
     let sample = memory.selected.and_then(|(_, text)| text).unwrap_or_else(|| crate::i18n::tr(lang, "Sample").to_owned());
     let labels: Vec<String> = FONT_SAMPLES.iter().map(|(_, label)| crate::i18n::tr(lang, label).to_owned()).collect();
     let samples: Vec<SampleText<'_>> = FONT_SAMPLES

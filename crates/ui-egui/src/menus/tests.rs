@@ -4139,6 +4139,34 @@ fn open_recent_lists_the_files_then_clear() {
     assert!(menu_enabled(&app, "app.openRecent"));
 }
 
+/// Type › Document Installed Fonts lists the active document's own family; choosing it sets the selected text's family,
+/// and one undo puts the text's family back.
+#[test]
+fn document_installed_fonts_applies_a_document_family_in_one_undo_step() {
+    const FAMILY: &str = "Menu Document Own Serif";
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 5})).unwrap();
+    let font = designcraft_fonts::testing::font_with(FAMILY, &['H', 'e', 'l', 'o']).unwrap();
+    let file = json!({"path": "Document Fonts/Own.ttf", "base64": designcraft_engine::cmd::base64_encode(&font)});
+    app.run("font.loadDocumentFonts", json!({"files": [file]})).unwrap();
+    let family = |app: &mut DesignApp| crate::panels::text_attrs(app).map(|a| a["chars"]["fontFamily"].clone());
+    let before = family(&mut app);
+    assert!(before.is_some() && before != Some(json!(FAMILY)), "{before:?}");
+    let sub = menu_bar_submenu(&menu_tree(), super::tree::DOCUMENT_FONTS).expect("Type › Document Installed Fonts");
+    let mut h = open_menu(&mut app, vec![("Type", vec![sub])], egui::vec2(600.0, 400.0));
+    let head = h.query_by_label("Document Installed Fonts").expect("the submenu row").rect();
+    h.hover_at(head.center());
+    h.run_steps(4);
+    let row = shown_rect(&h, Role::MenuItem, FAMILY).expect("the document's family is listed");
+    click(&mut h, row.center());
+    drop(h);
+    assert_eq!(family(&mut app), Some(json!(FAMILY)), "choosing the row sets the text's family");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(family(&mut app), before, "one undo puts the family back");
+}
+
 /// A recent file that is gone says so in an alert (and the start screen still lists it).
 #[test]
 fn open_recent_of_a_missing_file_alerts_and_the_start_screen_lists_recent_files() {
