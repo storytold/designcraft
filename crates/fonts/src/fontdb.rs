@@ -122,6 +122,7 @@ pub struct FontDb {
 
 mod db;
 mod document;
+mod entries;
 mod face;
 mod fallback;
 mod names;
@@ -130,6 +131,7 @@ mod scoped;
 mod system;
 
 pub use document::{is_document_font_name, is_unsupported_document_font_name};
+pub use entries::{FamilyEntry, FamilySource, Technology};
 #[cfg(test)]
 pub(crate) use face::last_resort_face;
 pub use face::{

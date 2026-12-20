@@ -327,9 +327,10 @@ impl Family<'_> {
     fn entry(&self, faces: &[&Face<'_>], duplicate: Option<Technology>, english: bool) -> FamilyEntry {
         let info = FamilyInfo { family: self.name.clone(), group: self.group, native: self.native.clone() };
         let suffixed = |name: &str| duplicate.map_or_else(|| name.to_string(), |t| format!("{name} ({})", t.suffix()));
-        let regular = faces.iter().find(|f| f.style == "regular").or_else(|| {
-            faces.iter().min_by(|a, b| a.italic.cmp(&b.italic).then(a.weight.total_cmp(&b.weight)).then(a.style.cmp(&b.style)))
-        });
+        let regular = faces
+            .iter()
+            .find(|f| f.style == "regular")
+            .or_else(|| faces.iter().min_by(|a, b| a.italic.cmp(&b.italic).then(a.weight.total_cmp(&b.weight)).then(a.style.cmp(&b.style))));
         let styles: HashSet<&str> = faces.iter().map(|f| f.style.as_str()).collect();
         let present: HashSet<FamilySource> = faces.iter().flat_map(|f| f.sources.iter().copied()).collect();
         let mut files: Vec<&std::path::Path> = faces.iter().filter_map(|f| f.file).collect();

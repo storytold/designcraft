@@ -177,6 +177,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:type.createOutlines",
             "ui:app.findFontDialog",
             "cmd:font.reload",
+            "ui:app.openAppFontsFolder",
             ">Change Case",
             "cmd:type.changeCase|UPPERCASE|{\"case\": \"upper\"}",
             "cmd:type.changeCase|lowercase|{\"case\": \"lower\"}",

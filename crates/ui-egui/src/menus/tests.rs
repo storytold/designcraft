@@ -2981,6 +2981,7 @@ fn the_type_menu_follows_indesigns_order() {
         "Create Outlines",
         "Find/Replace Font…",
         "Reload Fonts",
+        "Open App Fonts Folder…",
         "Change Case >",
         "-",
         "Type on a Path >",

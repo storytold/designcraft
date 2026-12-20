@@ -3,13 +3,13 @@ use craft_font_catalog::{FaceInfo, Source};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::db::NEXT_SCOPE;
+#[cfg(not(target_arch = "wasm32"))]
+use super::document::unsupported_font_note;
 use super::face::FontFace;
 #[cfg(not(target_arch = "wasm32"))]
 use super::face::{
     DocumentFonts, FontBytes, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES, MAX_DOCUMENT_FONTS_TOTAL, enumerate_faces, make_face,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::document::unsupported_font_note;
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SYSTEM_FALLBACKS;
 #[cfg(not(target_arch = "wasm32"))]
@@ -319,9 +319,8 @@ impl FontDb {
     /// [`FontSource::Installed`].
     #[cfg(not(target_arch = "wasm32"))]
     fn installed_source(&self, path: std::path::PathBuf) -> FontSource {
-        let in_app_folder = self
-            .app_fonts_dir()
-            .is_some_and(|dir| path.starts_with(&dir) || std::fs::canonicalize(&dir).is_ok_and(|real| path.starts_with(real)));
+        let in_app_folder =
+            self.app_fonts_dir().is_some_and(|dir| path.starts_with(&dir) || std::fs::canonicalize(&dir).is_ok_and(|real| path.starts_with(real)));
         if in_app_folder { FontSource::App(path) } else { FontSource::Installed(path) }
     }
 

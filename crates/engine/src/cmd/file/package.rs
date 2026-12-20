@@ -75,9 +75,8 @@ fn folder_fonts<'a>(paths: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a str
         let p = parts(p);
         p.len() >= 2 && p.get(p.len() - 2).is_some_and(|f| f.eq_ignore_ascii_case(DOCUMENT_FONTS_FOLDER))
     };
-    let fonts = paths.filter(|p| {
-        (is_document_font_name(p) || is_unsupported_document_font_name(p)) && !parts(p).last().is_some_and(|n| n.starts_with("._"))
-    });
+    let fonts =
+        paths.filter(|p| (is_document_font_name(p) || is_unsupported_document_font_name(p)) && !parts(p).last().is_some_and(|n| n.starts_with("._")));
     let named: Vec<&str> = fonts.clone().filter(in_folder).collect();
     if named.is_empty() { fonts.collect() } else { named }
 }

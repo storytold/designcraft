@@ -2442,6 +2442,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Redefine Character Style", "הגדרה מחדש של סגנון תו"),
     ("Redefine Paragraph Style", "הגדרה מחדש של סגנון פסקה"),
     ("Reload Fonts", "טעינה מחדש של גופנים"),
+    ("Open App Fonts Folder…", "פתיחת תיקיית הגופנים של היישום…"),
     ("Remove Frame from Thread", "הסרת מסגרת משרשור הטקסט"),
     ("Reorder Objects", "סידור אובייקטים מחדש"),
     ("Resize Row or Column", "שינוי גודל שורה או עמודה"),

@@ -70,9 +70,9 @@ pub(super) fn legacy_family_differs(font: &skrifa::FontRef<'_>) -> bool {
 /// one family and style with different PostScript names are two fonts (a TrueType and a CFF
 /// copy of a family), both kept; the PostScript name doesn't count when either has none.
 pub(super) fn has_face(faces: &[Arc<FontFace>], family: &str, style: &str, postscript: Option<&str>) -> bool {
-    faces.iter().any(|f| {
-        f.family.eq_ignore_ascii_case(family) && f.style.eq_ignore_ascii_case(style) && same_postscript(f.postscript_name(), postscript)
-    })
+    faces
+        .iter()
+        .any(|f| f.family.eq_ignore_ascii_case(family) && f.style.eq_ignore_ascii_case(style) && same_postscript(f.postscript_name(), postscript))
 }
 
 /// Are `a` and `b` one face, as [`has_face`] tells them apart?

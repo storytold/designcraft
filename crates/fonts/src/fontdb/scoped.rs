@@ -1,6 +1,6 @@
+use super::entries::Technology;
 #[cfg(test)]
 use super::face::{BUNDLED, FontSource, enumerate_faces};
-use super::entries::Technology;
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
 use super::names::{

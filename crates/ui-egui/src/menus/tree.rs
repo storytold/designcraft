@@ -280,7 +280,11 @@ fn command_row(app: &DesignApp, ui: &mut egui::Ui, label: &str, id: &str, params
         "window.resetWorkspace" => format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace)),
         _ => crate::i18n::tr(lang, label).to_owned(),
     };
-    let mut row = MenuItem::new(row_label(&label)).enabled(menu_enabled(app, id));
+    let enabled = menu_enabled(app, id);
+    let mut row = MenuItem::new(row_label(&label)).enabled(enabled);
+    if !enabled && let Some(reason) = super::run::disabled_reason(id) {
+        row = row.disabled_reason(crate::i18n::tr(lang, reason).to_owned());
+    }
     if let Some(on) = checked(app, id, params) {
         // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
         row = if matches!(id, "window.theme" | "window.appearanceMode") { row.radio_mark(on) } else { row.check(on) };

@@ -1,9 +1,9 @@
 use super::face::{BUNDLED, FontBytes, FontFace, FontSource, enumerate_faces, make_face};
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SysFallback;
-use super::names::{file_postscript_name, has_face};
 #[cfg(not(target_arch = "wasm32"))]
 use super::names::has_wws_family;
+use super::names::{file_postscript_name, has_face};
 use super::outline::font_outline;
 use super::scoped::ScopedFonts;
 use super::system::{AppDirs, system_font_dirs};

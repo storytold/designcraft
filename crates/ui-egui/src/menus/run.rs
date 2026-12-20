@@ -1598,7 +1598,8 @@ fn open_app_fonts_folder(app: &mut DesignApp) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     designcraft_engine::io::create_dir_all(&dir)
         .map_err(|e| crate::i18n::tr(&lang, "Couldn't create the app fonts folder: {error}").replace("{error}", &e))?;
-    let open = app.services.open_path.as_mut().ok_or_else(|| "app.openAppFontsFolder: folders can't be shown with the system's opener here".to_string())?;
+    let open =
+        app.services.open_path.as_mut().ok_or_else(|| "app.openAppFontsFolder: folders can't be shown with the system's opener here".to_string())?;
     open(&dir, false)?;
     Ok(json!({"path": dir.to_string_lossy()}))
 }
