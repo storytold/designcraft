@@ -1069,10 +1069,30 @@ fn pin_table_style(before: &designcraft_doc::Styles, styles: &mut designcraft_do
     *style = own;
 }
 
+/// The catalogs `before` with the cell styles `cells` and table styles `tables` as `after` pins
+/// them, for [`follow_styles`] to compare against. A pinned style then resolves the same on both
+/// sides, so its cells and tables stay as they are: a new cell's values that pinning gives the
+/// attributes only the new parent sets must not replace a cell's own values, its paragraph
+/// styles or a table border.
+fn with_pinned(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles, cells: &[String], tables: &[String]) -> designcraft_doc::Styles {
+    let mut from = before.clone();
+    for c in from.cell.iter_mut().filter(|c| cells.contains(&c.name)) {
+        if let Some(pinned) = after.cell.iter().find(|p| p.name == c.name) {
+            *c = pinned.clone();
+        }
+    }
+    for t in from.table.iter_mut().filter(|t| tables.contains(&t.name)) {
+        if let Some(pinned) = after.table.iter().find(|p| p.name == t.name) {
+            *t = pinned.clone();
+        }
+    }
+    from
+}
+
 /// `style.cell.delete`: the cells using the style, the table styles naming it and the styles
 /// based on it take `replaceWith` (default [None], which keeps the cells' look unless
 /// `preserveFormatting` is false). The styles based on it, and a replacement based on it, keep
-/// their look ([`pin_cell_style`]).
+/// their look ([`pin_cell_style`]), and the cells on them stay as they are ([`with_pinned`]).
 pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.delete";
     let (name, repl, strip) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
@@ -1092,9 +1112,12 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if detach {
             pin_cell_style(&before.cell, &mut st.cell, &repl, parent.clone().filter(|b| *b != repl));
         }
-        let children: Vec<String> = st.cell.iter().filter(|c| c.based_on.as_deref() == Some(name.as_str())).map(|c| c.name.clone()).collect();
-        for child in children {
-            pin_cell_style(&before.cell, &mut st.cell, &child, Some(repl.clone()));
+        let mut pinned: Vec<String> = st.cell.iter().filter(|c| c.based_on.as_deref() == Some(name.as_str())).map(|c| c.name.clone()).collect();
+        for child in &pinned {
+            pin_cell_style(&before.cell, &mut st.cell, child, Some(repl.clone()));
+        }
+        if detach {
+            pinned.push(repl.clone());
         }
         for t in &mut st.table {
             for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
@@ -1112,7 +1135,8 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         // look under [None] too, unless formatting is stripped.
         let follow =
             Follow { cell: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), keep_cell_look: keep_look && !strip, ..Follow::default() };
-        follow_styles(d, &before, follow);
+        let from = with_pinned(&before, &d.styles, &pinned, &[]);
+        follow_styles(d, &from, follow);
         if keep_look {
             let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
             change_document_tables(
@@ -1135,7 +1159,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// `style.table.delete`: the tables using the style and the styles based on it take
 /// `replaceWith` (default [Basic Table], which keeps the tables' look unless `preserveFormatting`
 /// is false). The styles based on it, and a replacement based on it, keep their look
-/// ([`pin_table_style`]).
+/// ([`pin_table_style`]), and the tables on them stay as they are ([`with_pinned`]).
 pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.delete";
     let (name, repl, strip) = delete_params(p, ID, designcraft_doc::BASIC_TABLE)?;
@@ -1151,9 +1175,12 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if detach {
             pin_table_style(&before, st, &repl, parent.clone().filter(|b| *b != repl));
         }
-        let children: Vec<String> = st.table.iter().filter(|t| t.based_on.as_deref() == Some(name.as_str())).map(|t| t.name.clone()).collect();
-        for child in children {
-            pin_table_style(&before, st, &child, Some(repl.clone()));
+        let mut pinned: Vec<String> = st.table.iter().filter(|t| t.based_on.as_deref() == Some(name.as_str())).map(|t| t.name.clone()).collect();
+        for child in &pinned {
+            pin_table_style(&before, st, child, Some(repl.clone()));
+        }
+        if detach {
+            pinned.push(repl.clone());
         }
         st.table.retain(|t| t.name != name);
         if st.default_table == name {
@@ -1164,7 +1191,8 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         // and directly applied cell styles.
         let keep_look = repl == designcraft_doc::BASIC_TABLE;
         // The tables on the deleted style take another replacement, keeping their overrides.
-        follow_styles(d, &before, Follow { table: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
+        let from = with_pinned(&before, &d.styles, &[], &pinned);
+        follow_styles(d, &from, Follow { table: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
         if keep_look {
             let gone = before.resolve_table_style(&name);
             change_document_tables(
@@ -1563,10 +1591,11 @@ mod style_tests {
     }
 
     #[test]
-    fn deleting_a_style_updates_styles_based_on_it_beyond_the_resolver_depth() {
+    fn deleting_a_style_leaves_cells_on_styles_beyond_the_resolver_depth_as_they_were() {
         let (mut s, sid) = with_table();
         // Root (fill [Black]) <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep
         // takes its parent, T20 resolves through Root, which was beyond the resolver's 32 levels before.
+        // The cell on T20 doesn't use the deleted style, so it keeps its look.
         s.execute("style.cell.create", &json!({"name": "Root", "fill": "[Black]"})).unwrap();
         s.execute("style.cell.create", &json!({"name": "Gone", "basedOn": "Root"})).unwrap();
         let mut prev = "Gone".to_string();
@@ -1582,8 +1611,12 @@ mod style_tests {
         s.execute("style.cell.apply", &json!({"name": "T20"})).unwrap();
         assert_ne!(table(&s, sid).cell(0, 0).unwrap().fill, "[Black]");
 
+        let before = table(&s, sid).cell(0, 0).unwrap().fill.clone();
+
         s.execute("style.cell.delete", &json!({"name": "Gone", "replaceWith": "Keep"})).unwrap();
-        assert_eq!(table(&s, sid).cell(0, 0).unwrap().fill, "[Black]");
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().fill, before);
+        let keep = s.doc().unwrap().doc.styles.cell.iter().find(|c| c.name == "Keep").cloned().unwrap();
+        assert_eq!(keep.based_on.as_deref(), Some("Root"), "the replacement takes the deleted style's parent");
     }
 
     #[test]
