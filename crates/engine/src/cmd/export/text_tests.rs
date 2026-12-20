@@ -520,6 +520,7 @@ fn a_group_holding_a_button_is_not_an_effects_image() {
     let (fx, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
     assert_eq!(n, 0);
     assert!(fx.is_none_or(|fx| fx.item(g).is_some()), "the group is still there");
+    assert_eq!(super::flatten::interactive_effects_kept(&s.doc().unwrap().doc, &Default::default()), 1, "the export says the effects are left out");
 }
 
 /// The backdrop a level blend mode is matted against follows the renderer's order: an object on

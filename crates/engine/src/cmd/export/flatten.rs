@@ -180,6 +180,19 @@ fn effects_image(
     raster_effects_within(it) && !threaded_within(d, it, 0) && !interactive_within(it) && !skip.contains_key(&it.id)
 }
 
+/// Spread objects whose soft or level effects stay undrawn because the object holds a button or
+/// form field, which an effects image would lose: the export says so.
+pub(super) fn interactive_effects_kept(
+    d: &designcraft_doc::Document,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+) -> usize {
+    d.spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .filter(|it| !it.hidden && !skip.contains_key(&it.id) && raster_effects_within(it) && interactive_within(it))
+        .count()
+}
+
 /// Whether `it` or an object a printing render draws inside it is a button or form field.
 fn interactive_within(it: &designcraft_doc::Item) -> bool {
     let mut found = false;
