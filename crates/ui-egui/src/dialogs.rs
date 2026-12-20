@@ -4894,6 +4894,17 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
                 return Err(refusal.to_owned());
             }
+            // A user word that isn't one is refused here too, before any preference applies.
+            if d.fields.contains_key("userWords")
+                && let Some(bad) =
+                    d.s("userWords").lines().map(str::trim).find(|w| !w.is_empty() && !designcraft_engine::cmd::spelling::is_list_word(w))
+            {
+                let refusal =
+                    crate::i18n::tr(&app.ui.language, "A user dictionary word is a single word of at most 64 letters:").to_string() + " " + bad;
+                d.fields.insert("status".into(), json!(refusal));
+                app.ui.dialog = Some(d);
+                return Err(refusal);
+            }
             let mut prefs = json!({"scaleStrokes": d.b("scaleStrokes"), "dimensionsIncludeStroke": d.b("dimensionsIncludeStroke"), "transformationsAreTotals": d.b("transformationsAreTotals"), "absolutePageNumbers": d.b("absolutePageNumbers"), "highlightHj": d.b("highlightHj"), "highlightKeeps": d.b("highlightKeeps"), "highlightCustomTracking": d.b("highlightCustomTracking"), "highlightSubstitutedFonts": d.b("highlightSubstitutedFonts"), "richBlackOutput": d.b("richBlackOutput"), "typographersQuotes": d.b("typographersQuotes"), "showFontNamesInEnglish": d.b("showFontNamesInEnglish"), "smartTextReflow": d.b("smartTextReflow"),
                     "autocorrect": d.b("autocorrect"), "showAddedText": d.b("showAddedText"), "showNoteAnchors": d.b("showNoteAnchors"),
                     "recoveryMinutes": d.n("recoveryMinutes").unwrap_or(0.5), "linkTextFiles": d.b("linkTextFiles"),

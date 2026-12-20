@@ -228,14 +228,20 @@ struct StartsEntry {
 
 /// The compose-signature input for the word lists hyphenation reads besides the document's own
 /// exceptions: which lists compose (Compose Using) and, when the user dictionaries take part,
-/// their generation. Changing either recomposes the story.
+/// their exception entries (not their added, removed or ignored words, which hyphenation ignores).
+/// Changing either recomposes the story.
 fn hyphenation_word_lists(doc: &Document) -> usize {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let using = doc.settings.compose_using;
     using.hash(&mut h);
     if using != designcraft_doc::ComposeUsing::Document {
-        doc.dictionaries.generation.hash(&mut h);
+        for d in &doc.dictionaries.dictionaries {
+            if !d.exceptions.is_empty() {
+                d.language.hash(&mut h);
+                d.exceptions.hash(&mut h);
+            }
+        }
     }
     h.finish() as usize
 }

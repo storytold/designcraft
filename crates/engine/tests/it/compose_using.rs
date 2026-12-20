@@ -39,7 +39,15 @@ fn compose_using_picks_the_exceptions_that_break_a_word() {
     let user = compose_using(&mut s, story, "userDictionary");
     assert!(both < WORD.len() as u64, "the word breaks inside: {both}");
     assert_eq!(both, document, "under both, the document's entry wins");
-    assert_ne!(user, document, "the user dictionary's entry breaks the word at a different place");
+    assert!(
+        document < user && user < WORD.len() as u64,
+        "the user dictionary's break comes later in the word than the document's, inside it: {document} {user}"
+    );
+
+    s.set_user_dictionaries(UserDictionaries::default());
+    let none = compose_using(&mut s, story, "userDictionary");
+    assert_ne!(user, none, "the user dictionary's entry changes where the word breaks");
+    s.set_user_dictionaries(user_dictionary());
 
     compose_using(&mut s, story, "both");
     let dir = tempfile::tempdir().unwrap();

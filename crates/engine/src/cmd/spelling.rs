@@ -95,7 +95,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         Listed::Removed => (&mut d.removed_words, &mut d.user_words),
                     };
                     this.clone_from(&words);
-                    other.retain(|w| !words.contains(w));
+                    let folded: HashSet<String> = words.iter().map(|w| fold(w)).collect();
+                    other.retain(|w| !folded.contains(&fold(w)));
+                    if list == Listed::Removed {
+                        // An exception is an added word, so a removed word takes its exception away.
+                        d.hyphenation_exceptions.retain(|e| !folded.contains(&fold(&exception_word(e))));
+                    }
                     Ok(json!({"words": words.len()}))
                 })
             }
@@ -119,7 +124,8 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let w = list_word("spelling.addWord", str_param(p, "word").unwrap_or(""))?;
                 s.edit(|d, _| {
-                    d.removed_words.retain(|r| *r != w);
+                    let folded = fold(&w);
+                    d.removed_words.retain(|r| fold(r) != folded);
                     if !d.user_words.contains(&w) {
                         d.user_words.push(w.clone());
                     }
@@ -291,6 +297,11 @@ fn list_word(command: &str, word: &str) -> Result<String> {
     craft_proof::custom_word(word).ok_or_else(|| bad(command, format!("{word} isn't a single word of at most 64 letters")))
 }
 
+/// Whether `word`, trimmed, is a word a document word list can hold (the rule `spelling.setWords` applies).
+pub fn is_list_word(word: &str) -> bool {
+    craft_proof::custom_word(word.trim()).is_some()
+}
+
 /// The document word list a command's `list` names: `added` (the default) or `removed`.
 fn word_list(command: &str, p: &Value) -> Result<Listed> {
     match str_param(p, "list") {
@@ -442,14 +453,26 @@ pub fn merge_user_dictionaries(doc: &mut Document, user: &UserDictionaries) -> M
     // The words of the document's exceptions, and the words its lists already decide (an
     // exception's word counts as added), folded.
     let mut excepted: HashSet<String> = doc.hyphenation_exceptions.iter().map(|e| fold(&exception_word(e))).collect();
-    let mut listed: HashSet<String> = doc.user_words.iter().chain(&doc.removed_words).map(|w| fold(w)).chain(excepted.iter().cloned()).collect();
+    let mut removed: HashSet<String> = doc.removed_words.iter().map(|w| fold(w)).collect();
+    let mut listed: HashSet<String> = doc.user_words.iter().map(|w| fold(w)).chain(removed.iter().cloned()).chain(excepted.iter().cloned()).collect();
     for d in dictionaries {
         for entry in &d.exceptions {
             let word = fold(&exception_word(entry));
-            if !word.is_empty() && excepted.insert(word.clone()) {
-                listed.insert(word);
+            // The document's removed words win: a word is never in both lists.
+            if word.is_empty() || removed.contains(&word) || !excepted.insert(word.clone()) {
+                continue;
+            }
+            listed.insert(word.clone());
+            if designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some() {
                 doc.hyphenation_exceptions.push(entry.trim().to_owned());
                 counts.exceptions += 1;
+            } else {
+                // No `~`: a plain added word, not a never-hyphenate entry.
+                excepted.remove(&word);
+                if !doc.user_words.iter().any(|w| fold(w) == word) {
+                    doc.user_words.push(word);
+                    counts.added += 1;
+                }
             }
         }
         for (words, list, count) in [(&d.added, Listed::Added, &mut counts.added), (&d.removed, Listed::Removed, &mut counts.removed)] {
@@ -460,7 +483,10 @@ pub fn merge_user_dictionaries(doc: &mut Document, user: &UserDictionaries) -> M
                 }
                 match list {
                     Listed::Added => doc.user_words.push(word),
-                    Listed::Removed => doc.removed_words.push(word),
+                    Listed::Removed => {
+                        removed.insert(word.clone());
+                        doc.removed_words.push(word);
+                    }
                 }
                 *count += 1;
             }
@@ -560,7 +586,7 @@ fn paragraph_issues(
             for (a, b) in craft_proof::words(part) {
                 let (start, end) = (offset + a, offset + b);
                 let removed = text.get(start..end).is_some_and(|word| lists.decide(word, chain_of(start)) == Some(Listed::Removed));
-                if removed && !issues.iter().any(|issue| issue.start == start && issue.end == end) {
+                if removed && !issues.iter().any(|issue| issue.start <= start && end <= issue.end) {
                     issues.push(craft_proof::Issue {
                         start,
                         end,
