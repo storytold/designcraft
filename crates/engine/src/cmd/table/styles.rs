@@ -1028,18 +1028,19 @@ fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_d
     let nc = t.columns.len();
     for r in 0..t.rows.len() {
         for c in 0..nc {
-            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()) else { continue };
+            let Some((held, unlinked)) = t.cells.get(r * nc + c).map(|cell| (cell.style.clone(), cell.unlinked)) else { continue };
             let mut chain = style.region_styles(t, r, c);
             if names.contains(&&held) {
                 // The cell holds the highest-precedence style it got, applied over the lower ones.
                 chain.retain(|n| *n != held);
                 chain.push(held);
-            } else if !held.is_empty() {
-                // A cell style applied to the cell itself stays.
+            } else if !held.is_empty() || unlinked {
+                // A cell style applied to the cell itself stays, and a cell whose link was broken
+                // holds no style's formatting.
                 continue;
             }
-            // A cell without a style name (as IDML import leaves a cell the file gives no cell
-            // style) holds the region styles its place gives it.
+            // A linked cell without a style name (as IDML import leaves a cell the file gives no
+            // cell style) holds the region styles its place gives it.
             let chain: Vec<_> = chain.iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
             if let Some(cell) = t.cells.get_mut(r * nc + c) {
                 strip_cell_styles(&chain, cell);
