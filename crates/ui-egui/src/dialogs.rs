@@ -4919,6 +4919,16 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
     Ok(Value::Null)
 }
 
+/// Preferences › File Handling › Links: only the choices the dialog shows go into `prefs`.
+fn link_choices(d: &Dialog, prefs: &mut Value) {
+    for (key, values) in [("relinkFolder", &["original", "recent", "document"][..]), ("findMissingLinks", &["auto", "ask", "off"][..])] {
+        let choice = d.s(key);
+        if values.contains(&choice.as_str()) {
+            prefs[key] = json!(choice);
+        }
+    }
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -4952,13 +4962,7 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
                 prefs["saveFormat"] = json!(format);
             }
-            // Links (File Handling): only the choices the dialog shows.
-            if let Some(folder) = Some(d.s("relinkFolder")).filter(|f| ["original", "recent", "document"].contains(&f.as_str())) {
-                prefs["relinkFolder"] = json!(folder);
-            }
-            if let Some(find) = Some(d.s("findMissingLinks")).filter(|f| ["auto", "ask", "off"].contains(&f.as_str())) {
-                prefs["findMissingLinks"] = json!(find);
-            }
+            link_choices(&d, &mut prefs);
             // No document open: the Units & Increments new documents start with, saved with the
             // rest in one `prefs.set` (which checks everything before it changes anything). A value
             // that doesn't read, or that it refuses, keeps the dialog open to be fixed, with no

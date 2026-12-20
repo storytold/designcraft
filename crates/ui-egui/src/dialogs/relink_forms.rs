@@ -35,11 +35,6 @@ pub(crate) fn title(id: &str) -> &'static str {
     if id == UNLINK_MISSING { "Unlink" } else { "Relink File Extension" }
 }
 
-/// The label of the dialog's accept button (an i18n key), where it isn't OK.
-pub(crate) fn accept_label(id: &str) -> Option<&'static str> {
-    (id == UNLINK_MISSING).then_some("Unlink")
-}
-
 fn tr(app: &DesignApp, s: &str) -> String {
     crate::i18n::tr(&app.ui.language, s).to_owned()
 }
