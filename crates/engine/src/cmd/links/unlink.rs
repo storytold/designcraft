@@ -87,7 +87,8 @@ fn own_asset(d: &mut Document, iid: ItemId, aid: AssetId, mut fresh: Asset, only
 fn unlinked(a: &Asset, document: Option<&Path>, images: &mut ImageChecks) -> Result<(Asset, Option<String>)> {
     let mut out = a.clone();
     let mut warning = None;
-    if a.storage == Storage::Embedded {
+    // An embedded graphic with a link and no bytes (an IDML link that was never read) is missing.
+    if a.storage == Storage::Embedded && !(a.link.is_some() && a.data.is_empty()) {
         if a.link.is_none() {
             return Err(bad(ID, format!("{} isn't linked", a.name)));
         }
