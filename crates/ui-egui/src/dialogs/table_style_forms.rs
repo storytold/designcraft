@@ -261,6 +261,8 @@ fn stroke_value(s: &CellStroke) -> Map<String, Value> {
     v.insert("type".into(), serde_json::to_value(s.kind.clone()).unwrap_or(Value::Null));
     v.insert("gapColor".into(), json!(s.gap_color));
     v.insert("gapTint".into(), json!(s.gap_tint));
+    v.insert("overprint".into(), json!(s.overprint));
+    v.insert("gapOverprint".into(), json!(s.gap_overprint));
     v
 }
 
@@ -360,11 +362,14 @@ fn edges_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool, (key, sa
     let chosen = d.fields.get(&choice_key).and_then(Value::as_str).unwrap_or(EDGES[0].0);
     let i = EDGES.iter().position(|(k, _)| chosen == *k).unwrap_or(0);
     let edge_salt = format!("{salt}_{}", EDGES[i].0);
-    let (shown, set) = edge_shown(d, key, &own[i], &inherited[i], i);
+    let (mut shown, set) = edge_shown(d, key, &own[i], &inherited[i], i);
     if let Some(on) = toggle(ui, &format!("{edge_salt}_ignore"), &tr(app, "(Ignore)"), Some(!set), true) {
         put_edge(d, key, i, if on { Value::Null } else { json!({}) });
         return;
     }
+    // The overprint flags go along with an edit but are not offered here: without the keys the fields leave them out.
+    shown.remove("overprint");
+    shown.remove("gapOverprint");
     if shown.is_empty() {
         return;
     }

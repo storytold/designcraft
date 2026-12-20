@@ -256,7 +256,8 @@ impl Table {
         self.insert_rows(body.end, add);
         // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
         let nc = self.ncols();
-        let row = self.rows[last].clone();
+        // The added rows don't repeat its Start Row option.
+        let row = Row { start: StartParagraph::Anywhere, ..self.rows[last].clone() };
         for r in body.end..body.end + add {
             self.rows[r] = row.clone();
             for c in 0..nc {

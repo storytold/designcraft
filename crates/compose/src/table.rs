@@ -680,12 +680,22 @@ fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::o
 }
 
 /// Whether a table fragment in the cursor's column that does not end the body shows the footer
-/// rows. Its neighbour is the column the table would continue into.
-fn footer_shows(o: &designcraft_doc::TableOptions, frames: &[FrameSpec], cols: &[Vec<Rect>], cur: &Cursor) -> bool {
+/// rows. Its neighbour is where the table continues: the next column, or where the Start Row
+/// option `to` of the row after the fragment moves it (with the document, for page parity).
+fn footer_shows(
+    o: &designcraft_doc::TableOptions,
+    frames: &[FrameSpec],
+    cols: &[Vec<Rect>],
+    cur: &Cursor,
+    to: Option<(StartParagraph, &Document)>,
+) -> bool {
     o.repeat_footer
         && (o.footer_break == Break::EveryColumn || {
             let mut next = cur.clone();
-            next.next_column(cols);
+            match to {
+                Some((start, doc)) => next.start(start, cols, frames, doc),
+                None => next.next_column(cols),
+            }
             parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
         })
 }
@@ -925,9 +935,25 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur);
+    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None);
     // The fragment that ends the body shows the footer rows unless Skip Last hides them.
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
+    // The footer rows of a fragment that ends before row `next`, whose Start Row option moves the
+    // table on (else the column's own prediction, `here`).
+    let footer_before = |cur: &Cursor, next: usize, here: bool| match table.rows.get(next).map(|row| row.start) {
+        Some(start) if next < body_end && start != StartParagraph::Anywhere => footer_shows(o, frames, cols, cur, Some((start, doc))),
+        _ => here,
+    };
+    // The footer depth a fragment ending before row `end` keeps room for.
+    let footer_room = |cur: &Cursor, end: usize, here: bool| {
+        if end == body_end {
+            last_footer_h
+        } else if footer_before(cur, end, here) {
+            footer_h
+        } else {
+            0.0
+        }
+    };
     // The frame of the last emitted fragment; whether one showed the header rows; where the last
     // footer rows of a fragment that does not end the body went (frame, fragment index).
     let mut prev_fi: Option<usize> = None;
@@ -963,16 +989,12 @@ pub(crate) fn place_table(
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.
             let at_top = body_placed == 0 && at_col_top && forced.is_none();
-            let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, at_top, &mut loose);
+            // A kept run is judged with the footer rows that would close it.
+            let kept = keep_end[r].min(body_end);
+            let ge = next_group(&heights, r, (kept, group_end[r].min(body_end)), room - footer_room(cur, kept, footer_here), at_top, &mut loose);
             let gh = sum(r, ge);
             // Room is kept for the footer rows only where they show.
-            let need_footer = if ge == body_end {
-                last_footer_h
-            } else if footer_here {
-                footer_h
-            } else {
-                0.0
-            };
+            let need_footer = footer_room(cur, ge, footer_here);
             if forced.is_none() && y + gh + need_footer <= bottom + 0.01 {
                 place_rows(r..ge, &mut y, false, &mut frag_rows);
                 body_placed += 1;
@@ -982,6 +1004,7 @@ pub(crate) fn place_table(
         }
         // Continue in the next column / frame.
         if body_placed > 0 {
+            footer_here = footer_before(cur, r, footer_here);
             if footer_here {
                 place_rows(body_end..nr, &mut y, true, &mut frag_rows);
             }
