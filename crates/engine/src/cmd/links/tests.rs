@@ -1604,3 +1604,99 @@ fn relink_with_find_others_relinks_the_other_missing_graphics() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(names.iter().all(|n| missing(&s, n)), "one undo makes them all missing again");
 }
+
+/// Whether the graphic `id` is missing, as the Links panel shows it.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_missing_now(s: &Session, id: AssetId) -> bool {
+    let document = s.doc().unwrap().path.as_deref().map(Path::new);
+    image_status(&asset_of(s, id), document, &mut ImageChecks::new(), None).0 == "missing"
+}
+
+/// Find Missing Links, after a document's links moved into a subfolder of its folder: they are
+/// found there and relinked in one undo step; a same-named file of the same size with other bytes
+/// is not taken; a second run has nothing to relink and leaves the document untouched.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn find_missing_relinks_links_moved_near_the_document() {
+    let dir = TempDir::new("find-missing");
+    let svg = |w: u32| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="10"/>"#);
+    assert_eq!(svg(10).len(), svg(20).len(), "the test needs two files of one size");
+    let art = dir.0.join("art");
+    std::fs::create_dir_all(&art).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let ids: Vec<AssetId> = ["a.svg", "b.svg", "d.svg"]
+        .iter()
+        .map(|name| {
+            std::fs::write(art.join(name), svg(10)).unwrap();
+            s.doc_mut().unwrap().selection = Default::default();
+            placed(&mut s, json!({"path": art.join(name).to_string_lossy()}))
+        })
+        .collect();
+    assert!(asset_of(&s, ids[2]).link_hash.is_some(), "the test needs d.svg's recorded hash");
+    // The document's folder is `doc`; the files move into `doc/links/sub`, where d.svg is now
+    // another graphic of the same size.
+    let doc = dir.0.join("doc");
+    let sub = doc.join("links/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    s.doc_mut().unwrap().path = Some(doc.join("layout.designcraft").to_string_lossy().into_owned());
+    for name in ["a.svg", "b.svg"] {
+        std::fs::rename(art.join(name), sub.join(name)).unwrap();
+    }
+    std::fs::remove_file(art.join("d.svg")).unwrap();
+    std::fs::write(sub.join("d.svg"), svg(20)).unwrap();
+    assert!(ids.iter().all(|id| is_missing_now(&s, *id)), "every graphic is missing after the move");
+
+    let undo = s.doc().unwrap().history.undo.len();
+    let r = s.execute("links.findMissing", &json!({})).unwrap();
+    assert!(!is_missing_now(&s, ids[0]) && !is_missing_now(&s, ids[1]), "{r}");
+    assert!(is_missing_now(&s, ids[2]), "a file with other bytes is not taken: {r}");
+    let relinked = r["relinked"].as_array().unwrap();
+    assert_eq!(relinked.len(), 2, "{r}");
+    assert!(relinked.iter().all(|h| Path::new(h["path"].as_str().unwrap()).starts_with(&doc)), "{r}");
+    assert_eq!(r["notFound"], json!(["d.svg"]), "{r}");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1, "one undo step");
+
+    let before = Arc::clone(&s.doc().unwrap().doc);
+    let r = s.execute("links.findMissing", &json!({})).unwrap();
+    assert!(r["relinked"].as_array().unwrap().is_empty(), "{r}");
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing to relink: the document is untouched");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1, "and no undo step");
+}
+
+/// Hostile folders for Find Missing Links: a FIFO named like a missing graphic, symlink loops,
+/// and a link whose file name holds a `\` (on Unix one name, never a file in a folder) beside a
+/// file named like its last part with the same bytes. Nothing is relinked, nothing hangs.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[test]
+fn find_missing_takes_no_fifo_symlink_loop_or_part_of_a_backslash_name() {
+    let dir = TempDir::new("find-missing-hostile");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+    let (art, root) = (dir.0.join("art"), dir.0.join("root"));
+    std::fs::create_dir_all(&art).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let ids: Vec<AssetId> = ["f.svg", "a\\g.svg"]
+        .iter()
+        .map(|name| {
+            std::fs::write(art.join(name), svg).unwrap();
+            s.doc_mut().unwrap().selection = Default::default();
+            placed(&mut s, json!({"path": art.join(name).to_string_lossy()}))
+        })
+        .collect();
+    std::fs::remove_dir_all(&art).unwrap();
+    if !std::process::Command::new("mkfifo").arg(root.join("f.svg")).status().is_ok_and(|st| st.success()) {
+        return; // no mkfifo on this host
+    }
+    std::os::unix::fs::symlink(root.join("loop"), root.join("loop")).unwrap();
+    std::os::unix::fs::symlink(&root, root.join("up")).unwrap();
+    std::fs::write(root.join("g.svg"), svg).unwrap();
+    assert!(ids.iter().all(|id| is_missing_now(&s, *id)));
+
+    let before = Arc::clone(&s.doc().unwrap().doc);
+    let r = s.execute("links.findMissing", &json!({"dirs": [root.to_string_lossy()]})).unwrap();
+    assert!(r["relinked"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(r["notFound"].as_array().unwrap().len(), ids.len(), "{r}");
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "the document is untouched");
+}
