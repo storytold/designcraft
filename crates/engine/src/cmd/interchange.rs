@@ -75,13 +75,17 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
 /// serialized yet (see `docs/pdf-layer-visibility.md`).
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
-/// write it).
+/// write it). The warnings also say when buttons and form fields are left out, for a save as much
+/// as an export.
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
     let (doc, unread) = with_recorded_boxes(doc);
     let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
     let (bytes, mut warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts);
     warnings.extend(unread);
+    if doc.placed_items().into_iter().any(|it| it.button.is_some() || it.form_field.is_some()) {
+        warnings.push("buttons and form fields are not written to IDML".into());
+    }
     Ok((bytes, warnings))
 }
 

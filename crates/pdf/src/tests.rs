@@ -1538,18 +1538,18 @@ fn all_caps_uses_display_text_when_opentype_substitutes_an_alternate_glyph() {
 /// Links and buttons from an imported document still go through the export allowlist.
 #[test]
 fn link_annotation_export_refuses_non_web_schemes() {
-    use designcraft_doc::{ButtonAction, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
     use designcraft_geom::shapes::rectangle;
 
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let safe = ItemId(d.alloc());
     let mut safe_item = Item::new(safe, lid, Shape::Rectangle, rectangle(Rect::new(72.0, 72.0, 200.0, 120.0)));
-    safe_item.button = Some(ButtonAction::GoToUrl { url: "https://example.com/button".into() });
+    safe_item.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "https://example.com/button".into() }));
     d.insert_item(SpreadRef::Doc(0), safe_item, None).unwrap();
     let unsafe_id = ItemId(d.alloc());
     let mut unsafe_item = Item::new(unsafe_id, lid, Shape::Rectangle, rectangle(Rect::new(72.0, 200.0, 200.0, 248.0)));
-    unsafe_item.button = Some(ButtonAction::GoToUrl { url: "file:///etc/passwd".into() });
+    unsafe_item.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "file:///etc/passwd".into() }));
     d.insert_item(SpreadRef::Doc(0), unsafe_item, None).unwrap();
     d.hyperlinks.push(Hyperlink {
         id: 1,
@@ -1807,13 +1807,14 @@ fn base_items_a_parent_page_overrides_or_hides_do_not_export() {
 /// hidden or non-printing layer, or non-printing themselves (#726).
 #[test]
 fn only_printed_fields_and_buttons_export() {
-    use designcraft_doc::{ButtonAction, Content, FieldKind, FormField, LayerId, Shape};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Content, FieldKind, FormField, LayerId, Shape};
     use designcraft_geom::shapes::rectangle;
     fn control(d: &mut Document, layer: LayerId, y: f64, name: &str, button: bool) -> Item {
         let r = Rect::new(if button { 300.0 } else { 72.0 }, y, if button { 400.0 } else { 250.0 }, y + 24.0);
         let mut it = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, rectangle(r));
         if button {
-            it.button = Some(ButtonAction::GoToUrl { url: format!("https://example.com/{name}") });
+            let url = format!("https://example.com/{name}");
+            it.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url }));
         } else {
             it.form_field = Some(FormField {
                 kind: FieldKind::TextField,

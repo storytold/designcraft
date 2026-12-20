@@ -1,32 +1,589 @@
-//! Window › Interactive › Buttons and Forms: objects that act when clicked in an interactive PDF
-//! (go to a page, the next / previous / first / last page, or a URL).
+//! Window › Interactive › Buttons and Forms: objects that act on events (release, roll over, focus,
+//! …) in an interactive PDF, each event with an ordered list of actions that can be switched off,
+//! reordered and deleted.
 
-use designcraft_doc::ButtonAction;
+use std::collections::HashSet;
+
+use designcraft_doc::{
+    ActionEntry, Button, ButtonAction, ButtonEvent, Document, ExportTarget, IssueReason, Item, ItemId, ViewZoom, VisibilityTarget, Zoom,
+    button_issues,
+};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_selection, targets};
-use crate::Result;
+use crate::{DocState, Result, Session};
 
-fn parse(p: &Value) -> Result<Option<ButtonAction>> {
-    let a = p.get("action").and_then(Value::as_str).unwrap_or("nextPage");
-    Ok(Some(match a {
-        "none" => return Ok(None),
-        "page" => ButtonAction::GoToPage {
-            page: p.get("page").and_then(Value::as_u64).ok_or_else(|| bad("button.set", "`page` (0-based) required"))? as usize,
+/// The params an action reads, besides `action`: `button.editAction` merges the ones it is given
+/// into the action's current values.
+const ACTION_PARAMS: [&str; 12] = ["page", "zoom", "url", "anchor", "document", "anchorName", "targets", "object", "state", "wrap", "path", "view"];
+
+/// From this many issues of one export on, the export gives one warning with the count.
+const COLLAPSE_WARNINGS_AT: usize = 10;
+
+/// One action of each kind, in the order Add Action lists them: what `button.actionKinds` reads
+/// `supported()` from.
+fn kinds() -> [ButtonAction; 15] {
+    let zoom = Zoom::Inherit;
+    [
+        ButtonAction::GoToPage { page: 0, zoom },
+        ButtonAction::GoToFirstPage { zoom },
+        ButtonAction::GoToLastPage { zoom },
+        ButtonAction::GoToNextPage { zoom },
+        ButtonAction::GoToPreviousPage { zoom },
+        ButtonAction::GoToUrl { url: String::new() },
+        ButtonAction::GoToDestination { anchor: 0, document: String::new(), anchor_name: String::new(), zoom },
+        ButtonAction::ShowHide { targets: Vec::new() },
+        ButtonAction::GoToState { object: ItemId(0), state: 0 },
+        ButtonAction::GoToNextState { object: ItemId(0), wrap: false },
+        ButtonAction::GoToPreviousState { object: ItemId(0), wrap: false },
+        ButtonAction::GoToPreviousView,
+        ButtonAction::GoToNextView,
+        ButtonAction::OpenFile { path: String::new() },
+        ButtonAction::ViewZoom { view: ViewZoom::default() },
+    ]
+}
+
+/// The `action` param value that makes `a`.
+fn action_id(a: &ButtonAction) -> &'static str {
+    match a {
+        ButtonAction::GoToPage { .. } => "page",
+        ButtonAction::GoToFirstPage { .. } => "firstPage",
+        ButtonAction::GoToLastPage { .. } => "lastPage",
+        ButtonAction::GoToNextPage { .. } => "nextPage",
+        ButtonAction::GoToPreviousPage { .. } => "previousPage",
+        ButtonAction::GoToUrl { .. } => "url",
+        ButtonAction::GoToDestination { .. } => "destination",
+        ButtonAction::ShowHide { .. } => "showHide",
+        ButtonAction::GoToState { .. } => "state",
+        ButtonAction::GoToNextState { .. } => "nextState",
+        ButtonAction::GoToPreviousState { .. } => "previousState",
+        ButtonAction::GoToPreviousView => "previousView",
+        ButtonAction::GoToNextView => "nextView",
+        ButtonAction::OpenFile { .. } => "openFile",
+        ButtonAction::ViewZoom { .. } => "viewZoom",
+    }
+}
+
+/// The params `a`'s kind reads, for `button.actionKinds`.
+fn action_params(a: &ButtonAction) -> &'static str {
+    match a {
+        ButtonAction::GoToPage { .. } => "page, zoom",
+        ButtonAction::GoToFirstPage { .. }
+        | ButtonAction::GoToLastPage { .. }
+        | ButtonAction::GoToNextPage { .. }
+        | ButtonAction::GoToPreviousPage { .. } => "zoom",
+        ButtonAction::GoToUrl { .. } => "url",
+        ButtonAction::GoToDestination { .. } => "anchor, document, anchorName, zoom",
+        ButtonAction::ShowHide { .. } => "targets",
+        ButtonAction::GoToState { .. } => "object, state",
+        ButtonAction::GoToNextState { .. } | ButtonAction::GoToPreviousState { .. } => "object, wrap",
+        ButtonAction::GoToPreviousView | ButtonAction::GoToNextView => "",
+        ButtonAction::OpenFile { .. } => "path",
+        ButtonAction::ViewZoom { .. } => "view",
+    }
+}
+
+/// A param value as a message shows it: a string without its quotes.
+fn shown(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
+}
+
+/// The item `id`, on a spread or anchored in a story.
+fn find_item(d: &Document, id: ItemId) -> Option<&Item> {
+    d.item(id).or_else(|| d.anchored_item(id))
+}
+
+/// The numbers taken by items named "Button N".
+fn button_numbers(d: &Document) -> HashSet<u64> {
+    d.placed_items().iter().filter_map(|it| it.name.strip_prefix("Button ")?.parse::<u64>().ok()).collect()
+}
+
+/// "Button N" with the first number `taken` lacks, which it then holds.
+fn next_button_name(taken: &mut HashSet<u64>) -> String {
+    let n = (1..).find(|n| !taken.contains(n)).unwrap_or(u64::MAX);
+    taken.insert(n);
+    format!("Button {n}")
+}
+
+/// `a` as item `id` holds it: an object is never its own Show/Hide target.
+fn for_item(a: &ButtonAction, id: ItemId) -> ButtonAction {
+    match a {
+        ButtonAction::ShowHide { targets } => ButtonAction::ShowHide { targets: targets.iter().filter(|t| t.id != id).copied().collect() },
+        other => other.clone(),
+    }
+}
+
+/// `document`, a file a Go To Destination action names, as the action stores it: relative to the
+/// folder of `this_doc` (this document's file) when both are on the same root, else as given.
+pub(super) fn document_ref(document: &str, this_doc: Option<&str>) -> String {
+    let target = std::path::Path::new(document);
+    let dir = this_doc.and_then(|d| std::path::absolute(d).ok()).and_then(|d| d.parent().map(std::path::Path::to_path_buf));
+    let Some(dir) = dir.filter(|dir| target.is_absolute() && dir.components().next() == target.components().next()) else {
+        return document.to_string();
+    };
+    let relative = super::datamerge::relative_between(&dir, target);
+    // Stored with forward slashes, which every platform's resolver reads.
+    if cfg!(windows) { relative.replace('\\', "/") } else { relative }
+}
+
+/// What an action's params are read against.
+struct ParseCtx<'a> {
+    cmd: &'static str,
+    doc: &'a Document,
+    /// The file this document was saved to, if it has been.
+    path: Option<&'a str>,
+}
+
+impl<'a> ParseCtx<'a> {
+    fn of(cmd: &'static str, st: &'a DocState) -> Self {
+        ParseCtx { cmd, doc: &st.doc, path: st.path.as_deref() }
+    }
+}
+
+fn event_param(cmd: &str, p: &Value) -> Result<ButtonEvent> {
+    match p.get("event") {
+        None | Some(Value::Null) => Ok(ButtonEvent::ReleaseOrTap),
+        Some(v) => v.as_str().and_then(ButtonEvent::from_id).ok_or_else(|| bad(cmd, format!("unknown event `{}`", shown(v)))),
+    }
+}
+
+fn usize_param(cmd: &str, p: &Value, key: &str) -> Result<Option<usize>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            v.as_u64().and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a whole number from 0")))
+        }
+    }
+}
+
+fn zoom_param(cmd: &str, p: &Value) -> Result<Zoom> {
+    match p.get("zoom") {
+        None | Some(Value::Null) => Ok(Zoom::Inherit),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad(cmd, format!("unknown zoom `{}`", shown(v)))),
+    }
+}
+
+/// Whether a Show/Hide action may name item `id`: a button or form field.
+fn is_visibility_target(d: &Document, id: ItemId) -> bool {
+    find_item(d, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some())
+}
+
+/// The `targets` of a Show/Hide action: buttons and form fields, each once (a later entry wins).
+fn visibility_targets(cx: &ParseCtx, p: &Value) -> Result<Vec<VisibilityTarget>> {
+    const NOT_A_TARGET: &str = "`targets` lists an object that is not a button or form field";
+    let list = match p.get("targets") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v.as_array().ok_or_else(|| bad(cx.cmd, NOT_A_TARGET))?,
+    };
+    let mut out: Vec<VisibilityTarget> = Vec::new();
+    for t in list {
+        let id = t.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(cx.cmd, NOT_A_TARGET))?;
+        let show = match t.get("show") {
+            None | Some(Value::Null) => true,
+            Some(v) => v.as_bool().ok_or_else(|| bad(cx.cmd, "`targets`: `show` is true or false"))?,
+        };
+        if !is_visibility_target(cx.doc, id) {
+            return Err(bad(cx.cmd, NOT_A_TARGET));
+        }
+        out.retain(|o| o.id != id);
+        out.push(VisibilityTarget { id, show });
+    }
+    Ok(out)
+}
+
+/// The multi-state object a state action names; left out, the document's only one.
+fn state_object<'a>(cx: &ParseCtx<'a>, p: &Value) -> Result<&'a Item> {
+    const NOT_MULTI_STATE: &str = "`object` is not a multi-state object";
+    match p.get("object") {
+        None | Some(Value::Null) => match cx.doc.placed_items().into_iter().filter(|it| !it.states.is_empty()).collect::<Vec<_>>()[..] {
+            [only] => Ok(only),
+            [] => Err(bad(cx.cmd, "the document has no multi-state object")),
+            _ => Err(bad(cx.cmd, "`object` is required: the document has several multi-state objects")),
         },
-        "firstPage" => ButtonAction::GoToFirstPage,
-        "lastPage" => ButtonAction::GoToLastPage,
-        "nextPage" => ButtonAction::GoToNextPage,
-        "previousPage" => ButtonAction::GoToPreviousPage,
+        Some(v) => {
+            let id = v.as_u64().map(ItemId).ok_or_else(|| bad(cx.cmd, NOT_MULTI_STATE))?;
+            find_item(cx.doc, id).filter(|it| !it.states.is_empty()).ok_or_else(|| bad(cx.cmd, NOT_MULTI_STATE))
+        }
+    }
+}
+
+/// `state`, by index or name, among `object`'s states (default the first).
+fn state_index(cx: &ParseCtx, p: &Value, object: &Item) -> Result<usize> {
+    match p.get("state") {
+        None | Some(Value::Null) => Ok(0),
+        Some(Value::String(name)) => object.states.iter().position(|s| s == name).ok_or_else(|| bad(cx.cmd, format!("no state `{name}`"))),
+        Some(v) => {
+            v.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < object.states.len()).ok_or_else(|| bad(cx.cmd, format!("no state {v}")))
+        }
+    }
+}
+
+/// The action the params describe; `None` for `action: none` where `default` is given (only
+/// `button.set` takes one). `default` stands in for a missing `action`.
+fn parse(cx: &ParseCtx, p: &Value, default: Option<&'static str>) -> Result<Option<ButtonAction>> {
+    let id = cx.cmd;
+    let kind = match p.get("action") {
+        None | Some(Value::Null) => default.ok_or_else(|| bad(id, "`action` required"))?,
+        Some(Value::String(a)) => a.as_str(),
+        Some(v) => return Err(bad(id, format!("unknown action `{v}`"))),
+    };
+    let page = || usize_param(id, p, "page")?.ok_or_else(|| bad(id, "`page` (0-based) required"));
+    Ok(Some(match kind {
+        "none" if default.is_some() => return Ok(None),
+        "page" => ButtonAction::GoToPage { page: page()?, zoom: zoom_param(id, p)? },
+        "firstPage" => ButtonAction::GoToFirstPage { zoom: zoom_param(id, p)? },
+        "lastPage" => ButtonAction::GoToLastPage { zoom: zoom_param(id, p)? },
+        "nextPage" => ButtonAction::GoToNextPage { zoom: zoom_param(id, p)? },
+        "previousPage" => ButtonAction::GoToPreviousPage { zoom: zoom_param(id, p)? },
         "url" => {
-            let url = p.get("url").and_then(Value::as_str).ok_or_else(|| bad("button.set", "`url` required"))?;
+            let url = p.get("url").and_then(Value::as_str).ok_or_else(|| bad(id, "`url` required"))?;
             if !designcraft_doc::is_safe_link_url(url) {
-                return Err(bad("button.set", "`url` must start with http://, https:// or mailto:"));
+                return Err(bad(id, "`url` must start with http://, https:// or mailto:"));
             }
             ButtonAction::GoToUrl { url: url.to_string() }
         }
-        o => return Err(bad("button.set", format!("unknown action `{o}`"))),
+        "destination" => {
+            let zoom = zoom_param(id, p)?;
+            let anchor = p.get("anchor").and_then(Value::as_u64);
+            match p.get("document").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                None => {
+                    // Without an anchor (or with 0, which names none) the action is made broken, so a
+                    // document with no anchors yet can still hold it.
+                    let Some(anchor) = anchor.filter(|a| *a != 0) else {
+                        return Ok(Some(ButtonAction::GoToDestination { anchor: 0, document: String::new(), anchor_name: String::new(), zoom }));
+                    };
+                    // Anchors resolve to a page only in top-level stories (as `button_issues` checks).
+                    let name = cx.doc.stories.values().flat_map(|st| st.anchors.iter()).find(|a| a.id == anchor).map(|a| a.name.clone());
+                    let name = name.ok_or_else(|| bad(id, format!("no text anchor {anchor}")))?;
+                    // The name lets a copy in another document still name the destination.
+                    ButtonAction::GoToDestination { anchor, document: String::new(), anchor_name: name, zoom }
+                }
+                Some(document) => {
+                    if !designcraft_doc::is_safe_file_path(document) {
+                        return Err(bad(id, "`document` must be a relative path or a local absolute path"));
+                    }
+                    // An empty name (a document with no anchors) makes the action broken until one is chosen.
+                    let name = match p.get("anchorName") {
+                        None | Some(Value::Null) => "",
+                        Some(v) => v.as_str().ok_or_else(|| bad(id, "`anchorName` is the destination's name in `document`"))?,
+                    };
+                    ButtonAction::GoToDestination {
+                        anchor: anchor.unwrap_or(0),
+                        document: document_ref(document, cx.path),
+                        anchor_name: name.to_string(),
+                        zoom,
+                    }
+                }
+            }
+        }
+        "showHide" => ButtonAction::ShowHide { targets: visibility_targets(cx, p)? },
+        "state" => {
+            let object = state_object(cx, p)?;
+            ButtonAction::GoToState { object: object.id, state: state_index(cx, p, object)? }
+        }
+        "nextState" | "previousState" => {
+            let object = state_object(cx, p)?.id;
+            let wrap = match p.get("wrap") {
+                None | Some(Value::Null) => false,
+                Some(v) => v.as_bool().ok_or_else(|| bad(id, "`wrap` is true or false"))?,
+            };
+            if kind == "nextState" { ButtonAction::GoToNextState { object, wrap } } else { ButtonAction::GoToPreviousState { object, wrap } }
+        }
+        "previousView" => ButtonAction::GoToPreviousView,
+        "nextView" => ButtonAction::GoToNextView,
+        "openFile" => {
+            let path = p.get("path").and_then(Value::as_str).filter(|path| designcraft_doc::is_safe_file_path(path));
+            let path = path.ok_or_else(|| bad(id, "`path` must be a relative path or a local absolute path"))?;
+            ButtonAction::OpenFile { path: path.to_string() }
+        }
+        "viewZoom" => ButtonAction::ViewZoom {
+            view: match p.get("view") {
+                None | Some(Value::Null) => ViewZoom::default(),
+                Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad(id, format!("unknown view `{}`", shown(v))))?,
+            },
+        },
+        other => return Err(bad(id, format!("unknown action `{other}`"))),
     }))
+}
+
+/// [`parse`] for the commands that need an action.
+fn parse_action(cx: &ParseCtx, p: &Value) -> Result<ButtonAction> {
+    parse(cx, p, None)?.ok_or_else(|| bad(cx.cmd, "`action` required"))
+}
+
+/// The `id` (or `ids`), `event` and `index` params of a command that names one action, checked
+/// against the document: the buttons, which all hold the same list for the event (as the panel
+/// edits a selection of buttons that do), and that list.
+fn named_action(cmd: &'static str, s: &Session, p: &Value, index_key: &str) -> Result<(Vec<ItemId>, ButtonEvent, usize, Vec<ActionEntry>)> {
+    let ids = match super::ids_param(p, "ids") {
+        Some(ids) if !ids.is_empty() => ids,
+        Some(_) => return Err(bad(cmd, "`ids` lists no button")),
+        None => vec![super::id_param(p, "id").ok_or_else(|| bad(cmd, "`id` required"))?],
+    };
+    let event = event_param(cmd, p)?;
+    let index = usize_param(cmd, p, index_key)?.ok_or_else(|| bad(cmd, format!("`{index_key}` required")))?;
+    let d = &s.doc()?.doc;
+    let mut lists = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let b = find_item(d, *id).and_then(|it| it.button.as_ref()).ok_or_else(|| bad(cmd, "no such button"))?;
+        lists.push(b.actions(event));
+    }
+    let list = lists.first().map(|l| l.to_vec()).unwrap_or_default();
+    if lists.iter().any(|l| *l != list.as_slice()) {
+        return Err(bad(cmd, format!("the buttons hold different `{}` lists", event.id())));
+    }
+    if index >= list.len() {
+        return Err(bad(cmd, format!("`{}` has no action {index}", event.id())));
+    }
+    Ok((ids, event, index, list))
+}
+
+/// Replace the list of `event` on each of `ids` with `list(id)` (an empty list removes the event).
+fn store_list(s: &mut Session, ids: &[ItemId], event: ButtonEvent, list: impl Fn(ItemId) -> Vec<ActionEntry>) -> Result<()> {
+    let wanted: HashSet<ItemId> = ids.iter().copied().collect();
+    s.edit(|d, _| {
+        d.update_placed_items(
+            |it| wanted.contains(&it.id),
+            |it| {
+                if let Some(b) = it.button.as_mut() {
+                    b.set_actions(event, list(it.id));
+                }
+            },
+        );
+        Ok(())
+    })
+}
+
+fn set_button(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "button.set";
+    let ids = targets(s, p)?;
+    let event = event_param(ID, p)?;
+    let action = parse(&ParseCtx::of(ID, s.doc()?), p, Some("nextPage"))?;
+    let wanted: HashSet<ItemId> = ids.iter().copied().collect();
+    s.edit(|d, _| {
+        let mut numbers = button_numbers(d);
+        d.update_placed_items(
+            |it| wanted.contains(&it.id),
+            |it| match &action {
+                // The action replaces that event's list; the other events stay.
+                Some(a) => {
+                    if it.name.is_empty() {
+                        it.name = next_button_name(&mut numbers);
+                    }
+                    it.form_field = None;
+                    it.button.get_or_insert_with(Button::default).set_actions(event, vec![ActionEntry::new(for_item(a, it.id))]);
+                }
+                None => it.button = None,
+            },
+        );
+        Ok(json!({"buttons": ids.len()}))
+    })
+}
+
+fn add_action(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "button.addAction";
+    let ids = targets(s, p)?;
+    let event = event_param(ID, p)?;
+    let index = usize_param(ID, p, "index")?;
+    let action = parse_action(&ParseCtx::of(ID, s.doc()?), p)?;
+    let wanted: HashSet<ItemId> = ids.iter().copied().collect();
+    s.edit(|d, _| {
+        let mut numbers = button_numbers(d);
+        let n = d.update_placed_items(
+            |it| wanted.contains(&it.id),
+            |it| {
+                if it.button.is_none() && it.form_field.is_none() && it.name.is_empty() {
+                    it.name = next_button_name(&mut numbers);
+                }
+                let b = it.button.get_or_insert_with(Button::default);
+                let mut list = b.actions(event).to_vec();
+                let at = index.unwrap_or(list.len()).min(list.len());
+                list.insert(at, ActionEntry::new(for_item(&action, it.id)));
+                b.set_actions(event, list);
+            },
+        );
+        Ok(json!({"buttons": n}))
+    })
+}
+
+fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "button.editAction";
+    let (ids, event, index, mut list) = named_action(ID, s, p, "index")?;
+    let id = ids.first().copied().ok_or_else(|| bad(ID, "`id` required"))?;
+    let enabled = match p.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(ID, "`enabled` is true or false"))?),
+    };
+    let Some(entry) = list.get_mut(index) else { return Err(bad(ID, format!("`{}` has no action {index}", event.id()))) };
+    let reparse = p.get("action").is_some_and(|v| !v.is_null()) || ACTION_PARAMS.iter().any(|k| p.get(*k).is_some());
+    if !reparse && enabled.is_none() {
+        // Nothing to change: no undo step.
+        return Ok(json!({"action": entry.action}));
+    }
+    if reparse {
+        // The action's current values, with the given params over them: a new kind keeps what
+        // it shares with the old one (a page action's zoom), and `enabled` stays. Stored Show/Hide
+        // targets that are gone drop out, so an edit can repair the action; given ones are checked.
+        let current = match &entry.action {
+            ButtonAction::ShowHide { targets } => {
+                let doc = &s.doc()?.doc;
+                ButtonAction::ShowHide { targets: targets.iter().filter(|t| is_visibility_target(doc, t.id)).copied().collect() }
+            }
+            other => other.clone(),
+        };
+        let mut merged = serde_json::to_value(&current).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        merged.remove("kind");
+        merged.insert("action".into(), json!(action_id(&current)));
+        for key in ACTION_PARAMS.iter().chain(&["action"]) {
+            if let Some(v) = p.get(*key) {
+                merged.insert((*key).to_string(), v.clone());
+            }
+        }
+        entry.action = parse_action(&ParseCtx::of(ID, s.doc()?), &Value::Object(merged))?;
+    }
+    if let Some(on) = enabled {
+        entry.enabled = on;
+    }
+    let out = json!({"action": for_item(&entry.action, id)});
+    // An object is never its own Show/Hide target, so each button's copy leaves itself out.
+    store_list(s, &ids, event, |own| {
+        let mut list = list.clone();
+        if let Some(entry) = list.get_mut(index) {
+            entry.action = for_item(&entry.action, own);
+        }
+        list
+    })?;
+    Ok(out)
+}
+
+fn remove_action(s: &mut Session, p: &Value) -> Result<Value> {
+    let (ids, event, index, mut list) = named_action("button.removeAction", s, p, "index")?;
+    list.remove(index);
+    store_list(s, &ids, event, |_| list.clone())?;
+    Ok(Value::Null)
+}
+
+fn move_action(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "button.moveAction";
+    let (ids, event, from, mut list) = named_action(ID, s, p, "from")?;
+    let to = usize_param(ID, p, "to")?.ok_or_else(|| bad(ID, "`to` required"))?;
+    let entry = list.remove(from);
+    list.insert(to.min(list.len()), entry);
+    store_list(s, &ids, event, |_| list.clone())?;
+    Ok(Value::Null)
+}
+
+fn hidden_until_triggered(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "button.hiddenUntilTriggered";
+    let hidden = p.get("hidden").and_then(Value::as_bool).ok_or_else(|| bad(ID, "`hidden` (true or false) required"))?;
+    let ids = targets(s, p)?;
+    let d = &s.doc()?.doc;
+    if !ids.iter().all(|id| find_item(d, *id).is_some_and(|it| it.button.is_some() || it.form_field.is_some() || !it.states.is_empty())) {
+        return Err(bad(ID, "not a button, form field or multi-state object"));
+    }
+    let wanted: HashSet<ItemId> = ids.into_iter().collect();
+    s.edit(|d, _| {
+        let n = d.update_placed_items(|it| wanted.contains(&it.id), |it| it.hidden_until_triggered = hidden);
+        Ok(json!({"items": n}))
+    })
+}
+
+/// `it` as `button.list` lists it, if it is a button.
+fn button_entry(it: &Item) -> Option<Value> {
+    let b = it.button.as_ref()?;
+    let events: Vec<Value> = b
+        .events
+        .iter()
+        .map(|e| {
+            let actions: Vec<Value> = e.actions.iter().map(|a| json!({"enabled": a.enabled, "action": a.action})).collect();
+            json!({"event": e.event, "actions": actions})
+        })
+        .collect();
+    Some(json!({
+        "id": it.id.0,
+        "name": it.name,
+        "hiddenUntilTriggered": it.hidden_until_triggered,
+        "events": events,
+        // The first enabled On Release or Tap / On Release action, for scripts written
+        // when a button had one action.
+        "action": b.release_actions().next(),
+    }))
+}
+
+/// The buttons on the document's spreads, then those anchored in text.
+fn list_buttons(s: &mut Session, _: &Value) -> Result<Value> {
+    let d = &s.doc()?.doc;
+    let mut out = Vec::new();
+    for sp in &d.spreads {
+        for top in &sp.items {
+            top.walk(&mut |it| out.extend(button_entry(it)));
+        }
+    }
+    out.extend(d.anchored_items().into_iter().filter_map(|(_, it)| button_entry(it)));
+    Ok(Value::Array(out))
+}
+
+fn action_kinds(_: &mut Session, _: &Value) -> Result<Value> {
+    use ExportTarget::{Epub, EpubFixed, Html, Pdf, Preview};
+    let support = |on: &dyn Fn(ExportTarget) -> bool| json!({"pdf": on(Pdf), "epub": on(Epub), "epubFixed": on(EpubFixed), "html": on(Html), "preview": on(Preview)});
+    let events: Vec<Value> =
+        ButtonEvent::ALL.iter().map(|e| json!({"id": e.id(), "label": e.label(), "support": support(&|t| e.supported(t))})).collect();
+    let actions: Vec<Value> = kinds()
+        .iter()
+        .map(|a| json!({"id": action_id(a), "kind": a.kind(), "label": a.label(), "params": action_params(a), "support": support(&|t| a.supported(t))}))
+        .collect();
+    Ok(json!({"events": events, "actions": actions}))
+}
+
+fn list_issues(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "button.issues";
+    let target: ExportTarget = match p.get("target") {
+        None | Some(Value::Null) => ExportTarget::Pdf,
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad(ID, format!("unknown target `{}`", shown(v))))?,
+    };
+    let d = &s.doc()?.doc;
+    let out: Vec<Value> = button_issues(d, target)
+        .into_iter()
+        .map(|i| {
+            let name = find_item(d, i.id).map_or("", |it| it.name.as_str());
+            json!({"id": i.id.0, "name": name, "event": i.event, "index": i.index, "action": i.kind, "reason": i.reason})
+        })
+        .collect();
+    Ok(Value::Array(out))
+}
+
+/// The warnings of an export to `target`: one per enabled button action it leaves out ("Button
+/// "Next": On Roll Over › Go To State is not exported to EPUB"), or one with their count when
+/// there are many.
+pub(crate) fn export_warnings(d: &Document, target: ExportTarget) -> Vec<String> {
+    let format = match target {
+        ExportTarget::Pdf => "PDF",
+        ExportTarget::Epub => "reflowable EPUB",
+        ExportTarget::EpubFixed => "EPUB",
+        ExportTarget::Html => "HTML",
+        ExportTarget::Preview => "the preview",
+    };
+    let issues = button_issues(d, target);
+    if issues.len() >= COLLAPSE_WARNINGS_AT {
+        return vec![format!("{} button actions are not exported to {format}", issues.len())];
+    }
+    issues
+        .iter()
+        .map(|i| {
+            let it = find_item(d, i.id);
+            let who = match it {
+                Some(Item { form_field: Some(f), .. }) if !f.name.is_empty() => format!("Form field \"{}\"", f.name),
+                Some(it) if !it.name.is_empty() => format!("Button \"{}\"", it.name),
+                _ => format!("Button {}", i.id.0),
+            };
+            let label = it.and_then(|it| it.button.as_ref()).and_then(|b| b.actions(i.event).get(i.index)).map_or(i.kind, |e| e.action.label());
+            let why = match i.reason {
+                IssueReason::Unsupported => "",
+                IssueReason::Broken => ": what it acts on is missing",
+            };
+            format!("{who}: {} › {label} is not exported to {format}{why}", i.event.label())
+        })
+        .collect()
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -36,24 +593,58 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert to Button",
             ["Object", "Interactive"],
             None,
-            "{ids?, action: page|firstPage|lastPage|nextPage|previousPage|url|none, page?, url?} — the selected objects act on release in interactive PDF",
+            "{ids?, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap), action: page|firstPage|lastPage|nextPage|previousPage|url|destination|showHide|state|nextState|previousState|previousView|nextView|openFile|viewZoom|none (default nextPage), page?: 0-based, zoom?: inherit|fitPage|fitWidth|fitHeight|fitVisible|actualSize, url?, anchor?: a text anchor id (anchor.list; left out, the action has no destination yet), document?: another .designcraft file, anchorName?: the destination's name in `document` (left out, none yet), targets?: [{id, show}] (buttons and form fields), object?: a multi-state object (default the only one), state?: index or name, wrap?: bool, path?: a relative or local absolute path, view?: actualSize|fitPage|fitWidth|fitVisible|singlePage|singlePageContinuous|twoUp|twoUpContinuous|rotateClockwise|rotateCounterclockwise} → {buttons} — the objects become buttons whose `event` runs this one action (its other events stay; none: no longer buttons); a button without a name is named Button N",
             has_selection,
-            |s, p| {
-                let ids = targets(s, p)?;
-                let action = parse(p)?;
-                s.edit(|d, _| {
-                    for id in &ids {
-                        if let Some(it) = d.item_mut(*id) {
-                            it.button = action.clone();
-                        }
-                    }
-                    Ok(json!({"buttons": ids.len()}))
-                })
-            }
+            set_button
         ),
         cmd!("button.clear", "Convert to Object", ["Object", "Interactive"], None, "{ids?}", has_selection, |s, p| {
             s.execute("button.set", &super::with_param(p, "action", json!("none")))
         }),
+        cmd!(
+            "button.addAction",
+            "Add Button Action",
+            [],
+            None,
+            "{ids?, event?: as button.set (default releaseOrTap), index?: place in the event's list (default the end), action: page|firstPage|lastPage|nextPage|previousPage|url|destination|showHide|state|nextState|previousState|previousView|nextView|openFile|viewZoom, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set} → {buttons} — adds the action to each object's event, making plain objects buttons; an object is never its own Show/Hide target",
+            has_selection,
+            add_action
+        ),
+        cmd!(
+            "button.editAction",
+            "Edit Button Action",
+            [],
+            None,
+            "{id | ids: buttons that hold the same list for `event` (as a selection of them does), event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set and laid over the action's current values (stored Show/Hide targets that are gone drop out)} → {action}; with nothing to change, no edit",
+            super::has_doc,
+            edit_action
+        ),
+        cmd!(
+            "button.removeAction",
+            "Delete Button Action",
+            [],
+            None,
+            "{id | ids: as button.editAction, event?: default releaseOrTap, index} — an event whose list empties is removed",
+            super::has_doc,
+            remove_action
+        ),
+        cmd!(
+            "button.moveAction",
+            "Move Button Action",
+            [],
+            None,
+            "{id | ids: as button.editAction, event?: default releaseOrTap, from: index, to: index (past the end: last)}",
+            super::has_doc,
+            move_action
+        ),
+        cmd!(
+            "button.hiddenUntilTriggered",
+            "Hidden Until Triggered",
+            [],
+            None,
+            "{ids?, hidden: bool} → {items} — buttons, form fields and multi-state objects start hidden in interactive PDF and the preview, until a Show/Hide or state action shows them; the layout and print still draw them",
+            has_selection,
+            hidden_until_triggered
+        ),
         cmd!(
             "form.set",
             "Convert to Form Field",
@@ -115,40 +706,118 @@ pub fn specs() -> Vec<CommandSpec> {
                         if let Some(v) = p.get("fontSize").and_then(Value::as_f64) {
                             f.font_size = v.max(0.0);
                         }
+                        // A button's events stay: they become the field's.
                         it.form_field = Some(f);
                     }
                     Ok(json!({"fields": ids.len()}))
                 })
             }
         ),
-        cmd!("form.clear", "Convert to Object", [], None, "{ids?} — no longer a form field", has_selection, |s, p| {
-            let ids = targets(s, p)?;
-            s.edit(|d, _| {
-                for id in &ids {
-                    if let Some(it) = d.item_mut(*id) {
-                        it.form_field = None;
+        cmd!(
+            "form.clear",
+            "Convert to Object",
+            [],
+            None,
+            "{ids?} — no longer a form field, and its button actions go too",
+            has_selection,
+            |s, p| {
+                let ids = targets(s, p)?;
+                s.edit(|d, _| {
+                    for id in &ids {
+                        if let Some(it) = d.item_mut(*id) {
+                            it.form_field = None;
+                            it.button = None;
+                        }
                     }
-                }
-                Ok(Value::Null)
-            })
-        }),
+                    Ok(Value::Null)
+                })
+            }
+        ),
         cmd!(query "form.list", "Form Fields", [], None, "{} → [{id, kind, name, value, options}]", super::has_doc, |s, _| {
             let d = &s.doc()?.doc;
             Ok(Value::Array(
                 d.all_items().into_iter().filter_map(|id| { let it = d.item(id)?; let f = it.form_field.as_ref()?; Some(json!({"id": id.0, "kind": f.kind, "name": f.name, "value": f.value, "options": f.options})) }).collect(),
             ))
         }),
-        cmd!(query "button.list", "Buttons", [], None, "{} → [{id, name, action}]", super::has_doc, |s, _| {
-            let d = &s.doc()?.doc;
-            let mut out = Vec::new();
-            for it in d.all_items().into_iter().filter_map(|id| d.item(id)) {
-                if let Some(b) = &it.button {
-                    out.push(json!({"id": it.id.0, "name": it.name, "action": b}));
-                }
+        cmd!(
+            query "button.list",
+            "Buttons",
+            [],
+            None,
+            "{} → [{id, name, hiddenUntilTriggered, events: [{event, actions: [{enabled, action}]}], action: the first enabled releaseOrTap or release action, or null}]",
+            super::has_doc,
+            list_buttons
+        ),
+        cmd!(
+            query "button.actionKinds",
+            "Button Action Kinds",
+            [],
+            None,
+            "{} → {events: [{id, label, support: {pdf, epub, epubFixed, html, preview}}], actions: [{id: the `action` param, kind, label, params, support}]} — what each export carries",
+            super::always,
+            action_kinds
+        ),
+        cmd!(
+            query "button.issues",
+            "Button Action Issues",
+            [],
+            None,
+            "{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)",
+            super::has_doc,
+            list_issues
+        ),
+        // Button preview (`crate::button_runtime`): presses run on a state beside the document.
+        cmd!(
+            noundo "button.press",
+            "Press Button",
+            [],
+            None,
+            "{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change",
+            super::has_doc,
+            press_button
+        ),
+        cmd!(
+            query "button.previewState",
+            "Button Preview State",
+            [],
+            None,
+            "{} → {page, shown: {id: bool}, states: {id: index}, canGoBack, canGoForward}",
+            super::has_doc,
+            |s, _| {
+                let st = s.doc()?;
+                Ok(match &st.button_runtime {
+                    Some(rt) => rt.snapshot(&st.doc),
+                    None => crate::button_runtime::ButtonRuntime::new().snapshot(&st.doc),
+                })
             }
-            Ok(Value::Array(out))
+        ),
+        cmd!(noundo "button.resetPreview", "Reset Button Preview", [], None, "{} — the button preview goes back to the document's own state", super::has_doc, |s, _| {
+            s.doc_mut()?.button_runtime = None;
+            Ok(Value::Null)
         }),
     ]
+}
+
+fn press_button(s: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    use crate::button_runtime::ButtonRuntime;
+    use designcraft_doc::{ButtonEvent, ItemId};
+    const ID: &str = "button.press";
+    let event: ButtonEvent = match p.get("event") {
+        None | Some(Value::Null) => ButtonEvent::ReleaseOrTap,
+        Some(v) => v
+            .as_str()
+            .and_then(ButtonEvent::from_id)
+            .ok_or_else(|| super::bad(ID, format!("unknown event `{}`", v.as_str().map_or_else(|| v.to_string(), str::to_string))))?,
+    };
+    let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| super::bad(ID, "`id` required"))?;
+    let cache = s.cache.clone();
+    let st = s.doc_mut()?;
+    if !find_item(&st.doc, id).is_some_and(|it| it.button.is_some() || it.form_field.is_some()) {
+        return Err(super::bad(ID, "no such button"));
+    }
+    let doc = st.doc.clone();
+    let effects = st.button_runtime.get_or_insert_with(ButtonRuntime::new).press(&doc, &cache, id, event);
+    Ok(json!({"effects": effects}))
 }
 
 #[cfg(test)]

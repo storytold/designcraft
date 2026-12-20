@@ -1250,15 +1250,6 @@ pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(Ite
     duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
 }
 
-/// [`duplicate_from_placed`] that also returns the map from each copied story of `src` to its copy.
-pub(super) fn duplicate_from_placed_with_story_map(
-    dst: &mut Document,
-    src: &Document,
-    entries: &[(ItemId, SpreadRef, Vec2)],
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default())
-}
-
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
 pub(super) fn duplicate_from_with_story_map(
     dst: &mut Document,
@@ -1294,6 +1285,7 @@ fn duplicate_placed_with_story_map(
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
+    let mut buttons = Vec::new();
     for &(id, to, off) in entries {
         let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
@@ -1301,6 +1293,11 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        copy.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                buttons.push((i.id, b.clone()));
+            }
+        });
         rename_copied_fields(dst, &mut copy, field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
@@ -1311,6 +1308,12 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
+    for new in story_map.values() {
+        if let Some(st) = dst.story(*new) {
+            story_buttons(st, &mut buttons, 0);
+        }
+    }
+    retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
     let adopted = dst.adopt_styles_and_swatches(src, &out);
@@ -1360,12 +1363,209 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
     rename(it, taken, &mut names.renamed);
 }
 
-/// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
-/// field, and gaining each new name) and the new name given to each old name.
+/// What the calls of one copy operation share. The form-field names it works with: `dst`'s own names (read once,
+/// when a copy first carries a field, and gaining each new name) and the new name given to each old name. And what
+/// the copies' button actions are retargeted from ([`retarget_copied_buttons`]).
 #[derive(Default)]
 pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
+    buttons: CopiedButtons,
+}
+
+impl CopiedFieldNames {
+    /// For one copy of objects from `source`.
+    pub(in crate::cmd) fn from_source(source: CopySource) -> Self {
+        CopiedFieldNames { buttons: CopiedButtons { source, ..CopiedButtons::default() }, ..CopiedFieldNames::default() }
+    }
+
+    /// How many button actions the copies lost: across documents, those whose objects weren't copied with them,
+    /// and destinations in a source document that was never saved.
+    pub(in crate::cmd) fn dropped_actions(&self) -> usize {
+        self.buttons.dropped
+    }
+}
+
+/// `result` with `droppedActions` when the copies lost button actions.
+pub(in crate::cmd) fn with_dropped_actions(mut result: Value, copy: &CopiedFieldNames) -> Value {
+    if let Some(fields) = result.as_object_mut().filter(|_| copy.dropped_actions() > 0) {
+        fields.insert("droppedActions".into(), json!(copy.dropped_actions()));
+    }
+    result
+}
+
+/// Where copied objects come from, which decides what their button actions keep.
+#[derive(Clone, Debug, Default)]
+pub(in crate::cmd) enum CopySource {
+    /// The document they are copied into: an object or anchor an action names that wasn't copied stays named.
+    #[default]
+    SameDocument,
+    /// Another document: an object an action names that wasn't copied is left out of the copy, and a destination
+    /// in it becomes one in `document` (the source as a Go To Destination action names it; `None` when it was
+    /// never saved), by the name `anchors` gives its anchor.
+    OtherDocument { document: Option<String>, anchors: HashMap<u64, String> },
+}
+
+/// The button side of one copy operation, gathered across its calls: a call may copy one object, and a button
+/// copied in one call can name an object a later call copies.
+#[derive(Default)]
+struct CopiedButtons {
+    source: CopySource,
+    /// Every item copied so far, original id to copy id.
+    items: HashMap<ItemId, ItemId>,
+    /// Every text anchor copied so far, original id to copy id.
+    anchors: HashMap<u64, u64>,
+    /// Each copy that is a button or form field with actions, with the button its original has.
+    copies: Vec<(ItemId, designcraft_doc::Button)>,
+    /// The actions the latest retargeting left out, over all the copies.
+    dropped: usize,
+}
+
+/// Where the objects on the clipboard came from. The clipping is a copy of its document, so it keeps that
+/// document's creation time and title; the title tells apart two documents made in the same second. A document
+/// saved under a new name since the copy is still found when it is the one being pasted into. A source no longer
+/// open is treated as another document that was never saved.
+impl CopySource {
+    /// Objects copied from `src`, another document saved at `path` (`None`: never saved), into the document saved
+    /// at `dst_path`.
+    pub(in crate::cmd) fn other(src: &Document, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        CopySource::OtherDocument {
+            document: path.map(|p| super::buttons::document_ref(p, dst_path)),
+            anchors: src.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect(),
+        }
+    }
+}
+
+/// [`duplicate_from_placed`] for objects from another document, also returning the map from each copied story
+/// of `src` to its copy. Their button actions keep only what was copied with them (see
+/// [`CopySource::OtherDocument`]). `op` is the whole operation's ([`CopiedFieldNames::from_source`]): one shared
+/// by several calls lets a button copied in one name an object a later one copies, and counts what was left out.
+pub(super) fn duplicate_from_other_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+    op: &mut CopiedFieldNames,
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    duplicate_placed_with_story_map(dst, src, entries, op)
+}
+
+pub(in crate::cmd) fn clip_source(s: &Session, clip: &Document) -> CopySource {
+    let docs: Vec<(usize, &crate::DocState)> = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.created).collect();
+    // The active document first: a file open twice (a copy of it on disk) has two documents that match.
+    let from = docs
+        .iter()
+        .find(|(i, st)| Some(*i) == s.active && st.doc.title == clip.title)
+        .or_else(|| docs.iter().find(|(_, st)| st.doc.title == clip.title))
+        .or_else(|| docs.iter().find(|(i, _)| Some(*i) == s.active))
+        .or_else(|| if docs.len() == 1 { docs.first() } else { None });
+    match from {
+        Some((i, _)) if Some(*i) == s.active => CopySource::SameDocument,
+        Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), s.active().and_then(|a| a.path.as_deref())),
+        None => CopySource::OtherDocument { document: None, anchors: HashMap::new() },
+    }
+}
+
+/// The buttons of the objects anchored in `st` (and in its table cells and notes, down to [`MAX_COPY_DEPTH`]
+/// levels), each with its id.
+fn story_buttons(st: &Story, out: &mut Vec<(ItemId, designcraft_doc::Button)>, depth: usize) {
+    for o in &st.objects {
+        o.item.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                out.push((i.id, b.clone()));
+            }
+        });
+    }
+    if depth >= MAX_COPY_DEPTH {
+        return;
+    }
+    for t in st.tables.values() {
+        for c in &t.cells {
+            story_buttons(&c.text, out, depth + 1);
+        }
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        story_buttons(&n.text, out, depth + 1);
+    }
+}
+
+/// Point the button actions of the copies made so far in this operation at the copies of the objects and text
+/// anchors they name, after each call: `item_ids` and `stories` are this call's copies, `found` its copied buttons
+/// with their actions as the originals have them. What wasn't copied stays named within one document; from another
+/// document it is left out (and so is a Show/Hide action left with no object), and a destination becomes one in the
+/// source file. Each copy's actions are worked out again from its original's, so a later call can complete them.
+fn retarget_copied_buttons(
+    dst: &mut Document,
+    src: &Document,
+    item_ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    found: Vec<(ItemId, designcraft_doc::Button)>,
+    op: &mut CopiedButtons,
+) {
+    op.items.extend(item_ids.iter().map(|(old, new)| (*old, *new)));
+    op.anchors.extend(copied_anchors(dst, src, stories));
+    op.copies.extend(found);
+    if op.copies.is_empty() {
+        return;
+    }
+    let mut dropped = 0;
+    let mut buttons: HashMap<ItemId, designcraft_doc::Button> = HashMap::new();
+    for (copy, original) in &op.copies {
+        let mut b = designcraft_doc::Button::default();
+        for e in &original.events {
+            let mut list = Vec::new();
+            for entry in &e.actions {
+                match retarget_action(&entry.action, op) {
+                    Some(action) => list.push(designcraft_doc::ActionEntry { action, enabled: entry.enabled }),
+                    None => dropped += 1,
+                }
+            }
+            b.set_actions(e.event, list);
+        }
+        buttons.insert(*copy, b);
+    }
+    op.dropped = dropped;
+    dst.update_placed_items(
+        |it| buttons.contains_key(&it.id),
+        |it| {
+            if let Some(b) = buttons.get(&it.id) {
+                it.button = Some(b.clone());
+            }
+        },
+    );
+}
+
+/// `a` as its copy holds it ([`retarget_copied_buttons`]); `None` when the copy loses it.
+fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Option<designcraft_doc::ButtonAction> {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let same_document = matches!(op.source, CopySource::SameDocument);
+    // An object the action names: its copy, else itself within one document.
+    let object = |id: &ItemId| op.items.get(id).copied().or(same_document.then_some(*id));
+    Some(match a {
+        ButtonAction::ShowHide { targets } => {
+            let kept: Vec<VisibilityTarget> = targets.iter().filter_map(|t| Some(VisibilityTarget { id: object(&t.id)?, show: t.show })).collect();
+            if kept.is_empty() && !targets.is_empty() {
+                return None;
+            }
+            ButtonAction::ShowHide { targets: kept }
+        }
+        ButtonAction::GoToState { object: o, state } => ButtonAction::GoToState { object: object(o)?, state: *state },
+        ButtonAction::GoToNextState { object: o, wrap } => ButtonAction::GoToNextState { object: object(o)?, wrap: *wrap },
+        ButtonAction::GoToPreviousState { object: o, wrap } => ButtonAction::GoToPreviousState { object: object(o)?, wrap: *wrap },
+        ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } if document.is_empty() => {
+            if let Some(copy) = op.anchors.get(anchor) {
+                ButtonAction::GoToDestination { anchor: *copy, document: String::new(), anchor_name: anchor_name.clone(), zoom: *zoom }
+            } else {
+                match &op.source {
+                    CopySource::SameDocument => a.clone(),
+                    CopySource::OtherDocument { document, anchors } => {
+                        let name = anchors.get(anchor).filter(|n| !n.is_empty()).or(Some(anchor_name).filter(|n| !n.is_empty()))?;
+                        ButtonAction::GoToDestination { anchor: 0, document: document.clone()?, anchor_name: name.clone(), zoom: *zoom }
+                    }
+                }
+            }
+        }
+        other => other.clone(),
+    })
 }
 
 /// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
@@ -1426,15 +1626,48 @@ pub(crate) fn reorder_copied_threads(dst: &mut Document, src: &Document, stories
     }
 }
 
-/// Renumber several copied items together so their source thread order can be restored.
-pub(crate) fn renumber_items(dst: &mut Document, src: &Document, items: &mut [Item], stories: &mut HashMap<StoryId, StoryId>) -> bool {
-    let mut ids = HashMap::new();
+/// Renumber several copied items together so their source thread order can be restored. `ids` gains each
+/// original item id with its copy's.
+pub(crate) fn renumber_items(
+    dst: &mut Document,
+    src: &Document,
+    items: &mut [Item],
+    stories: &mut HashMap<StoryId, StoryId>,
+    ids: &mut HashMap<ItemId, ItemId>,
+) -> bool {
     let mut complete = true;
     for item in items {
-        complete &= renumber_in(dst, src, item, stories, 0, true, &mut ids);
+        complete &= renumber_in(dst, src, item, stories, 0, true, ids);
     }
-    reorder_copied_threads(dst, src, stories, &ids);
+    reorder_copied_threads(dst, src, stories, ids);
     complete
+}
+
+/// Point the button actions of objects pasted into text at the copies of what they name, as a paste on the page
+/// does ([`retarget_copied_buttons`]). `copies` are the pasted items as [`renumber_items`] left them, now anchored
+/// in `dst`; `ids` and `stories` are its maps.
+pub(in crate::cmd) fn retarget_pasted_buttons(
+    dst: &mut Document,
+    src: &Document,
+    copies: &[Item],
+    ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    op: &mut CopiedFieldNames,
+) {
+    let mut buttons = Vec::new();
+    for it in copies {
+        it.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                buttons.push((i.id, b.clone()));
+            }
+        });
+    }
+    for new in stories.values() {
+        if let Some(st) = dst.story(*new) {
+            story_buttons(st, &mut buttons, 0);
+        }
+    }
+    retarget_copied_buttons(dst, src, ids, stories, buttons, &mut op.buttons);
 }
 
 /// [`renumber`] for an item `depth` groups deep. `adopt` is false inside a story copy, whose asset references the copy

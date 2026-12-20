@@ -939,7 +939,7 @@ pub fn states(app: &mut DesignApp, ui: &mut egui::Ui) {
     bottom_inset(ui);
 }
 
-/// Buttons and Forms panel: the selected objects' On Release action.
+/// Buttons and Forms panel: the selected object's events, their action lists and its form field.
 pub fn buttons(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework_b::buttons(app, ui);
     bottom_inset(ui);
@@ -1711,7 +1711,7 @@ mod ui223_interactive_actions_tests {
 mod ui223_object_states_forms_tests {
     use super::*;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
-    use designcraft_doc::{ButtonAction, FieldKind, FormField, ItemId};
+    use designcraft_doc::{ButtonAction, ButtonEvent, FieldKind, FormField, ItemId, Zoom};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
     use std::collections::HashSet;
@@ -1865,7 +1865,12 @@ mod ui223_object_states_forms_tests {
         h.state().app.session.active().unwrap().doc.item(id).unwrap().form_field.clone().unwrap()
     }
     fn action(h: &Harness<'_, Window>, id: ItemId) -> Option<ButtonAction> {
-        h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone()
+        let button = h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone()?;
+        button.actions(ButtonEvent::ReleaseOrTap).first().map(|a| a.action.clone())
+    }
+    fn actions_of(h: &Harness<'_, Window>, id: ItemId) -> Vec<ButtonAction> {
+        let button = h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone().unwrap_or_default();
+        button.actions(ButtonEvent::ReleaseOrTap).iter().map(|a| a.action.clone()).collect()
     }
     fn no_replay(h: &mut Harness<'_, Window>) {
         let before = (journal(h), undo(h));
@@ -2129,10 +2134,14 @@ mod ui223_object_states_forms_tests {
             ("Go To Page", "page"),
         ] {
             let before = undo(&h);
-            choose(&mut h, "On Release Action", caption);
-            last(&h, "button.set", json!({"action": action_name, "page": 0, "url": "https://"}));
+            choose(&mut h, "Add Action", caption);
+            let mut params = json!({"event": "releaseOrTap", "action": action_name});
+            if action_name == "page" {
+                params["page"] = json!(0);
+            }
+            last(&h, "button.addAction", params);
             assert_eq!(undo(&h), before + 1);
-            assert_eq!(action(&h, a), action(&h, b));
+            assert_eq!(actions_of(&h, a), actions_of(&h, b), "the same action goes on every selected object");
             no_replay(&mut h);
         }
         let page = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Button target page").rect();
@@ -2140,27 +2149,35 @@ mod ui223_object_states_forms_tests {
         key_mod(&mut h, Key::A, Modifiers::COMMAND);
         event(&mut h, Event::Text("3".to_owned()));
         key(&mut h, Key::Enter);
-        last(&h, "button.set", json!({"action": "page", "page": 2}));
-        assert_eq!(action(&h, a), Some(ButtonAction::GoToPage { page: 2 }));
-        choose(&mut h, "On Release Action", "Go To URL");
-        last(&h, "button.set", json!({"action": "url", "page": 2, "url": "https://"}));
-        assert_eq!(action(&h, b), Some(ButtonAction::GoToUrl { url: "https://".to_owned() }));
-        choose(&mut h, "On Release Action", "Not a button");
-        last(&h, "button.set", json!({"action": "none", "page": 0, "url": "https://"}));
-        assert_eq!(action(&h, a), None);
-        assert_eq!(action(&h, b), None);
+        last(
+            &h,
+            "button.editAction",
+            json!({"ids": [a.0, b.0], "event": "releaseOrTap", "index": 4, "action": "page", "page": 2, "zoom": "inherit"}),
+        );
+        assert_eq!(actions_of(&h, a).last(), Some(&ButtonAction::GoToPage { page: 2, zoom: Zoom::Inherit }));
+        assert_eq!(actions_of(&h, a), actions_of(&h, b), "an edit changes every selected object that holds the list");
+        choose(&mut h, "Add Action", "Go To URL");
+        last(&h, "button.addAction", json!({"event": "releaseOrTap", "action": "url", "url": "https://"}));
+        assert_eq!(actions_of(&h, b).last(), Some(&ButtonAction::GoToUrl { url: "https://".to_owned() }));
+        let before = undo(&h);
+        click(&mut h, "Delete Selected Action");
+        last(&h, "button.removeAction", json!({"ids": [a.0, b.0], "event": "releaseOrTap", "index": 5}));
+        assert_eq!(undo(&h), before + 1);
+        assert_eq!(actions_of(&h, a).len(), 5);
+        assert_eq!(actions_of(&h, a), actions_of(&h, b), "a delete changes every selected object that holds the list");
         no_replay(&mut h);
     }
 
     #[test]
-    fn ui223_buttons_real_select_natural_keyboard_escape_and_commit_do_not_preview_engine_edits() {
+    fn ui223_buttons_zoom_select_natural_keyboard_escape_and_commit_do_not_preview_engine_edits() {
         let mut app = app();
         let id = item(&mut app, 72);
         select(&mut app, &[id]);
+        app.run("button.set", json!({"action": "page", "page": 0})).unwrap();
         let mut h = fixture(app, buttons);
-        let action = node(&h, "Select", "On Release Action");
-        assert_eq!(action.facts.as_ref().unwrap().role, "ComboBox");
-        tab_to(&mut h, action.id);
+        let zoom = node(&h, "Select", "Zoom");
+        assert_eq!(zoom.facts.as_ref().unwrap().role, "ComboBox");
+        tab_to(&mut h, zoom.id);
         let before = (journal(&h), undo(&h));
         key(&mut h, Key::Space);
         key(&mut h, Key::ArrowDown);
@@ -2171,8 +2188,9 @@ mod ui223_object_states_forms_tests {
         key(&mut h, Key::Home);
         key(&mut h, Key::ArrowDown);
         key(&mut h, Key::Enter);
-        last(&h, "button.set", json!({"action": "nextPage", "page": 0, "url": "https://"}));
+        last(&h, "button.editAction", json!({"id": id.0, "event": "releaseOrTap", "index": 0, "action": "page", "page": 0, "zoom": "fitPage"}));
         assert_eq!(undo(&h), before.1 + 1);
+        assert_eq!(action(&h, id), Some(ButtonAction::GoToPage { page: 0, zoom: Zoom::FitPage }));
         no_replay(&mut h);
     }
 
@@ -2193,7 +2211,11 @@ mod ui223_object_states_forms_tests {
         no_replay(&mut h);
         type_text(&mut h, "Button URL", "https://example.com/corrected?q=a%20b#part");
         key(&mut h, Key::Escape);
-        last(&h, "button.set", json!({"action": "url", "url": "https://example.com/corrected?q=a%20b#part"}));
+        last(
+            &h,
+            "button.editAction",
+            json!({"id": id.0, "event": "releaseOrTap", "index": 0, "action": "url", "url": "https://example.com/corrected?q=a%20b#part"}),
+        );
         assert_eq!(undo(&h), before.1 + 1, "Escape ends the old TextEdit draft; it is not a document rollback");
         h.state_mut().app.run("edit.undo", json!({})).unwrap();
         idle(&mut h, 3);
@@ -2392,7 +2414,7 @@ mod ui223_object_states_forms_tests {
     fn ui223_forms_disabled_parent_measurement_and_narrow_real_parent_do_not_mutate_or_escape_bounds() {
         let (app, id) = prepared_form("comboBox");
         let mut h = fixture(app, buttons);
-        for name in ["On Release Action", "Form Field Type"] {
+        for name in ["Event", "Form Field Type"] {
             let element = node(&h, "Select", name);
             assert!(h.state().parent.expand(0.5).contains_rect(element.rect));
         }
@@ -2425,11 +2447,12 @@ mod ui223_object_states_forms_tests {
     #[test]
     fn ui223_forms_kind_change_and_button_action_change_cannot_recommit_the_old_editor() {
         let (mut app, id) = prepared_form("textField");
-        app.run("button.set", json!({"action": "url", "url": "https://example.com/original"})).unwrap();
+        // A form field takes events through button.addAction; button.set would make it a button.
+        app.run("button.addAction", json!({"action": "url", "url": "https://example.com/original"})).unwrap();
         let mut h = fixture(app, buttons);
         type_text(&mut h, "Button URL", "https://example.com/pending");
-        choose(&mut h, "On Release Action", "Go To Next Page");
-        assert_eq!(action(&h, id), Some(ButtonAction::GoToNextPage));
+        click(&mut h, "Delete Selected Action");
+        assert_eq!(action(&h, id), None);
         assert_eq!(h.query_all_by_label("Button URL").count(), 0);
         no_replay(&mut h);
         type_text(&mut h, "Form field name", "Pending old kind");
@@ -2459,6 +2482,40 @@ mod ui223_object_states_forms_tests {
         idle(&mut h, 3);
         assert_eq!(field(&h, id).value, "Initial");
         assert_eq!(node(&h, "TextField", "Form field default value").facts.unwrap().value.as_deref(), Some("Initial"));
+        no_replay(&mut h);
+    }
+
+    /// FND-INTER Tests 8: "+" adds an action and "−" deletes one, each changing `button.list` by one, and after a delete
+    /// focus is on a row (the one that followed) or on "+", never on nothing.
+    #[test]
+    fn fnd_inter_add_and_delete_change_the_list_by_one_and_focus_stays_on_a_row_or_add() {
+        fn listed(h: &mut Harness<'_, Window>, id: ItemId) -> usize {
+            let list = h.state_mut().app.session.execute("button.list", &json!({})).unwrap();
+            let Some(button) = list.as_array().unwrap().iter().find(|b| b["id"] == json!(id.0)) else { return 0 };
+            button["events"].as_array().unwrap().iter().map(|e| e["actions"].as_array().unwrap().len()).sum()
+        }
+        let mut app = app();
+        let id = item(&mut app, 72);
+        select(&mut app, &[id]);
+        let mut h = fixture(app, buttons);
+        let before = listed(&mut h, id);
+        choose(&mut h, "Add Action", "Go To First Page");
+        assert_eq!(listed(&mut h, id), before + 1);
+        choose(&mut h, "Add Action", "Go To Last Page");
+        assert_eq!(listed(&mut h, id), before + 2);
+        let add = node(&h, "Button", "Add Action");
+
+        click(&mut h, "Go To First Page, 1 of 2, on");
+        click(&mut h, "Delete Selected Action");
+        assert_eq!(listed(&mut h, id), before + 1);
+        let list = node(&h, "List", "Actions");
+        let focused = h.ctx.memory(|m| m.focused()).expect("focus stays on a control after a delete");
+        let on_row = focused == list.id || h.ctx.read_response(focused).is_some_and(|r| list.rect.expand(0.5).contains(r.rect.center()));
+        assert!(on_row, "the row that followed the deleted one takes focus");
+
+        click(&mut h, "Delete Selected Action");
+        assert_eq!(listed(&mut h, id), before);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(add.id), "with no row after the deleted one, focus goes to +");
         no_replay(&mut h);
     }
 }

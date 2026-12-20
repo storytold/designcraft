@@ -342,7 +342,17 @@ impl Exporter<'_> {
             return;
         }
         self.drawing_items.push(it.id);
-        self.item_guarded(s, it, parent, page);
+        // An item a button shows or hides is drawn inside its optional content group, which the
+        // button's action turns on and off.
+        match self.show_groups.get(&it.id).copied() {
+            Some(group) if s.start_optional_content(group).is_ok() => {
+                self.item_guarded(s, it, parent, page);
+                if s.end_optional_content().is_err() {
+                    self.warnings.push(format!("item {} could not be shown or hidden by its buttons", it.id));
+                }
+            }
+            _ => self.item_guarded(s, it, parent, page),
+        }
         self.drawing_items.pop();
     }
 

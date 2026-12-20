@@ -273,6 +273,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
             if graphic_cell {
                 return Err(super::bad("edit.paste", "this cell holds a graphic; convert it to a text cell first"));
             }
+            let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &items));
             return s.edit(|d, sel| {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
@@ -283,8 +284,9 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 }
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
+                let mut ids = std::collections::HashMap::new();
                 let mut fresh = list.clone();
-                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories) {
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
                 for item in &mut fresh {
@@ -296,9 +298,12 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 // Objects from another document keep their colours here too (#1743).
                 let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh);
                 super::style::drop_adopted_taken_shortcuts(d, &adopted);
+                let copies = fresh.clone();
                 let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
+                // Once anchored, the copies can take their retargeted button actions.
+                super::object::retarget_pasted_buttons(d, &items, &copies, &ids, &stories, &mut copy);
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
-                Ok(json!({"pos": end, "anchored": list.len()}))
+                Ok(super::object::with_dropped_actions(json!({"pos": end, "anchored": list.len()}), &copy))
             });
         }
     }
@@ -913,7 +918,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — copied objects whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table is nested in that cell (tables nest at most 8 deep) and copied cells are refused. Result for a cell paste: {cells, rows, cols, skipped, warnings?}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — copied objects whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table is nested in that cell (tables nest at most 8 deep) and copied cells are refused. Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -941,12 +946,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
+                let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &clip));
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
-                    let new = super::object::duplicate_from(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off))?;
+                    let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off), &mut copy)?;
                     *sel = Selection::items(new.clone());
-                    Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
+                    Ok(super::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
                 })
             }
         ),
@@ -1262,6 +1268,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(clip) => clip,
         Err(question) => return Ok(question),
     };
+    let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &clip));
     s.edit(|d, sel| {
         let loc = d.find(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         let frame = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(target))?.clone();
@@ -1270,7 +1277,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let world = d.parent_xf(&loc) * frame.xf;
         // Copies on the frame's spread (stories and images come along), then nested in the frame.
-        let new = super::object::duplicate_from(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO)?;
+        let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO, &mut copy)?;
         let mut kids = Vec::new();
         for id in &new {
             kids.push(d.remove_item_keep_story(*id)?);
@@ -1290,7 +1297,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         let it = d.item_mut(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         it.content = designcraft_doc::Content::Group { items: kids };
         *sel = Selection::items(vec![target]);
-        Ok(json!({"id": target.0, "items": new.len()}))
+        Ok(super::object::with_dropped_actions(json!({"id": target.0, "items": new.len()}), &copy))
     })
 }
 

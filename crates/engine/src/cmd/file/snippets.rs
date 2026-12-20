@@ -48,8 +48,11 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }
-        let new = crate::cmd::object::duplicate_from(d, &src, &ids, sr, off)?;
+        // A snippet is no saved document: its button actions keep only targets inside it.
+        let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
+        let mut op = crate::cmd::object::CopiedFieldNames::from_source(crate::cmd::object::CopySource::other(&src, None, None));
+        let (new, _) = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?;
         *sel = Selection::items(new.clone());
-        Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
     })
 }

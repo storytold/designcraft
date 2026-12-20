@@ -11,6 +11,7 @@ pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
 pub mod autosize;
+pub mod button_runtime;
 pub mod clipboard;
 pub mod cmd;
 pub mod colormgmt;
@@ -141,6 +142,8 @@ pub struct DocState {
     pub preview_stash: Option<Arc<Document>>,
     /// 1-based record currently previewed.
     pub preview_record: Option<u32>,
+    /// The button preview (`button.press`): pages, visibility and states it changed. Never saved.
+    pub button_runtime: Option<button_runtime::ButtonRuntime>,
     /// The fonts the document brought (`doc.font_scope`), found while it is open.
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
@@ -254,6 +257,7 @@ impl DocState {
             reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
+            button_runtime: None,
             fonts: None,
             links: Default::default(),
             page_removal_seq: 0,
@@ -401,6 +405,7 @@ impl DocState {
             reflow_holds: self.reflow_holds.clone(),
             preview_stash: self.preview_stash.clone(),
             preview_record: self.preview_record,
+            button_runtime: self.button_runtime.clone(),
             fonts: self.fonts.clone(),
             links: self.links.clone(),
             page_removal_seq: self.page_removal_seq,
@@ -1195,8 +1200,9 @@ impl Session {
         cmd::history::requested_state(self, id, params)?;
         // Preview is temporary. Save, merge, and every other edit restore the template first.
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
-        // itself is the one command that fills the live document.
-        if id != "data.preview" && (spec.undoable || spec.journal) {
+        // itself is the one command that fills the live document. The button preview runs on
+        // session state beside the document, so it leaves a record preview showing.
+        if !matches!(id, "data.preview" | "button.press" | "button.resetPreview") && (spec.undoable || spec.journal) {
             self.stop_data_preview();
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.

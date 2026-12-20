@@ -709,7 +709,10 @@ fn rasterized_links_clear_interactivity_on_frames() {
     let (mut s, id) = linked_effect_frame();
     let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
     let item = d.item_mut(id).unwrap();
-    item.button = Some(designcraft_doc::ButtonAction::GoToFirstPage);
+    item.button = Some(designcraft_doc::Button::single(
+        designcraft_doc::ButtonEvent::ReleaseOrTap,
+        designcraft_doc::ButtonAction::GoToFirstPage { zoom: Default::default() },
+    ));
     item.media = Some(Default::default());
     let story = item.text_frame().unwrap().story;
     let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
@@ -739,7 +742,10 @@ fn rasterized_links_clear_interactivity_in_nested_groups() {
         required: false,
         font_size: 0.0,
     });
-    child.button = Some(designcraft_doc::ButtonAction::GoToFirstPage);
+    child.button = Some(designcraft_doc::Button::single(
+        designcraft_doc::ButtonEvent::ReleaseOrTap,
+        designcraft_doc::ButtonAction::GoToFirstPage { zoom: Default::default() },
+    ));
     child.media = Some(Default::default());
     let story = child.text_frame().unwrap().story;
     let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());

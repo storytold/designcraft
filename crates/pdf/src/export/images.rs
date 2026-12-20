@@ -1217,6 +1217,7 @@ mod image_content_cache_tests {
             variants: HashMap::new(),
             kept_layers: HashMap::new(),
             has_optional_content: false,
+            show_groups: HashMap::new(),
             pdf_preparations: 0,
             layer_error: None,
             version: PdfVersion::Pdf17,
