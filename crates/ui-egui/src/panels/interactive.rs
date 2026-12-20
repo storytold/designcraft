@@ -726,7 +726,7 @@ mod framework {
             let structure_id = actions.with(("structure", structure.to_string()));
             for (at, row) in tree.iter().enumerate() {
                 let levels = u8::try_from(row.depth).unwrap_or(u8::MAX);
-                Row::new().id_salt(("tags_structure_row", at, row.key())).fill_width().indent(levels).show(ui, |ui, _| {
+                Stack::new().id_salt(("tags_structure_row", at, row.key())).fill_width().indent(levels).show(ui, |ui, _| {
                     if row.derived() {
                         Text::new(row.painted()).id_salt("tags_structure_text").shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                         return;
