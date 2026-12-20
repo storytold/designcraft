@@ -1020,7 +1020,7 @@ mod framework {
             app.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
         let first = crate::effects_dialog::targets(app).first().and_then(|i| app.session.active().and_then(|st| st.doc.item(*i)).cloned());
         let group = first.as_ref().is_some_and(|it| it.is_group());
-        if app.ui.follow_effects_level(text_selection, content, &info.available) {
+        if app.ui.follow_effects_level(app.session.active().map(|st| st.identity_epoch), text_selection, content, &info.available) {
             let level = tr(crate::effects_dialog::level_label(app.ui.effects_level, group));
             let said = tr("Effects level: {level}").replace("{level}", &level);
             ui.data_mut(|d| d.insert_temp(level_announcement(), said));

@@ -181,7 +181,8 @@ pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
     if let Some(info) = levels_info(app) {
         let (text, content) =
             app.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
-        app.ui.follow_effects_level(text, content, &info.available);
+        let doc = app.session.active().map(|st| st.identity_epoch);
+        app.ui.follow_effects_level(doc, text, content, &info.available);
     }
     let level = app.ui.effects_level;
     open_at(app, Some(page), level)
