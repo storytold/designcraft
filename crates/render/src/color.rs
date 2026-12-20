@@ -54,7 +54,7 @@ pub(crate) fn cmyk_in(table: &[[f32; 4]], rgb: [f32; 3]) -> [f32; 4] {
 pub(crate) fn effect_reach(doc: &Document) -> f64 {
     let mut reach = 0.0;
     let mut add = |it: &Item| {
-        if it.effects.any() {
+        if it.any_effects() {
             reach += fx::outset(it) + 144.0;
         }
     };
@@ -73,7 +73,7 @@ pub(crate) fn effect_reach(doc: &Document) -> f64 {
 /// (an anchored object in a story): then [`effect_reach`] covers it.
 pub(crate) fn image_effect_reach(doc: &Document, g: &designcraft_doc::Graphic) -> Option<f64> {
     fn find(it: &Item, g: &designcraft_doc::Graphic, around: f64, depth: usize) -> Option<f64> {
-        let reach = around + if it.effects.any() { fx::outset(it) + 144.0 } else { 0.0 };
+        let reach = around + if it.any_effects() { fx::outset(it) + 144.0 } else { 0.0 };
         if it.graphic().is_some_and(|own| std::ptr::eq(own, g)) {
             return Some(reach);
         }

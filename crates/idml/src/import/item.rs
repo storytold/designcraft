@@ -282,7 +282,7 @@ impl<'r> Importer<'r> {
     /// isn't a finite number is left out.
     fn transparency_in(&mut self, el: &El, mut t: Transparency) -> Transparency {
         let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(el));
-        if let Some(o) = settings.opacity {
+        if let Some(o) = settings.opacity.filter(|o| o.is_finite()) {
             t.opacity = (o / 100.0).clamp(0.0, 1.0) as f32;
         }
         if let Some(m) = settings.blend_mode.as_deref() {

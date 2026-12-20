@@ -237,7 +237,8 @@ fn shadow_only(it: &designcraft_doc::Item) -> bool {
             || e.satin.on
             || e.directional_feather.on
             || e.gradient_feather.on)
-        && !level_effects(it)
+        && it.levels.is_default()
+        && it.graphic().is_none_or(|g| g.transparency.is_default())
         && it.children().is_empty()
         && !it.has_nested_items()
 }

@@ -481,7 +481,6 @@ mod tests {
         let st = s.doc().unwrap();
         let it = st.doc.item(ItemId(r["ids"][0].as_u64().unwrap())).unwrap();
         let (fill, stroke) = (it.levels.fill.opacity, it.levels.stroke.opacity);
-        assert!(fill < stroke && stroke < 1.0, "fill {fill}, stroke {stroke}");
         assert!((fill - 0.4).abs() < 1e-3 && (stroke - 0.8).abs() < 1e-3, "fill {fill}, stroke {stroke}");
         assert!(it.opacity >= 1.0, "the object level stays opaque: {}", it.opacity);
     }

@@ -95,8 +95,8 @@ pub(crate) fn level_of(it: &Item, level: Level) -> Option<&Transparency> {
 /// The item a level's effects are drawn on: a clone of `it` with that level's opacity, blend and
 /// effects as its object level, default levels, and only the part the level covers (fill level:
 /// the fill; stroke level: the stroke; text and graphic levels: the content). Form fields belong to
-/// no level. The object level's proxy is `it` itself. None when `it` has no such level. The
-/// renderer, the PDF writer and the flattener draw level effects through this one definition.
+/// no level. The object level's proxy is `it` itself. None when `it` has no such level. Every
+/// drawing of level effects goes through this one definition, the flattener's images included.
 pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
     let t = it.transparency(level)?;
     let mut p = it.clone();

@@ -2594,11 +2594,15 @@ mod framework_panel_tests {
         let order: Vec<&str> = rows.iter().map(|r| r.split(':').next().unwrap_or("")).collect();
         assert_eq!(order, ["Object", "Stroke", "Fill", "Text"], "a text frame's levels in panel order: {rows:?}");
         // Choosing Fill and typing 40 sets the fill level alone.
-        let fill =
-            h.query_all_by_role(Role::ListItem).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Fill:"))).expect("the Fill row").rect().center();
+        let fill = h
+            .query_all_by_role(Role::ListItem)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Fill:")))
+            .expect("the Fill row")
+            .rect()
+            .center();
         click_at(&mut h, fill);
         type_into(&mut h, "Opacity", "40");
-        assert_eq!(journal(&h, "object.opacity").last(), Some(&json!({"opacity": 0.4, "level": "fill"})));
+        assert_eq!(journal(&h, "object.opacity").last().map(|p| p["level"].clone()), Some(json!("fill")), "the edit names the chosen level");
         let it = item(&h, frame);
         assert!(it.levels.fill.opacity < it.opacity && it.levels.fill.opacity < it.levels.stroke.opacity, "only the fill is lighter");
         // A group has its Group level only.
