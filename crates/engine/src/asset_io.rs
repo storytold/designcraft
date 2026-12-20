@@ -164,9 +164,8 @@ pub fn read_linked(source: &LinkedSource, trusted: Option<Fingerprint>) -> Resul
 }
 
 fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprint>) -> Result<Loaded, Miss> {
-    let meta = match crate::io::metadata(path) {
-        Ok(m) if m.is_file() => m,
-        Ok(_) => return Err(Miss::Absent),
+    let meta = match crate::io::regular_file_metadata(path) {
+        Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(Miss::Denied),
         Err(_) => return Err(Miss::Absent),
     };

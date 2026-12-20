@@ -219,6 +219,16 @@ pub fn file_metadata(path: impl AsRef<Path>) -> Option<Metadata> {
     metadata(path).ok().filter(Metadata::is_file)
 }
 
+/// [`metadata`] of the regular file at `path` as a result, so a caller can tell a refused path
+/// (`PermissionDenied`) from one that is absent or not a regular file.
+pub fn regular_file_metadata(path: impl AsRef<Path>) -> std::io::Result<Metadata> {
+    let meta = metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(meta)
+}
+
 /// Is there a file at `path` that automation may read?
 pub fn is_file(path: impl AsRef<Path>) -> bool {
     file_metadata(path).is_some()
