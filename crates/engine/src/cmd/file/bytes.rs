@@ -107,7 +107,9 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
             if !allow_loss && !lost.is_empty() {
                 let (notes, exceptions) = (lost.editorial_notes, lost.hyphenation_exceptions);
                 let kept = match lost.color_profiles {
-                    true => format!("{notes} editorial note(s), {exceptions} hyphenation exception(s) or the document's colour profiles and intents"),
+                    true => format!(
+                        "{notes} editorial note(s), {exceptions} hyphenation exception(s) or the colour profiles and intents (the document's, and images set to Use Document Default)"
+                    ),
                     false => format!("{notes} editorial note(s) or {exceptions} hyphenation exception(s)"),
                 };
                 return Err(EngineError::Other(format!(

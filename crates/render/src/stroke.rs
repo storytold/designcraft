@@ -397,9 +397,10 @@ impl Renderer {
             }
         };
         let page_w = want.width_pt;
-        // A layer variant has no proxy: the asset's shows the file's default layers. Nor does a
-        // graphic with Image Color Settings: the proxy's pixels were decoded as stored.
-        let proxy = asset.proxy.as_ref().map(|p| &p.data).filter(|_| want.bytes.key() == asset.data.key() && g.color.is_none());
+        // A layer variant has no proxy: the asset's shows the file's default layers. With Image
+        // Color Settings the proxy (decoded as stored) still stands in while the original decodes
+        // or when its file is missing: an approximate preview beats an empty frame.
+        let proxy = asset.proxy.as_ref().map(|p| &p.data).filter(|_| want.bytes.key() == asset.data.key());
         let mut drawn = pixels(f, &want, proxy);
         // A proxy that can't be decoded (or was never stored) isn't the end of it: the file may be.
         let original = images::Want {
