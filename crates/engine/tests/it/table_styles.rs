@@ -341,3 +341,26 @@ fn delete_without_preserve_formatting_keeps_only_the_stroke_fields_a_cell_overri
         assert_eq!(edge.weight, blank.strokes[i].weight, "edge {i}: the weight the styles set goes back to a new cell's");
     }
 }
+
+#[test]
+fn deleting_a_region_cell_style_without_preserve_formatting_keeps_the_paragraph_style_under_a_direct_style() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "paragraphStyle": "Heading"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Grid", "header": "Head"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Grid", "table": table})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Shaded", "table": table, "row": 0, "col": 0})).unwrap();
+    let header = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    let styles = |c: &Cell| c.text.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>();
+    let before = styles(&header(&s));
+    assert!(before.iter().all(|p| p == "Heading"), "the header region gives its paragraphs Heading: {before:?}");
+
+    s.execute("style.cell.delete", &json!({"name": "Head", "preserveFormatting": false})).unwrap();
+    assert_eq!(styles(&header(&s)), before, "stripping the region style keeps the cell's paragraph style");
+}
