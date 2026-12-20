@@ -46,7 +46,7 @@ fn marks(s: &mut Session, p: &Value) -> Result<Value> {
     let st = match [uint(p, "table")?, uint(p, "row")?, uint(p, "col")?] {
         [None, None, None] => host,
         [Some(table), Some(row), Some(col)] => {
-            host.cell_story(&[CellAddr { table, row: offset(row), col: offset(col) }]).ok_or_else(|| bad(ID, "no such cell"))?
+            d.doc.text_story(sid, Some(CellAddr { table, row: offset(row), col: offset(col) })).ok_or_else(|| bad(ID, "no such cell"))?
         }
         _ => return Err(bad(ID, "give table, row and col together")),
     };

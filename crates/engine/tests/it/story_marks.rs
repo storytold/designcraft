@@ -42,3 +42,30 @@ fn story_marks_on_a_cell_lists_that_cells_markers_only() {
         assert!(text[pos..].starts_with(&[INDEX_MARK, XREF_MARK][..]), "positions count from the start of the cell: {p}");
     }
 }
+
+#[test]
+fn story_marks_reads_a_cell_of_a_table_nested_in_a_cell() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Host"})).unwrap();
+    let sid = StoryId(frame["story"].as_u64().unwrap());
+    let inner_id = s
+        .edit(|d, _| {
+            let outer_id = d.alloc();
+            let inner_id = d.alloc();
+            let mut inner = Table::new(inner_id, 1, 1, 0, 0, 100.0);
+            inner.cell_mut(0, 0).unwrap().text = Story::with_text(StoryId(0), &format!("Deep{XREF_MARK}"), ParaFormat::default());
+            let mut outer = Table::new(outer_id, 1, 1, 0, 0, 200.0);
+            let cell = &mut outer.cell_mut(0, 0).unwrap().text;
+            let end = cell.len();
+            cell.insert_table(end, inner);
+            let st = d.story_mut(sid).unwrap();
+            let end = st.len();
+            st.insert_table(end, outer);
+            Ok(inner_id)
+        })
+        .unwrap();
+
+    let r = s.execute("story.marks", &json!({"story": sid.0, "table": inner_id, "row": 0, "col": 0})).unwrap();
+    assert_eq!(kinds(&r), ["xref"], "the nested cell's markers: {r}");
+}
