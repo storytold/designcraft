@@ -2076,6 +2076,14 @@ fn a_drawn_table_fits_its_new_frame() {
     let (width, height) = (sum("columns", "width"), sum("rows", "height"));
     assert!(width > 0.0 && width <= 300.0, "the table is inside the frame's width: {width}");
     assert!(height > 0.0 && height <= 160.0, "the rows fill at most the frame's height: {height}");
+    // A frame too short for its rows: each row's least height still holds its cells' insets.
+    let made = s.execute("table.insert", &json!({"rect": [100, 300, 400, 310], "rows": 4, "cols": 2})).unwrap();
+    let st = s.doc().unwrap().doc.story(doc::StoryId(made["story"].as_u64().unwrap())).unwrap();
+    let t = &st.tables[&made["table"].as_u64().unwrap()];
+    for (r, row) in t.rows.iter().enumerate() {
+        let insets = (0..t.ncols()).filter_map(|c| t.cell(r, c)).map(|c| c.insets[0] + c.insets[2]).fold(0.0, f64::max);
+        assert!(insets > 0.0 && row.height > insets, "row {r}: {} pt for {insets} pt of insets", row.height);
+    }
     check(&s);
 }
 
@@ -2165,5 +2173,116 @@ fn a_moved_table_leaves_no_stale_caption_link() {
             assert!(st.caption_paras(id).contains(&i), "paragraph {i} names table {id}, which is not next to it");
         }
     }
+    check(&s);
+}
+
+#[test]
+fn deleting_a_whole_caption_paragraph_leaves_the_paragraph_after_it_uncaptioned() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let end = st.para_ranges()[st.caption_paras(tid)[0]].end;
+    s.execute("text.select", &json!({"story": sid, "anchor": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap\nBody"})).unwrap();
+
+    // The caption paragraph with its return, so only the paragraph after it is left.
+    let st = story(&s);
+    let r = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    s.execute("text.select", &json!({"story": sid, "anchor": r.start, "focus": r.end + 1})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+
+    let st = story(&s);
+    let ranges = st.para_ranges();
+    let body = (0..st.paras.len()).find(|&i| &st.text[ranges[i].clone()] == "Body").expect("the paragraph after the caption stays");
+    assert_eq!(st.paras[body].caption_of, None, "the paragraph after the caption does not become the caption");
+    check(&s);
+}
+
+#[test]
+fn moving_a_caption_keeps_its_text_anchor_ids() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    s.edit(|d, _| {
+        let st = d.story_mut(doc::StoryId(sid)).unwrap();
+        let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+        st.insert_anchor(at, "In the caption");
+        // Made later, outside the caption, so it holds the higher id.
+        st.insert_anchor(0, "In the intro");
+        Ok(())
+    })
+    .unwrap();
+    let ids = |s: &Session| {
+        let mut ids: Vec<u64> = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().anchors.iter().map(|a| a.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let before = ids(&s);
+    assert_eq!(before.len(), 2);
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    assert_eq!(ids(&s), before, "references to the caption's anchor still resolve");
+    check(&s);
+}
+
+#[test]
+fn pasting_a_table_at_a_captioned_table_edge_keeps_the_caption() {
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+        let st = story(&s);
+        let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+
+        // A copy of the table, pasted at the edge of the table's paragraph that the caption is on.
+        let a = story(&s).table_anchor(tid).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + n})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let edge = if position == "before" { a } else { a + n };
+        s.execute("text.select", &json!({"story": sid, "anchor": edge})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+
+        let st = story(&s);
+        assert_eq!(st.tables.len(), 2, "{position}: the copy was pasted");
+        let ranges = st.para_ranges();
+        let caption: Vec<&str> = st.caption_paras(tid).iter().map(|&i| &st.text[ranges[i].clone()]).collect();
+        assert_eq!(caption, ["Cap"], "{position}: the caption stays next to its table");
+        check(&s);
+    }
+}
+
+#[test]
+fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    // Nothing after the caption, so it ends the story.
+    let st = story(&s);
+    let end = st.para_ranges()[st.caption_paras(tid)[0]].end;
+    if end < st.len() {
+        s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": st.len()})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+    }
+    let len = story(&s).len();
+    assert_eq!(story(&s).para_ranges()[story(&s).caption_paras(tid)[0]].end, len, "the caption ends the story");
+    s.execute("text.select", &json!({"story": sid, "anchor": len})).unwrap();
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    assert_eq!(&st.text[cap.clone()], "X");
+    let caret = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!((caret.anchor, caret.focus), (cap.end, cap.end), "the caret stays at the end of the caption's text");
     check(&s);
 }

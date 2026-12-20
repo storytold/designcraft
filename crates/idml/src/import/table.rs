@@ -52,9 +52,6 @@ pub(super) fn uniform_cell_stroke(edges: &[designcraft_doc::CellStrokeAttrs; 4])
     Some(stroke)
 }
 
-/// Caption paragraphs one table may claim, as `table.options` allows.
-const MAX_CAPTION_PARAGRAPHS: usize = 20;
-
 /// A `<Table>` count attribute, saturated to `0..=max`.
 fn count_attr(values: &craft_idml::model::Values, key: &str, max: usize) -> usize {
     count_in(values.get(key), max)
@@ -65,9 +62,10 @@ fn count_in(v: Option<&str>, max: usize) -> usize {
 }
 
 /// The number of caption paragraphs a `<Table>` gives (`CaptionParagraphCount`), which the story
-/// marks beside the table's anchor paragraph.
+/// marks beside the table's anchor paragraph. The story's paragraphs bound it, not the count
+/// `table.options` makes: editing a caption's text can make it longer than that.
 pub(super) fn caption_paragraph_count(e: &El) -> usize {
-    count_in(e.get("CaptionParagraphCount"), MAX_CAPTION_PARAGRAPHS)
+    count_in(e.get("CaptionParagraphCount"), usize::MAX)
 }
 
 fn break_in(v: Option<&str>) -> designcraft_doc::Break {
