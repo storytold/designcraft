@@ -237,7 +237,14 @@ mod visual_link_tests {
 }
 
 /// Link annotations for the sheet at `idx`; those on text come apart, with their paragraph.
-pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sheets: &[Sheet], idx: usize) -> (Vec<Annotation>, Vec<StoryLink>) {
+/// `buttons_as_fields`: buttons are written as fields with their actions, so they get no link.
+pub(crate) fn annotations(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    sheets: &[Sheet],
+    idx: usize,
+    buttons_as_fields: bool,
+) -> (Vec<Annotation>, Vec<StoryLink>) {
     let sh = &sheets[idx];
     let mut out = Vec::new();
     let mut tagged = Vec::new();
@@ -281,13 +288,16 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
             }
         }
     }
-    // Buttons: their bounds act on release.
+    // Buttons: their bounds act on release, with the first page or URL action.
     let here = doc.spreads.get(sh.spread).and_then(|sp| {
         let first = doc.spreads[..sh.spread].iter().map(|s| s.pages.len()).sum::<usize>();
         sp.pages.iter().position(|p| p.bounds().intersect(sh.trim).area() > 0.0).map(|i| first + i)
     });
     for (xf, it) in crate::export::exported_items(doc, sh.spread) {
-        let Some(action) = &it.button else { continue };
+        let Some(action) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()).and_then(crate::forms::actions::link_action)
+        else {
+            continue;
+        };
         let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,
@@ -307,11 +317,12 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
                 ));
                 continue;
             }
-            B::GoToPage { page } => Some(page.to_owned()),
-            B::GoToFirstPage => Some(0),
-            B::GoToLastPage => total.checked_sub(1),
-            B::GoToNextPage => here.map(|h| h + 1).filter(|p| *p < total),
-            B::GoToPreviousPage => here.and_then(|h| h.checked_sub(1)),
+            B::GoToPage { page, .. } => Some(*page),
+            B::GoToFirstPage { .. } => Some(0),
+            B::GoToLastPage { .. } => total.checked_sub(1),
+            B::GoToNextPage { .. } => here.map(|h| h + 1).filter(|p| *p < total),
+            B::GoToPreviousPage { .. } => here.and_then(|h| h.checked_sub(1)),
+            _ => None,
         };
         let Some(i) = page.and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
         let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());

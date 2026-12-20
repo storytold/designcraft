@@ -173,16 +173,23 @@ pub(crate) fn form_fields_exported(standard: Standard) -> bool {
     !matches!(standard, Standard::PdfX4 | Standard::PdfX1a | Standard::PdfA2b)
 }
 
+/// Whether buttons carry their actions as push-button fields with event actions: an interactive
+/// PDF of a standard that takes form fields. Otherwise a button keeps one link annotation.
+pub(crate) fn buttons_interactive(opts: &PdfOptions) -> bool {
+    opts.media && form_fields_exported(opts.standard)
+}
+
 /// Form fields (Buttons and Forms) and, for interactive PDF, video and sound; not in PDF/X
 /// or PDF/A: this update comes after krilla's validator ran, and its NeedAppearances fields and
 /// Screen annotations aren't allowed in PDF/A.
 ///
 /// False when fields were left out because the written file's structure couldn't be read, so the
 /// frames whose text stood in for their widgets must be drawn again.
-fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Document, sheets: &[Sheet], opts: &PdfOptions) -> bool {
+fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Document, cache: &Cache, sheets: &[Sheet], opts: &PdfOptions) -> bool {
     let fields = crate::forms::collect(doc, sheets);
     let media = if opts.media { crate::forms::collect_media(doc, sheets) } else { Vec::new() };
-    if fields.is_empty() && media.is_empty() {
+    let buttons = buttons_interactive(opts) && crate::forms::actions::any(doc, sheets);
+    if fields.is_empty() && media.is_empty() && !buttons {
         return true;
     }
     if !form_fields_exported(opts.standard) {
@@ -190,8 +197,20 @@ fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Docume
         return true;
     }
     match crate::forms::add_fields(&*bytes, &fields, &media) {
-        Some(b) => {
+        Some((b, widgets)) => {
             *bytes = b;
+            if buttons {
+                let placed: Vec<_> = crate::forms::field_ids(doc, sheets)
+                    .into_iter()
+                    .zip(&fields)
+                    .zip(widgets)
+                    .filter_map(|((id, f), w)| Some((id, f.0, w?)))
+                    .collect();
+                match crate::forms::actions::add(bytes, doc, cache, sheets, &placed) {
+                    Some(b) => *bytes = b,
+                    None => warnings.push("button actions couldn't be added to this PDF".into()),
+                }
+            }
             true
         }
         None => {
@@ -302,6 +321,7 @@ fn export_with_form_fields(
         variants: HashMap::new(),
         kept_layers: HashMap::new(),
         has_optional_content: false,
+        show_groups: HashMap::new(),
         #[cfg(test)]
         pdf_preparations: 0,
         layer_error: None,
@@ -329,6 +349,30 @@ fn export_with_form_fields(
     }
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
+    }
+    let interactive = buttons_interactive(opts);
+    if interactive {
+        // Items buttons show or hide get their layer before the pages draw them.
+        for (id, visible) in crate::forms::actions::show_groups(doc, &sheets) {
+            let group = pdf.add_optional_content_group(crate::forms::actions::show_group_name(id), visible);
+            ex.show_groups.insert(id, group);
+        }
+        // Text anchors as named destinations, so jumps from other files resolve; where names
+        // repeat, the earliest page wins.
+        let index = cache.xref_index(doc);
+        let mut anchors: Vec<(usize, &str)> = doc
+            .stories
+            .values()
+            .flat_map(|st| st.anchors.iter())
+            .filter(|a| !a.name.is_empty())
+            .filter_map(|a| Some((crate::links::sheet_of_page(doc, &sheets, index.page_index(a.id)?)?, a.name.as_str())))
+            .collect();
+        anchors.sort_by_key(|(i, _)| *i);
+        for (i, name) in anchors {
+            let dest = krilla::destination::XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0));
+            // A repeated name keeps its first destination.
+            let _ = pdf.register_named_destination(krilla::destination::NamedDestination::new(name.to_string(), dest));
+        }
     }
     // Link annotations on tagged text by (story, paragraph), for the structure tree.
     let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
@@ -363,7 +407,7 @@ fn export_with_form_fields(
         }
         s.pop();
         s.finish();
-        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx);
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, interactive);
         for a in plain {
             page.add_annotation(a);
         }
@@ -388,7 +432,17 @@ fn export_with_form_fields(
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
-    let added = add_form_fields(&mut bytes, &mut warnings, doc, &sheets, opts);
+    let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts);
+    if !interactive {
+        let n = crate::forms::actions::left_out(doc, &sheets);
+        if n > 0 {
+            warnings.push(if form_fields_exported(opts.standard) {
+                format!("{n} button actions were left out: only an interactive PDF carries them")
+            } else {
+                format!("{}: {n} button actions were left out", opts.standard.label())
+            });
+        }
+    }
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
         // drawn, so the page shows the text rather than nothing (#2810).
