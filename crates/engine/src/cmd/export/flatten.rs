@@ -40,6 +40,7 @@ pub(super) fn flatten(
             );
             let mut it = Item::new(ItemId(out.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
             it.content = Content::Graphic(Graphic {
+                transparency: Default::default(),
                 layer_options: None,
                 asset: aid,
                 size: (w as f64, h as f64),
@@ -397,6 +398,7 @@ fn rasterize_where_with_links(
         );
         let mut img_item = Item::new(ItemId(out.alloc()), it.layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(reach));
         img_item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (w as f64, h as f64),

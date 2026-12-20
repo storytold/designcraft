@@ -1,6 +1,7 @@
 use super::content::Content;
 use super::paint::Fill;
 use super::text_frame::TextWrap;
+use super::transparency::Transparency;
 use super::{Affine, Arc, AssetId, Deserialize, Item, ItemId, PathData, Rect, Serialize};
 
 /// Frame fitting options (Object → Fitting → Frame Fitting Options).
@@ -96,6 +97,10 @@ pub struct Graphic {
     /// it, colour images ignore it. `None` (the default, like InDesign's Black) leaves it as is.
     #[serde(default, skip_serializing_if = "Fill::is_none")]
     pub fill: Fill,
+    /// The graphic level: the placed graphic's own opacity, blend mode and effects, drawn inside
+    /// its frame's clip. It travels with the graphic when it is copied or pasted into a frame.
+    #[serde(default, skip_serializing_if = "Transparency::is_default")]
+    pub transparency: Transparency,
 }
 
 fn center_ref() -> u8 {

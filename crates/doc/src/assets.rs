@@ -620,6 +620,7 @@ mod tests {
     fn graphic_item(id: u64, asset: u64, crop: f64) -> Item {
         let mut it = Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(asset),
             size: (10.0, 10.0),

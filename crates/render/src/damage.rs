@@ -284,6 +284,7 @@ mod tests {
             designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)),
         );
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),

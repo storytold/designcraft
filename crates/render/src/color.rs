@@ -467,6 +467,7 @@ mod plate_tests {
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
         let graphic = |aid| designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),

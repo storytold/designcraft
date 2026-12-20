@@ -2276,6 +2276,7 @@ mod shared_asset_tests {
             designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(0.0, 0.0, 9.0, 9.0)),
         );
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: sid,
             size: (4.0, 4.0),
@@ -2322,6 +2323,7 @@ mod shared_asset_tests {
             designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(0.0, 0.0, 9.0, 9.0)),
         );
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: missing,
             size: (4.0, 4.0),
@@ -2359,6 +2361,7 @@ mod shared_asset_tests {
             designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(0.0, 0.0, 9.0, 9.0)),
         );
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: missing,
             size: (4.0, 4.0),

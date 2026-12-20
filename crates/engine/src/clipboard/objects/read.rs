@@ -500,6 +500,7 @@ impl<'a> Reader<'a> {
             self.doc.add_asset(Asset { id, name: "Pasted image".into(), mime: file.mime.clone(), data, pixels: Some((w, h)), ..Default::default() });
         let mut frame = self.new_item(Shape::Rectangle, outline);
         frame.content = Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: natural,

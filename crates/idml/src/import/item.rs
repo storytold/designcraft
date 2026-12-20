@@ -456,6 +456,7 @@ impl<'r> Importer<'r> {
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let graphic = |asset, size| {
             Content::Graphic(designcraft_doc::Graphic {
+                transparency: Default::default(),
                 layer_options: layer_options.clone(),
                 asset,
                 size,

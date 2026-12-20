@@ -1787,6 +1787,7 @@ mod tests {
             designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0)),
         );
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (200.0, 200.0),
@@ -1839,6 +1840,7 @@ mod tests {
         let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 160.0, 120.0)));
         it.xf = Affine::translate((100.0, 100.0));
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (160.0, 120.0),
@@ -2088,6 +2090,7 @@ mod tests {
                     }),
                 );
                 it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (200.0, 200.0),

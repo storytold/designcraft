@@ -26,6 +26,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
     let id = ItemId(d.alloc());
     let mut it = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 50.0, 50.0)));
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (1.0, 1.0),
@@ -1094,4 +1095,36 @@ fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
         assert_eq!(roundtrip.tocs, back.tocs);
         assert_eq!(roundtrip.stories[&toc_story].frames, vec![repaired]);
     }
+}
+
+#[test]
+fn fill_text_and_graphic_levels_survive_a_save_and_need_no_newer_reader() {
+    use designcraft_doc::color::BlendMode;
+    use designcraft_doc::{Content, Item};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (text, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "levels", ParaFormat::default()).unwrap();
+    let aid = png_asset(&mut d, &[1, 2, 3, 4]);
+    let pic = place(&mut d, aid, 0.0);
+    let plain = save(&d).unwrap();
+    let plain_json = serde_json::to_string(&load(&plain).unwrap()).unwrap();
+    assert!(!plain_json.contains("\"levels\"") && !plain_json.contains("\"transparency\""), "default levels write no keys");
+    let before = required_version(&d);
+
+    let it = d.item_mut(text).unwrap();
+    it.levels.fill.opacity = 0.4;
+    it.levels.text.blend = BlendMode::Multiply;
+    let it = d.item_mut(pic).unwrap();
+    it.levels.stroke.opacity = 0.7;
+    if let Content::Graphic(g) = &mut it.content {
+        g.transparency.effects.drop_shadow.on = true;
+    }
+    assert!(Item::involves_transparency(d.item(pic).unwrap()));
+    assert_eq!(required_version(&d), before, "older readers ignore the level keys, so no newer format is required");
+
+    let back = load(&save(&d).unwrap()).unwrap();
+    for id in [text, pic] {
+        assert_eq!(back.item(id).unwrap().levels, d.item(id).unwrap().levels);
+    }
+    assert_eq!(back.item(pic).unwrap().graphic().unwrap().transparency, d.item(pic).unwrap().graphic().unwrap().transparency);
 }

@@ -681,6 +681,7 @@ fn inline_image(
         os.apply_to(&mut it);
     }
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (nw, nh),
@@ -712,6 +713,7 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
     };
     let mode = fitting_of(&options.fitting);
     let mut g = Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: AssetId(0),
         size: (nw, nh),

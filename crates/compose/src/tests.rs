@@ -1243,6 +1243,7 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         let mut clip = designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::DetectEdges, rect(0.0, 75.0));
         clip.invert = invert;
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: (150.0, 200.0),
@@ -1335,6 +1336,7 @@ fn same_as_clipping_wrap_follows_the_clipping_path() {
     );
     let triangle = PathData::single(SubPath::polyline(&[Point::new(75.0, 0.0), Point::new(150.0, 200.0), Point::new(0.0, 200.0)], true));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (150.0, 200.0),
@@ -1524,6 +1526,7 @@ fn an_image_contour_stops_at_its_frame() {
     let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Polygon, frame);
     // The image overhangs the frame on every side.
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(d.alloc()),
         size: (300.0, 250.0),
@@ -1564,6 +1567,7 @@ fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
         designcraft_geom::shapes::rectangle(Rect::new(0.0, 50.0, 150.0, 150.0)),
     );
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(d.alloc()),
         size: (200.0, 200.0),
@@ -1607,6 +1611,7 @@ fn a_clipping_path_contour_stops_at_its_frame() {
         true,
     ));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (150.0, 200.0),
@@ -12353,6 +12358,7 @@ fn anchored_graphic_wrap_wraps_another_storys_text() {
     let wrap = designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, ..Default::default() };
     let obj = std::sync::Arc::make_mut(&mut d.story_mut(a).unwrap().objects[0]);
     obj.item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 60.0),
@@ -16781,6 +16787,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
     let asset = AssetId(d.alloc());
     let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 120.0)));
     frame.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (200.0, 200.0),
