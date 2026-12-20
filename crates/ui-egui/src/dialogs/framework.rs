@@ -112,7 +112,7 @@ impl craft_behavior::DisplayOrder<usize> for SectionCaptions {
 }
 impl craft_behavior::ItemSource<usize> for SectionCaptions {}
 
-/// The section list of a dialog with pages (Preferences, Paragraph and Character Style Options, Text Frame Options, the
+/// The section list of a dialog with pages (Paragraph and Character Style Options, Text Frame Options, the
 /// Format Settings of Find/Change, Find/Replace Font's fonts): a navigation list named `label`, one row per section of
 /// `sections` (id and caption in the interface language), with the row of `current` highlighted (the first row when
 /// `current` is none of them), as tall as its rows (a body that scrolls around it scrolls it). The arrow keys move the
@@ -219,7 +219,7 @@ fn opening_key() -> egui::Id {
 /// pass before (it opened, or opened again), or another dialog was. The dialog's id takes it, so each opening starts
 /// in the middle of the window: the framework keeps a dialog's placement under its id, and a dialog dragged by its
 /// title, closed and opened again would otherwise come back where it was dragged.
-fn opening(ctx: &egui::Context, id: &str) -> u64 {
+pub(super) fn opening(ctx: &egui::Context, id: &str) -> u64 {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| {
         let held = data.get_temp_mut_or_default::<Opening>(opening_key());
@@ -235,7 +235,7 @@ fn opening(ctx: &egui::Context, id: &str) -> u64 {
 
 /// Forgets the dialog the host showed last, once it closed: the next dialog to show is a new opening, even in the next
 /// pass and with the same id.
-fn closed(ctx: &egui::Context) {
+pub(super) fn closed(ctx: &egui::Context) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Opening>(opening_key()).pass = None);
 }
 
@@ -327,7 +327,6 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::export_batch_dialog::ID => Some(crate::export_batch_dialog::FORM),
         "newDocument" => Some(crate::new_document::FORM),
         crate::package_dialog::INSTRUCTIONS => Some(crate::package_dialog::INSTRUCTIONS_FORM),
-        "preferences" => Some(super::preferences::FORM),
         _ => None,
     }
 }
