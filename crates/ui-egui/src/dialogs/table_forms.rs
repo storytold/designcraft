@@ -233,6 +233,8 @@ pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value,
     }
     let mut d = default_style_dialog(app, "insertTable", p);
     d.fields.insert("create".into(), json!(true));
+    d.fields.insert("uid".into(), json!(app.session.active().map(|doc| doc.uid)));
+    d.fields.insert("epoch".into(), json!(app.session.active().map(|doc| doc.identity_epoch)));
     super::replace_dialog(app, d);
     Ok(Value::Null)
 }
@@ -255,7 +257,13 @@ fn insert_params(d: &Dialog) -> Value {
 pub(crate) fn confirm_insert_table(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let params = insert_params(&d);
     if d.b("create") {
-        if let Err(e) = crate::canvas::table_cursor::arm(app, params) {
+        // The cursor arms in the active document, so the dialog's own must still be it.
+        let bound = draft_document(app, &d).and_then(|i| match i {
+            Some(i) if app.session.active_index() == Some(i) => Ok(()),
+            Some(_) => Err("the document the dialog opened in is no longer the active one".into()),
+            None => Err("the document the dialog opened in was closed".into()),
+        });
+        if let Err(e) = bound.and_then(|()| crate::canvas::table_cursor::arm(app, params)) {
             app.status(e.clone());
             app.ui.dialog = Some(d);
             return Err(e);
