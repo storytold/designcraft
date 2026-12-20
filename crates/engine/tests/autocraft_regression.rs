@@ -23,4 +23,9 @@ fn table_commands_resolve_a_table_from_the_story_without_a_caret() {
     s.execute("table.setCell", &json!({"story": story, "stroke": {"weight": 0, "edges": "all"}})).unwrap();
     let got = s.execute("table.getCellStroke", &json!({"story": story})).unwrap();
     assert_eq!(got["weight"].as_f64(), Some(0.0), "{got}");
+
+    // A command that needs a table caret in the menus takes the story's table too.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.execute("table.selectTable", &json!({"story": story})).unwrap();
+    assert!(s.doc().unwrap().selection.cells.is_some());
 }
