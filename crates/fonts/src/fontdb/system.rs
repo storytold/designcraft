@@ -470,24 +470,47 @@ impl FontDb {
     }
 
     /// The shared faces of the font files holding `faces`, read in their order (each file once),
-    /// leaving out the family and style already loaded or given by an earlier file.
+    /// leaving out the family and style already loaded or given by an earlier file. Each of
+    /// `faces` is taken from its own file before the other faces those files hold, so a
+    /// collection read for one style doesn't stand in for the copy of another style listed ahead
+    /// of the collection's (the font store's, say).
     #[cfg(not(target_arch = "wasm32"))]
     fn read_files(&self, faces: &[FaceInfo]) -> Vec<FontFace> {
-        let mut read: Vec<Arc<[u8]>> = Vec::new();
-        let mut out: Vec<FontFace> = Vec::new();
+        // Each file read, with the faces it holds that aren't taken yet.
+        let mut files: Vec<(Arc<[u8]>, Vec<Option<FontFace>>)> = Vec::new();
+        // The file of each of `faces` that was read.
+        let mut asked: Vec<(usize, &FaceInfo)> = Vec::new();
         for c in faces {
             let Some(path) = c.path.clone() else { continue };
             let Some(bytes) = self.read_installed(c) else { continue };
             // The faces of one file load together, also when several of them are asked for.
-            if read.iter().any(|r| Arc::ptr_eq(r, &bytes)) {
-                continue;
-            }
-            read.push(bytes.clone());
-            for f in self.new_faces_in(FontBytes::Shared(bytes), FontSource::Installed(path)) {
-                if !out.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
-                    out.push(f);
+            let file = match files.iter().position(|(r, _)| Arc::ptr_eq(r, &bytes)) {
+                Some(file) => file,
+                None => {
+                    let held = self.new_faces_in(FontBytes::Shared(bytes.clone()), FontSource::Installed(path)).into_iter().map(Some).collect();
+                    files.push((bytes, held));
+                    files.len() - 1
                 }
+            };
+            asked.push((file, c));
+        }
+        let mut out: Vec<FontFace> = Vec::new();
+        let mut keep = |f: FontFace| {
+            if !out.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
+                out.push(f);
             }
+        };
+        for (file, c) in asked {
+            let held = files.get_mut(file).map(|(_, held)| held.as_mut_slice()).unwrap_or_default();
+            let own = held
+                .iter_mut()
+                .find(|f| f.as_ref().is_some_and(|f| f.family.eq_ignore_ascii_case(&c.family) && f.style.eq_ignore_ascii_case(&c.style)));
+            if let Some(f) = own.and_then(Option::take) {
+                keep(f);
+            }
+        }
+        for f in files.into_iter().flat_map(|(_, held)| held).flatten() {
+            keep(f);
         }
         out
     }
