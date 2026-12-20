@@ -2078,7 +2078,8 @@ mod ui223_object_states_forms_tests {
     #[test]
     fn ui223_forms_kind_change_and_button_action_change_cannot_recommit_the_old_editor() {
         let (mut app, id) = prepared_form("textField");
-        app.run("button.set", json!({"action": "url", "url": "https://example.com/original"})).unwrap();
+        // A form field takes events through button.addAction; button.set would make it a button.
+        app.run("button.addAction", json!({"action": "url", "url": "https://example.com/original"})).unwrap();
         let mut h = fixture(app, buttons);
         type_text(&mut h, "Button URL", "https://example.com/pending");
         click(&mut h, "Delete Selected Action");
