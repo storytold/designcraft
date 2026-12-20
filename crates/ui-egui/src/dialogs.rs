@@ -3769,7 +3769,7 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         return;
     }
     if app.ui.dialog.as_ref().is_some_and(|d| d.id == crate::ink_manager::ID) {
-        crate::ink_manager::show(app, ctx);
+        crate::ink_manager::show(app, ctx, enabled);
         return;
     }
     if let Some(form) = app.ui.dialog.as_ref().and_then(|d| framework::form(&d.id)) {

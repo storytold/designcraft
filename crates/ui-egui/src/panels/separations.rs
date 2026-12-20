@@ -96,7 +96,7 @@ fn plate_eye(app: &DesignApp, ui: &mut egui::Ui, spread: usize, name: &str, show
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
 
     let lang = &app.ui.language;
-    let owner = app.session.active().map(|st| st.uid);
+    let owner = app.session.active().map(|st| (st.uid, st.identity_epoch));
     // Not keyed by the view, so the focus stays on the eye when its press changes the view.
     let id = ui.make_persistent_id(("separations-eye", owner, spread, name));
     ToggleButton::new(format!("{}: {name}", tr(lang, "Show plate")), Bind::given(shown))
@@ -703,10 +703,22 @@ mod plate_action_tests {
         key(&mut h, Key::Space);
         let now = h.state().ui.separations.clone().expect("preview remains on");
         assert_ne!(Some(&now), view.as_ref(), "the view the canvas texture is keyed by changed");
-        assert!(!now.shows("Gold") && now.shows("Cyan") && now.shows(SPOT), "{now:?}");
+        let sheet = real_sheet(h.state());
+        assert!(!now.shows("Gold", Some(&sheet)) && now.shows("Cyan", Some(&sheet)) && now.shows(SPOT, Some(&sheet)), "{now:?}");
         assert_eq!(toggled(&h), Some(Toggled::False));
         assert!(h.get_by_role_and_label(Role::Button, &eye).is_focused(), "focus stays on the eye");
         assert_quiet(h.state(), &before);
+
+        // Gold picked, then an eye pressed on a spread that prints no Gold: that spread showed every
+        // plate, and the press hides the one plate it names.
+        let app = h.state_mut();
+        app.run("view.separations", json!({"plate": "Gold"})).unwrap();
+        app.run("view.nextPage", json!({})).unwrap();
+        app.run("view.separations", json!({"toggle": "Cyan"})).unwrap();
+        let other = crate::separations::current_sheet(app).unwrap();
+        assert!(other.ink("Gold").is_none(), "{:?}", other.inks());
+        let now = app.ui.separations.clone().expect("preview remains on");
+        assert!(now.plate.is_none() && !now.shows("Cyan", Some(&other)) && now.shows("Magenta", Some(&other)), "{now:?}");
     }
     #[test]
     fn ui_separations_plate_natural_tab_space_enter_uses_full_names_and_preserves_actual_ink_limit() {
