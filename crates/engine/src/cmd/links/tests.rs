@@ -675,7 +675,7 @@ fn relink_one_placement_to_flat_raster_clears_only_its_layer_options() {
     let second = ItemId(s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 180, "y": 72})).unwrap()["id"].as_u64().unwrap());
     for id in [first, second] {
         let mut g = s.doc().unwrap().doc.item(id).and_then(Item::graphic).unwrap().clone();
-        g.layer_options = Some(designcraft_doc::GraphicLayerOptions::default());
+        g.layer_options = Some(Box::default());
         Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(id).unwrap().content = Content::Graphic(g);
     }
 
@@ -1651,7 +1651,7 @@ fn tiff_relink_keeps_the_placement_s_layer_options() {
     crate::cmd::native_links::wait(&mut s);
     let (id, aid) = (ItemId(r["id"].as_u64().unwrap()), r["asset"].as_u64().unwrap());
     let mut g = s.doc().unwrap().doc.item(id).and_then(Item::graphic).unwrap().clone();
-    g.layer_options = Some(designcraft_doc::GraphicLayerOptions::default());
+    g.layer_options = Some(Box::default());
     Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(id).unwrap().content = Content::Graphic(g);
 
     s.execute("links.relink", &json!({"asset": aid, "path": t.to_string_lossy()})).unwrap();
