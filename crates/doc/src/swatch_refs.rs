@@ -357,6 +357,10 @@ impl Document {
             n.s(a);
             n.s(b);
         }
+        // A spot renamed to a process name prints on that process plate: its own settings go.
+        if crate::is_process_ink(to) && !crate::is_process_ink(from) {
+            self.inks.inks.retain(|s| s.name != from);
+        }
         for ink in &mut self.inks.inks {
             if !crate::is_process_ink(&ink.name) {
                 n.s(&mut ink.name);

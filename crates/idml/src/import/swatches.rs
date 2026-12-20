@@ -47,14 +47,19 @@ impl<'r> Importer<'r> {
     }
 
     /// Ink Manager settings: inks converted to process, ink aliases, neutral densities and the
-    /// print flag. `swatches` are the imported colour swatches, which give a spot ink its
-    /// default density.
+    /// print flag. `swatches` are the imported colour swatches: a spot swatch named `Process Cyan`
+    /// keeps its own ink. Every in-range spot density is kept; the engine drops those equal to the
+    /// default it computes through the working CMYK space.
     fn read_inks(&mut self, top: &[TopLevelNode], swatches: &[(String, Swatch)]) {
         let model_top: Vec<_> = top.iter().map(TopLevelNode::to_el).collect();
         for e in craft_idml::model::inks(&model_top) {
             let Some(raw) = e.name() else { continue };
+            let reserved = raw.starts_with("$ID/");
             let raw = raw.strip_prefix("$ID/").unwrap_or(raw);
-            let process = raw.strip_prefix("Process ").filter(|p| designcraft_doc::is_process_ink(p));
+            // InDesign names its process inks `$ID/Process Cyan`; without `$ID/`, a spot swatch of that name is a spot ink.
+            let spot_swatch =
+                swatches.iter().any(|(_, s)| s.name == raw && matches!(s.value, SwatchValue::Color { color_type: ColorType::Spot, .. }));
+            let process = raw.strip_prefix("Process ").filter(|p| designcraft_doc::is_process_ink(p) && (reserved || !spot_swatch));
             let name = process.unwrap_or(raw);
             if name.is_empty() || (process.is_none() && e.name().is_some_and(|n| n.starts_with("$ID/"))) {
                 continue;
@@ -67,15 +72,7 @@ impl<'r> Importer<'r> {
                     self.inks.aliases.push((name.to_string(), a.to_string()));
                 }
             }
-            let default = match process.and_then(|p| craft_prepress::Process::ALL.into_iter().find(|q| q.name() == p)) {
-                Some(p) => Some(p.neutral_density()),
-                None => swatches.iter().find_map(|(_, s)| match &s.value {
-                    SwatchValue::Color { color, color_type: ColorType::Spot } if s.name == name => {
-                        Some(craft_prepress::neutral_density_from_l(color.to_lab().l))
-                    }
-                    _ => None,
-                }),
-            };
+            let default = process.and_then(|p| craft_prepress::Process::ALL.into_iter().find(|q| q.name() == p)).map(|p| p.neutral_density());
             let density = e
                 .values
                 .get("NeutralDensity")

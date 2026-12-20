@@ -81,6 +81,9 @@ pub struct Unwritten {
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
     pub hyphenation_exceptions: usize,
+    /// Print and density settings of inks without a spot swatch (a placed graphic's inks): IDML
+    /// keeps ink settings only on an ink definition, which these don't have.
+    pub ink_settings: usize,
 }
 
 impl Unwritten {
@@ -94,12 +97,27 @@ impl Unwritten {
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
 /// hyphenation exceptions belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ink_settings: unwritten_ink_settings(d), ..Unwritten::default() };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
         ..u
     })
+}
+
+/// How many ink settings the IDML writer leaves out: those of inks that are neither a process ink
+/// nor a spot swatch.
+pub(crate) fn unwritten_ink_settings(d: &designcraft_doc::Document) -> usize {
+    d.inks
+        .inks
+        .iter()
+        .filter(|i| {
+            !designcraft_doc::is_process_ink(&i.name)
+                && !d.swatch(&i.name).is_some_and(|s| {
+                    matches!(s.value, designcraft_color::swatch::SwatchValue::Color { color_type: designcraft_color::ColorType::Spot, .. })
+                })
+        })
+        .count()
 }
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).

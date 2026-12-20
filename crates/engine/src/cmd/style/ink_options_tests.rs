@@ -50,6 +50,11 @@ fn hostile_ink_options_are_refused_without_change() {
         json!({"ink": "Gold", "neutralDensity": -1}),
         json!({"ink": "Gold", "neutralDensity": 1e9}),
         json!({"ink": "Gold", "inks": [{"ink": "Gold", "print": false}]}),
+        json!({"print": false}),
+        json!({"neutralDensity": 2}),
+        json!({"toProcess": true}),
+        json!({"alias": "Gold"}),
+        json!({"print": false, "inks": [{"ink": "Gold", "neutralDensity": 2}]}),
     ] {
         assert!(s.execute("ink.options", &params).is_err(), "{params}");
         assert_eq!(inks(&s), before, "{params}");
@@ -68,4 +73,9 @@ fn ink_settings_follow_swatch_rename_and_delete() {
     assert!(ink(&mut s, "Brass").is_none(), "no settings-only row is left behind");
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(ink(&mut s, "Brass").unwrap()["print"], false, "undo restores swatch and setting together");
+    s.execute("ink.options", &json!({"ink": "Cyan", "neutralDensity": 0.9})).unwrap();
+    let cyan = inks(&s).settings("Cyan").cloned();
+    s.execute("swatch.options", &json!({"name": "Brass", "to": "Cyan"})).unwrap();
+    assert_eq!(inks(&s).settings("Cyan").cloned(), cyan, "a spot renamed to a process name leaves the process ink's settings alone");
+    assert!(inks(&s).settings("Brass").is_none(), "the renamed spot's own settings go");
 }

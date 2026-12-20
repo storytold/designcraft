@@ -128,15 +128,7 @@ impl<'a> Ex<'a> {
                 _ => {}
             }
         }
-        let unwritten = d
-            .inks
-            .inks
-            .iter()
-            .filter(|i| {
-                !designcraft_doc::is_process_ink(&i.name)
-                    && !d.swatch(&i.name).is_some_and(|s| matches!(s.value, SwatchValue::Color { color_type: ColorType::Spot, .. }))
-            })
-            .count();
+        let unwritten = crate::unwritten_ink_settings(d);
         if unwritten > 0 {
             self.warnings.push(format!("{unwritten} ink setting(s) for inks without a swatch are not written to IDML"));
         }

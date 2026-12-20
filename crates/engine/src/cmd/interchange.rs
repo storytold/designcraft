@@ -65,13 +65,6 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
     })
 }
 
-/// Each placement gets its own embedded variant so two frames sharing a PDF can
-/// choose different layers. The live document and original linked bytes stay untouched.
-///
-/// Parent-page and anchored placements count too, so a page that inherits the placement does not
-/// quietly fall back to the file's defaults. Read and write walks also reach table-cell and
-/// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
-/// serialized yet (see `docs/pdf-layer-visibility.md`).
 /// Each ink's resolved neutral density by name, as the Ink Manager shows it: the IDML export
 /// writes these (the IDML crate can't compute spot defaults from the output colour setup).
 pub(crate) fn idml_ink_densities(doc: &Document) -> std::collections::BTreeMap<String, f32> {
@@ -93,6 +86,14 @@ fn drop_default_densities(d: &mut Document) {
 
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
 /// write it).
+///
+/// Each placement gets its own embedded variant so two frames sharing a PDF can
+/// choose different layers. The live document and original linked bytes stay untouched.
+///
+/// Parent-page and anchored placements count too, so a page that inherits the placement does not
+/// quietly fall back to the file's defaults. Read and write walks also reach table-cell and
+/// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
+/// serialized yet (see `docs/pdf-layer-visibility.md`).
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
     // Every IDML write gives inks the densities the Ink Manager shows.
     let with_densities;

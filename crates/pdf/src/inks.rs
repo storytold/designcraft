@@ -97,7 +97,8 @@ pub struct Duplicate {
 pub struct DocInk {
     pub name: String,
     pub kind: InkKind,
-    /// Output makes a plate for this ink ([`designcraft_doc::InkManager::prints`]).
+    /// The Ink Manager's print setting ([`designcraft_doc::InkManager::prints`]): whether separated
+    /// output makes a plate for this ink. Composite PDF and Separations Preview still show it.
     pub print: bool,
     /// The typed neutral density, else the default; `None` only for an [`InkKind::Other`]
     /// ink without a typed value.
@@ -110,8 +111,11 @@ pub struct DocInk {
     pub alias: Option<String>,
     /// Its own Convert to Process setting (All Spots to Process is the document's).
     pub to_process: bool,
-    /// Spot inks printing the same ink on plates of their own.
+    /// Spot inks printing the same ink on plates of their own, the first
+    /// [`MAX_DUPLICATES_LISTED`] in Swatches panel order.
     pub duplicates: Vec<Duplicate>,
+    /// How many more such inks there are beyond `duplicates`.
+    pub more_duplicates: usize,
 }
 
 /// Every ink of `doc`: the four process inks, the spot swatches in Swatches panel order, then
@@ -134,6 +138,7 @@ pub fn ink_list(doc: &Document) -> Vec<DocInk> {
                 alias: None,
                 to_process: false,
                 duplicates: Vec::new(),
+                more_duplicates: 0,
             }
         })
         .collect();
@@ -161,6 +166,7 @@ pub fn ink_list(doc: &Document) -> Vec<DocInk> {
             alias: doc.inks.aliases.iter().find(|(a, _)| *a == w.name).map(|(_, t)| t.clone()),
             to_process: doc.inks.to_process.contains(&w.name),
             duplicates: Vec::new(),
+            more_duplicates: 0,
         });
     }
     mark_duplicates(&mut out, &colors);
@@ -181,6 +187,7 @@ pub fn ink_list(doc: &Document) -> Vec<DocInk> {
             alias: None,
             to_process: false,
             duplicates: Vec::new(),
+            more_duplicates: 0,
         });
     }
     out
@@ -217,31 +224,45 @@ fn spot_density(set: &InkSet, id: InkId, color: Color, cms: &CmsConversion) -> f
     neutral_density_from_l(lab.l)
 }
 
+/// How many duplicates a row of [`ink_list`] names; [`DocInk::more_duplicates`] counts the rest, so a
+/// palette of many same-colour spots doesn't list every pair.
+pub const MAX_DUPLICATES_LISTED: usize = 8;
+
 /// Fills `duplicates` among the spot rows `colors` names (row index and swatch colour) that
 /// print on their own plate.
 fn mark_duplicates(out: &mut [DocInk], colors: &[(usize, Color)]) {
-    let own: Vec<(usize, Color)> =
-        colors.iter().copied().filter(|(i, _)| out.get(*i).is_some_and(|ink| ink.plate.as_deref() == Some(ink.name.as_str()))).collect();
     let key = |name: &str| name.trim().to_lowercase();
-    let mut found: Vec<(usize, Duplicate)> = Vec::new();
-    for (n, &(a, ca)) in own.iter().enumerate() {
-        for &(b, cb) in &own[n + 1..] {
-            let (Some(ia), Some(ib)) = (out.get(a), out.get(b)) else { continue };
-            let reason = if key(&ia.name) == key(&ib.name) {
+    // Row, colour, name compared case- and space-blind, and the name itself.
+    let own: Vec<(usize, Color, String, String)> = colors
+        .iter()
+        .filter_map(|&(i, c)| {
+            let ink = out.get(i).filter(|ink| ink.plate.as_deref() == Some(ink.name.as_str()))?;
+            Some((i, c, key(&ink.name), ink.name.clone()))
+        })
+        .collect();
+    for (n, (a, ca, ka, na)) in own.iter().enumerate() {
+        for (b, cb, kb, nb) in &own[n + 1..] {
+            let reason = if ka == kb {
                 DuplicateReason::SameName
-            } else if same_color(ca, cb) {
+            } else if same_color(*ca, *cb) {
                 DuplicateReason::SameColor
             } else {
                 continue;
             };
-            found.push((a, Duplicate { name: ib.name.clone(), reason }));
-            found.push((b, Duplicate { name: ia.name.clone(), reason }));
+            note_duplicate(out, *a, nb, reason);
+            note_duplicate(out, *b, na, reason);
         }
     }
-    for (i, d) in found {
-        if let Some(ink) = out.get_mut(i) {
-            ink.duplicates.push(d);
-        }
+}
+
+/// Adds `name` to row `row`'s duplicates, or counts it once the row names
+/// [`MAX_DUPLICATES_LISTED`].
+fn note_duplicate(out: &mut [DocInk], row: usize, name: &str, reason: DuplicateReason) {
+    let Some(ink) = out.get_mut(row) else { return };
+    if ink.duplicates.len() < MAX_DUPLICATES_LISTED {
+        ink.duplicates.push(Duplicate { name: name.to_string(), reason });
+    } else {
+        ink.more_duplicates += 1;
     }
 }
 

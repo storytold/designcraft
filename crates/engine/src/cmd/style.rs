@@ -363,7 +363,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Ink Manager",
             [],
             None,
-            "{} → {allToProcess, inks: [{name, kind: process|spot|other, spot: bool, print: bool, neutralDensity: number|null, defaultNeutralDensity: number|null, plate: ink|null (null: prints as process), process: bool (prints as process), alias?, toProcess: bool, duplicates: [{name, reason: sameName|sameColor}]}]} — every ink: the process inks, the spot swatches in Swatches panel order, then other inks with settings (a placed graphic's spot inks); `duplicates`: spot inks printing the same ink on plates of their own",
+            "{} → {allToProcess, inks: [{name, kind: process|spot|other, spot: bool, print: bool, neutralDensity: number|null, defaultNeutralDensity: number|null, plate: ink|null (null: prints as process), process: bool (prints as process), alias?, toProcess: bool, duplicates: [{name, reason: sameName|sameColor}], moreDuplicates: number}]} — every ink: the process inks, the spot swatches in Swatches panel order, then other inks with settings (a placed graphic's spot inks); `duplicates`: spot inks printing the same ink on plates of their own, at most 8, with `moreDuplicates` counting the rest",
             has_doc,
             |s, _| Ok(ink_list_json(&s.doc()?.doc))
         ),
@@ -372,7 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Ink Manager",
             [],
             None,
-            "{allToProcess?: bool, ink?: name, print?: bool, neutralDensity?: number|null, toProcess?: bool, alias?: spot swatch|null, inks?: [{ink, print?, neutralDensity?, toProcess?, alias?}]} — output settings per ink, as one undo step: `print` (the ink's plate is output) and `neutralDensity` (0.001–10, three decimals; null: the default) for a process ink (any case), a spot swatch or another colorant name of 1–127 bytes; `toProcess` and `alias` (Ink Alias) for a spot swatch. `ink` or `inks`, not both; nothing changes when any entry is refused",
+            "{allToProcess?: bool, ink?: name, print?: bool, neutralDensity?: number|null, toProcess?: bool, alias?: spot swatch|null, inks?: [{ink, print?, neutralDensity?, toProcess?, alias?}]} — output settings per ink, as one undo step: `print` (the Ink Manager's print setting: whether separated output, which doesn't exist yet, makes the ink's plate; composite PDF and Separations Preview still show it) and `neutralDensity` (0.001–10, three decimals; null: the default) for a process ink (any case), a spot swatch or another colorant name of 1–127 bytes; `toProcess` and `alias` (Ink Alias) for a spot swatch. `ink` or `inks`, not both; nothing changes when any entry is refused",
             has_doc,
             ink_options
         ),
@@ -500,6 +500,7 @@ fn ink_list_json(d: &designcraft_doc::Document) -> Value {
                 "plate": i.plate,
                 "toProcess": i.to_process,
                 "duplicates": duplicates,
+                "moreDuplicates": i.more_duplicates,
             });
             if let (Some(alias), Some(o)) = (i.alias, v.as_object_mut()) {
                 o.insert("alias".into(), json!(alias));
@@ -568,10 +569,16 @@ fn is_ink_name(d: &designcraft_doc::Document, name: &str) -> bool {
 /// Applies one checked entry to `d`. An error leaves `d` half changed; the caller's
 /// `Session::edit` discards it.
 fn apply_ink_change(d: &mut designcraft_doc::Document, c: InkChange) -> Result<()> {
-    // A process name in another case means the process ink, unless a spot swatch has that name.
-    let name = match designcraft_doc::process_ink_name(&c.ink) {
-        Some(p) if !d.swatch(&c.ink).is_some_and(is_spot_swatch) => p.to_string(),
-        _ => c.ink,
+    // A name output reads as a process ink (`/Cyan`, `/C#79an`) is that process ink, as is a
+    // process name in another case unless a spot swatch has that name.
+    let decoded = craft_prepress::normalize_name(&c.ink).into_owned();
+    let name = if designcraft_doc::is_process_ink(&decoded) {
+        decoded
+    } else {
+        match designcraft_doc::process_ink_name(&c.ink) {
+            Some(p) if !d.swatch(&c.ink).is_some_and(is_spot_swatch) => p.to_string(),
+            _ => c.ink,
+        }
     };
     if c.to_process.is_some() || c.alias.is_some() {
         if !d.swatch(&name).is_some_and(is_spot_swatch) {
@@ -622,6 +629,9 @@ fn ink_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err(bad("ink.options", "`allToProcess`: true or false")),
     };
+    if p.get("ink").is_none() && ["print", "neutralDensity", "toProcess", "alias"].iter().any(|k| p.get(*k).is_some()) {
+        return Err(bad("ink.options", "`print`, `neutralDensity`, `toProcess` and `alias` need `ink`, or go in each entry of `inks`"));
+    }
     let changes = match (p.get("ink"), p.get("inks")) {
         (Some(_), Some(_)) => return Err(bad("ink.options", "give `ink` or `inks`, not both")),
         (Some(_), None) => vec![ink_change(p)?],
