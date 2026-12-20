@@ -1,5 +1,5 @@
 use super::Table;
-use super::cell::{Cell, Column, HeaderSide, RowKind};
+use super::cell::{Cell, Column, HeaderSide, Row, RowKind};
 use crate::StartParagraph;
 
 const STRADDLED: &str = "unmerge the cells that span header, body and footer rows first";
@@ -217,7 +217,8 @@ impl Table {
         self.insert_rows(body.end, add);
         // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
         let nc = self.ncols();
-        let row = self.rows[last].clone();
+        // The added rows don't repeat its Start Row option.
+        let row = Row { start: StartParagraph::Anywhere, ..self.rows[last].clone() };
         for r in body.end..body.end + add {
             self.rows[r] = row.clone();
             for c in 0..nc {

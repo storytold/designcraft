@@ -242,7 +242,7 @@ fn wheel_navigate(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, xf:
 
 /// In a pass's events: where the primary button was released before the pass's first primary press, if it was, and
 /// whether it is released again after the last one.
-fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) {
+pub(super) fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) {
     let primary: Vec<(bool, Pos2)> = events
         .iter()
         .filter_map(|event| match event {
