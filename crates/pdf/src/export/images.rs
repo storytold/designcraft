@@ -829,9 +829,12 @@ pub(super) enum OwnProfile {
     /// As the file stores it (its embedded profile, or none): the export's usual path.
     Stored,
     /// The pixels as they are, described by this ICC profile in place of the file's: a named
-    /// profile, the document RGB profile for the document default, or the file's own profile
-    /// when the image has an intent of its own.
+    /// profile, or the file's own profile when the image has an intent of its own.
     Icc(Arc<Vec<u8>>),
+    /// [`OwnProfile::Icc`] with the document RGB profile (not sRGB), for RGB pixels read with the
+    /// document default. Every such placement takes the same profile, so an untagged JPEG can
+    /// pass through tagged with it as the stored path passes JPEGs through.
+    DocumentRgb(Arc<Vec<u8>>),
     /// The pixels as they are without the file's profile: the document default where it adds no
     /// profile (sRGB, working CMYK, grey), and embedded profiles with colour management off.
     Untagged,
@@ -886,7 +889,7 @@ impl ImageColour {
         let default = || {
             let doc_rgb = (kind == ImageKind::Rgb && !cms.rgb_is_srgb()).then(|| designcraft_color::cms::profile_icc(&cms.settings().rgb)).flatten();
             match doc_rgb {
-                Some(p) => OwnProfile::Icc(Arc::new(p.to_bytes().to_vec())),
+                Some(p) => OwnProfile::DocumentRgb(Arc::new(p.to_bytes().to_vec())),
                 None if embedded_icc(data).is_some() => OwnProfile::Untagged,
                 None => OwnProfile::Stored,
             }
@@ -972,7 +975,7 @@ pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compre
     use designcraft_images::colour::{ImageKind, ReadAs, SourceChoice};
     let icc = match &colour.own {
         OwnProfile::Stored => return (None, false),
-        OwnProfile::Icc(b) => Some(b.clone()),
+        OwnProfile::Icc(b) | OwnProfile::DocumentRgb(b) => Some(b.clone()),
         OwnProfile::Untagged => None,
     };
     if designcraft_images::too_large_to_decode(data) {
@@ -980,7 +983,8 @@ pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compre
     }
     let intent = colour.intent.map(craft_cms::Intent::from);
     let is_jpeg = craft_image_codecs::detect(data) == Some(craft_image_codecs::Format::Jpeg);
-    match designcraft_images::colour::image_kind(data) {
+    let kind = designcraft_images::colour::image_kind(data);
+    match kind {
         Some(ImageKind::Cmyk) if !c.rgb_only => {
             let r = if designcraft_images::is_cmyk_jpeg(data) {
                 designcraft_images::decode_cmyk_jpeg(data)
@@ -997,8 +1001,12 @@ pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compre
             (cmyk_image(r, keep, Some(&plan), None, conv.as_deref(), mode).map(OrientedImage::upright), converted)
         }
         Some(ImageKind::Gray) => {
-            // Only the document default reaches here: the grey values without the file's profile.
-            let img = GreyImage::new(data).and_then(|g| Image::from_custom(g, mode.interpolate).ok());
+            // The grey values with the chosen profile in place of the file's (none for the
+            // document default), resampled with the grey settings as the stored path does.
+            let Some(g) = GreyImage::new(data) else { return (None, false) };
+            let plan = c.plan(Class::Gray, g.size, is_jpeg);
+            let g = GreyImage { icc: icc.map(icc_for_pdf17), ..g };
+            let img = g.resampled(&plan).and_then(|g| Image::from_custom(g, mode.interpolate).ok());
             (img.map(OrientedImage::upright), false)
         }
         _ => {
@@ -1018,27 +1026,86 @@ pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compre
                 let img = conv.rgb_raster_as(&rgba, colour.intent).and_then(|r| cmyk_image(r, None, None, None, None, mode));
                 return (img.map(OrientedImage::upright), true);
             }
+            let srgb_image = |rgba: image::RgbaImage| SrgbImage::new(rgba).and_then(|i| Image::from_custom(i, mode.interpolate).ok());
+            // CMYK into RGB-only output: no RGB image can carry its CMYK profile, so it goes in
+            // as sRGB, converted from the chosen profile with the image's intent.
+            if kind == Some(ImageKind::Cmyk) {
+                return (shown().and_then(resampled).and_then(srgb_image).map(OrientedImage::upright), true);
+            }
+            if let OwnProfile::DocumentRgb(doc_rgb) = &colour.own
+                && colour.intent.is_none()
+                && let Some(img) = jpeg_tagged(data, doc_rgb, mode, c)
+            {
+                return (Some(img), false);
+            }
             // As stored: read through sRGB itself, which leaves the values as they are.
             let srgb = SourceChoice::Profile(Arc::new(craft_cms::Builtin::Srgb.profile().clone()));
             let raw = || designcraft_images::decode_rgba_as(data, &ReadAs { choice: srgb.clone(), intent: None });
-            let img = match icc {
+            let (img, converted) = match icc {
                 // PDF/X-4 (PDF 1.6) drops a profile newer than ICC 4.1: sRGB pixels instead.
-                Some(icc) if mode.tag_rgb && !pdf16_accepts_rgb_icc(&icc) => {
-                    shown().and_then(resampled).and_then(SrgbImage::new).and_then(|i| Image::from_custom(i, mode.interpolate).ok())
-                }
-                Some(icc) => raw()
-                    .and_then(resampled)
-                    .and_then(SrgbImage::new)
-                    .map(|s| TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc_for_pdf17(icc) })
-                    .and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
-                None if mode.tag_rgb => raw().and_then(resampled).and_then(SrgbImage::new).and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
-                None => raw().and_then(resampled).map(|rgba| {
-                    let (w, h) = rgba.dimensions();
-                    Image::from_rgba8(rgba.into_raw(), w, h)
-                }),
+                Some(icc) if mode.tag_rgb && !pdf16_accepts_rgb_icc(&icc) => (shown().and_then(resampled).and_then(srgb_image), true),
+                Some(icc) => (
+                    raw()
+                        .and_then(resampled)
+                        .and_then(SrgbImage::new)
+                        .map(|s| TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc_for_pdf17(icc) })
+                        .and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
+                    false,
+                ),
+                None if mode.tag_rgb => (raw().and_then(resampled).and_then(srgb_image), false),
+                None => (
+                    raw().and_then(resampled).map(|rgba| {
+                        let (w, h) = rgba.dimensions();
+                        Image::from_rgba8(rgba.into_raw(), w, h)
+                    }),
+                    false,
+                ),
             };
-            (img.map(OrientedImage::upright), false)
+            (img.map(OrientedImage::upright), converted)
         }
+    }
+}
+
+/// An untagged RGB JPEG passed through as it is, tagged with `icc`, when Compression leaves it at
+/// its size and PDF/X-4 (PDF 1.6) accepts the profile; `None` otherwise. Placements that share
+/// the JPEG's bytes must share `icc` too: krilla tells JPEGs apart by their bytes alone.
+fn jpeg_tagged(data: &Arc<Vec<u8>>, icc: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
+    if craft_image_codecs::detect(data) != Some(craft_image_codecs::Format::Jpeg)
+        || embedded_icc(data).is_some()
+        || (mode.tag_rgb && !pdf16_accepts_rgb_icc(icc))
+    {
+        return None;
+    }
+    let info = craft_image_codecs::inspect_raster(data).ok().flatten()?;
+    let orientation = designcraft_images::orientation(data);
+    // The header gives the stored size; the placement shows it upright.
+    let px = if (5..=8).contains(&orientation) { (info.height, info.width) } else { (info.width, info.height) };
+    if c.plan(Class::Color, px, true).size.is_some() {
+        return None;
+    }
+    let image = Image::from_jpeg_with_icc(data.clone().into(), Some(icc_for_pdf17(icc.clone()).into()), mode.interpolate).ok()?;
+    Some(OrientedImage { image, orientation })
+}
+
+impl GreyImage {
+    /// The grey values (and alpha) resampled to `plan`'s size, the grey weighted by alpha.
+    fn resampled(self, plan: &RasterPlan) -> Option<Self> {
+        if plan.target().is_none() {
+            return Some(self);
+        }
+        let (w, h) = self.size;
+        let (size, grey, alpha) = match &self.alpha {
+            Some(a) => {
+                let (nw, nh, grey, alpha) = plan.resample_weighted(self.size, &self.grey, 1, a)?;
+                ((nw, nh), grey, Some(Arc::new(alpha)))
+            }
+            None => {
+                let img = image::GrayImage::from_raw(w, h, self.grey.to_vec())?;
+                let out = plan.resample(image::DynamicImage::ImageLuma8(img))?.into_luma8();
+                (out.dimensions(), out.into_raw(), None)
+            }
+        };
+        Some(Self { grey: Arc::new(grey), alpha, size, icc: self.icc })
     }
 }
 
@@ -1161,6 +1228,7 @@ mod image_content_cache_tests {
             srgb: false,
             to_cmyk: None,
             x1a_process: None,
+            cms: Arc::new(designcraft_color::cms::Cms::default()),
             tags: Vec::new(),
             story_tags: HashMap::new(),
             tag_story: None,

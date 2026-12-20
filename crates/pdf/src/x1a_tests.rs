@@ -339,6 +339,37 @@ fn x1a_dropped_inks_warning_says_they_wont_print() {
     assert!(warnings.iter().all(|w| !w.contains("converted to process")), "{warnings:?}");
 }
 
+/// The `rg` (DeviceRGB fill) operands of the first page's content, in order.
+fn rgb_fills(bytes: &[u8]) -> Vec<Vec<f32>> {
+    let pdf = Pdf::new(bytes.to_vec()).unwrap();
+    let content = pdf.pages().iter().next().unwrap().page_stream().unwrap().to_vec();
+    let text = String::from_utf8_lossy(&content);
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| **t == "rg" && *i >= 3)
+        .map(|(i, _)| tokens[i - 3..i].iter().map(|s| s.parse().unwrap()).collect())
+        .collect()
+}
+
+/// PDF/A writes CMYK fills as RGB through the exported document's CMYK profile, not through
+/// the context of whichever document is shown.
+#[test]
+fn pdf_a_converts_cmyk_fills_with_the_documents_colour_context() {
+    use designcraft_color::cms::{Cms, ColorSettings, DEVICE_CMYK, GENERIC_CMYK};
+    let mut d = Document::new(&NewDocument::default());
+    add(&mut d, Rect::new(72.0, 72.0, 172.0, 172.0), "C=100 M=0 Y=0 K=0", |_| {});
+    let opts = PdfOptions { standard: Standard::PdfA2b, compress: false, ..PdfOptions::default() };
+    let fills = |cmyk: &str| {
+        let cms = Cms::new(&ColorSettings { cmyk: cmyk.into(), ..ColorSettings::default() }).unwrap();
+        rgb_fills(&crate::export::export_pdf_with_cms(&d, &Cache::new(), &opts, &cms).unwrap().bytes)
+    };
+    let (device, generic) = (fills(DEVICE_CMYK), fills(GENERIC_CMYK));
+    assert!(device.contains(&vec![0.0, 1.0, 1.0]), "Device CMYK: the profile-free formula: {device:?}");
+    assert_ne!(generic, device, "the document's CMYK profile converts the fill");
+}
+
 /// The `k` (DeviceCMYK fill) operands of the first page's content, in order.
 fn cmyk_fills(bytes: &[u8]) -> Vec<Vec<f32>> {
     let pdf = Pdf::new(bytes.to_vec()).unwrap();

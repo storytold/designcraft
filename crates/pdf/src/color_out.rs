@@ -192,6 +192,8 @@ pub(crate) struct ColorOut<'a> {
     /// Output into sRGB: no plates, so [Registration] is a process colour.
     pub srgb: bool,
     pub to_cmyk: Option<&'a CmykConverter>,
+    /// The document's colour context: CMYK goes to RGB through its CMYK profile.
+    pub cms: &'a Cms,
 }
 
 impl ColorOut<'_> {

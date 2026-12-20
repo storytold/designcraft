@@ -17,15 +17,19 @@ fn untagged_png() -> Vec<u8> {
 }
 
 fn doc_with_image(color: ImageColor) -> Document {
+    doc_with(untagged_png(), "photo.png", "image/png", Some(color))
+}
+
+/// A document with one placed image of `data`, with Image Color Settings `color`.
+fn doc_with(data: Vec<u8>, name: &str, mime: &str, color: Option<ImageColor>) -> Document {
     let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
     let aid = AssetId(d.alloc());
-    let data = untagged_png();
     d.assets.insert(
         aid,
         Arc::new(Asset {
             id: aid,
-            name: "photo.png".into(),
-            mime: "image/png".into(),
+            name: name.into(),
+            mime: mime.into(),
             data: designcraft_doc::AssetData::embedded(data),
             pixels: Some((2, 2)),
             ..Default::default()
@@ -44,10 +48,21 @@ fn doc_with_image(color: ImageColor) -> Document {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
-        color: Some(color),
+        color,
     });
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     d
+}
+
+/// The `/Filter` of each image XObject ("none" without one).
+fn image_filters(bytes: &[u8]) -> Vec<String> {
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    pdf.objects()
+        .into_iter()
+        .filter_map(|o| o.into_stream())
+        .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+        .map(|s| s.dict().get::<Name>("Filter").map_or("none".into(), |n| n.as_str().to_string()))
+        .collect()
 }
 
 /// The ICC profiles of the image XObjects' `/ICCBased` colour spaces.
@@ -87,4 +102,61 @@ fn an_images_own_intent_is_warned_about_only_when_written_unconverted() {
     };
     assert!(warned(OutputSettings::default()));
     assert!(!warned(OutputSettings { conversion: ColorConversion::Destination, ..Default::default() }));
+}
+
+/// Document Default on a grey image drops its embedded grey profile, as the screen does.
+#[test]
+fn document_default_writes_a_grey_image_without_its_embedded_profile() {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    let mut enc = image::codecs::png::PngEncoder::new(&mut png);
+    enc.set_icc_profile(craft_cms::builtin::linear_gray().to_bytes().to_vec()).unwrap();
+    enc.write_image(&[40, 90, 140, 200], 2, 2, image::ExtendedColorType::L8).unwrap();
+    let export = |color: Option<ImageColor>| {
+        let d = doc_with(png.clone(), "grey.png", "image/png", color);
+        image_profiles(&export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap())
+    };
+    assert!(export(Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None })).is_empty());
+}
+
+/// An untagged RGB JPEG in a document whose RGB space isn't sRGB still passes through as JPEG,
+/// tagged with the document RGB profile.
+#[test]
+fn an_untagged_jpeg_passes_through_tagged_with_the_document_rgb_profile() {
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([200, 60, 30])))
+        .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .unwrap();
+    let mut d = doc_with(jpeg, "photo.jpg", "image/jpeg", None);
+    d.color_profiles.rgb = Some(cms::DocProfile { name: cms::ADOBE_RGB.into(), asset: None });
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
+    assert_eq!(image_filters(&bytes), ["DCTDecode"]);
+    let written = image_profiles(&bytes);
+    assert_eq!(written.len(), 1);
+    assert!(craft_cms::Profile::parse(&written[0]).unwrap().same_colors(&cms::profile_icc(cms::ADOBE_RGB).unwrap()));
+}
+
+/// PDF/A takes RGB only: a CMYK image with its own CMYK profile goes in as RGB pixels, never as
+/// an RGB image carrying the CMYK profile.
+#[test]
+fn pdf_a_writes_a_cmyk_image_with_its_own_profile_as_rgb() {
+    let tiff = crate::image_fixtures::cmyk_tiff(None, false);
+    let d = doc_with(tiff, "inks.tif", "image/tiff", Some(ImageColor { profile: ImageProfile::Named(cms::GENERIC_CMYK.into()), intent: None }));
+    let opts = PdfOptions { compress: false, standard: designcraft_pdf::Standard::PdfA2b, ..Default::default() };
+    let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+    let written = image_profiles(&bytes);
+    assert_eq!(written.len(), 1, "one ICC-based image");
+    assert_eq!(craft_cms::Profile::parse(&written[0]).unwrap().color_space, craft_cms::ColorSpace::Rgb);
+}
+
+/// PDF/X-4 converts an image whose profile PDF 1.6 can't carry into sRGB with the image's own
+/// intent: it isn't counted among images written unconverted.
+#[test]
+fn pdf_x_conversion_of_an_images_own_profile_uses_its_intent() {
+    let named = cms::profile_icc(cms::ADOBE_RGB).unwrap().to_bytes().to_vec();
+    assert!(named[8] == 4 && named[9] >> 4 > 1, "the built-in profile is newer than PDF 1.6 takes");
+    let d = doc_with_image(ImageColor { profile: ImageProfile::Named(cms::ADOBE_RGB.into()), intent: Some(Intent::Perceptual) });
+    let opts = PdfOptions { standard: designcraft_pdf::Standard::PdfX4, ..Default::default() };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("own rendering intent")), "{:?}", r.warnings);
 }

@@ -159,6 +159,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         srgb: false,
         to_cmyk: None,
         x1a_process: None,
+        cms: cms.clone(),
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,

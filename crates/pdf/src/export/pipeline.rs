@@ -316,6 +316,7 @@ fn export_with_form_fields(
         srgb: srgb && crate::rgb_output(opts),
         to_cmyk,
         x1a_process,
+        cms: std::sync::Arc::new(cms.clone()),
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
