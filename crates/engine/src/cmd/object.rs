@@ -1697,6 +1697,9 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         return move_content(s, &ids, Vec2::new(dx, dy));
     }
     let to: Option<SpreadRef> = p.get("toSpread").and_then(|v| serde_json::from_value(v.clone()).ok());
+    if !copy && !any_existing_unlocked(s, &ids)? {
+        return Ok(json!({"moved": 0, "ids": []}));
+    }
     let delta = Vec2::new(dx, dy);
     s.edit(|d, sel| {
         let ids = if copy {
@@ -1714,6 +1717,7 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let mut flex_before: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut moved_flex: Vec<ItemId> = Vec::new();
+        let mut moved: Vec<u64> = Vec::new();
         for id in &ids {
             let loc = d.find(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
             if !copy && is_locked_at(d, &loc) {
@@ -1749,6 +1753,7 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             it.xf = Affine::translate(v) * it.xf;
+            moved.push(id.0);
         }
         // An object dragged inside a Flex Layout takes the place it was dropped on; if the
         // container's order didn't change, Flex Layout would silently put it back.
@@ -1766,7 +1771,8 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(json!({"moved": ids.len(), "ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        let reported = if copy { ids.iter().map(|i| i.0).collect() } else { moved };
+        Ok(json!({"moved": reported.len(), "ids": reported}))
     })
 }
 
@@ -1788,6 +1794,9 @@ fn linear_inverse(m: Affine, v: Vec2) -> Option<Vec2> {
 /// frame resize refits.
 fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
     const ID: &str = "transform.move";
+    if !any_existing_unlocked(s, ids)? {
+        return Ok(json!({"moved": 0, "ids": []}));
+    }
     s.edit(|doc, _| {
         let mut moved = Vec::new();
         for id in ids {
@@ -2117,21 +2126,37 @@ fn transform_again(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let steps: Vec<(String, Value)> = if bool_or(p, "sequence", false) { list.clone() } else { list.last().cloned().into_iter().collect() };
     let mut groups: Vec<Vec<ItemId>> = if bool_or(p, "individually", false) { ids.iter().map(|i| vec![*i]).collect() } else { vec![ids.clone()] };
-    // Run the steps directly (no recording, one undo step for the whole repeat).
+    // Run the steps directly (no recording, one undo step for the whole repeat). Roll back on
+    // error so a failing target (e.g. a Flex Layout child) does not leave earlier targets moved.
     let saved = s.transforms.clone();
-    for (cmd, params) in &steps {
-        let spec = super::find_command(cmd).ok_or_else(|| bad("transform.again", "unknown transform"))?;
-        for g in &groups {
-            let q = super::with_param(params, "ids", json!(g.iter().map(|i| i.0).collect::<Vec<_>>()));
-            (spec.run)(s, &q)?;
+    let snap = s.doc().ok().map(|st| (st.doc.clone(), st.selection.clone(), st.revision, Arc::clone(&st.pasteboard_bounds)));
+    let run = (|| -> Result<Value> {
+        for (cmd, params) in &steps {
+            let spec = super::find_command(cmd).ok_or_else(|| bad("transform.again", "unknown transform"))?;
+            for g in &groups {
+                let q = super::with_param(params, "ids", json!(g.iter().map(|i| i.0).collect::<Vec<_>>()));
+                (spec.run)(s, &q)?;
+            }
+            // Moving a copy selects the copies: later steps (and the next repeat) act on them.
+            if bool_or(params, "copy", false) {
+                groups = vec![s.doc()?.selection.items.clone()];
+            }
         }
-        // Moving a copy selects the copies: later steps (and the next repeat) act on them.
-        if bool_or(params, "copy", false) {
-            groups = vec![s.doc()?.selection.items.clone()];
+        Ok(json!({"repeated": steps.len()}))
+    })();
+    s.transforms = saved;
+    if run.is_err()
+        && let Some((doc, selection, revision, pasteboard_bounds)) = snap
+        && let Ok(st) = s.doc_mut()
+    {
+        st.doc = doc;
+        st.selection = selection;
+        st.revision = revision;
+        if !Arc::ptr_eq(&st.pasteboard_bounds, &pasteboard_bounds) {
+            st.pasteboard_bounds = pasteboard_bounds;
         }
     }
-    s.transforms = saved;
-    Ok(json!({"repeated": steps.len()}))
+    run
 }
 
 fn clear_transformations(s: &mut Session, p: &Value) -> Result<Value> {
@@ -3291,6 +3316,19 @@ fn item_unlocked(d: &Document, id: ItemId) -> bool {
 fn any_unlocked(s: &Session, ids: &[ItemId]) -> Result<bool> {
     let d = &s.doc()?.doc;
     Ok(ids.iter().any(|id| item_unlocked(d, *id)))
+}
+
+/// Whether at least one of `ids` is unlocked; returns `NoItem` if any id does not exist.
+fn any_existing_unlocked(s: &Session, ids: &[ItemId]) -> Result<bool> {
+    let d = &s.doc()?.doc;
+    let mut any = false;
+    for id in ids {
+        let loc = d.find(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
+        if !is_locked_at(d, &loc) {
+            any = true;
+        }
+    }
+    Ok(any)
 }
 
 /// Refuses a path edit on `id` when it, a group it sits in, or its layer is locked.
@@ -10109,5 +10147,85 @@ mod transform_guard_tests {
         assert!(s.execute("transform.move", &json!({"ids": [b], "dx": 20, "dy": 0})).is_err());
         assert!(s.execute("transform.move", &json!({"ids": [b], "dx": 20, "dy": 0, "content": true})).is_err());
         assert!(Arc::ptr_eq(&squashed, &s.doc().unwrap().doc), "refused commands leave squashed group untouched");
+    }
+
+    #[test]
+    fn move_excludes_skipped_locked_targets_and_avoids_empty_undo() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        let layer = s.execute("layer.new", &json!({"name": "Locked"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": layer})).unwrap();
+        let layer_locked = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.set", &json!({"id": layer, "locked": true})).unwrap();
+        // Seed redo history to verify a no-op locked move does not clear it.
+        s.execute("transform.move", &json!({"ids": [free], "dx": 5, "dy": 0})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        let before = s.doc().unwrap().doc.clone();
+        let undo_before = s.doc().unwrap().history.undo.len();
+        let redo_before = s.doc().unwrap().history.redo.len();
+        assert!(redo_before > 0);
+        for params in [json!({"ids": [layer_locked], "dx": 20, "dy": 0}), json!({"ids": [layer_locked], "dx": 20, "dy": 0, "content": true})] {
+            let r = s.execute("transform.move", &params).unwrap();
+            assert_eq!(r, json!({"moved": 0, "ids": []}), "{params}");
+            assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "all-locked move must not edit the document");
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+            assert_eq!(s.doc().unwrap().history.redo.len(), redo_before);
+        }
+
+        let r = s.execute("transform.move", &json!({"ids": [free, layer_locked], "dx": 15, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [free]}));
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(layer_locked)).unwrap().bounds().x0, 100.0);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0, 25.0);
+    }
+
+    #[test]
+    fn failed_flex_preview_does_not_publish_journal_or_transform_again() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let mut ids = Vec::new();
+        for x in [0.0, 110.0, 220.0] {
+            ids.push(s.execute("frame.create", &json!({"rect": [x, 0.0, x + 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap());
+        }
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        s.execute("flex.add", &json!({})).unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [ids[0]]})).unwrap();
+
+        let before = s.doc().unwrap().doc.clone();
+        let undo_before = s.doc().unwrap().history.undo.len();
+        let journal_before = s.journal.len();
+        s.begin_interaction("Move").unwrap();
+        // First preview reorders; returning to a non-reordering offset is refused and restores start.
+        s.preview("transform.move", json!({"ids": [ids[0]], "dx": 250, "dy": 0})).unwrap();
+        assert!(s.preview("transform.move", json!({"ids": [ids[0]], "dx": 10, "dy": 0})).is_err());
+        s.commit_interaction().unwrap();
+
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+        assert_eq!(s.journal.len(), journal_before, "discarded preview must not be journaled on commit");
+        assert!(s.execute("transform.again", &json!({"ids": [ids[0]]})).is_err(), "discarded preview must not remain in Transform Again");
+    }
+
+    #[test]
+    fn transform_again_individually_rolls_back_if_a_later_target_is_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [0, 200, 50, 250]})).unwrap()["id"].as_u64().unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [0, 0, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [110, 0, 210, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [a, b]})).unwrap();
+        s.execute("flex.add", &json!({})).unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+        // Record a small move on the free object.
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("transform.move", &json!({"dx": 10, "dy": 0})).unwrap();
+
+        let before = s.doc().unwrap().doc.clone();
+        let undo_before = s.doc().unwrap().history.undo.len();
+        assert!(s.execute("transform.again", &json!({"individually": true, "ids": [free, a]})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "refused Transform Again Individually must roll back earlier targets");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
     }
 }

@@ -443,21 +443,33 @@ impl Session {
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
         let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd)));
-        if let Some(st) = self.active_mut()
-            && let Some(i) = st.interaction.as_mut()
-        {
-            i.preview = Some((cmd.to_string(), params));
-            // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
-            // held: the undo step is named for what it commits.
-            match (cmd, i.label.as_str()) {
-                ("transform.shear", "Resize") => i.label = "Shear".into(),
-                ("transform.resize", "Shear") => i.label = "Resize".into(),
-                _ => {}
-            }
-        }
-        // Journal only the committed result.
         if r.is_ok() {
+            if let Some(st) = self.active_mut()
+                && let Some(i) = st.interaction.as_mut()
+            {
+                i.preview = Some((cmd.to_string(), params));
+                // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
+                // held: the undo step is named for what it commits.
+                match (cmd, i.label.as_str()) {
+                    ("transform.shear", "Resize") => i.label = "Shear".into(),
+                    ("transform.resize", "Shear") => i.label = "Resize".into(),
+                    _ => {}
+                }
+            }
+            // Journal only the committed result.
             self.journal.pop();
+        } else {
+            // A failed preview restored the starting snapshot: drop any earlier preview's pending
+            // journal and Transform Again records so release does not publish a discarded edit.
+            if let Some(st) = self.active_mut()
+                && let Some(i) = st.interaction.as_mut()
+            {
+                i.preview = None;
+            }
+            if self.transforms.2 {
+                self.transforms.0.pop();
+                self.transforms.2 = false;
+            }
         }
         r.map(|_| ())
     }
