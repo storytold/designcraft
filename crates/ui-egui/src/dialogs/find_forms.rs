@@ -95,58 +95,80 @@ fn find_change(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
     None
 }
 
-/// Find/Change › Object: objects by fill and kind; change their fill.
+/// Find/Change › Object: the Find and Change Object Format boxes, kind, layer and label, and Find Next, Change, Change
+/// All, Change/Find and Find All over objects.
 fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    use super::object_format;
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-    let swatches: Vec<String> =
-        app.session.active().map(|st| st.doc.swatches.iter().filter(|w| !w.hidden).map(|w| w.name.clone()).collect()).unwrap_or_default();
-    let fills = |any: &str| -> Vec<(String, String)> {
-        std::iter::once((String::new(), tr(any))).chain(swatches.iter().map(|name| (name.clone(), name.clone()))).collect()
-    };
-    let (find_fills, change_fills) = (fills("(any)"), fills("(unchanged)"));
-    let kinds: Vec<(String, String)> = ["", "text", "graphic", "shape", "line", "group"]
-        .iter()
-        .map(|kind| ((*kind).to_owned(), tr(if kind.is_empty() { "(any)" } else { kind })))
+    let any = || (String::new(), tr("(any)"));
+    let kinds: Vec<(String, String)> =
+        std::iter::once(any()).chain(["text", "graphic", "shape", "line", "group"].iter().map(|kind| ((*kind).to_owned(), tr(*kind)))).collect();
+    let layers: Vec<(String, String)> = std::iter::once(any())
+        .chain(app.session.active().into_iter().flat_map(|st| st.doc.layers.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>()))
         .collect();
-    FieldGroup::new(tr("Object")).id_salt("find_objects").show(ui, |ui, _| {
-        field(ui, &tr("Find fill:"), "find_fill", |ui| {
-            if let Some(next) = picker(ui, "objFill", &tr("Find fill:"), &d.s("objFill"), &find_fills, false) {
-                d.fields.insert("objFill".into(), json!(next));
-            }
-        });
-        field(ui, &tr("Change fill to:"), "change_fill", |ui| {
-            if let Some(next) = picker(ui, "objChangeFill", &tr("Change fill to:"), &d.s("objChangeFill"), &change_fills, false) {
-                d.fields.insert("objChangeFill".into(), json!(next));
-            }
-        });
-        field(ui, &tr("Kind:"), "kind", |ui| {
-            if let Some(next) = picker(ui, "objKind", &tr("Kind:"), &d.s("objKind"), &kinds, false) {
-                d.fields.insert("objKind".into(), json!(next));
-            }
+    object_format::format_box(ui, d, lang, true);
+    FieldGroup::new(tr("Find")).id_salt("find_objects").show(ui, |ui, _| {
+        for (key, label, options) in [("objKind", "Kind:", &kinds), ("objLayer", "Layer:", &layers)] {
+            field(ui, &tr(label), key, |ui| {
+                if let Some(next) = picker(ui, key, &tr(label), &d.s(key), options, false) {
+                    d.fields.insert(key.into(), json!(next));
+                }
+            });
+        }
+        field(ui, &tr("Label:"), "objLabel", |ui| {
+            text(ui, d, "objLabel", &tr("Label:"), true);
         });
     });
-    let mut criteria = json!({});
-    if !d.s("objFill").is_empty() {
-        criteria["fill"] = json!(d.s("objFill"));
-    }
-    if !d.s("objKind").is_empty() {
-        criteria["kind"] = json!(d.s("objKind"));
-    }
+    object_format::format_box(ui, d, lang, false);
+    let criteria = object_format::criteria(d);
+    let change = object_format::change(d);
+    let selected = app.session.active().is_some_and(|st| !st.selection.items.is_empty());
+    let mut change_params = criteria.clone();
+    change_params["change"] = change.clone().unwrap_or_else(|| json!({}));
+    let mut change_selected = change_params.clone();
+    change_selected["selected"] = json!(true);
+    // The status is stored in English and translated where it is shown.
+    let next_status = |r: Result<Value, String>| match r {
+        Ok(Value::Null) => "No matches".to_string(),
+        Ok(_) => "Found".to_string(),
+        Err(e) => e,
+    };
+    let changed = |r: Result<Value, String>| match r {
+        Ok(v) => format!("{} changed", v["changed"].as_u64().unwrap_or(0)),
+        Err(e) => e,
+    };
+    let mut status = None;
     Row::new().id_salt("find_objects_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find All")).id_salt("find_all_objects").show(ui).clicked() {
-            let found = app.run("find.objects", criteria.clone()).ok().and_then(|r| r["ids"].as_array().map(Vec::len)).unwrap_or(0);
-            d.fields.insert("status".into(), json!(format!("{found} found")));
+        if Button::new(tr("Find Next")).id_salt("find_next_object").show(ui).clicked() {
+            status = Some(next_status(app.run("find.nextObject", criteria.clone())));
         }
-        if Button::new(tr("Change All")).id_salt("change_all_objects").show(ui).clicked() && !d.s("objChangeFill").is_empty() {
-            let mut params = criteria.clone();
-            params["change"] = json!({"fill": d.s("objChangeFill")});
-            let changed = app.run("find.changeObjects", params).ok().and_then(|r| r["changed"].as_u64()).unwrap_or(0);
-            d.fields.insert("status".into(), json!(format!("{changed} changed")));
+        // Change acts on the selected objects that meet the criteria; nothing changes without a Change Object Format.
+        if Button::new(tr("Change")).id_salt("change_object").enabled(selected && change.is_some()).show(ui).clicked() {
+            status = Some(changed(app.run("find.changeObjects", change_selected.clone())));
+        }
+        if Button::new(tr("Change All")).id_salt("change_all_objects").enabled(change.is_some()).show(ui).clicked() {
+            status = Some(changed(app.run("find.changeObjects", change_params.clone())));
+        }
+        if Button::new(tr("Change/Find")).id_salt("change_find_object").enabled(selected && change.is_some()).show(ui).clicked() {
+            let r = app.run("find.changeObjects", change_selected.clone()).and_then(|_| app.run("find.nextObject", criteria.clone()));
+            status = Some(next_status(r));
+        }
+        if Button::new(tr("Find All")).id_salt("find_all_objects").show(ui).clicked() {
+            status = Some(match app.run("find.objects", criteria.clone()) {
+                Ok(r) => format!("{} found", r["ids"].as_array().map_or(0, Vec::len)),
+                Err(e) => e,
+            });
         }
     });
+    if let Some(status) = status {
+        d.fields.insert("status".into(), json!(status));
+    }
     let status = d.s("status");
     if !status.is_empty() {
-        line(ui, &find_change_status(lang, &status));
+        message(ui, &find_change_status(lang, &status));
+    }
+    if d.fields.get(object_format::EDIT).is_some_and(Value::is_object) {
+        object_format::options_dialog(app, ui, d);
     }
 }
 
