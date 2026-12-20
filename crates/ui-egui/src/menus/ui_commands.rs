@@ -47,6 +47,14 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.loadCharacterStyles", "Load Character Styles…", None, "{} — the same for its character styles"),
     ("app.loadTextStyles", "Load All Text Styles…", None, "{} — the same for its paragraph and character styles"),
     (
+        "app.loadCellStyles",
+        "Load Cell Styles…",
+        None,
+        "{} — pick a document (.designcraft or .idml) and choose which of its cell styles to load (style.load)",
+    ),
+    ("app.loadTableStyles", "Load Table Styles…", None, "{} — the same for its table styles"),
+    ("app.loadTableAndCellStyles", "Load Table and Cell Styles…", None, "{} — the same for its table and cell styles"),
+    (
         "effects.dialog",
         "Effects…",
         None,

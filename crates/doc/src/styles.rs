@@ -10,7 +10,9 @@ use crate::item::{Effects, Fill, Item, Stroke, TextFrameOptions};
 use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
 
 mod table_attrs;
+mod table_levels;
 pub use table_attrs::{CellAttr, TableAttr};
+pub use table_levels::{CellChain, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
 
 pub const NO_PARA_STYLE: &str = "[No Paragraph Style]";
 pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";
@@ -483,6 +485,13 @@ impl AltFillsAttrs {
             return;
         }
         let mut value = fills.clone().unwrap_or_default();
+        self.set_on(&mut value);
+        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
+        *fills = (value.first > 0).then_some(value);
+    }
+
+    /// Writes the attributes set here into `value`, which stays a pattern whatever its counts.
+    pub(crate) fn set_on(&self, value: &mut crate::table::AltFills) {
         if let Some(v) = self.first {
             value.first = v;
         }
@@ -507,8 +516,6 @@ impl AltFillsAttrs {
         if let Some(v) = self.skip_last {
             value.skip_last = v;
         }
-        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
-        *fills = (value.first > 0).then_some(value);
     }
 }
 
@@ -742,7 +749,9 @@ impl TableStyle {
             for c in 0..nc {
                 let names = self.region_styles(t, r, c);
                 if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                    for name in &names {
+                    // A region naming no style in the catalog is skipped, as `CellChain::build`
+                    // skips it, so `cell.style` never names a missing style.
+                    for name in names.iter().filter(|name| cells.iter().any(|s| s.name == **name)) {
                         resolve_cell_style(cells, name).apply_to(cell);
                     }
                 }

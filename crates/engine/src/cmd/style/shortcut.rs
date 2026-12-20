@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::{Result, bad};
 
 /// The kinds of style that take a shortcut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StyleKind {
     Paragraph,
     Character,

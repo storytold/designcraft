@@ -5361,14 +5361,31 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             crate::menus::save_then(app, close)
         }
         "loadStyles" => {
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            if d.document.is_some_and(|doc| active != Some(doc)) {
+                // The dialog stays open: switching back to its document lets OK load there.
+                let e = crate::i18n::tr(&app.ui.language, "Load Styles: the document the dialog opened on is no longer active").to_string();
+                app.status(e.clone());
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
             let checked = |key: &str| -> Vec<&str> {
                 let rows = d.fields.get(key).and_then(Value::as_array).into_iter().flatten();
                 rows.filter(|row| row["on"] != false).filter_map(|row| row["name"].as_str()).collect()
             };
-            app.run(
+            let done = app.run(
                 "style.load",
-                json!({"path": d.s("path"), "paragraph": checked("paragraph"), "character": checked("character"), "conflicts": d.s("conflicts")}),
-            )
+                json!({
+                    "path": d.s("path"),
+                    "paragraph": checked("paragraph"),
+                    "character": checked("character"),
+                    "table": checked("table"),
+                    "cell": checked("cell"),
+                    "conflicts": d.s("conflicts"),
+                }),
+            )?;
+            app.status_loaded_styles(&done);
+            Ok(done)
         }
         "importOptions" => app.open_file(
             "file.place",

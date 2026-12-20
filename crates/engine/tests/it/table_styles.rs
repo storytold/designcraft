@@ -89,6 +89,9 @@ fn redefine_from_a_table_whose_fills_start_at_zero_keeps_the_fills() {
     s.execute("style.table.redefine", &json!({"table": table})).unwrap();
     let t = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].clone();
     assert!(t.options.alt_rows.is_some(), "the fills the redefine captured stay on the table");
+    let found = s.execute("table.styleOverrides", &json!({"table": table})).unwrap();
+    let overrides = found["table"]["overrides"].as_array().unwrap();
+    assert!(!overrides.iter().any(|a| a == "rowFills"), "the style holds the fills the table paints: {overrides:?}");
 }
 
 /// The composed height of the table's first row.

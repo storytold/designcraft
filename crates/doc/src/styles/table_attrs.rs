@@ -163,18 +163,43 @@ fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
         && same_tint(a.gap_tint, b.gap_tint)
 }
 
+/// How a fill pattern paints, as [`AltFills::fill_for`] does: `None` when it paints nothing,
+/// else its runs (count, swatch, tint; one run when every row paints the same) and its skip
+/// counts. A first count of 0 paints every row with the second run, a second count of 0 every
+/// row with the first; a run of [None] paints nothing whatever its tint.
+fn fill_look(f: &Option<AltFills>) -> Option<(Vec<(u32, &str, f32)>, u32, u32)> {
+    fn run(n: u32, color: &str, tint: f32) -> (u32, &str, f32) {
+        (n, color, if color == designcraft_color::swatch::NONE { 0.0 } else { tint })
+    }
+    let f = f.as_ref()?;
+    let none = designcraft_color::swatch::NONE;
+    let first = run(f.first, f.first_color.as_str(), f.first_tint);
+    let next = run(f.next, f.next_color.as_str(), f.next_tint);
+    let mut runs = if f.first == 0 {
+        vec![(1, next.1, next.2)]
+    } else if f.next == 0 {
+        vec![(1, first.1, first.2)]
+    } else {
+        vec![first, next]
+    };
+    if let [a, b] = runs[..]
+        && a.1 == b.1
+        && same_tint(a.2, b.2)
+    {
+        runs = vec![(1, a.1, a.2)];
+    }
+    if runs.iter().all(|r| r.1 == none) {
+        return None;
+    }
+    Some((runs, f.skip_first, f.skip_last))
+}
+
+/// Whether two fill patterns paint the same rows (or columns) the same way.
 fn same_fills(a: &Option<AltFills>, b: &Option<AltFills>) -> bool {
-    match (a, b) {
+    match (fill_look(a), fill_look(b)) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.first == b.first
-                && a.first_color == b.first_color
-                && same_tint(a.first_tint, b.first_tint)
-                && a.next == b.next
-                && a.next_color == b.next_color
-                && same_tint(a.next_tint, b.next_tint)
-                && a.skip_first == b.skip_first
-                && a.skip_last == b.skip_last
+        (Some((ra, fa, la)), Some((rb, fb, lb))) => {
+            fa == fb && la == lb && ra.len() == rb.len() && ra.iter().zip(&rb).all(|(x, y)| x.0 == y.0 && x.1 == y.1 && same_tint(x.2, y.2))
         }
         _ => false,
     }
@@ -223,7 +248,64 @@ impl CellStrokeAttrs {
     }
 }
 
+impl CellStrokeAttrs {
+    /// The attributes set here where `stroke` holds another value: the stroke's own values.
+    fn overridden_in(&self, stroke: &CellStroke) -> Self {
+        Self {
+            weight: self.weight.filter(|v| !same(*v, stroke.weight)),
+            color: self.color.clone().filter(|v| *v != stroke.color),
+            tint: self.tint.filter(|v| !same_tint(*v, stroke.tint)),
+            kind: self.kind.clone().filter(|v| *v != stroke.kind),
+            gap_color: self.gap_color.clone().filter(|v| *v != stroke.gap_color),
+            gap_tint: self.gap_tint.filter(|v| !same_tint(*v, stroke.gap_tint)),
+        }
+    }
+
+    /// These attributes without the ones `mask` sets.
+    fn without(&self, mask: &Self) -> Self {
+        Self {
+            weight: self.weight.filter(|_| mask.weight.is_none()),
+            color: self.color.clone().filter(|_| mask.color.is_none()),
+            tint: self.tint.filter(|_| mask.tint.is_none()),
+            kind: self.kind.clone().filter(|_| mask.kind.is_none()),
+            gap_color: self.gap_color.clone().filter(|_| mask.gap_color.is_none()),
+            gap_tint: self.gap_tint.filter(|_| mask.gap_tint.is_none()),
+        }
+    }
+}
+
 impl AltFillsAttrs {
+    /// The attributes set here where `fills` holds another value (no fills read as zero counts
+    /// at the default colours): the pattern's own values.
+    fn overridden_in(&self, fills: &Option<AltFills>) -> Self {
+        let off = AltFills { first: 0, next: 0, ..AltFills::default() };
+        let v = fills.as_ref().unwrap_or(&off);
+        Self {
+            first: self.first.filter(|n| *n != v.first),
+            first_color: self.first_color.clone().filter(|c| *c != v.first_color),
+            first_tint: self.first_tint.filter(|t| !same_tint(*t, v.first_tint)),
+            next: self.next.filter(|n| *n != v.next),
+            next_color: self.next_color.clone().filter(|c| *c != v.next_color),
+            next_tint: self.next_tint.filter(|t| !same_tint(*t, v.next_tint)),
+            skip_first: self.skip_first.filter(|n| *n != v.skip_first),
+            skip_last: self.skip_last.filter(|n| *n != v.skip_last),
+        }
+    }
+
+    /// These attributes without the ones `mask` sets.
+    fn without(&self, mask: &Self) -> Self {
+        Self {
+            first: self.first.filter(|_| mask.first.is_none()),
+            first_color: self.first_color.clone().filter(|_| mask.first_color.is_none()),
+            first_tint: self.first_tint.filter(|_| mask.first_tint.is_none()),
+            next: self.next.filter(|_| mask.next.is_none()),
+            next_color: self.next_color.clone().filter(|_| mask.next_color.is_none()),
+            next_tint: self.next_tint.filter(|_| mask.next_tint.is_none()),
+            skip_first: self.skip_first.filter(|_| mask.skip_first.is_none()),
+            skip_last: self.skip_last.filter(|_| mask.skip_last.is_none()),
+        }
+    }
+
     /// The attributes set here, holding the values of `fills`. No fills reads as zero counts for
     /// both runs, so applying the result gives no fills again.
     fn taken_from(&self, fills: &Option<AltFills>) -> Self {
@@ -249,6 +331,20 @@ impl AltFillsAttrs {
         }
     }
 
+    /// The attributes set here, holding the values of `v`.
+    fn held(&self, v: &AltFills) -> Self {
+        Self {
+            first: self.first.map(|_| v.first),
+            first_color: self.first_color.as_ref().map(|_| v.first_color.clone()),
+            first_tint: self.first_tint.map(|_| v.first_tint),
+            next: self.next.map(|_| v.next),
+            next_color: self.next_color.as_ref().map(|_| v.next_color.clone()),
+            next_tint: self.next_tint.map(|_| v.next_tint),
+            skip_first: self.skip_first.map(|_| v.skip_first),
+            skip_last: self.skip_last.map(|_| v.skip_last),
+        }
+    }
+
     /// The attributes set here go back to those of no fills, the others stay; a pattern whose
     /// runs both end at zero is no fills.
     fn reset(&self, fills: &mut Option<AltFills>) {
@@ -261,6 +357,33 @@ impl AltFillsAttrs {
 }
 
 impl AltStrokesAttrs {
+    /// The attributes set here where `strokes` holds another value (none reads as the default
+    /// pattern): the pattern's own values.
+    fn overridden_in(&self, strokes: &Option<AltStrokes>) -> Self {
+        let off = AltStrokes::default();
+        let v = strokes.as_ref().unwrap_or(&off);
+        Self {
+            first: self.first.filter(|n| *n != v.first),
+            next: self.next.filter(|n| *n != v.next),
+            first_stroke: self.first_stroke.overridden_in(&v.first_stroke),
+            next_stroke: self.next_stroke.overridden_in(&v.next_stroke),
+            skip_first: self.skip_first.filter(|n| *n != v.skip_first),
+            skip_last: self.skip_last.filter(|n| *n != v.skip_last),
+        }
+    }
+
+    /// These attributes without the ones `mask` sets.
+    fn without(&self, mask: &Self) -> Self {
+        Self {
+            first: self.first.filter(|_| mask.first.is_none()),
+            next: self.next.filter(|_| mask.next.is_none()),
+            first_stroke: self.first_stroke.without(&mask.first_stroke),
+            next_stroke: self.next_stroke.without(&mask.next_stroke),
+            skip_first: self.skip_first.filter(|_| mask.skip_first.is_none()),
+            skip_last: self.skip_last.filter(|_| mask.skip_last.is_none()),
+        }
+    }
+
     /// The attributes set here, holding the values of `strokes` (none reads as zero counts).
     fn taken_from(&self, strokes: &Option<AltStrokes>) -> Self {
         let off = AltStrokes::default();
@@ -302,7 +425,7 @@ impl CellStyle {
         out
     }
 
-    fn sets(&self, a: CellAttr) -> bool {
+    pub(super) fn sets(&self, a: CellAttr) -> bool {
         match a {
             CellAttr::Fill => self.fill.is_some(),
             CellAttr::FillTint => self.fill_tint.is_some(),
@@ -486,7 +609,7 @@ impl TableStyle {
         out
     }
 
-    fn sets(&self, a: TableAttr) -> bool {
+    pub(super) fn sets(&self, a: TableAttr) -> bool {
         match a {
             TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => !self.border_edge(a.side()).is_empty(),
             TableAttr::RowFills => !self.row_fill_attrs().is_empty(),
@@ -640,6 +763,258 @@ impl TableStyle {
                 TableAttr::SpaceBefore => self.space_before = Some(o.space_before),
                 TableAttr::SpaceAfter => self.space_after = Some(o.space_after),
             }
+        }
+    }
+}
+
+/// Stores `v` in `slot`; true when that changed it.
+fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
+    if *slot == v {
+        return false;
+    }
+    *slot = v;
+    true
+}
+
+/// The fill pattern that moves `cur` from `old` to `new`: each attribute either style sets takes
+/// its value under `new` (`new` over `blank`), the others keep `cur`'s. No fills under `new` read
+/// as a zero count, and a zero first count from the styles turns the pattern off; the table's
+/// own zero first count with a second run still paints, so it stays. A table with no fills takes
+/// the pattern `new` gives, and so does one whose pattern is exactly the one `old` creates over
+/// `blank` when `whole` (`old` holds every part the style sets, none left out as the table's own).
+fn moved_fills(old: &AltFillsAttrs, new: &AltFillsAttrs, blank: &Option<AltFills>, cur: &Option<AltFills>, whole: bool) -> Option<AltFills> {
+    let mut want = blank.clone();
+    new.apply_to(&mut want);
+    let Some(mut out) = cur.clone() else { return want };
+    if whole && !old.is_empty() {
+        let mut created = blank.clone();
+        old.apply_to(&mut created);
+        if created.as_ref() == Some(&out) {
+            return want;
+        }
+    }
+    let mut moved = old.clone();
+    moved.merge(new);
+    let off = AltFills { first: 0, ..AltFills::default() };
+    let held = moved.held(want.as_ref().unwrap_or(&off));
+    held.set_on(&mut out);
+    (held.first.is_none() || out.first > 0).then_some(out)
+}
+
+/// [`moved_fills`] for a stroke pattern. Zero counts at the default strokes, where `new` gives no
+/// pattern, are no pattern.
+fn moved_strokes(old: &AltStrokesAttrs, new: &AltStrokesAttrs, blank: &Option<AltStrokes>, cur: &Option<AltStrokes>) -> Option<AltStrokes> {
+    let mut want = blank.clone();
+    new.apply_to(&mut want);
+    if cur.is_none() {
+        return want;
+    }
+    let mut moved = old.clone();
+    moved.merge(new);
+    let mut out = cur.clone();
+    moved.taken_from(&want).apply_to(&mut out);
+    if want.is_none() && out.as_ref() == Some(&AltStrokes::default()) {
+        return None;
+    }
+    out
+}
+
+/// The stroke attributes that move an edge from `old` to `new`: what `old` sets and `new` leaves
+/// open takes `base`'s value, then `new` applies. Attributes neither sets are left out.
+fn moved_edge(old: &CellStrokeAttrs, new: &CellStrokeAttrs, base: &CellStroke) -> CellStrokeAttrs {
+    let mut out = old.taken_from(base);
+    out.merge(new);
+    out
+}
+
+impl CellStyle {
+    /// `over` laid on this style: what `over` sets wins, the rest stays. Insets and edges end as
+    /// per-side values (`inset_overrides`, `strokes`).
+    pub(super) fn layer(&mut self, over: &CellStyle) {
+        let insets: [Option<f64>; 4] = std::array::from_fn(|i| over.inset(i).or(self.inset(i)));
+        let edges: [CellStrokeAttrs; 4] = std::array::from_fn(|i| {
+            let mut edge = self.edge(i);
+            edge.merge(&over.edge(i));
+            edge
+        });
+        self.insets = None;
+        self.inset_overrides = insets;
+        self.stroke = None;
+        self.strokes = edges;
+        if over.fill.is_some() {
+            self.fill = over.fill.clone();
+        }
+        if over.fill_tint.is_some() {
+            self.fill_tint = over.fill_tint;
+        }
+        if over.vj.is_some() {
+            self.vj = over.vj;
+        }
+        if over.first_baseline.is_some() {
+            self.first_baseline = over.first_baseline;
+        }
+        if over.first_baseline_min.is_some() {
+            self.first_baseline_min = over.first_baseline_min;
+        }
+        if over.paragraph_style.is_some() {
+            self.paragraph_style = over.paragraph_style.clone();
+        }
+    }
+
+    /// For an edge `cell` overrides: this style and `new` without the stroke attributes the cell
+    /// holds its own values for, so a move between them keeps those and moves the rest. `None`
+    /// for an attribute without parts, or when nothing of the edge is left to move.
+    pub(super) fn keeping_overrides(&self, new: &CellStyle, a: CellAttr, cell: &Cell) -> Option<(CellStyle, CellStyle)> {
+        if !matches!(a, CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight) {
+            return None;
+        }
+        let i = a.side();
+        let mask = self.edge(i).overridden_in(&cell.strokes[i]);
+        let (from, to) = (self.edge(i).without(&mask), new.edge(i).without(&mask));
+        if from.is_empty() && to.is_empty() {
+            return None;
+        }
+        let with_edge = |style: &CellStyle, edge: CellStrokeAttrs| {
+            let mut out = style.clone();
+            out.strokes = std::array::from_fn(|j| style.edge(j));
+            out.stroke = None;
+            out.strokes[i] = edge;
+            out
+        };
+        Some((with_edge(self, from), with_edge(new, to)))
+    }
+
+    /// Moves attribute `a` of `cell` from this style to `new`: the value `new` sets, else
+    /// `blank`'s. An edge changes only in the stroke attributes either style sets; it keeps its
+    /// precedence over the table border while `new` sets it or it still differs from `blank`'s.
+    /// True when the cell changed.
+    pub(super) fn move_attr(&self, new: &CellStyle, a: CellAttr, cell: &mut Cell, blank: &Cell) -> bool {
+        match a {
+            CellAttr::Fill => set(&mut cell.fill, new.fill.clone().unwrap_or_else(|| blank.fill.clone())),
+            CellAttr::FillTint => set(&mut cell.fill_tint, new.fill_tint.unwrap_or(blank.fill_tint)),
+            CellAttr::InsetTop | CellAttr::InsetLeft | CellAttr::InsetBottom | CellAttr::InsetRight => {
+                let i = a.side();
+                set(&mut cell.insets[i], new.inset(i).unwrap_or(blank.insets[i]))
+            }
+            CellAttr::Vj => set(&mut cell.vj, new.vj.unwrap_or(blank.vj)),
+            CellAttr::FirstBaseline => set(&mut cell.first_baseline, new.first_baseline.unwrap_or(blank.first_baseline)),
+            CellAttr::FirstBaselineMin => set(&mut cell.first_baseline_min, new.first_baseline_min.unwrap_or(blank.first_baseline_min)),
+            CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight => {
+                let i = a.side();
+                let to = new.edge(i);
+                let mut stroke = cell.strokes[i].clone();
+                moved_edge(&self.edge(i), &to, &blank.strokes[i]).apply_to(&mut stroke);
+                let (over, defined) = if !to.is_empty() {
+                    (true, true)
+                } else if stroke == blank.strokes[i] {
+                    (blank.border_overrides[i], blank.stroke_defined[i])
+                } else {
+                    (cell.border_overrides[i], cell.stroke_defined[i])
+                };
+                let changed = set(&mut cell.strokes[i], stroke);
+                set(&mut cell.border_overrides[i], over) | set(&mut cell.stroke_defined[i], defined) | changed
+            }
+            CellAttr::ParagraphStyle => {
+                let want = new.paragraph_style.clone().unwrap_or_else(|| blank.text.paras.first().map(|p| p.style.clone()).unwrap_or_default());
+                if cell.text.paras.iter().all(|p| p.style == want) {
+                    return false;
+                }
+                for p in &mut cell.text.paras {
+                    p.style = want.clone();
+                }
+                cell.text.rev = cell.text.rev.wrapping_add(1);
+                true
+            }
+        }
+    }
+}
+
+impl TableStyle {
+    /// [`CellStyle::keeping_overrides`] for table options: for a border side or a fill or stroke
+    /// pattern `t` overrides, this style and `new` without the attributes `t` holds its own
+    /// values for. `None` for the space before and after, or when nothing is left to move.
+    pub(super) fn keeping_overrides(&self, new: &TableStyle, a: TableAttr, t: &Table) -> Option<(TableStyle, TableStyle)> {
+        let o = &t.options;
+        let (mut from, mut to) = (self.clone(), new.clone());
+        let left = match a {
+            TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {
+                let i = a.side();
+                let mask = self.border_edge(i).overridden_in(o.border_for(i));
+                from.borders = std::array::from_fn(|j| self.border_edge(j));
+                to.borders = std::array::from_fn(|j| new.border_edge(j));
+                (from.border, to.border) = (None, None);
+                from.borders[i] = from.borders[i].without(&mask);
+                to.borders[i] = to.borders[i].without(&mask);
+                !from.borders[i].is_empty() || !to.borders[i].is_empty()
+            }
+            TableAttr::RowFills => {
+                let mask = self.row_fill_attrs().overridden_in(&o.alt_rows);
+                from.row_fills = self.row_fill_attrs().without(&mask);
+                to.row_fills = new.row_fill_attrs().without(&mask);
+                (from.alt_rows, to.alt_rows) = (None, None);
+                !from.row_fills.is_empty() || !to.row_fills.is_empty()
+            }
+            TableAttr::ColumnFills => {
+                let mask = self.column_fills.overridden_in(&o.alt_cols);
+                from.column_fills = self.column_fills.without(&mask);
+                to.column_fills = new.column_fills.without(&mask);
+                !from.column_fills.is_empty() || !to.column_fills.is_empty()
+            }
+            TableAttr::RowStrokes => {
+                let mask = self.row_strokes.overridden_in(&o.row_strokes);
+                from.row_strokes = self.row_strokes.without(&mask);
+                to.row_strokes = new.row_strokes.without(&mask);
+                !from.row_strokes.is_empty() || !to.row_strokes.is_empty()
+            }
+            TableAttr::ColumnStrokes => {
+                let mask = self.column_strokes.overridden_in(&o.column_strokes);
+                from.column_strokes = self.column_strokes.without(&mask);
+                to.column_strokes = new.column_strokes.without(&mask);
+                !from.column_strokes.is_empty() || !to.column_strokes.is_empty()
+            }
+            TableAttr::SpaceBefore | TableAttr::SpaceAfter => false,
+        };
+        left.then_some((from, to))
+    }
+
+    /// [`CellStyle::move_attr`] for table options: attribute `a` of `t` moves from this style to
+    /// `new`, the value `new` sets over `blank`'s. A border side, fill pattern or stroke pattern
+    /// changes only in the attributes either style sets. `whole`: this style holds every part the
+    /// table's style sets (not one from [`Self::keeping_overrides`]), so a fill pattern exactly as
+    /// this style creates it goes when `new` gives none. True when the options changed.
+    pub(super) fn move_attr(&self, new: &TableStyle, a: TableAttr, t: &mut Table, blank: &crate::table::TableOptions, whole: bool) -> bool {
+        let o = &mut t.options;
+        match a {
+            TableAttr::BorderTop | TableAttr::BorderLeft | TableAttr::BorderBottom | TableAttr::BorderRight => {
+                let i = a.side();
+                let mut borders = std::array::from_fn::<_, 4, _>(|j| o.border_for(j).clone());
+                moved_edge(&self.border_edge(i), &new.border_edge(i), blank.border_for(i)).apply_to(&mut borders[i]);
+                if borders[i] == *o.border_for(i) {
+                    return false;
+                }
+                // The legacy uniform accessor stays representative, as `apply_only` keeps it.
+                o.border = borders[0].clone();
+                o.borders = borders.map(Some);
+                true
+            }
+            TableAttr::RowFills => {
+                let want = moved_fills(&self.row_fill_attrs(), &new.row_fill_attrs(), &blank.alt_rows, &o.alt_rows, whole);
+                set(&mut o.alt_rows, want)
+            }
+            TableAttr::ColumnFills => {
+                let want = moved_fills(&self.column_fills, &new.column_fills, &blank.alt_cols, &o.alt_cols, whole);
+                set(&mut o.alt_cols, want)
+            }
+            TableAttr::RowStrokes => {
+                let want = moved_strokes(&self.row_strokes, &new.row_strokes, &blank.row_strokes, &o.row_strokes);
+                set(&mut o.row_strokes, want)
+            }
+            TableAttr::ColumnStrokes => {
+                let want = moved_strokes(&self.column_strokes, &new.column_strokes, &blank.column_strokes, &o.column_strokes);
+                set(&mut o.column_strokes, want)
+            }
+            TableAttr::SpaceBefore => set(&mut o.space_before, new.space_before.unwrap_or(blank.space_before)),
+            TableAttr::SpaceAfter => set(&mut o.space_after, new.space_after.unwrap_or(blank.space_after)),
         }
     }
 }

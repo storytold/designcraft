@@ -1602,7 +1602,7 @@ mod style_control_tests {
 
     // TABLE_RESELECT_TESTS_BEGIN
     #[test]
-    fn ui_table_displayed_cell_style_reselection_reapplies_mixed_range_and_overrides_once_with_real_undo() {
+    fn ui_table_displayed_cell_style_reselection_unifies_mixed_range_and_keeps_overrides_once_with_real_undo() {
         const DISPLAYED: &str = "Editorial cell";
         for keyboard in [false, true] {
             let (mut app, made, other) = fixture();
@@ -1649,18 +1649,14 @@ mod style_control_tests {
                 [apply_payload(DISPLAYED, &made, [1, 2], [1, 2])],
                 "one explicit equal-name activation still sends the original complete inclusive payload"
             );
-            let mut expected = mixed.clone();
-            let resolved = designcraft_doc::resolve_cell_style(&before.document.styles.cell, DISPLAYED);
+            let actual = table(h.state(), &made);
             for row in 1..=2 {
                 for col in 1..=2 {
-                    resolved.apply_to(expected.cell_mut(row, col).unwrap());
+                    assert_eq!(actual.cell(row, col).unwrap().style, DISPLAYED, "reselection gives ALL selected owners the named style");
                 }
             }
-            let actual = table(h.state(), &made);
-            assert_eq!(actual, expected, "reselection reapplies the real named style to ALL selected owners");
-            assert_ne!(actual, mixed, "this is a genuine restoration/unification, not a no-op fixture");
-            assert_eq!(actual.cell(1, 1).unwrap().insets, [3.0; 4]);
-            assert_eq!(actual.cell(1, 2).unwrap().style, DISPLAYED);
+            assert_ne!(actual, mixed, "this is a genuine unification, not a no-op fixture");
+            assert_eq!(actual.cell(1, 1).unwrap().insets, [42.0, 43.0, 44.0, 45.0], "a plain apply keeps the cell's own insets");
             assert_eq!(table(h.state(), &other), untouched);
             assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
             assert_one_edit(h.state(), &before);
@@ -1672,7 +1668,7 @@ mod style_control_tests {
     }
 
     #[test]
-    fn ui_table_displayed_table_style_reselection_restores_real_formatting_for_pointer_and_keyboard() {
+    fn ui_table_displayed_table_style_reselection_keeps_the_tables_own_formatting_for_pointer_and_keyboard() {
         for keyboard in [false, true] {
             let (mut app, made, other) = fixture();
             app.run("style.table.apply", apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])).unwrap();
@@ -1704,12 +1700,9 @@ mod style_control_tests {
                 click(&mut h, egui::accesskit::Role::ListBoxOption, TABLE_STYLE);
             }
             assert_eq!(calls(h.state(), journal, "style.table.apply"), [apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])]);
-            let mut expected = overridden.clone();
-            before.document.styles.resolve_table_style(TABLE_STYLE).apply_to(&mut expected, &before.document.styles.cell);
             let actual = table(h.state(), &made);
-            assert_eq!(actual, expected);
-            assert_ne!(actual, overridden);
-            assert_eq!(actual.options.space_before, 17.0, "explicitly reselecting the displayed name restores its genuine formatting");
+            assert_eq!(actual.style, TABLE_STYLE);
+            assert_eq!(actual.options.space_before, 41.0, "a plain apply of the displayed name keeps the table's own spacing");
             assert_eq!(table(h.state(), &other), untouched);
             assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
             assert_one_edit(h.state(), &before);

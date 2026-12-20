@@ -254,15 +254,19 @@ impl serde::Serialize for HashCell<'_> {
             style,
             graphic,
             diagonal,
+            unlinked,
         } = self.0;
         let head = (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min);
         let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
-        // Cell options at their defaults leave the hash of older documents unchanged.
+        // A linked cell with its options at their defaults serializes as before cell options and
+        // `unlinked` existed, so files saved earlier keep their fingerprints.
         let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
-        if (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None) {
-            (head, tail).serialize(s)
-        } else {
-            (head, tail, options).serialize(s)
+        let defaults = (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
+        match (defaults, *unlinked) {
+            (true, false) => (head, tail).serialize(s),
+            (true, true) => (head, tail, true).serialize(s),
+            (false, false) => (head, tail, options).serialize(s),
+            (false, true) => (head, tail, options, true).serialize(s),
         }
     }
 }

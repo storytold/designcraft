@@ -733,7 +733,7 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             })
             .collect()
     };
-    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles")];
+    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles"), ("table", "Table Styles"), ("cell", "Cell Styles")];
     let listed: Vec<(&str, &str, Vec<(String, bool, bool)>)> = groups.iter().map(|(key, title)| (*key, *title, rows_of(d, key))).collect();
     let conflicts = listed.iter().flat_map(|(_, _, rows)| rows).filter(|(_, on, conflict)| *on && *conflict).count();
     let mut set_all = None;
@@ -794,7 +794,7 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         chosen = shown.output.events.committed().cloned().filter(|next| *next != policy);
     });
     if let Some(on) = set_all {
-        for key in ["paragraph", "character"] {
+        for (key, _) in groups {
             for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
                 row.insert("on".into(), json!(on));
             }

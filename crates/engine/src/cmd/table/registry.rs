@@ -11,6 +11,7 @@ use super::structure::{
     can_convert_cols, can_convert_rows, convert_cols, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table,
     insert, insert_col, insert_row, merge, split, unmerge,
 };
+use super::style_overrides::{cell_break_link, cell_clear_overrides, cell_clear_undefined, style_overrides, table_break_link, table_clear_overrides};
 use super::styles::{
     cell_style_apply, cell_style_create, cell_style_delete, cell_style_duplicate, cell_style_edit, set_default, table_style_apply,
     table_style_create, table_style_delete, table_style_duplicate, table_style_edit,
@@ -41,7 +42,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Apply Cell Style",
             [],
             None,
-            "{name, clearOverrides?: bool (first reset the cells' fill, tint, insets, vertical justification, first baseline, rotation, strokes and diagonal to a new cell's), story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)",
+            "{name, clearOverrides?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it); clearOverrides clears the cells' own values of the attributes the old or new style defines (they take the new style's value, or a new cell's where it leaves one open)",
             in_table,
             cell_style_apply
         ),
@@ -86,7 +87,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Apply Table Style",
             [],
             None,
-            "{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?}",
+            "{name, clearOverrides?: bool, clearCellStyles?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — clearOverrides clears the table's and cells' own values of the options and attributes the old or new styles define (they take the new styles' values, or a new table's or cell's where they leave one open); clearCellStyles drops directly applied cell styles",
             in_table,
             table_style_apply
         ),
@@ -143,6 +144,60 @@ fn style_specs() -> Vec<CommandSpec> {
             "{story?, table?} → {name, attrs: [attribute names]} — the target table's style ([Basic Table] for a table with none) takes the table's values for the options it sets and the table overrides; tables using it or a style based on it take those options and keep their cells and other options",
             can_redefine_table,
             table_redefine
+        ),
+        cmd!(
+            "style.cell.clearOverrides",
+            "Clear Overrides",
+            [],
+            None,
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — each target cell takes its styles' values for every attribute they define (direct style over the table style's region styles); nothing to clear leaves no undo step",
+            in_table,
+            cell_clear_overrides
+        ),
+        cmd!(
+            "style.table.clearOverrides",
+            "Clear Overrides",
+            [],
+            None,
+            "{story?, table?} → {changed: bool} — the target table takes its style's values for every option the style defines; cells are not touched; nothing to clear leaves no undo step",
+            in_table,
+            table_clear_overrides
+        ),
+        cmd!(
+            "style.cell.clearUndefined",
+            "Clear Attributes Not Defined By Style",
+            [],
+            None,
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — every attribute but the paragraph style that none of a target cell's styles defines takes a new cell's value; nothing to reset leaves no undo step",
+            in_table,
+            cell_clear_undefined
+        ),
+        cmd!(
+            "style.cell.breakLink",
+            "Break Link to Style",
+            [],
+            None,
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n} — target cells keep their look, lose their cell style and no longer follow the table style's region styles; error when no target cell has a cell style",
+            in_table,
+            cell_break_link
+        ),
+        cmd!(
+            "style.table.breakLink",
+            "Break Link to Style",
+            [],
+            None,
+            "{story?, table?} → {} — the target table keeps its look and takes [No table style], so edits of its old style no longer reach it; error when it already has none",
+            in_table,
+            table_break_link
+        ),
+        cmd!(
+            query "table.styleOverrides",
+            "Table Style Overrides",
+            [],
+            None,
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {table: {style, overrides: [table option names]}, cells: {style: name | \"(Mixed)\", region: winning region style | null, overrides: [cell attribute names]}} — cell overrides are the union over the target cells; both lists in vocabulary order",
+            in_table,
+            style_overrides
         ),
     ]
 }

@@ -323,6 +323,10 @@ pub struct Cell {
     /// Cell Options › Diagonal Lines.
     #[serde(default, skip_serializing_if = "CellDiagonal::is_default")]
     pub diagonal: CellDiagonal,
+    /// Break Link to Style: the cell takes no formatting from its table style's region styles,
+    /// so edits of those styles leave it alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked: bool,
 }
 
 impl Default for Cell {
@@ -350,6 +354,7 @@ impl Default for Cell {
             style: String::new(),
             graphic: None,
             diagonal: CellDiagonal::default(),
+            unlinked: false,
         }
     }
 }
@@ -358,7 +363,7 @@ impl Cell {
     pub fn with_text(text: &str, para: ParaFormat) -> Cell {
         Cell { text: Story::with_text(StoryId(0), text, para), ..Default::default() }
     }
-    /// A cell with this cell's formatting and no text (new rows / columns, unmerged cells).
+    /// A cell with this cell's formatting and no text (split and merged cells).
     pub fn blank_like(&self) -> Cell {
         let mut c = Cell { row_span: 1, col_span: 1, ..self.clone() };
         let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
@@ -367,6 +372,11 @@ impl Cell {
         c.text.paras[0] = para;
         c.text.chars[0].format = fmt;
         c
+    }
+    /// A new cell with this cell's formatting and no text (new rows / columns), linked to its
+    /// table style's region styles.
+    pub fn new_like(&self) -> Cell {
+        Cell { unlinked: false, ..self.blank_like() }
     }
     pub fn has_fill(&self) -> bool {
         self.fill != designcraft_color::swatch::NONE
