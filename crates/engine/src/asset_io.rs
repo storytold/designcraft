@@ -272,6 +272,10 @@ mod tests {
         let data = AssetData::linked(source);
         let (bytes, modified) = crate::file_access::confine(Some(&roots), || data.load_for_output()).unwrap();
         assert_eq!((bytes.as_slice(), modified), (b"changed and longer".as_slice(), true));
+        let denied_source = source_of(&original);
+        let denied = AssetData::linked(denied_source);
+        let err = crate::file_access::confine(Some(&crate::file_access::AutomationRoots::none()), || denied.load_for_output()).err();
+        assert_eq!(err, Some(Unavailable::Denied), "a wholly denied link keeps its denial");
     }
 
     #[test]
