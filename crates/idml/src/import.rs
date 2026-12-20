@@ -933,6 +933,7 @@ impl<'r> Importer<'r> {
             data_merge: Default::default(),
             bookmarks: vec![],
             user_words: vec![],
+            removed_words: vec![],
             hyphenation_exceptions: vec![],
             tocs: std::mem::take(&mut self.tocs),
             toc_styles: std::mem::take(&mut self.toc_styles),
