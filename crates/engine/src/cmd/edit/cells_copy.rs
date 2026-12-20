@@ -92,6 +92,11 @@ fn tabbed_text(t: &Table) -> String {
             }
         }
     }
+    // One column whose last cell is empty would end on an LF, which readers take as the end of
+    // the row before it: a quoted empty field keeps that row.
+    if t.ncols() == 1 && t.nrows() > 1 && out.ends_with('\n') {
+        out.push_str("\"\"");
+    }
     out
 }
 
