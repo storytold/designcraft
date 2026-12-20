@@ -142,11 +142,10 @@ fn document_default_writes_a_grey_image_without_its_embedded_profile() {
     let mut enc = image::codecs::png::PngEncoder::new(&mut png);
     enc.set_icc_profile(craft_cms::builtin::linear_gray().to_bytes().to_vec()).unwrap();
     enc.write_image(&[40, 90, 140, 200], 2, 2, image::ExtendedColorType::L8).unwrap();
-    let export = |color: Option<ImageColor>| {
-        let d = doc_with(png.clone(), "grey.png", "image/png", color);
-        image_profiles(&export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap())
-    };
-    assert!(export(Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None })).is_empty());
+    let d = doc_with(png, "grey.png", "image/png", Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None }));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
+    assert_eq!(image_filters(&bytes).len(), 1, "one image");
+    assert!(image_profiles(&bytes).is_empty());
 }
 
 /// An untagged RGB JPEG in a document whose RGB space isn't sRGB still passes through as JPEG,
@@ -182,8 +181,9 @@ fn pdf_x_conversion_of_an_images_own_profile_uses_its_intent() {
     let named = cms::profile_icc(cms::ADOBE_RGB).unwrap().to_bytes().to_vec();
     assert!(named[8] == 4 && named[9] >> 4 > 1, "the built-in profile is newer than PDF 1.6 takes");
     let d = doc_with_image(ImageColor { profile: ImageProfile::Named(cms::ADOBE_RGB.into()), intent: Some(Intent::Perceptual) });
-    let opts = PdfOptions { standard: designcraft_pdf::Standard::PdfX4, ..Default::default() };
+    let opts = PdfOptions { compress: false, standard: designcraft_pdf::Standard::PdfX4, ..Default::default() };
     let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert_eq!(image_filters(&r.bytes).len(), 1, "one image");
     assert!(!r.warnings.iter().any(|w| w.contains("own rendering intent")), "{:?}", r.warnings);
 }
 
@@ -199,7 +199,7 @@ fn an_image_with_its_own_settings_is_read_in_the_exported_documents_colour_conte
         image_samples(&export_pdf(&d, &Cache::new(), &opts).unwrap())
     };
     let (working, device) = (export(None), export(Some(cms::DEVICE_CMYK)));
-    assert_eq!(working.len(), 1, "one image");
+    assert_eq!((working.len(), device.len()), (1, 1), "one image in each");
     assert_ne!(working, device, "the exported document's CMYK profile reads the inks");
 }
 
