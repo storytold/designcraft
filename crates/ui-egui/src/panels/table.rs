@@ -132,14 +132,6 @@ fn table_style_menu(
 // TABLE_STYLE_CONTROLS_END
 
 /// The Table panel on the craft framework.
-/// The Rows or Columns field's growth: `count` more rows or columns after track `last` of table `tid` in story `sid`,
-/// through `id` (`table.insertRow` or `table.insertColumn`, its track key `key` and side `side`), as one command: one
-/// Undo, and a count past the table's limits adds nothing.
-fn grow_tracks(app: &mut DesignApp, sid: &Value, tid: &Value, (id, key, side, last, count): (&str, &str, &str, usize, usize)) {
-    if let Err(e) = app.run(id, serde_json::json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": count})) {
-        app.status_error("Table", e);
-    }
-}
 
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui);
@@ -153,6 +145,7 @@ mod framework {
     use crate::DesignApp;
     use crate::framework_transform::{Number, Quantity, icon_number, icon_tip, icon_toggle, number_field};
     use crate::panels::properties::{block, place, sub};
+    use crate::panels::table_counts::{Axis, set_track_count};
     use crate::widgets::FIELD_H;
     use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -268,9 +261,8 @@ mod framework {
         };
         let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| covers(c, r0, c0))).cloned().unwrap_or(Value::Null);
         let mut commands = Commands::new();
-        // Rows or columns the Rows or Columns field adds: the command, its target key and side, the
-        // last track and how many.
-        let mut grow: Option<(&str, &str, &str, usize, usize)> = None;
+        // A committed Rows or Columns field: the axis, the current count and the wanted one.
+        let mut counts: Vec<(Axis, usize, usize)> = Vec::new();
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
         let mut style_dialogs: Vec<(bool, StyleAction, String)> = Vec::new();
         let row = rows.get(r0).cloned().unwrap_or(Value::Null);
@@ -281,22 +273,19 @@ mod framework {
             let b = block(ui, FIELD_H);
             let rows_label = tr("Rows");
             let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
-            for (k, (label, icon, n, key)) in
-                [(&rows_label, "table-rows", rows.len(), "rows"), (&columns, "table-columns", cols.len(), "columns")].into_iter().enumerate()
+            for (k, (label, icon, n, key, axis)) in [
+                (&rows_label, "table-rows", rows.len(), "rows", Axis::Rows),
+                (&columns, "table-columns", cols.len(), "columns", Axis::Columns),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let x = k as f32 * COUNT_STEP;
                 let field = Number::new(label, Some(n as f64), Quantity::Plain { decimals: 0 });
                 let Some(Some(v)) = icon_number(ui, icon_rect(b, x, 0.0), sub(b, x + ICON_W, 0.0, COUNT_W, FIELD_H), fid(key), icon, field) else {
                     continue;
                 };
-                let want = v.round().max(1.0) as usize;
-                match (key, want.cmp(&n)) {
-                    ("rows", std::cmp::Ordering::Greater) => grow = Some(("table.insertRow", "rows", "below", n - 1, want - n)),
-                    ("rows", std::cmp::Ordering::Less) => run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [want, n - 1]}), false),
-                    (_, std::cmp::Ordering::Greater) => grow = Some(("table.insertColumn", "cols", "right", n - 1, want - n)),
-                    (_, std::cmp::Ordering::Less) => run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [want, n - 1]}), false),
-                    _ => {}
-                }
+                counts.push((axis, n, v.round().max(1.0) as usize));
             }
             ui.add_space(ROW_GAP);
             // Row height: its rule, then the value.
@@ -472,8 +461,8 @@ mod framework {
                 app.status_error("Table", e);
             }
         }
-        if let Some(grow) = grow {
-            super::grow_tracks(app, &sid, &tid, grow);
+        for (axis, current, wanted) in counts {
+            set_track_count(app, &sid, &tid, axis, current, wanted);
         }
         for (cell, action, name) in style_dialogs {
             match action {
@@ -489,6 +478,7 @@ mod framework {
 #[cfg(test)]
 mod installed_action_tests {
     use super::*;
+    use crate::panels::table_counts::{Axis, set_track_count};
     use craft_ui_widgets::runtime::inspect::{Element, Recorded};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::Harness;
@@ -782,8 +772,7 @@ mod installed_action_tests {
             .unwrap();
         }
         let before = table(&app, &made).nrows();
-        let grow = ("table.insertRow", "rows", "below", before - 1, designcraft_doc::MAX_TABLE_ROWS + 100 - before);
-        super::grow_tracks(&mut app, &made["story"], &made["table"], grow);
+        set_track_count(&mut app, &made["story"], &made["table"], Axis::Rows, before, designcraft_doc::MAX_TABLE_ROWS + 100);
         assert_eq!(table(&app, &made).nrows(), before, "no step was added");
         assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
     }
@@ -806,8 +795,7 @@ mod installed_action_tests {
             app.run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": 1000})).unwrap();
         }
         let before = nested(&app);
-        let grow = ("table.insertRow", "rows", "below", before - 1, designcraft_doc::MAX_TABLE_ROWS + 100 - before);
-        super::grow_tracks(&mut app, &sid, &tid, grow);
+        set_track_count(&mut app, &sid, &tid, Axis::Rows, before, designcraft_doc::MAX_TABLE_ROWS + 100);
         assert_eq!(nested(&app), before, "no step was added");
         assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
     }
@@ -817,7 +805,7 @@ mod installed_action_tests {
     fn growing_rows_by_more_than_a_thousand_is_one_undo() {
         let mut app = text_app();
         let made = app.run("table.insert", json!({"rows": 2, "cols": 1})).unwrap();
-        super::grow_tracks(&mut app, &made["story"], &made["table"], ("table.insertRow", "rows", "below", 1, 1500));
+        set_track_count(&mut app, &made["story"], &made["table"], Axis::Rows, 2, 1502);
         assert!(table(&app, &made).nrows() > 1000, "the rows were added: {}", app.ui.status);
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(table(&app, &made).nrows(), 2, "one Undo takes back the whole growth");
