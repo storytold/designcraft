@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Story Markers",
         [],
         None,
-        "{story?: id (default the text selection's story), table?: id, row?: int, col?: int (a cell of `story`, all three or none), from?: byte offset, to?: byte offset (default the whole text)} → {story, points: [{kind, pos, index, id?, target?}], spans: [{start, end, conditions, change}]}",
+        "{story?: id (default the text selection's story), table?: id, row?: int, col?: int (a cell of `story`, all three or none), from?: byte offset, to?: byte offset (default the whole text)} → {story, points: [{kind, pos, index, id?, target?, caption? (an object's caption item id)}], spans: [{start, end, conditions, change}]}",
         has_doc,
         marks
     )]
@@ -78,6 +78,11 @@ fn point_json(st: &Story, pt: PointAt) -> Value {
         && let Some(x) = st.xrefs.get(i)
     {
         v["target"] = json!(x.target);
+    }
+    if pt.ch == OBJECT_MARK
+        && let Some(caption) = st.objects.get(i).and_then(|x| x.caption_id)
+    {
+        v["caption"] = json!(caption.0);
     }
     v
 }

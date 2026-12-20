@@ -5,17 +5,27 @@ use serde_json::{Value, json};
 use crate::DesignApp;
 use crate::app::file_dialogs::Bound;
 
-fn dest_text(lang: &str, d: &Value) -> String {
-    if let Some(u) = d.get("url").and_then(Value::as_str) {
-        return u.to_string();
+/// A hyperlink's destination (`hyperlink.list`'s `dest`) as the panel shows it. A text anchor
+/// shows its name and page from `anchors` (`anchor.list`), or that it is missing once its text is gone.
+fn dest_text(lang: &str, d: &Value, anchors: &[Value]) -> String {
+    use crate::i18n::tr;
+    let v = &d["value"];
+    match d["kind"].as_str() {
+        Some("url") => v.as_str().unwrap_or("").to_string(),
+        Some("email") => format!("mailto:{}", v.as_str().unwrap_or("")),
+        Some("page") => format!("{} {}", tr(lang, "Page"), v.as_u64().unwrap_or(0) + 1),
+        Some("anchor") => match anchors.iter().find(|a| a["id"] == *v) {
+            Some(a) => {
+                let name = a["name"].as_str().unwrap_or("");
+                match a["page"].as_str() {
+                    Some(page) => tr(lang, "Text anchor “{name}” on page {page}").replace("{name}", name).replace("{page}", page),
+                    None => tr(lang, "Text anchor “{name}”").replace("{name}", name),
+                }
+            }
+            None => tr(lang, "Missing text anchor: its text was deleted").to_string(),
+        },
+        _ => d.to_string(),
     }
-    if let Some(e) = d.get("email").and_then(Value::as_str) {
-        return format!("mailto:{e}");
-    }
-    if let Some(p) = d.get("page").and_then(Value::as_u64) {
-        return format!("{} {}", crate::i18n::tr(lang, "Page"), p + 1);
-    }
-    d.to_string()
 }
 
 /// The room under a panel's last line, so the body never ends flush against the edge of its window.
@@ -202,6 +212,7 @@ mod framework {
         let has_target = app.session.active().is_some_and(|d| d.selection.text.is_some_and(|t| !t.is_caret()) || !d.selection.items.is_empty());
         let uid = app.session.active().map(|st| st.uid);
         let links = list(app, "hyperlink.list");
+        let anchors = if links.iter().any(|l| l["dest"]["kind"] == "anchor") { list(app, "anchor.list") } else { Vec::new() };
         let mut create = false;
         let mut commands = Commands::new();
         Stack::new().id_salt(("hyperlinks", document(app))).fill_width().show(ui, |ui, _| {
@@ -224,7 +235,7 @@ mod framework {
                 let target = link["id"].clone();
                 Row::new().id_salt(("hyperlink", target.to_string())).fill_width().show(ui, |ui, _| {
                     let name = link["name"].as_str().unwrap_or("").to_owned();
-                    if name_button(ui, "hyperlink_source", name, dest_text(&lang, &link["dest"])) {
+                    if name_button(ui, "hyperlink_source", name, dest_text(&lang, &link["dest"], &anchors)) {
                         commands.push(("hyperlink.goToSource", json!({"id": target})));
                     }
                     if row_action(app, ui, ("hyperlink", target.to_string()), "hyperlink.delete", ("Delete", None), true, None) {
@@ -1019,6 +1030,41 @@ pub fn track_changes(app: &mut DesignApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "interactive_tests_b.rs"]
 mod framework_tests_b;
+
+#[cfg(test)]
+mod hyperlink_dest_tests {
+    use designcraft_engine::Session;
+    use serde_json::json;
+
+    /// The Hyperlinks panel names a link's text anchor, and says so once the anchor's text is gone.
+    #[test]
+    fn an_anchor_destination_shows_its_anchor_or_that_it_is_missing() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [20, 20, 280, 100], "content": "text", "text": "Target here, link there"})).unwrap();
+        let story = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 6})).unwrap();
+        let anchor = s.execute("anchor.create", &json!({"name": "Target"})).unwrap();
+        let text = |s: &Session| s.doc().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
+        let link = text(&s).find("link").unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": link, "focus": link + 4})).unwrap();
+        s.execute("hyperlink.create", &json!({"anchor": anchor["id"].clone()})).unwrap();
+        let shown = |s: &mut Session| {
+            let links = s.execute("hyperlink.list", &json!({})).unwrap();
+            let anchors = s.execute("anchor.list", &json!({})).unwrap();
+            super::dest_text("en", &links[0]["dest"], anchors.as_array().map_or(&[][..], Vec::as_slice))
+        };
+        let live = shown(&mut s);
+        assert!(live.contains("Target") && !live.contains("kind"), "{live}");
+
+        let end = text(&s).find(" here").unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": end})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        assert!(!text(&s).contains(designcraft_doc::ANCHOR_MARK), "the anchor's text is gone");
+        let gone = shown(&mut s);
+        assert!(!gone.contains("Target") && !gone.contains("kind"), "{gone}");
+    }
+}
 
 #[cfg(test)]
 mod liquid_panel_tests {
