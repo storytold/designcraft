@@ -1,7 +1,6 @@
 use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 
 impl DesignApp {
-    /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     /// Button actions a copy, duplicate or paste left out, because their targets did not come along,
     /// go to the status bar, after any status the command set itself (`status_before` is the one
     /// before it ran).
@@ -13,6 +12,7 @@ impl DesignApp {
         self.status(status);
     }
 
+    /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
