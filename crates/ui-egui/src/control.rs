@@ -715,6 +715,9 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 Ok(page) => page,
                 Err(e) => return err(e),
             };
+            if p.get("probe").is_some() {
+                return wrap(probe(&mut app.canvas.renderer, &st.doc, &app.session.cache, page, p));
+            }
             let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
             let Some(img) = app.canvas.renderer.render_page(
                 &st.doc,
@@ -769,6 +772,23 @@ pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Opti
 }
 
 /// Parse explicit page indices without treating invalid values as omission.
+/// `ui.render` with `probe`: pixel statistics of a rect on the page instead of an image.
+fn probe(
+    r: &mut designcraft_render::Renderer,
+    doc: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    page: usize,
+    p: &Value,
+) -> Result<Value, String> {
+    if p.get("path").is_some() {
+        return Err("`probe` returns statistics, not an image: leave out `path`".into());
+    }
+    let req: designcraft_render::ProbeRequest =
+        serde_json::from_value(p.clone()).map_err(|e| format!("`probe` must be [x, y, w, h] and `grid` [rows, cols]: {e}"))?;
+    let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(4.0);
+    serde_json::to_value(r.probe_page(doc, cache, page, scale, &req)?).map_err(|e| e.to_string())
+}
+
 pub(crate) fn page_index(p: &Value, default: usize, count: usize) -> Result<usize, String> {
     let page = match p.get("page") {
         None => default,
