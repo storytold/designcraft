@@ -85,6 +85,8 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             installed_files: Mutex::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
+            styles_tried: RwLock::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             groups: Mutex::new(HashMap::new()),
             #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
             initial: RwLock::new(()),

@@ -507,15 +507,28 @@ fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Every spelling of a missing style gets the same closest face.
 #[test]
-fn spellings_of_a_missing_style_get_the_same_closest_face() {
+fn repeated_missing_styles_do_not_queue_behind_another_cache_reader() {
+    use std::sync::mpsc;
+    use std::time::Duration;
     let db = FontDb::with_font_dirs(Vec::new());
     db.load_system_fonts();
     let closest = db.face(FALLBACK_FAMILY, "Light");
-    for style in ["Light", "LIGHT", "L i-ghT"] {
-        assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
-    }
+    let held = db.styles_tried.read().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let finished = std::thread::scope(|scope| {
+        let lookup = scope.spawn(|| {
+            for style in ["Light", "LIGHT", "L i-ghT"] {
+                assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
+            }
+            done_tx.send(()).unwrap();
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        lookup.join().unwrap();
+        finished
+    });
+    assert!(finished.is_ok(), "cached misses must share read access instead of serializing lookup threads");
 }
 
 /// Fonts a Flatpak sandbox shows from the host (#2576) and fonts in the suite's font store
@@ -582,8 +595,41 @@ fn the_font_stores_staging_folder_is_not_scanned() {
     std::fs::create_dir_all(store.join("sysfont")).unwrap();
     std::fs::write(store.join(".staging/Sysfont-Bold.ttf"), renamed("SourceSans3-Bold.ttf")).unwrap();
     std::fs::write(store.join("sysfont/Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
-    let db = FontDb::with_font_dirs(vec![store]);
+    let db = FontDb::with_font_dirs(vec![store.clone()]);
     assert_eq!(db.styles(FAMILY), ["Regular"]);
+    // A staged copy of an installed face, which sorts ahead of it, leaves the installed one found.
+    std::fs::write(store.join(".staging/Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    let db = FontDb::with_font_dirs(vec![store.clone()]);
+    assert_eq!(db.styles(FAMILY), ["Regular"]);
+    let face = db.face(FAMILY, "Regular");
+    assert_eq!(face.family, FAMILY);
+    assert!(face.source.path().is_some_and(|p| p.starts_with(store.join("sysfont"))), "loaded from {:?}", face.source.path());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A collection holding a family's Regular and Bold doesn't stand in for the Bold the catalog
+/// lists from another file (the font store's copy wins over the OS folder's, #4494).
+#[test]
+fn each_listed_style_loads_from_its_own_file_before_a_collections_siblings() {
+    let root = std::env::temp_dir().join(format!("dc-sysfonts-store-collection-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let env =
+        craft_font_catalog::FontEnv { os: craft_font_catalog::Os::Unix, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let store = craft_font_catalog::font_store_dir(&env).unwrap().join("sysfont");
+    let system = root.join("home/.local/share/fonts");
+    for d in [&store, &system] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(store.join("Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    std::fs::write(store.join("Sysfont-Bold.ttf"), renamed("SourceSans3-Bold.ttf")).unwrap();
+    std::fs::write(system.join("Sysfont.ttc"), collection(&[renamed("SourceSans3-Regular.ttf"), renamed("SourceSans3-Bold.ttf")])).unwrap();
+    let catalog = craft_font_catalog::Catalog::new(env).with_font_service(false);
+    let db = FontDb::with_catalog(Arc::new(catalog));
+    for style in ["Regular", "Bold"] {
+        let face = db.face(FAMILY, style);
+        assert_eq!((face.family.as_str(), face.style.as_str()), (FAMILY, style));
+        assert!(face.source.path().is_some_and(|p| p.starts_with(&store)), "{style} loaded from {:?}", face.source.path());
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

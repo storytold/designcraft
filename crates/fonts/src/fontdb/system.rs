@@ -15,7 +15,7 @@ use super::face::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SYSTEM_FALLBACKS;
 #[cfg(not(target_arch = "wasm32"))]
-use super::names::{catalog_wws, has_catalog_wws_family, norm, same_face};
+use super::names::{catalog_wws, has_catalog_wws_family, norm, norm_chars, same_face};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Arc, FontGroup, MetadataProvider, Ordering, PoisonError};
 use super::{FontDb, ScopedFonts};
@@ -121,7 +121,13 @@ pub(super) struct Installed<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Installed<'_> {
+impl<'a> Installed<'a> {
+    /// The installed faces of `listed` (the catalog's faces).
+    fn new(listed: Arc<[FaceInfo]>, db: &'a FontDb) -> Self {
+        let faces = if listed.iter().any(|f| db.is_staged(f)) { listed.iter().filter_map(|f| db.installed_copy(f)).collect() } else { listed };
+        Installed { faces, db }
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = &FaceInfo> + '_ {
         self.faces.iter().filter(|f| self.db.is_installed(f))
     }
@@ -350,16 +356,27 @@ impl FontDb {
     /// Is `c` one of the installed faces lookups read (see [`Installed`])?
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_installed(&self, c: &FaceInfo) -> bool {
-        matches!(c.source, Source::System | Source::Store | Source::App)
-            && c.scope().is_none()
-            && c.path.as_deref().is_some_and(|p| !self.staging.iter().any(|s| p.starts_with(s)))
+        matches!(c.source, Source::System | Source::Store | Source::App) && c.scope().is_none() && c.path.is_some() && !self.is_staged(c)
+    }
+
+    /// Is `c`'s file in one of the font store's `.staging` folders?
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_staged(&self, c: &FaceInfo) -> bool {
+        c.path.as_deref().is_some_and(|p| self.staging.iter().any(|s| p.starts_with(s)))
+    }
+
+    /// `c`, or for a face the catalog lists from a `.staging` folder (which it does not know of, and lists ahead of
+    /// another file's copy of the same face) the first installed copy of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn installed_copy(&self, c: &FaceInfo) -> Option<FaceInfo> {
+        if self.is_staged(c) { self.catalog.versions(c).into_iter().find(|v| self.is_installed(v)) } else { Some(c.clone()) }
     }
 
     /// The installed faces, scanned first if they haven't been yet.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_catalog(&self) -> Installed<'_> {
         self.wait_for_initial();
-        Installed { faces: self.catalog.faces(), db: self }
+        Installed::new(self.catalog.faces(), self)
     }
 
     /// Whether the installed fonts are cataloged: a lookup by family name won't wait for the
@@ -403,7 +420,10 @@ impl FontDb {
         sys.coverage.clear();
         sys.coverage_ranges = 0;
         drop(sys);
-        let count = Installed { faces: self.catalog.faces(), db: self }.iter().count();
+        // Styles installed since their family was loaded can now be found (#2617).
+        self.styles_tried.write().unwrap_or_else(PoisonError::into_inner).clear();
+        // A variable font counts once, as its default style, whatever named instances it has.
+        let count = Installed::new(self.catalog.faces(), self).iter().filter(|f| f.variations.is_empty()).count();
         log::debug!("cataloged {count} system font faces");
         count
     }
@@ -478,8 +498,13 @@ impl FontDb {
     #[cfg(not(target_arch = "wasm32"))]
     fn installed_family(&self, family: &str) -> Vec<FaceInfo> {
         self.wait_for_initial();
-        let faces: Vec<FaceInfo> =
-            self.catalog.styles(family).into_iter().filter(|c| self.is_installed(c) && c.family.eq_ignore_ascii_case(family)).collect();
+        let faces: Vec<FaceInfo> = self
+            .catalog
+            .styles(family)
+            .iter()
+            .filter_map(|c| self.installed_copy(c))
+            .filter(|c| self.is_installed(c) && c.family.eq_ignore_ascii_case(family))
+            .collect();
         if !faces.is_empty() {
             return faces;
         }
@@ -505,24 +530,47 @@ impl FontDb {
     }
 
     /// The shared faces of the font files holding `faces`, read in their order (each file once),
-    /// leaving out the faces already loaded or given by an earlier file.
+    /// leaving out a face (family, style and PostScript name) already loaded or given by an earlier
+    /// file. Each of `faces` is taken from its own file before the other faces those files hold, so
+    /// a collection read for one style doesn't stand in for the copy of another style listed ahead
+    /// of the collection's (the font store's, say).
     #[cfg(not(target_arch = "wasm32"))]
     fn read_files(&self, faces: &[FaceInfo]) -> Vec<FontFace> {
-        let mut read: Vec<Arc<[u8]>> = Vec::new();
-        let mut out: Vec<FontFace> = Vec::new();
+        // Each file read, with the faces it holds that aren't taken yet.
+        let mut files: Vec<(Arc<[u8]>, Vec<Option<FontFace>>)> = Vec::new();
+        // The file of each of `faces` that was read.
+        let mut asked: Vec<(usize, &FaceInfo)> = Vec::new();
         for c in faces {
             let Some(path) = c.path.clone() else { continue };
             let Some(bytes) = self.read_installed(c) else { continue };
             // The faces of one file load together, also when several of them are asked for.
-            if read.iter().any(|r| Arc::ptr_eq(r, &bytes)) {
-                continue;
-            }
-            read.push(bytes.clone());
-            for f in self.new_faces_in(FontBytes::Shared(bytes), self.installed_source(path)) {
-                if !out.iter().any(|o| same_face(o, &f)) {
-                    out.push(f);
+            let file = match files.iter().position(|(r, _)| Arc::ptr_eq(r, &bytes)) {
+                Some(file) => file,
+                None => {
+                    let held = self.new_faces_in(FontBytes::Shared(bytes.clone()), self.installed_source(path)).into_iter().map(Some).collect();
+                    files.push((bytes, held));
+                    files.len() - 1
                 }
+            };
+            asked.push((file, c));
+        }
+        let mut out: Vec<FontFace> = Vec::new();
+        let mut keep = |f: FontFace| {
+            if !out.iter().any(|o| same_face(o, &f)) {
+                out.push(f);
             }
+        };
+        for (file, c) in asked {
+            let held = files.get_mut(file).map(|(_, held)| held.as_mut_slice()).unwrap_or_default();
+            let own = held
+                .iter_mut()
+                .find(|f| f.as_ref().is_some_and(|f| f.family.eq_ignore_ascii_case(&c.family) && f.style.eq_ignore_ascii_case(&c.style)));
+            if let Some(f) = own.and_then(Option::take) {
+                keep(f);
+            }
+        }
+        for f in files.into_iter().flat_map(|(_, held)| held).flatten() {
+            keep(f);
         }
         out
     }
@@ -546,12 +594,32 @@ impl FontDb {
         if !self.system_fonts_cataloged() {
             return false;
         }
+        // `ScopedFonts` has already resolved the canonical family name. On a cached miss,
+        // borrow that key and normalize style characters lazily, with shared read access.
+        if self
+            .styles_tried
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(family)
+            .is_some_and(|styles| styles.iter().any(|tried| tried.chars().eq(norm_chars(style))))
+        {
+            return false;
+        }
         let ns = norm(style);
         let named = |c: &FaceInfo| {
             (c.family.eq_ignore_ascii_case(family) && norm(&c.style) == ns)
                 || catalog_wws(c).is_some_and(|(wf, ws)| wf.eq_ignore_ascii_case(family) && norm(ws) == ns)
         };
-        let faces: Vec<FaceInfo> = self.installed_family(family).into_iter().filter(|c| named(c)).collect();
+        let faces: Vec<FaceInfo> = {
+            // Held while the catalog is read: a rescan clears it only after its catalog is in.
+            let mut tried = self.styles_tried.write().unwrap_or_else(PoisonError::into_inner);
+            let styles = tried.entry(family.to_string()).or_default();
+            if styles.contains(&ns) {
+                return false;
+            }
+            styles.push(ns.clone());
+            self.installed_family(family).into_iter().filter(|c| named(c)).collect()
+        };
         // A file read already has given what it holds.
         let faces: Vec<FaceInfo> = self.with_versions(&faces).into_iter().filter(|c| c.path.as_deref().is_some_and(|p| !self.is_read(p))).collect();
         if faces.is_empty() {
@@ -766,17 +834,18 @@ impl FontDb {
                 }
             }
         }
-        // One face per file, installed files before those bundled in applications.
+        // One face per file, every copy of a face included: another file's may cover what the
+        // listed one lacks. Installed files come before those bundled in applications.
         let mut files: Vec<FaceInfo> = Vec::new();
         {
+            let listed: Vec<FaceInfo> = self.read_catalog().iter().cloned().collect();
             let mut seen = std::collections::HashSet::new();
-            for f in self.read_catalog().iter() {
+            for f in self.with_versions(&listed) {
                 if f.path.as_ref().is_some_and(|p| seen.insert(p.clone())) {
-                    files.push(f.clone());
+                    files.push(f);
                 }
             }
         }
-        files.sort_by_key(|f| f.path.as_deref().is_some_and(bundled_in_app));
         #[cfg(all(test, target_os = "linux"))]
         {
             let hook = self.fallback_snapshot_hook.lock().unwrap_or_else(PoisonError::into_inner).take();
