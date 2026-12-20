@@ -17369,6 +17369,61 @@ fn headers_repeat_where_the_break_mode_and_skip_flags_say() {
     assert_eq!(editable(&skipped, footer), [false, true, false], "the last shown footer is the one to edit");
 }
 
+/// Footer rows go by where the table really continues: a Start Row option that moves the next
+/// row to another frame shows the footer at the end of the column it leaves, and a kept run that
+/// ends the body is measured with the last footer Skip Last leaves out.
+#[test]
+fn footer_rows_follow_where_the_table_continues() {
+    use designcraft_doc::{Break, RowHeightMode, StartParagraph};
+    fn table(body: usize, edit: impl Fn(&mut designcraft_doc::Table)) -> designcraft_doc::Table {
+        let mut t = designcraft_doc::Table::new(77, body, 1, 0, 1, 100.0);
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        edit(&mut t);
+        t
+    }
+    // Frame 1 has two columns; the third body row starts in the next frame.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(
+        0,
+        table(4, |t| {
+            t.options.footer_break = Break::OncePerFrame;
+            t.rows[2].start = StartParagraph::NextFrame;
+        }),
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the row starts in the next frame");
+    assert!(frags[0].1.cell(4, 0).is_some(), "the column it leaves ends with the footer");
+
+    // Two 50 pt body rows kept together and an 80 pt footer in a 125 pt frame: with Skip Last
+    // the run fits whole, with no footer under it.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 125.0), lid, "", ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().insert_table(
+        0,
+        table(2, |t| {
+            for (row, h) in t.rows.iter_mut().zip([50.0, 50.0, 80.0]) {
+                row.height = h;
+            }
+            t.rows[0].keep_with_next = true;
+            t.options.skip_last_footer = true;
+        }),
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frag = &cs.frames[0].tables[0];
+    assert!(frag.cell(1, 0).is_some() && frag.cell(2, 0).is_none(), "both body rows and no footer");
+}
+
 #[test]
 fn table_numbers_count_up_through_the_story_and_repeat_with_the_header() {
     use designcraft_doc::{NumberedList, RowHeightMode};
