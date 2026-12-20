@@ -769,9 +769,10 @@ fn drop_into_cell(
     let size = (nw, nh);
     s.edit(|d, sel| {
         if let Some(xf) = fit {
+            let color = asset_policy_color(d, aid);
             let t = d.story_mut(sid).and_then(|x| x.find_table_mut(addr.table)).ok_or_else(|| bad(ID, "no table"))?;
             let cell = t.cell_mut(r, c).ok_or_else(|| bad(ID, format!("no cell {r},{c}")))?;
-            cell.graphic = Some(crate::cmd::table::cell_graphic(aid, size, xf, designcraft_doc::Fitting::FitProportionally));
+            cell.graphic = Some(Graphic { color, ..crate::cmd::table::cell_graphic(aid, size, xf, designcraft_doc::Fitting::FitProportionally) });
             *sel = Selection {
                 cells: Some(designcraft_doc::TableSel { story: sid, table: addr.table, range: designcraft_doc::CellRange::cell(r, c) }),
                 ..Default::default()
@@ -795,6 +796,7 @@ fn drop_into_cell(
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: asset_policy_color(d, aid),
         });
         let end = crate::cmd::anchored::anchor_items(d, sid, Some(addr), pos, vec![it], &Default::default())?;
         *sel = Selection::text(designcraft_doc::TextSel { story: sid, anchor: end, focus: end, frame: None, cell: Some(addr) });
