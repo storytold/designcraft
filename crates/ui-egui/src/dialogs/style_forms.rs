@@ -1174,6 +1174,14 @@ fn confirm_delete_group(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Str
         return Ok(Value::Null);
     }
     let group = d.s("group");
+    // A style that joined or left the group while the dialog was open got no page of its own: ask again.
+    let now = app.session.active().map(|st| styles_in_group(&st.doc.styles, kind, &group)).unwrap_or_default();
+    if now != names {
+        let reason = tr(app, "The group's styles changed while this dialog was open. Choose their replacements again.");
+        open_delete_group(app, kind, &group);
+        app.status(reason.clone());
+        return Err(reason);
+    }
     let replace = d.fields.get("replace").cloned().unwrap_or_else(|| json!({}));
     let mut params = json!({"kind": kind.id(), "group": group, "replace": replace});
     if kind != StyleKind::Object {

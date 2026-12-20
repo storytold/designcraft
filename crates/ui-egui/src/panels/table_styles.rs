@@ -485,7 +485,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                         arm |= group_menu(ui, (&out.response, menu_id), &lang, (style_kind, g), (names, groups), &mut acts);
                     }
                     StyleRow::Style(n) => {
-                        let copies = store.targets(&row, |k| k.style().filter(|n| duplicable(n)).map(str::to_owned));
+                        let copies = store.targets(&row, |k| k.style().filter(|n| duplicable(style_kind, n)).map(str::to_owned));
                         arm |= style_menu(ui, (&out.response, menu_id), &panel, n, (names.as_slice(), copies.as_slice()), &kit.groups, &mut steps);
                     }
                 }

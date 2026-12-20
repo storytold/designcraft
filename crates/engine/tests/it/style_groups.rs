@@ -85,3 +85,24 @@ fn renaming_a_built_in_style_is_refused_alike_for_every_kind() {
         assert!(!s.doc().unwrap().doc.styles.has(kind, "Mine"), "{kind:?} {name} kept its name");
     }
 }
+
+/// An endnote's paragraphs follow a group rename like every other text.
+#[test]
+fn renaming_a_group_renames_the_styles_endnotes_use() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let made = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let text = StoryId(made["story"].as_u64().unwrap());
+    s.execute("style.paragraph.create", &json!({"name": "G/Body"})).unwrap();
+    s.execute("text.select", &json!({"story": text.0, "anchor": 5, "focus": 5})).unwrap();
+    s.execute("endnote.insert", &json!({"text": "a note"})).unwrap();
+    s.edit(|d, _| {
+        let story = d.story_mut(text).unwrap();
+        std::sync::Arc::make_mut(&mut story.endnotes[0]).text.paras[0].style = "G/Body".into();
+        Ok(serde_json::Value::Null)
+    })
+    .unwrap();
+    s.execute("style.group.rename", &json!({"kind": "paragraph", "group": "G", "to": "H"})).unwrap();
+    let story = s.doc().unwrap().doc.story(text).unwrap();
+    assert_eq!(story.endnotes[0].text.paras[0].style, "H/Body");
+}
