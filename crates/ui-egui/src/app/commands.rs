@@ -39,8 +39,16 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
+        if system_clipboard {
+            Self::ask_paste_profiles(id, &mut params);
+        }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        if let Ok(v) = &r
+            && self.ask_paste_question(id, &params, v)
+        {
+            return r;
+        }
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
         // export-name proposal reads the cache alone rather than paying that on the UI thread. A

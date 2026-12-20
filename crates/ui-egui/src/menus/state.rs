@@ -36,6 +36,14 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "window.controlBarFocus" {
         return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
     }
+    // The colour-management dialogs open only where their command can run.
+    if let Some(engine_id) = match id {
+        "app.assignProfiles" => Some("color.assignProfiles"),
+        "app.imageColorSettings" => Some("object.imageColorSettings"),
+        _ => None,
+    } {
+        return designcraft_engine::find_command(engine_id).is_some_and(|c| (c.enabled)(&app.session).is_ok());
+    }
     if waits_for_ime(app, id) {
         return false;
     }
