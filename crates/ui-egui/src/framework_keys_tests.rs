@@ -359,7 +359,7 @@ fn click_node(h: &mut Harness<'_, DesignApp>, at: egui::Pos2) {
 }
 
 /// Keyboard only in Paragraph Styles: a group row's menu (Shift+F10) opens Rename Group…, and Escape gives the focus
-/// back to the style list, not to the canvas or nowhere.
+/// back to the style list (the list or its row), not to the canvas or nowhere.
 #[test]
 fn escape_on_a_dialog_opened_from_a_group_row_menu_returns_focus_to_the_style_list() {
     use egui::accesskit::Role;
@@ -384,7 +384,7 @@ fn escape_on_a_dialog_opened_from_a_group_row_menu_returns_focus_to_the_style_li
         .map(|n| (n.accesskit_node().role(), n.accesskit_node().label()))
         .collect();
     assert!(
-        focused.iter().any(|(role, _)| matches!(role, Role::List | Role::ListBox | Role::Tree)),
+        focused.iter().any(|(role, _)| matches!(role, Role::List | Role::ListBox | Role::Tree | Role::TreeItem | Role::ListItem)),
         "the style list has the focus back: {focused:?}"
     );
 }

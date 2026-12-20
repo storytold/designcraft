@@ -578,23 +578,35 @@ pub(crate) mod framework {
         egui::Id::unique(("style-list", kind.id(), identity))
     }
 
-    /// The temp-data key of the list a dialog was opened from.
+    /// The temp-data key of the list a dialog was opened from, and how many more passes it asks for the focus.
     fn opener_id() -> egui::Id {
         egui::Id::unique("style_panel_dialog_opener")
     }
 
+    /// How many passes the list asks for the focus once the dialog it opened has closed. The dialog host hands the focus
+    /// back to the menu item the dialog opened from in a later pass; that item is gone, so the list asks again until it
+    /// keeps the focus.
+    const FOCUS_RETURN_PASSES: u8 = 3;
+
     /// Before a panel draws its list: gives the list the focus back once the dialog it opened has closed.
     pub(in crate::panels) fn before_list(app: &mut DesignApp, ctx: &egui::Context, list: egui::Id) {
-        if app.ui.dialog.is_none() && ctx.data(|d| d.get_temp::<egui::Id>(opener_id())) == Some(list) {
-            ctx.data_mut(|d| d.remove::<egui::Id>(opener_id()));
-            focus::request(ctx, FocusTarget::Id(list));
+        let Some((opener, left)) = ctx.data(|d| d.get_temp::<(egui::Id, u8)>(opener_id())) else { return };
+        if app.ui.dialog.is_some() || opener != list {
+            return;
+        }
+        focus::request(ctx, FocusTarget::Id(list));
+        if left > 1 {
+            ctx.data_mut(|d| d.insert_temp(opener_id(), (list, left - 1)));
+            ctx.request_repaint();
+        } else {
+            ctx.data_mut(|d| d.remove::<(egui::Id, u8)>(opener_id()));
         }
     }
 
     /// After a panel's pass: when it opens a dialog (`opens`), the list is where the focus returns.
     pub(in crate::panels) fn remember_opener(ctx: &egui::Context, list: egui::Id, opens: bool) {
         if opens {
-            ctx.data_mut(|d| d.insert_temp(opener_id(), list));
+            ctx.data_mut(|d| d.insert_temp(opener_id(), (list, FOCUS_RETURN_PASSES)));
         }
     }
 
