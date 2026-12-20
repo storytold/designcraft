@@ -118,7 +118,7 @@ impl DesignApp {
                     self.status(e);
                     let alert = crate::dialogs::Dialog::new("alert", alert);
                     if self.profile_alert_waits() {
-                        self.queued_open_dialogs.push_back(alert);
+                        self.queued_open_dialogs.push_back((None, alert));
                     } else {
                         self.ui.dialog = Some(alert);
                     }

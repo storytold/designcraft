@@ -106,7 +106,12 @@ impl ReadAs {
 
     /// [`to_display_rgba_as`] with these choices and the active display colour.
     pub fn display(&self, px: Pixels, embedded_icc: Option<&[u8]>) -> Option<RgbaImage> {
-        to_display_rgba_as(px, embedded_icc, &self.choice, &DisplayColour::active(), self.intent)
+        self.display_in(px, embedded_icc, &DisplayColour::active())
+    }
+
+    /// [`to_display_rgba_as`] with these choices and `display` (a document's colour context).
+    pub fn display_in(&self, px: Pixels, embedded_icc: Option<&[u8]>, display: &DisplayColour) -> Option<RgbaImage> {
+        to_display_rgba_as(px, embedded_icc, &self.choice, display, self.intent)
     }
 }
 
@@ -228,6 +233,10 @@ pub fn image_kind(bytes: &[u8]) -> Option<ImageKind> {
     use craft_image_codecs::RasterColorType as C;
     if crate::is_pdf(bytes) || crate::is_svg(bytes) || crate::is_eps(bytes) {
         return None;
+    }
+    // The codec reports a duotone PSD as `Other`, but its pixels decode as grey.
+    if crate::psd::is_duotone(bytes) {
+        return Some(ImageKind::Gray);
     }
     match craft_image_codecs::inspect_raster(bytes).ok().flatten() {
         Some(info) => Some(match info.color_type {

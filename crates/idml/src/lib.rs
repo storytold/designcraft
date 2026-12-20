@@ -113,6 +113,7 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         d.placed_items()
             .iter()
             .filter_map(|it| it.graphic())
+            .chain(d.cell_graphics())
             .any(|g| g.color.as_ref().is_some_and(|c| c.profile == designcraft_doc::ImageProfile::DocumentDefault))
     };
     let color_profiles = !d.color_profiles.is_empty() || document_default();

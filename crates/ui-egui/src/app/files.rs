@@ -753,7 +753,7 @@ impl DesignApp {
     /// alert or warnings. A document open asks the profile questions Color Settings turn on
     /// (`askProfiles`); the alert shows before the warnings.
     pub fn open_named_file(&mut self, cmd: &str, mut params: Value, file: String) -> Result<Value, String> {
-        if matches!(cmd, "file.open" | "file.openBytes" | "file.openRecent")
+        if matches!(cmd, "file.open" | "file.openBytes" | "file.openRecent" | "file.openPackage")
             && let Some(o) = params.as_object_mut()
         {
             o.entry("askProfiles").or_insert(json!(true));
@@ -764,7 +764,9 @@ impl DesignApp {
         let r = self.show_open_result(cmd, params, file);
         if queue {
             if let Some(shown) = self.ui.dialog.take() {
-                self.queued_open_dialogs.push_back(shown);
+                // What a finished open shows is about the document it opened (or placed into), which is active now.
+                let doc = r.as_ref().ok().and(self.session.active()).map(|st| (st.uid, st.identity_epoch));
+                self.queued_open_dialogs.push_back((doc, shown));
             }
             self.ui.dialog = held;
         }
@@ -777,13 +779,23 @@ impl DesignApp {
         self.ui.dialog.as_ref().is_some_and(|d| d.id == "profileAlert") || !self.queued_open_dialogs.is_empty()
     }
 
-    /// The next dialog an open queued behind a profile alert, once no dialog is open.
+    /// The next dialog an open queued behind a profile alert, once no dialog is open. The document it is about comes
+    /// forward for it; a dialog whose document was closed since is dropped.
     pub(crate) fn show_queued_open_dialog(&mut self) {
-        if self.ui.dialog.is_none()
-            && let Some(d) = self.queued_open_dialogs.pop_front()
+        while self.ui.dialog.is_none()
+            && let Some((doc, d)) = self.queued_open_dialogs.pop_front()
         {
-            self.ui.dialog = Some(d);
+            if doc.is_none_or(|doc| self.activate_document(doc)) {
+                self.ui.dialog = Some(d);
+            }
         }
+    }
+
+    /// Brings the open document `doc` (`uid`, `identity_epoch`) forward → whether it is active; false once it was
+    /// closed or replaced.
+    fn activate_document(&mut self, doc: (u64, u64)) -> bool {
+        let Some(i) = self.session.documents().iter().position(|st| (st.uid, st.identity_epoch) == doc) else { return false };
+        self.session.active_index() == Some(i) || self.run("file.activate", json!({"index": i})).is_ok()
     }
 
     /// [`Self::open_named_file`]'s run and the dialogs it shows: an alert for a failure, else the warnings and the
@@ -816,10 +828,11 @@ impl DesignApp {
 
     /// A Paste, Paste in Place or Paste Into chosen in the window asks before taking pasted
     /// colours into this document's profiles, when Color Settings say so: `askProfiles` goes with
-    /// a paste that has no answers yet. Scripts and the control channel (`system_clipboard` false)
-    /// don't ask.
-    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, system_clipboard: bool) {
-        if system_clipboard
+    /// a paste that has no answers yet. `window` is false for a command a control request runs
+    /// (`engine.execute`, a script), which doesn't ask. Keys and clicks a control client sends to
+    /// the window do ask, though they paste from the control clipboard.
+    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, window: bool) {
+        if window
             && asks_paste_profiles(id)
             && let Some(o) = params.as_object_mut()
             && !o.contains_key("profiles")
@@ -829,8 +842,9 @@ impl DesignApp {
     }
 
     /// A paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
-    /// alert asks it, and its OK runs the same paste again with the answers, over the objects
-    /// taken from the clipboard now (`dropped`: what they lose). Returns whether it asked.
+    /// alert asks it, and its OK runs the same paste again with the answers, over the objects and
+    /// formatted text taken from the clipboard now (`dropped`: what they lose). Returns whether it
+    /// asked.
     pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Result<Value, String>, dropped: &[String]) -> bool {
         let Some(question) =
             result.as_ref().ok().and_then(|r| r.get("profileQuestion")).and_then(Value::as_object).filter(|_| asks_paste_profiles(id))
@@ -851,7 +865,11 @@ impl DesignApp {
         if let Some(o) = again.as_object_mut() {
             o.remove("askProfiles");
         }
-        self.asked_paste = self.session.clipboard.clone().map(|clip| (clip, dropped.to_vec()));
+        self.asked_paste = Some(crate::AskedPaste {
+            clipboard: self.session.clipboard.clone(),
+            text_clipboard: self.session.text_clipboard.clone(),
+            dropped: dropped.to_vec(),
+        });
         let extra = json!({"paste": true, "pasteCommand": id, "pasteParams": again}).as_object().cloned().unwrap_or_default();
         self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(self, questions, extra));
         true

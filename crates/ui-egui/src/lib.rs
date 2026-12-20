@@ -192,6 +192,14 @@ pub(crate) struct WaitingSave {
     pub(crate) save: Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>,
 }
 
+/// The session's clipboards as a Paste that asked its profile question saw them: the objects and the formatted
+/// text it was pasting, and what the pasted copy loses.
+pub(crate) struct AskedPaste {
+    pub(crate) clipboard: Option<designcraft_engine::clipboard::ClipSnapshot>,
+    pub(crate) text_clipboard: Option<designcraft_engine::clipboard::TextClip>,
+    pub(crate) dropped: Vec<String>,
+}
+
 pub struct DesignApp {
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
@@ -265,11 +273,12 @@ pub struct DesignApp {
     /// The persisted colour settings have been applied this session.
     pub color_applied: bool,
     /// Dialogs of opens that finished while an open's profile alert waited for its answer, shown in turn once no
-    /// dialog is open: a later open never replaces or answers an earlier one's question.
-    pub(crate) queued_open_dialogs: std::collections::VecDeque<dialogs::Dialog>,
-    /// What a Paste that asked its profile question took from the clipboard (and what that copy loses), so its answer
-    /// pastes those objects even when the clipboard holds another copy by then.
-    pub(crate) asked_paste: Option<(designcraft_engine::clipboard::ClipSnapshot, Vec<String>)>,
+    /// dialog is open: a later open never replaces or answers an earlier one's question. Each holds the document
+    /// `(uid, identity_epoch)` it is about, if any.
+    pub(crate) queued_open_dialogs: std::collections::VecDeque<(Option<(u64, u64)>, dialogs::Dialog)>,
+    /// What a Paste that asked its profile question took from the clipboard, so its answer pastes that copy even
+    /// when the clipboard holds another one by then.
+    pub(crate) asked_paste: Option<AskedPaste>,
     pub perf: Perf,
     pub synthetic: Vec<egui::Event>,
     /// Control input stays separate from native-menu input until its frame is processed.

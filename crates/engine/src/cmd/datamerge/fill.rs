@@ -623,6 +623,11 @@ fn report_missing(report: &mut FillReport, record: u32, field: &str, cell: &str)
     report.warnings.push(format!("Record {record}, field {field}: missing image {cell}."));
 }
 
+/// The colour setting a merged image gets from the placement colour policy, as for an ordinary placement.
+fn merged_image_color(image: &LoadedImage) -> Option<designcraft_doc::ImageColor> {
+    super::super::file::policy_color(image.bytes.embedded_bytes()?)
+}
+
 /// Add `image` to the document as a new asset, linked to its file when the options say so.
 fn add_image_asset(doc: &mut designcraft_doc::Document, image: LoadedImage, field: &str, options: &MergeOptions) -> AssetId {
     let fresh = AssetId(doc.alloc());
@@ -674,6 +679,7 @@ fn inline_image(
         report.warnings.push(format!("Record {record}, field {field}: image {cell} exceeds finite geometry limits."));
         return None;
     }
+    let color = merged_image_color(&image);
     let asset = add_image_asset(doc, image, field, sources.options);
     let mut it = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, shapes::rectangle(rect));
     it.object_style = doc.styles.default_graphic_frame.clone();
@@ -692,7 +698,7 @@ fn inline_image(
         wrap: Default::default(),
         clip: None,
         fill: Default::default(),
-        color: None,
+        color,
     });
     Some(AnchoredObject::new(it, AnchorPosition::default()))
 }
@@ -727,7 +733,7 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
         wrap: Default::default(),
         clip: None,
         fill: Default::default(),
-        color: None,
+        color: merged_image_color(&image),
     };
     if let Some(xf) = g.fitted(inner, mode) {
         g.xf = xf;

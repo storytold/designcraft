@@ -24,40 +24,47 @@ pub(super) fn window_control_available(app: &DesignApp, id: &str) -> bool {
     app.custom_titlebar || (app.native_menu && id == "window.minimize")
 }
 
-/// Is a command enabled (for menu greying)?
-pub fn enabled(app: &DesignApp, id: &str) -> bool {
+/// Whether a UI command that needs a book, a service, a document or a selection can run; `None` for the
+/// commands it doesn't decide. [`enabled`] and [`menu_enabled`] both ask it first.
+fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
     if id == "app.exportBookPdf" {
-        return app.session.book.is_some();
+        return Some(app.session.book.is_some());
     }
     if id == "app.inkManager" {
-        return app.session.active().is_some();
+        return Some(app.session.active().is_some());
     }
     if matches!(id, "links.editOriginal" | "links.reveal") {
-        return app.services.open_path.is_some() && app.session.active().is_some();
+        return Some(app.services.open_path.is_some() && app.session.active().is_some());
     }
     if id == "app.storyEditorTable" {
-        return crate::story_editor::visible(app);
+        return Some(crate::story_editor::visible(app));
     }
     if id == "links.findMissingDialog" {
-        return crate::dialogs::find_missing::enabled(app);
+        return Some(crate::dialogs::find_missing::enabled(app));
     }
     if id == "links.relinkExtensionDialog" {
-        return !cfg!(target_arch = "wasm32") && app.services.open_async.is_none() && app.session.active().is_some();
+        return Some(!cfg!(target_arch = "wasm32") && app.services.open_async.is_none() && app.session.active().is_some());
     }
     // The Control panel is drawn only over a document, and not in Presentation mode.
     if id == "window.controlBarFocus" {
-        return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
+        return Some(app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation);
     }
     // The colour-management dialogs open only where their command can run. Image Color
     // Settings acts on the selection's raster images, so it needs one selected (its command
     // also runs with `ids` and no selection).
-    if let Some(engine_id) = match id {
-        "app.assignProfiles" => Some("color.assignProfiles"),
-        "app.imageColorSettings" => Some("object.imageColorSettings"),
-        _ => None,
-    } {
-        let runs = designcraft_engine::find_command(engine_id).is_some_and(|c| (c.enabled)(&app.session).is_ok());
-        return runs && (id != "app.imageColorSettings" || designcraft_engine::cmd::selection_has_raster(&app.session));
+    let engine_id = match id {
+        "app.assignProfiles" => "color.assignProfiles",
+        "app.imageColorSettings" => "object.imageColorSettings",
+        _ => return None,
+    };
+    let runs = designcraft_engine::find_command(engine_id).is_some_and(|c| (c.enabled)(&app.session).is_ok());
+    Some(runs && (id != "app.imageColorSettings" || designcraft_engine::cmd::selection_has_raster(&app.session)))
+}
+
+/// Is a command enabled (for menu greying)?
+pub fn enabled(app: &DesignApp, id: &str) -> bool {
+    if let Some(available) = ui_command_available(app, id) {
+        return available;
     }
     if waits_for_ime(app, id) {
         return false;
@@ -277,6 +284,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.loadGlyphInFind" {
         return super::run::selected_glyph_char(app).is_some();
     }
+    if let Some(available) = ui_command_available(app, id) {
+        return available;
+    }
     if matches!(id, "app.justificationDialog" | "app.hyphenationDialog") {
         return enabled(app, "type.para");
     }
@@ -402,6 +412,22 @@ fn start_row_checked(app: &DesignApp, start: designcraft_doc::StartParagraph) ->
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Regression: the rows of the colour-management dialogs grey out where their command can't run, though the
+    /// in-window menus otherwise enable every `app.` command.
+    #[test]
+    fn colour_dialog_rows_need_a_document_and_a_selected_raster() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(!menu_enabled(&app, "app.assignProfiles"), "no document");
+        app.run("file.new", json!({})).unwrap();
+        assert!(menu_enabled(&app, "app.assignProfiles"));
+        assert!(!menu_enabled(&app, "app.imageColorSettings"), "no raster image selected");
+        let png = designcraft_render::Rendered { width: 8, height: 8, pixels: vec![200; 256] }.to_png();
+        let placed = app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "x": 0, "y": 0}));
+        app.run("selection.set", json!({"ids": [placed.unwrap()["id"]]})).unwrap();
+        assert!(menu_enabled(&app, "app.imageColorSettings"));
+    }
 
     #[test]
     fn story_set_direction_menu_requires_text_or_frame_selection() {

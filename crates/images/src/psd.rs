@@ -1,28 +1,28 @@
 //! Photoshop's merged composite, decoded by the shared PSD implementation and colour managed by
-//! DesignCraft for its active display profile.
+//! DesignCraft with a document's colour context.
 
 use craft_psd::header::ColorMode;
 
 use crate::CmykRaster;
-use crate::colour::{Pixels, ReadAs};
+use crate::colour::{DisplayColour, Pixels, ReadAs};
 
 /// The largest decoded raster in RGBA bytes.
 const MAX_RGBA_BYTES: u64 = 512 << 20;
 
-/// The merged composite as straight RGBA8, read as `read` says; `None` when the file is damaged
-/// or unsupported.
-pub(crate) fn decode(bytes: &[u8], read: &ReadAs) -> Option<image::RgbaImage> {
+/// The merged composite as straight RGBA8, read as `read` says in the colour context `display`;
+/// `None` when the file is damaged or unsupported.
+pub(crate) fn decode(bytes: &[u8], read: &ReadAs, display: &DisplayColour) -> Option<image::RgbaImage> {
     let (file, pixels) = open(bytes)?;
     let header = &file.header;
     if header.color_mode == ColorMode::Cmyk {
         let raster = cmyk(&file, pixels)?;
-        return read.display(Pixels::Cmyk(raster), file.icc_profile());
+        return read.display_in(Pixels::Cmyk(raster), file.icc_profile(), display);
     }
     let composite = file.composite_rgba8().ok()?;
     let rgba = image::RgbaImage::from_raw(composite.width, composite.height, composite.data)?;
     match header.color_mode {
-        ColorMode::Grayscale | ColorMode::Duotone => read.display(Pixels::Gray(rgba), file.icc_profile()),
-        ColorMode::Rgb => read.display(Pixels::Rgb(rgba), file.icc_profile()),
+        ColorMode::Grayscale | ColorMode::Duotone => read.display_in(Pixels::Gray(rgba), file.icc_profile(), display),
+        ColorMode::Rgb => read.display_in(Pixels::Rgb(rgba), file.icc_profile(), display),
         _ => Some(rgba),
     }
 }
@@ -58,6 +58,12 @@ pub(crate) fn decode_cmyk(bytes: &[u8]) -> Option<CmykRaster> {
 /// Whether the file is a Photoshop document (or PSB) in CMYK mode, read from its header.
 pub(crate) fn is_cmyk(bytes: &[u8]) -> bool {
     bytes.starts_with(b"8BPS") && bytes.get(24..26) == Some(&[0, 4])
+}
+
+/// Whether the file is a Photoshop document (or PSB) in Duotone mode, read from its header. Its
+/// pixels decode as grey.
+pub(crate) fn is_duotone(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"8BPS") && bytes.get(24..26) == Some(&[0, 8])
 }
 
 /// The parsed file and its pixel count, `None` when it is damaged, has no pixels or is past the

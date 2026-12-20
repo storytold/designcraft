@@ -770,6 +770,16 @@ impl Document {
         v
     }
 
+    /// The graphics of table cells, in every story and in the stories nested in cells and notes.
+    /// [`Document::placed_items`] does not reach these: a graphic cell is no item.
+    pub fn cell_graphics(&self) -> Vec<&crate::Graphic> {
+        let mut v = Vec::new();
+        for st in self.stories.values() {
+            cell_story_graphics(st, 0, &mut v);
+        }
+        v
+    }
+
     /// Applies `f` to every placed item `hit` selects, wherever it sits: on document or parent
     /// spreads, in groups, and anchored in a story (also inside table cells and notes).
     /// Returns how many items `f` saw.
@@ -1014,6 +1024,19 @@ fn placed_story_items<'a>(st: &'a Story, depth: usize, v: &mut Vec<&'a Item>) {
     }
     for n in st.notes.iter().chain(&st.endnotes) {
         placed_story_items(&n.text, depth + 1, v);
+    }
+}
+
+fn cell_story_graphics<'a>(st: &'a Story, depth: usize, v: &mut Vec<&'a crate::Graphic>) {
+    if depth > MAX_PLACEMENT_DEPTH {
+        return;
+    }
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        v.extend(c.graphic.as_ref());
+        cell_story_graphics(&c.text, depth + 1, v);
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        cell_story_graphics(&n.text, depth + 1, v);
     }
 }
 

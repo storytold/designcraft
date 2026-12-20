@@ -148,6 +148,47 @@ fn paste_converts_between_documents_of_different_profiles_and_asking_pastes_noth
     assert!(r.get("anchored").is_none(), "asking anchors nothing: {r}");
 }
 
+/// Formatted text copied from a document of another profile follows the paste policy as objects
+/// do, at a text caret and as a new text frame: asking pastes nothing and leaves the selected text,
+/// and Convert converts the colour of the text.
+#[test]
+fn formatted_text_paste_asks_and_converts_like_an_object_paste() {
+    let _settings = colormgmt::lock_settings();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("color.assignProfiles", &json!({"cmyk": other_cmyk()})).unwrap();
+    s.execute("swatch.create", &json!({"name": "Press", "color": {"c": 60, "m": 10, "y": 0, "k": 0}})).unwrap();
+    let numbers = swatch_color(&s, "Press").unwrap();
+    let from = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "inked"})).unwrap()["story"].clone();
+    s.execute("text.select", &json!({"story": from, "anchor": 0, "focus": 5})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fill": "Press"}})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap()["text"].clone();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+    s.execute("color.settings", &json!({"cmykPolicy": "preserve", "askPasteMismatch": true})).unwrap();
+    let to = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "keep"})).unwrap()["story"].clone();
+    let story = designcraft_doc::StoryId(to.as_u64().unwrap());
+    let text = |s: &Session| s.doc().unwrap().doc.story(story).unwrap().text.clone();
+    let before = text(&s);
+    s.execute("text.select", &json!({"story": to, "anchor": 0, "focus": 4})).unwrap();
+    let r = s.execute("edit.paste", &json!({"askProfiles": true})).unwrap();
+    assert_eq!(r["profileQuestion"]["cmyk"]["from"], other_cmyk(), "at a text caret: {r}");
+    assert_eq!(text(&s), before, "asking replaces no selected text");
+
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    let items = |s: &Session| s.doc().unwrap().doc.spreads[0].items.len();
+    let frames = items(&s);
+    let r = s.execute("edit.paste", &json!({"askProfiles": true, "text": copied})).unwrap();
+    assert_eq!(r["profileQuestion"]["cmyk"]["from"], other_cmyk(), "without an insertion point: {r}");
+    assert_eq!(items(&s), frames, "asking adds no text frame");
+
+    s.execute("text.select", &json!({"story": to, "anchor": 0, "focus": 4})).unwrap();
+    s.execute("edit.paste", &json!({"askProfiles": true, "profiles": {"cmyk": "convert"}})).unwrap();
+    assert!(text(&s).contains("inked") && !text(&s).contains("keep"), "the answer pastes over the selection");
+    assert_ne!(swatch_color(&s, "Press").unwrap(), numbers, "Convert converts the colour of the text");
+}
+
 /// The document of `s` as `file.openBytes` takes it.
 fn encoded(s: &Session) -> String {
     designcraft_engine::cmd::base64_encode(&designcraft_engine::cmd::to_bytes(&s.doc().unwrap().doc).unwrap())

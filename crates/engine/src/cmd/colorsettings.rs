@@ -262,8 +262,9 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(query "color.convert", "Convert Color", [], None, "{color: {model: rgb, r, g, b} | {model: cmyk, c, m, y, k} | {model: gray, k}, to: rgb|cmyk|gray|lab} — through the document's colour spaces (the working spaces without a document)", always, |s, p| {
             let c: designcraft_color::Color = serde_json::from_value(p.get("color").cloned().unwrap_or_default()).map_err(|e| bad("color.convert", e.to_string()))?;
-            // The document's own profiles and solid colour intent apply.
-            let a = s.active().map_or_else(cms::active, |st| cms::for_document(&st.doc.color_profiles));
+            // The document's own profiles and solid colour intent apply. Without a document, the
+            // working spaces: `cms::active` may still be another session's tagged document.
+            let a = s.active().map_or_else(|| cms::for_document(&DocProfiles::default()), |st| cms::for_document(&st.doc.color_profiles));
             let intent = a.settings().intent;
             Ok(match str_param(p, "to").unwrap_or("rgb") {
                 "lab" => {
@@ -305,5 +306,23 @@ mod tests {
         assert!(s.execute("color.settings", &json!({"cmyk": "Nope"})).is_err());
         assert!(s.execute("color.settings", &json!({"intent": "sideways"})).is_err());
         assert_eq!(s.execute("color.settings", &json!({})).unwrap()["cmyk"], before["cmyk"], "a failed change leaves the settings");
+    }
+
+    /// A session without a document converts through the working spaces, even while the shared
+    /// active context is another session's tagged document.
+    #[test]
+    fn convert_without_a_document_ignores_another_sessions_document() {
+        use designcraft_color::cms;
+        let _settings = crate::colormgmt::lock_settings();
+        let cyan = json!({"color": {"model": "cmyk", "c": 0.6, "m": 0.1, "y": 0.0, "k": 0.0}, "to": "rgb"});
+        let mut fresh = Session::new();
+        let working = fresh.execute("color.convert", &cyan).unwrap();
+        let mut other = Session::new();
+        other.execute("file.new", &json!({})).unwrap();
+        let tag = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        other.execute("color.assignProfiles", &json!({"cmyk": tag})).unwrap();
+        let tagged = other.execute("color.convert", &cyan).unwrap();
+        assert_ne!(tagged, working, "the tagged document converts through its own CMYK profile");
+        assert_eq!(fresh.execute("color.convert", &cyan).unwrap(), working);
     }
 }

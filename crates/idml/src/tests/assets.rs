@@ -670,3 +670,29 @@ fn image_colour_settings_survive_a_round_trip() {
     let (_, warnings) = export_idml_report(&d, &ExportOptions::default());
     assert!(warnings.iter().any(|w| w.contains("Use Document Default")), "{warnings:?}");
 }
+
+/// A graphic cell is no item, yet its Use Document Default setting is lost on export too.
+#[test]
+fn a_graphic_cell_using_the_document_default_profile_is_an_unwritten_loss() {
+    use designcraft_doc::{Fitting, Graphic, ImageColor, ImageProfile, Story, StoryId, Table};
+    let mut d = Document::new(&NewDocument::default());
+    assert!(!crate::unwritten(&d).color_profiles);
+    let mut story = Story::new(StoryId(900));
+    story.insert_table(0, Table::new(901, 1, 1, 0, 0, 100.0));
+    let graphic = Graphic {
+        layer_options: None,
+        asset: AssetId(1),
+        size: (10.0, 10.0),
+        xf: designcraft_geom::Affine::IDENTITY,
+        auto_fit: Fitting::None,
+        fit_align: 0,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        clip: None,
+        fill: Default::default(),
+        color: Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None }),
+    };
+    std::sync::Arc::make_mut(story.tables.get_mut(&901).unwrap()).cells[0].graphic = Some(graphic);
+    d.stories.insert(StoryId(900), std::sync::Arc::new(story));
+    assert!(crate::unwritten(&d).color_profiles);
+}
