@@ -4,6 +4,7 @@
 //! the host's `confirm` and `cancel`.
 
 use super::frame_forms::{field, message, text};
+use super::special_codes::{SpecialPickerMode, insert_special_token, special_menu_body};
 use super::text_forms::pick_list;
 use super::{CHANGE_FORMAT, CharFields, Dialog, FIND_FORMAT, FORMAT_EDIT, FORMAT_SECTIONS};
 use super::{char_sections, framework::Form};
@@ -16,7 +17,7 @@ use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Pad, PopupKind, 
 use craft_ui_widgets::display::{Divider, Text};
 use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
-use craft_ui_widgets::menu::{Menu, MenuItem};
+use craft_ui_widgets::menu::Menu;
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::runtime::overlay::Backdrop;
@@ -278,285 +279,11 @@ struct FieldCaret {
     caret: usize,
 }
 
-#[derive(Clone, Copy)]
-enum SpecialPickerMode {
-    Text { find: bool },
-    GrepFind,
-    GrepChange { allow_found: bool },
-}
-
-type SpecialItem = (&'static str, &'static str);
-type SpecialGroup = (&'static str, &'static [SpecialItem]);
-
-const TEXT_TOP_SPECIALS: &[SpecialItem] = &[
-    ("Paragraph Return", "^p"),
-    ("Forced Line Break", "^n"),
-    ("Tab", "^t"),
-    ("Right Indent Tab", "^y"),
-    ("Indent to Here", "^i"),
-    ("Caret Character", "^^"),
-];
-
-const TEXT_SPECIAL_GROUPS: &[SpecialGroup] = &[
-    (
-        "Symbols",
-        &[
-            ("Bullet Character", "^8"),
-            ("Copyright Symbol", "^2"),
-            ("Ellipsis", "^e"),
-            ("Paragraph Symbol", "^7"),
-            ("Registered Trademark Symbol", "^r"),
-            ("Section Symbol", "^6"),
-            ("Trademark Symbol", "^d"),
-        ],
-    ),
-    ("Markers", &[("Current Page Number", "^N"), ("Next Page Number", "^X"), ("Previous Page Number", "^V"), ("Section Marker", "^x")]),
-    ("Hyphens and Dashes", &[("Em Dash", "^_"), ("En Dash", "^="), ("Discretionary Hyphen", "^-"), ("Nonbreaking Hyphen", "^~")]),
-    (
-        "White Space",
-        &[
-            ("Em Space", "^m"),
-            ("En Space", "^>"),
-            ("Flush Space", "^f"),
-            ("Hair Space", "^|"),
-            ("Nonbreaking Space", "^S"),
-            ("Thin Space", "^<"),
-            ("Figure Space", "^/"),
-            ("Punctuation Space", "^."),
-            ("Third Space", "^3"),
-            ("Quarter Space", "^4"),
-            ("Sixth Space", "^%"),
-        ],
-    ),
-    (
-        "Break Character",
-        &[
-            ("Column Break", "^M"),
-            ("Frame Break", "^R"),
-            ("Page Break", "^P"),
-            ("Odd Page Break", "^L"),
-            ("Even Page Break", "^E"),
-            ("Discretionary Line Break", "^k"),
-        ],
-    ),
-    (
-        "Quotation Marks",
-        &[
-            ("Double Left Quotation Marks", "^{"),
-            ("Double Right Quotation Marks", "^}"),
-            ("Single Left Quotation Mark", "^["),
-            ("Single Right Quotation Mark", "^]"),
-        ],
-    ),
-    ("Other", &[("Nonjoiner", "^j")]),
-];
-
-const GREP_TOP_SPECIALS: &[SpecialItem] =
-    &[("Paragraph Return", r"\r"), ("Forced Line Break", r"\n"), ("Tab", r"\t"), ("Right Indent Tab", "~y"), ("Indent to Here", "~i")];
-
-const GREP_SYMBOLS: &[SpecialItem] = &[
-    ("Bullet Character", "~8"),
-    ("Copyright Symbol", "~2"),
-    ("Ellipsis", "~e"),
-    ("Paragraph Symbol", "~7"),
-    ("Registered Trademark Symbol", "~r"),
-    ("Section Symbol", "~6"),
-    ("Trademark Symbol", "~d"),
-];
-
-const GREP_FIND_MARKERS: &[SpecialItem] =
-    &[("Any Page Number", "~#"), ("Current Page Number", "~N"), ("Next Page Number", "~X"), ("Previous Page Number", "~V"), ("Section Marker", "~x")];
-
-const GREP_CHANGE_MARKERS: &[SpecialItem] =
-    &[("Current Page Number", "~N"), ("Next Page Number", "~X"), ("Previous Page Number", "~V"), ("Section Marker", "~x")];
-
-const GREP_DASHES: &[SpecialItem] = &[("Em Dash", "~_"), ("En Dash", "~="), ("Discretionary Hyphen", "~-"), ("Nonbreaking Hyphen", "~~")];
-
-const GREP_SPACES: &[SpecialItem] = &[
-    ("Em Space", "~m"),
-    ("En Space", "~>"),
-    ("Flush Space", "~f"),
-    ("Hair Space", "~|"),
-    ("Nonbreaking Space", "~S"),
-    ("Nonbreaking Space (Fixed Width)", "~s"),
-    ("Thin Space", "~<"),
-    ("Figure Space", "~/"),
-    ("Punctuation Space", "~."),
-    ("Third Space", "~3"),
-    ("Quarter Space", "~4"),
-    ("Sixth Space", "~%"),
-];
-
-const GREP_BREAKS: &[SpecialItem] = &[
-    ("Column Break", "~M"),
-    ("Frame Break", "~R"),
-    ("Page Break", "~P"),
-    ("Odd Page Break", "~L"),
-    ("Even Page Break", "~E"),
-    ("Discretionary Line Break", "~k"),
-];
-
-const GREP_FIND_QUOTES: &[SpecialItem] = &[
-    ("Any Double Quotation Mark", "~\""),
-    ("Any Single Quotation Mark", "~'"),
-    ("Double Left Quotation Marks", "~{"),
-    ("Double Right Quotation Marks", "~}"),
-    ("Single Left Quotation Mark", "~["),
-    ("Single Right Quotation Mark", "~]"),
-];
-
-const GREP_CHANGE_QUOTES: &[SpecialItem] = &[
-    ("Double Left Quotation Marks", "~{"),
-    ("Double Right Quotation Marks", "~}"),
-    ("Single Left Quotation Mark", "~["),
-    ("Single Right Quotation Mark", "~]"),
-];
-
-const GREP_OTHER: &[SpecialItem] = &[("Nonjoiner", "~j")];
-
-const GREP_WILDCARDS: &[SpecialItem] = &[
-    ("Any Digit", r"\d"),
-    ("Any Letter", r"\p{L}"),
-    ("Any Character", "."),
-    ("Any White Space", r"\s"),
-    ("Any Horizontal White Space", r"\h"),
-    ("Any Vertical White Space", r"\v"),
-    ("Any Uppercase Letter", r"\u"),
-    ("Any Lowercase Letter", r"\l"),
-    ("Any Word Character", r"\w"),
-];
-
-const GREP_LOCATIONS: &[SpecialItem] =
-    &[("Beginning of Paragraph", "^"), ("End of Paragraph", "$"), ("Word Boundary", r"\b"), ("Beginning of Word", r"\<"), ("End of Word", r"\>")];
-
-const GREP_FOUND: &[SpecialItem] = &[
-    ("Found Text", "$0"),
-    ("Found 1", "$1"),
-    ("Found 2", "$2"),
-    ("Found 3", "$3"),
-    ("Found 4", "$4"),
-    ("Found 5", "$5"),
-    ("Found 6", "$6"),
-    ("Found 7", "$7"),
-    ("Found 8", "$8"),
-    ("Found 9", "$9"),
-];
-
-fn grep_special_groups(find_field: bool) -> [SpecialGroup; 7] {
-    [
-        ("Symbols", GREP_SYMBOLS),
-        ("Markers", if find_field { GREP_FIND_MARKERS } else { GREP_CHANGE_MARKERS }),
-        ("Hyphens and Dashes", GREP_DASHES),
-        ("White Space", GREP_SPACES),
-        ("Break Character", GREP_BREAKS),
-        ("Quotation Marks", if find_field { GREP_FIND_QUOTES } else { GREP_CHANGE_QUOTES }),
-        ("Other", GREP_OTHER),
-    ]
-}
-
-fn special_items(ui: &mut Ui, tr: &impl Fn(&str) -> String, items: &[SpecialItem], picked: &mut Option<&'static str>) {
-    for &(caption, code) in items {
-        let label = format!("{} ({code})", tr(caption));
-        if MenuItem::new(label).id_salt(code).show(ui).ran {
-            *picked = Some(code);
-        }
-    }
-}
-
-fn special_menu_body(ui: &mut Ui, lang: &str, mode: SpecialPickerMode, picked: &mut Option<&'static str>) {
-    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-    let grep_groups = match mode {
-        SpecialPickerMode::Text { .. } => None,
-        SpecialPickerMode::GrepFind => Some(grep_special_groups(true)),
-        SpecialPickerMode::GrepChange { .. } => Some(grep_special_groups(false)),
-    };
-    let (top, groups): (&[SpecialItem], &[SpecialGroup]) = match &grep_groups {
-        Some(groups) => (GREP_TOP_SPECIALS, groups),
-        None => (TEXT_TOP_SPECIALS, TEXT_SPECIAL_GROUPS),
-    };
-    special_items(ui, &tr, top, picked);
-    Divider::horizontal().show(ui);
-    for &(group, items) in groups {
-        let _ = Menu::submenu_row(ui, tr(group), |ui, _| {
-            special_items(ui, &tr, items, picked);
-        });
-    }
-    match mode {
-        SpecialPickerMode::GrepFind => {
-            Divider::horizontal().show(ui);
-            for (group, items) in [("Wildcards", GREP_WILDCARDS), ("Locations", GREP_LOCATIONS)] {
-                let _ = Menu::submenu_row(ui, tr(group), |ui, _| {
-                    special_items(ui, &tr, items, picked);
-                });
-            }
-        }
-        SpecialPickerMode::GrepChange { allow_found: true } => {
-            Divider::horizontal().show(ui);
-            let _ = Menu::submenu_row(ui, tr("Found"), |ui, _| {
-                special_items(ui, &tr, GREP_FOUND, picked);
-            });
-        }
-        SpecialPickerMode::Text { .. } | SpecialPickerMode::GrepChange { allow_found: false } => {}
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GrepTail {
-    None,
-    Backslash,
-    Tilde,
-}
-
-/// Whether `head` ends in an unescaped GREP prefix (`\` or unpaired `~`) that would consume the
-/// start of a token inserted immediately after it.
-fn grep_tail(head: &str) -> GrepTail {
-    let mut state = GrepTail::None;
-    for c in head.chars() {
-        state = match (state, c) {
-            (GrepTail::Backslash, _) => GrepTail::None,
-            (GrepTail::Tilde, '\\') => GrepTail::Backslash,
-            (GrepTail::Tilde, _) => GrepTail::None,
-            (GrepTail::None, '\\') => GrepTail::Backslash,
-            (GrepTail::None, '~') => GrepTail::Tilde,
-            (GrepTail::None, _) => GrepTail::None,
-        };
-    }
-    state
-}
-
-/// Inserts a special-character `code` into `text` at byte `caret` (clamped to a char boundary), returning the byte
-/// offset right after the inserted token. Escapes a trailing dangling prefix (`^` in Text mode; `\` or unpaired `~`
-/// in GREP mode) so existing literal characters do not swallow the inserted token.
-fn insert_special_token(text: &mut String, caret: usize, code: &str, grep: bool) -> usize {
-    let mut at = designcraft_doc::story::floor_char_boundary(text, caret.min(text.len()));
-    if grep {
-        match text.get(..at).map_or(GrepTail::None, grep_tail) {
-            GrepTail::Backslash => {
-                text.insert(at, '\\');
-                at += 1;
-            }
-            GrepTail::Tilde => {
-                if let Some(tilde_pos) = at.checked_sub(1).filter(|&i| text.is_char_boundary(i)) {
-                    text.insert(tilde_pos, '\\');
-                    at += 1;
-                }
-            }
-            GrepTail::None => {}
-        }
-    } else if code.starts_with('^') && text.get(..at).is_some_and(|head| head.chars().rev().take_while(|&c| c == '^').count() % 2 == 1) {
-        text.insert(at, '^');
-        at += 1;
-    }
-    text.insert_str(at, code);
-    at + code.len()
-}
-
 /// Find/Change text field (`Find what:` / `Change to:`) with a special-character menu button that inserts into the
 /// current caret position.
 fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: &str, mode: SpecialPickerMode) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let find_field = matches!(mode, SpecialPickerMode::Text { find: true } | SpecialPickerMode::GrepFind);
-    let is_grep = !matches!(mode, SpecialPickerMode::Text { .. });
     let caret_id = ui.make_persistent_id(("find_field_caret", key));
     let mut value = d.s(key);
     let mut state = ui
@@ -587,8 +314,8 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
             special_menu_body(ui, lang, mode, &mut picked);
         });
     });
-    if let Some(code) = picked {
-        state.caret = insert_special_token(&mut value, state.caret, code, is_grep);
+    if let Some(pick) = picked {
+        state.caret = insert_special_token(&mut value, state.caret, &pick.open, pick.close, mode.grep());
         state.text = value.clone();
         d.fields.insert(key.into(), json!(value));
     }
@@ -1291,7 +1018,7 @@ mod tests {
         let mut h = open(app, "findChange", json!({}));
 
         kit::click(&mut h, RADIO, "GREP", 0);
-        assert!(kit::draft(&h).b("grep"));
+        assert_eq!(kit::draft(&h).s("mode"), "grep");
 
         kit::click(&mut h, BUTTON, "Insert Special Character for Find", 0);
         kit::click(&mut h, MENU_ITEM, r"Paragraph Return (\r)", 0);
@@ -1331,14 +1058,24 @@ mod tests {
             (r"a\", 2, r"\r", true, r"a\\\r", 5, Some("a\\\n")),
             (r"~\", 2, "~m", true, r"~\\~m", 5, Some("~\\\u{2003}")),
             (r"a\\", 3, "~m", true, r"a\\~m", 5, Some("a\\\u{2003}")),
+            ("a^", 2, "\"", false, "a^^\"", 4, None),
         ];
         for &(seed, caret, code, grep, expected, expected_caret, decoded) in token_cases {
             let mut buf = String::from(seed);
-            assert_eq!(insert_special_token(&mut buf, caret, code, grep), expected_caret, "caret for {seed:?} + {code:?}");
+            assert_eq!(insert_special_token(&mut buf, caret, code, "", grep), expected_caret, "caret for {seed:?} + {code:?}");
             assert_eq!(buf, expected, "text for {seed:?} + {code:?}");
             if let Some(lit) = decoded {
-                assert_eq!(designcraft_compose::grep::translate_literal_replacement(&buf), lit, "decoded for {seed:?} + {code:?}");
+                let rep = designcraft_compose::grep::Replacement::grep_literal(&buf).unwrap();
+                assert_eq!(rep.expand(None, Default::default(), usize::MAX).unwrap().text, lit, "decoded for {seed:?} + {code:?}");
             }
+        }
+        // Paired GREP syntax goes round the caret, which lands between the halves.
+        for (seed, caret, open, close, expected, expected_caret) in
+            [("ab", 1, "(?<=", ")", "a(?<=)b", 5), ("é", 2, "[[=", "=]]", "é[[==]]", 5), (r"a\", 2, "(", ")", r"a\\()", 4)]
+        {
+            let mut buf = String::from(seed);
+            assert_eq!(insert_special_token(&mut buf, caret, open, close, true), expected_caret, "caret for {seed:?} + {open:?}");
+            assert_eq!(buf, expected, "text for {seed:?} + {open:?}");
         }
 
         let mut h = open(app_with_text(), "findChange", json!({}));
@@ -1359,53 +1096,71 @@ mod tests {
         assert_eq!(kit::draft(&h).s("find"), "a^nb");
     }
 
-    /// Every token offered by the Text and GREP special-character pickers is accepted by the engine and translates as
-    /// expected.
+    /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token
+    /// compiles on its tab; every Change to token parses as a replacement and inserts text through `find.change`, and
+    /// on the Text tab inserts one character that its own code finds again.
     #[test]
     fn find_change_special_picker_tokens_are_all_valid() {
-        for &(_, code) in GREP_TOP_SPECIALS
-            .iter()
-            .chain(grep_special_groups(true).iter().flat_map(|(_, items)| items.iter()))
-            .chain(GREP_WILDCARDS.iter())
-            .chain(GREP_LOCATIONS.iter())
-        {
-            assert!(designcraft_compose::grep::Grep::new(code, Default::default()).is_ok(), "invalid GREP find token {code:?}");
+        use super::super::special_codes::{Entry, Pick, SpecialPickerMode as M, lead, menu_entries};
+        use designcraft_compose::grep::{ClipText, Grep, GrepEnv, Replacement, code};
+        let all = |mode: M| -> Vec<Entry> {
+            let (top, groups, tail) = menu_entries(mode);
+            top.into_iter().chain(groups.into_iter().chain(tail).flat_map(|(_, items)| items)).collect()
+        };
+        let env = GrepEnv::default();
+
+        for mode in [M::Text { find: true }, M::GrepFind] {
+            for entry in all(mode) {
+                if let Entry::Code(l) | Entry::Named(_, l) = entry {
+                    assert!(code(l).is_some(), "no table code {l:?}");
+                }
+                let Pick { open, close } = entry.pick(lead(mode));
+                // Between letters, so a repeat has something to repeat and a pair something to hold.
+                let pattern = format!("a{open}a{close}");
+                let compiled =
+                    if mode.grep() { Grep::with_env(&pattern, Default::default(), &env) } else { Grep::text(&pattern, Default::default(), &env) };
+                assert!(compiled.is_ok(), "find token {pattern:?}: {:?}", compiled.err());
+            }
         }
-        let any_letter = GREP_WILDCARDS.iter().find(|&&(label, _)| label == "Any Letter").map(|&(_, code)| code).unwrap();
-        let any_letter_re = designcraft_compose::grep::Grep::new(any_letter, Default::default()).unwrap();
+        let any_letter = all(M::GrepFind).into_iter().find_map(|e| matches!(e, Entry::Token("Any Letter", ..)).then(|| e.pick('~').open)).unwrap();
+        let any_letter_re = Grep::new(&any_letter, Default::default()).unwrap();
         let sample = "Azǅ中文5.";
         let matched: Vec<&str> = any_letter_re.find_all(sample, usize::MAX).unwrap().into_iter().map(|r| &sample[r]).collect();
         assert_eq!(matched, ["A", "z", "ǅ", "中", "文"]);
 
-        for &(_, code) in GREP_TOP_SPECIALS.iter().chain(grep_special_groups(false).iter().flat_map(|(_, items)| items.iter())) {
-            let lit = designcraft_compose::grep::translate_literal_replacement(code);
-            assert!(!lit.is_empty(), "empty literal GREP replacement for {code:?}");
-            assert!(!lit.contains('~'), "untranslated tilde in literal GREP replacement {code:?}: {lit:?}");
-        }
-
-        for &(_, code) in
-            GREP_TOP_SPECIALS.iter().chain(grep_special_groups(false).iter().flat_map(|(_, items)| items.iter())).chain(GREP_FOUND.iter())
-        {
-            let expanded = designcraft_compose::grep::translate_replacement(code);
-            assert!(!expanded.is_empty(), "empty GREP replacement for {code:?}");
-            assert!(!expanded.contains('~'), "untranslated tilde in GREP replacement {code:?}: {expanded:?}");
+        let clip = ClipText { plain: "Z", formatted_len: None };
+        let session_with = |text: &str| {
             let mut s = designcraft_engine::Session::new();
             s.execute("file.new", &json!({})).unwrap();
-            let f = s.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": "abcdefghi"})).unwrap();
-            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
-            let r = s.execute("find.change", &json!({"find": "(a)(b)(c)(d)(e)(f)(g)(h)(i)", "change": code, "grep": true})).unwrap();
+            let f = s.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": text})).unwrap();
+            (s, designcraft_doc::StoryId(f["story"].as_u64().unwrap()))
+        };
+
+        for entry in all(M::GrepChange { allow_found: true }) {
+            let Pick { open: code, close } = entry.pick('~');
+            assert!(close.is_empty(), "paired GREP change token {code:?}");
+            assert!(Replacement::grep(&code).is_ok(), "GREP change token {code:?}");
+            let literal = Replacement::grep_literal(&code).and_then(|r| r.expand(None, clip, usize::MAX));
+            assert!(literal.is_ok_and(|x| !x.text.contains('~')), "untranslated GREP change token {code:?} with only a Find Format");
+            let (mut s, sid) = session_with("abcdefghi");
+            let change = format!("{code}$1");
+            let r = s.execute("find.change", &json!({"find": "(a)(b)(c)(d)(e)(f)(g)(h)(i)", "change": change, "grep": true, "clipboard": "Z"})).unwrap();
             assert_eq!(r["count"], 1, "GREP change failed for {code:?}");
             let out = &s.doc().unwrap().doc.story(sid).unwrap().text;
-            assert!(!out.is_empty(), "GREP change produced empty story for {code:?}");
+            assert!(!out.is_empty() && !out.contains('~'), "GREP change {code:?} produced {out:?}");
         }
 
-        for &(_, code) in TEXT_TOP_SPECIALS.iter().chain(TEXT_SPECIAL_GROUPS.iter().flat_map(|(_, items)| items.iter())) {
-            let mut s = designcraft_engine::Session::new();
-            s.execute("file.new", &json!({})).unwrap();
-            let f = s.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": "X"})).unwrap();
-            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
-            s.execute("find.change", &json!({"find": "X", "change": code, "grep": false})).unwrap();
+        for entry in all(M::Text { find: false }) {
+            let Pick { open: code, close } = entry.pick('^');
+            assert!(close.is_empty(), "paired Text change token {code:?}");
+            assert!(Replacement::text(&code).is_ok(), "Text change token {code:?}");
+            let (mut s, sid) = session_with("X");
+            s.execute("find.change", &json!({"find": "X", "change": code, "grep": false, "clipboard": "Z"})).unwrap();
             let out = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+            if matches!(entry, Entry::Code('c' | 'C')) {
+                assert_eq!(out, "Z", "clipboard token {code:?}");
+                continue;
+            }
             let expected_chars = if out.chars().next().is_some_and(designcraft_doc::is_break_char) {
                 assert!(out.ends_with('\n'), "break token {code:?} must end its paragraph: {out:?}");
                 2
@@ -1434,10 +1189,11 @@ mod tests {
 
         // 1. Immediate format-only replacement in GREP mode decodes GREP escapes.
         let (app, sid) = setup();
-        let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
+        let mut h = open(app, "findChange", json!({"mode": "grep", "findFormat": {"charStyle": "Emph"}}));
         kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
         assert!(h.query_by_role_and_label(Role::MenuItem, r"Paragraph Return (\r)").is_some());
         assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_none());
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Case Modifiers").is_some(), "case modifiers without found text");
         assert!(h.query_by_role_and_label(Role::MenuItem, "Found").is_none());
         kit::click(&mut h, MENU_ITEM, r"Paragraph Return (\r)", 0);
         assert_eq!(kit::draft(&h).s("change"), r"\r");
@@ -1453,7 +1209,7 @@ mod tests {
 
         // 2. Picking before entering Find what retains Paragraph Return meaning once a pattern is typed, and enables Found.
         let (app, sid) = setup();
-        let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
+        let mut h = open(app, "findChange", json!({"mode": "grep", "findFormat": {"charStyle": "Emph"}}));
         kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
         kit::click(&mut h, MENU_ITEM, r"Paragraph Return (\r)", 0);
         assert_eq!(kit::draft(&h).s("change"), r"\r");
@@ -1473,7 +1229,7 @@ mod tests {
 
         // 3. Picking a GREP token after a literal `~` in Change preserves both `~` and the picked token.
         let (app, sid) = setup();
-        let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
+        let mut h = open(app, "findChange", json!({"mode": "grep", "findFormat": {"charStyle": "Emph"}}));
         kit::type_and_commit(&mut h, "Change to:", 0, "~");
         kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
         let ws = h.get_by_role_and_label(Role::MenuItem, "White Space").rect().center();
