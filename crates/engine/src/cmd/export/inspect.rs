@@ -2,7 +2,6 @@
 
 use designcraft_pdf::inspect::{PageContent, PageRect};
 use serde_json::{Value, json};
-use std::io::Read;
 
 use super::{bad, str_param};
 use crate::{EngineError, Result, Session};
@@ -17,9 +16,7 @@ pub(super) fn inspect_pdf(_: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(ID, "`page` is a page index from 0"))?),
     };
-    crate::file_access::check_read(path).map_err(EngineError::Other)?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let bytes = crate::io::read_capped(path, MAX_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(EngineError::Other(format!("{path} is larger than {} MB", MAX_BYTES >> 20)));
     }
@@ -41,7 +38,14 @@ fn page_json(index: usize, c: &PageContent) -> Value {
             "overprintStroke": p.overprint_stroke,
             "clip": clip(&p.clip),
         })).collect::<Vec<_>>(),
-        "texts": c.texts.iter().map(|t| json!({"at": t.at, "overprint": t.overprint, "clip": clip(&t.clip)})).collect::<Vec<_>>(),
+        "texts": c.texts.iter().map(|t| json!({
+            "at": t.at,
+            "fill": t.fill,
+            "stroke": t.stroke,
+            "overprintFill": t.overprint_fill,
+            "overprintStroke": t.overprint_stroke,
+            "clip": clip(&t.clip),
+        })).collect::<Vec<_>>(),
         "clips": c.clips,
         "truncated": c.truncated,
     })

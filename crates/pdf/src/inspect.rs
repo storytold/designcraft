@@ -1,18 +1,19 @@
 //! What a PDF's pages paint, for checking an export: each painted path with its bounds, whether it
 //! fills and strokes and whether that paint overprints (`/OP` and `/op` in the graphics state),
-//! each text-showing operator's origin, and each clip path set by `W`/`W*`.
+//! each text-showing operator's position and paint, and each clip path set by `W`/`W*`.
 //!
 //! Positions are in points on the page as DesignCraft lays it out: from the top-left corner of the
-//! TrimBox (the CropBox when there is none), y down, rects as `[x, y, w, h]`. Bounds are those of
-//! the path's points and control points, without the stroke width. Form XObjects are read
-//! through, with their matrix and resources; their BBox clips what they draw.
+//! TrimBox (the CropBox when there is none), y down, with the page's `/Rotate` and `/UserUnit`
+//! applied; rects are `[x, y, w, h]`. Bounds are those of the path's points and control points,
+//! without the stroke width. Form XObjects are read through, with their matrix and resources;
+//! their BBox clips what they draw. Text render modes that clip (4 to 7) add no clip.
 
 use craft_pdf::syntax::Pdf;
 use craft_pdf::syntax::content::TypedIter;
 use craft_pdf::syntax::content::ops::TypedInstruction as Op;
 use craft_pdf::syntax::object::dict::keys::{BBOX, FORM, MATRIX, OP, OP_NS, RESOURCES, SUBTYPE, TRIM_BOX};
 use craft_pdf::syntax::object::{Dict, Name, Rect as PdfRect, Stream};
-use craft_pdf::syntax::page::Resources;
+use craft_pdf::syntax::page::{Resources, Rotation};
 
 /// Most entries (paths, texts and clips together) returned for one page.
 const MAX_ENTRIES: usize = 50_000;
@@ -20,6 +21,10 @@ const MAX_ENTRIES: usize = 50_000;
 const MAX_FORM_DEPTH: usize = 12;
 /// Most decoded bytes of one Form XObject's content.
 const MAX_FORM_BYTES: usize = 64 << 20;
+/// Most operators read on one page, counting each time a form is drawn.
+const MAX_OPS: usize = 10_000_000;
+/// Most graphics states saved (`q`) at once.
+const MAX_SAVES: usize = 1024;
 
 /// `[x, y, w, h]` in points on the page.
 pub type PageRect = [f64; 4];
@@ -33,7 +38,8 @@ pub struct PageContent {
     pub texts: Vec<TextPaint>,
     /// Each clip path set by `W` or `W*`, by its bounds.
     pub clips: Vec<PageRect>,
-    /// More than [`MAX_ENTRIES`] entries: the rest of the page was not read.
+    /// Part of the page was not read: it has more entries, operators, nested forms or saved
+    /// graphics states than the reader follows, or a form that could not be decoded whole.
     pub truncated: bool,
 }
 
@@ -55,8 +61,11 @@ pub struct TextPaint {
     /// The text position at the operator. Glyph advances are not applied, so operators that
     /// follow one another without moving the text position share it.
     pub at: [f64; 2],
-    /// The text's fill overprints.
-    pub overprint: bool,
+    /// The text render mode fills and strokes the glyphs. Invisible text is not listed.
+    pub fill: bool,
+    pub stroke: bool,
+    pub overprint_fill: bool,
+    pub overprint_stroke: bool,
     pub clip: Option<PageRect>,
 }
 
@@ -75,9 +84,15 @@ pub fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, St
             continue;
         }
         let trim = p.raw().get::<PdfRect>(TRIM_BOX).unwrap_or_else(|| p.crop_box());
-        let mut walker =
-            Walker { origin: [trim.x0, trim.y1], content: PageContent::default(), stack: vec![State::default()], path: None, clip_next: false };
-        walker.content.size = [trim.x1 - trim.x0, trim.y1 - trim.y0];
+        let quarter_turns = match p.rotation() {
+            Rotation::None => 0,
+            Rotation::Horizontal => 1,
+            Rotation::Flipped => 2,
+            Rotation::FlippedHorizontal => 3,
+        };
+        let space = PageSpace { trim, quarter_turns, unit: f64::from(p.user_unit()) };
+        let mut walker = Walker { space, content: PageContent::default(), stack: vec![State::default()], path: None, clip_next: false, ops: 0 };
+        walker.content.size = space.size();
         walker.run(&mut p.typed_operations(), p.resources(), &pdf, 0);
         out.push(walker.content);
     }
@@ -99,6 +114,43 @@ impl Matrix {
         let [a, b, c, d, e, f] = self.0;
         let [na, nb, nc, nd, ne, nf] = next.0;
         Self([a * na + b * nc, a * nb + b * nd, c * na + d * nc, c * nb + d * nd, e * na + f * nc + ne, e * nb + f * nd + nf])
+    }
+}
+
+/// Maps the page's user space to page points: from the TrimBox's top-left corner, y down, turned
+/// as the page displays.
+#[derive(Clone, Copy)]
+struct PageSpace {
+    trim: PdfRect,
+    /// `/Rotate` in quarter turns clockwise.
+    quarter_turns: u8,
+    unit: f64,
+}
+
+impl PageSpace {
+    fn unturned(&self) -> [f64; 2] {
+        [(self.trim.x1 - self.trim.x0) * self.unit, (self.trim.y1 - self.trim.y0) * self.unit]
+    }
+
+    fn size(&self) -> [f64; 2] {
+        let [w, h] = self.unturned();
+        if self.quarter_turns % 2 == 1 { [h, w] } else { [w, h] }
+    }
+
+    fn point(&self, x: f64, y: f64) -> [f64; 2] {
+        let [w, h] = self.unturned();
+        let (u, v) = ((x - self.trim.x0) * self.unit, (self.trim.y1 - y) * self.unit);
+        match self.quarter_turns {
+            1 => [h - v, u],
+            2 => [w - u, h - v],
+            3 => [v, w - u],
+            _ => [u, v],
+        }
+    }
+
+    fn rect(&self, b: Bounds) -> PageRect {
+        let ([x0, y0], [x1, y1]) = (self.point(b[0], b[1]), self.point(b[2], b[3]));
+        [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()]
     }
 }
 
@@ -131,6 +183,7 @@ struct State {
     tm: Matrix,
     tlm: Matrix,
     leading: f64,
+    render_mode: i64,
 }
 
 impl Default for State {
@@ -143,19 +196,21 @@ impl Default for State {
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
             leading: 0.0,
+            render_mode: 0,
         }
     }
 }
 
 struct Walker {
-    /// The page's top-left corner in user space.
-    origin: [f64; 2],
+    space: PageSpace,
     content: PageContent,
     stack: Vec<State>,
     /// Bounds of the path being built, in user space of the page.
     path: Option<Bounds>,
     /// `W`/`W*` was given: the path clips once it is painted or ended.
     clip_next: bool,
+    /// Operators read so far on the page.
+    ops: usize,
 }
 
 impl Walker {
@@ -166,7 +221,7 @@ impl Walker {
     }
 
     fn page_rect(&self, b: Bounds) -> PageRect {
-        [b[0] - self.origin[0], self.origin[1] - b[3], b[2] - b[0], b[3] - b[1]]
+        self.space.rect(b)
     }
 
     fn full(&mut self) -> bool {
@@ -213,13 +268,27 @@ impl Walker {
     }
 
     fn text(&mut self) {
-        if self.full() {
+        let s = self.stack.last().cloned().unwrap_or_default();
+        // ISO 32000-2 §9.3.6: 0 fill, 1 stroke, 2 both, 3 neither; 4 to 7 the same and clip.
+        let (fill, stroke) = match s.render_mode.rem_euclid(4) {
+            0 => (true, false),
+            1 => (false, true),
+            2 => (true, true),
+            _ => (false, false),
+        };
+        if !(fill || stroke) || self.full() {
             return;
         }
-        let s = self.stack.last().cloned().unwrap_or_default();
         let [x, y] = s.tm.then(&s.ctm).apply(0.0, 0.0);
         let clip = s.clip.map(|c| self.page_rect(c));
-        self.content.texts.push(TextPaint { at: [x - self.origin[0], self.origin[1] - y], overprint: s.overprint_fill, clip });
+        self.content.texts.push(TextPaint {
+            at: self.space.point(x, y),
+            fill,
+            stroke,
+            overprint_fill: fill && s.overprint_fill,
+            overprint_stroke: stroke && s.overprint_stroke,
+            clip,
+        });
     }
 
     fn next_line(&mut self, tx: f64, ty: f64) {
@@ -242,11 +311,15 @@ impl Walker {
 
     fn form<'a>(&mut self, stream: &Stream<'a>, resources: &Resources<'a>, pdf: &Pdf, depth: usize) {
         let dict = stream.dict();
-        if depth >= MAX_FORM_DEPTH || dict.get::<Name<'_>>(SUBTYPE).as_deref() != Some(FORM) {
+        if dict.get::<Name<'_>>(SUBTYPE).as_deref() != Some(FORM) {
             return;
         }
-        let Ok(data) = stream.decoded_within(MAX_FORM_BYTES) else {
-            return;
+        let data = match stream.decoded_within(MAX_FORM_BYTES) {
+            Ok(data) if depth < MAX_FORM_DEPTH => data,
+            _ => {
+                self.content.truncated = true;
+                return;
+            }
         };
         let matrix = Matrix(dict.get::<[f64; 6]>(MATRIX).unwrap_or(Matrix::IDENTITY.0));
         let own = dict.contains_key(RESOURCES).then(|| dict.get::<Dict<'_>>(RESOURCES).unwrap_or_default());
@@ -267,16 +340,27 @@ impl Walker {
         self.run(&mut TypedIter::new(&data), &inner, pdf, depth + 1);
         self.stack.truncate(self.stack.len() - 1);
         (self.path, self.clip_next) = (path, clip_next);
+        if data.len() >= MAX_FORM_BYTES {
+            self.content.truncated = true;
+        }
     }
 
     fn run<'a>(&mut self, ops: &mut TypedIter<'_>, resources: &Resources<'a>, pdf: &Pdf, depth: usize) {
         let base = self.stack.len();
         while let Some(op) = ops.next() {
+            self.ops += 1;
+            if self.ops > MAX_OPS {
+                self.content.truncated = true;
+            }
             if self.content.truncated {
                 break;
             }
             match op {
                 Op::SaveState(_) => {
+                    if self.stack.len() > MAX_SAVES {
+                        self.content.truncated = true;
+                        break;
+                    }
                     let top = self.stack.last().cloned().unwrap_or_default();
                     self.stack.push(top);
                 }
@@ -338,6 +422,7 @@ impl Walker {
                     s.tm = s.tlm;
                 }
                 Op::TextLeading(l) => self.state().leading = l.0.as_f64(),
+                Op::TextRenderingMode(m) => self.state().render_mode = m.0.as_f64() as i64,
                 Op::NextLine(t) => self.next_line(t.0.as_f64(), t.1.as_f64()),
                 Op::NextLineAndSetLeading(t) => {
                     self.state().leading = -t.1.as_f64();

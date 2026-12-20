@@ -78,3 +78,39 @@ fn the_reader_tells_overprinting_strokes_apart_and_finds_a_frames_clip() {
         assert!(!page.clips.iter().any(|c| inside(*c, plain) || inside(*c, over)), "nothing clips the stroked boxes: {:?}", page.clips);
     }
 }
+
+/// A one-page PDF of `objects` (object 1 the catalog, 2 the pages, 3 the page), with a correct
+/// cross-reference table.
+fn pdf_of(objects: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+/// A form that draws itself ten times stops the walk with `truncated` instead of running for
+/// 10^12 form bodies.
+#[test]
+fn a_form_that_draws_itself_ends_the_walk_as_truncated() {
+    let body = "/F Do ".repeat(10);
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /F 5 0 R >> >> /Contents 4 0 R >>".into(),
+        "<< /Length 5 >>\nstream\n/F Do\nendstream".into(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{body}\nendstream", body.len()),
+    ]);
+    let started = std::time::Instant::now();
+    let pages = inspect(&pdf, Some(0)).unwrap();
+    assert!(pages[0].truncated, "{:?}", pages[0]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
+}
