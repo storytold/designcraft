@@ -129,9 +129,9 @@ pub(crate) fn open(_: &mut DesignApp) -> Result<Value, String> {
 /// The dialog's words in `lang`: the library's, titled and worded for missing graphics.
 fn words(lang: &str) -> RelinkWords {
     let mut words = (*crate::framework_host::words(lang).set::<RelinkWords>()).clone();
-    words.title = tr(lang, "Find Missing Links").to_owned();
-    words.message = tr(lang, "Find the moved files, or leave the graphics missing.").to_owned();
-    words.owner = tr(lang, "Page").to_owned();
+    words.title = tr(lang, "Find Missing Links").to_owned().into();
+    words.message = tr(lang, "Find the moved files, or leave the graphics missing.").to_owned().into();
+    words.owner = tr(lang, "Page").to_owned().into();
     words
 }
 
@@ -334,7 +334,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context) {
     let framework_words = crate::framework_host::words(&lang);
     let direction = if crate::i18n::is_rtl(&lang) { Direction::Rtl } else { Direction::Ltr };
     // This area only supplies a parent: the dialog mounts its own modal layer.
-    let shown = egui::Area::new(egui::Id::new("find_missing_links_host")).order(egui::Order::Foreground).show(ctx, |ui| {
+    let shown = egui::Area::new(egui::Id::unique("find_missing_links_host")).order(egui::Order::Foreground).show(ctx, |ui| {
         with_env(
             ui,
             |env| {

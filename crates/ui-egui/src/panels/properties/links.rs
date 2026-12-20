@@ -217,7 +217,7 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
         .tooltip(label.clone())
         .popup(PopupKind::Menu)
         .show(ui);
-    let shown = Menu::new(label).id_salt(("links_options_menu", uid)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+    let shown = Menu::new(label).id_salt(("links_options_menu", uid)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
         let mut picked = None;
         let desktop_only = tr(crate::dialogs::relink_forms::NEEDS_DESKTOP);
         let mut extension = MenuItem::new(tr("Relink File Extension…")).id_salt("relink_extension").enabled(graphic.is_some() && !browser);

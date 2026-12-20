@@ -104,7 +104,7 @@ fn relink_extension(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
         if on != d.b("all") {
             d.fields.insert("all".into(), json!(on));
         }
-        if let Some(message) = message {
+        if let Some(message) = message.clone() {
             Text::new(message).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
         }
     });
