@@ -2718,6 +2718,43 @@ fn converting_a_table_to_text_keeps_its_nested_tables() {
 }
 
 #[test]
+fn converting_a_table_to_text_keeps_a_nested_tables_caption() {
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        s.execute("table.options", &json!({"story": sid, "table": inner, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let caption = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let host = d.story(doc::StoryId(sid)).unwrap().table_host(inner).unwrap();
+            host.caption_paras(inner).len()
+        };
+        assert_eq!(caption(&s), 1, "{position}: the nested table has its caption");
+        s.execute("table.convertToText", &json!({"table": outer})).unwrap();
+        check(&s);
+        assert_eq!(caption(&s), 1, "{position}: and keeps it once it moves into the story's text");
+    }
+}
+
+#[test]
+fn tab_in_the_last_cell_of_a_full_nested_table_adds_no_row() {
+    let (mut s, sid, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().find_table_mut(inner).unwrap();
+        let n = t.nrows();
+        t.insert_rows(n, doc::MAX_TABLE_ROWS - n);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    caret_in_cell(&mut s, sid, inner, doc::MAX_TABLE_ROWS - 1, 0);
+    assert!(s.execute("table.nextCell", &json!({})).is_err());
+    let rows = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(inner).unwrap().nrows();
+    assert_eq!(rows, doc::MAX_TABLE_ROWS, "the table stays within the row limit");
+}
+
+#[test]
 fn a_nested_table_fits_its_cell() {
     // The width of a table inserted into the first cell of a two-column table whose cells have
     // `insets`, and that cell's content width.
