@@ -1,5 +1,6 @@
 use super::cell::{get_cell_diagonal, get_cell_stroke, set_cell};
 use super::content::{drop_cells, place_graphic, sort_rows};
+use super::layout::layout;
 use super::options::{get, options};
 use super::selection::{go_to_row, move_rc, select, step_cell, toggle_selection};
 use super::sizing::{distribute_cols, distribute_rows, resize_border, set_col_width, set_row_height};
@@ -465,5 +466,6 @@ fn table_specs() -> Vec<CommandSpec> {
             |s, _| toggle_selection(s)
         ),
         cmd!(query "table.get", "Get Table", [], None, "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill), options. Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.", in_table_or_ids, get),
+        cmd!(query "table.layout", "Get Table Layout", [], None, "{story?, table?} → rows: [{row, kind: header|body|footer, repeated (a repeated header or footer copy), frame, page (document page, from 0; null on a parent page), column (text column in the frame), rect}] in story order; cells: [{row, col, rowSpan, colSpan, repeated, frame, page, rect, overset (the text doesn't fit), clipped (a graphic reaches past the cell's inset box), fill: {color, tint} | null, edges: {top, left, bottom, right}}]; overset: indices of the rows not placed. Read from the composition, as drawn: fills after alternating fills, edges after styles, alternating strokes and overrides. A side is null when nothing is drawn on it, one stroke {weight, color, tint, type, gapColor, gapTint}, or else a list of the drawn stretches, each a stroke with its `page` and `rect` (part of the side is drawn, or its neighbours draw different strokes). Each rect is [x, y, w, h] in points on its page (a rotated frame gives the bounding box); `page` and `rect` are null in a frame no spread places (an anchored frame whose host frame doesn't show it).", in_table_or_ids, layout),
     ]
 }
