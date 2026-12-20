@@ -3371,6 +3371,25 @@ fn table_options_refuses_growth_past_the_cell_limit_and_leaves_the_table_alone()
 }
 
 #[test]
+fn a_combined_resize_that_ends_within_the_cell_limit_is_not_refused_for_its_order() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // A wide imported table: 300 rows of 800 columns is within the cell limit, and 500 rows at that
+    // width is not. At the final 200 columns, 500 rows fit.
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 297);
+        t.insert_cols(0, 797, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.options", &json!({"table": tid, "bodyRows": 500, "columns": 200})).unwrap();
+    check(&s);
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!((t.nrows(), t.ncols()), (500, 200));
+}
+
+#[test]
 fn an_unchanged_caption_edit_on_a_nested_table_adds_no_undo_step() {
     let (mut s, _, _) = session_with_frame();
     s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
