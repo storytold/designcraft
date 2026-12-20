@@ -128,6 +128,40 @@ pub(super) fn guard_idml_loss(
     then(app, LossyAnswer::SaveAnyway)
 }
 
+/// The one character the text selection holds, unless it is a private-use story marker (an anchored object, a variable,
+/// a footnote reference): Load Selected Glyph In Find loads it.
+pub(crate) fn selected_glyph_char(app: &DesignApp) -> Option<char> {
+    let st = app.session.active()?;
+    let t = st.selection.text?;
+    let story = st.doc.text_story(t.story, t.cell)?;
+    let text = story.slice(t.range());
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    let private_use = matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD);
+    (chars.next().is_none() && !private_use).then_some(c)
+}
+
+/// The Find Glyph `app.loadGlyphInFind` fills: the `char`, `family` and `style` it is given (the Glyphs panel's cell),
+/// or else the selected character in the font family and style it is set in.
+fn load_glyph(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if let Some(c) = p.get("char").and_then(Value::as_str) {
+        let text = |k: &str| p.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let (Some(family), Some(style)) = (text("family"), text("style")) else {
+            return Err("give the glyph's font `family` and `style` with its `char`".into());
+        };
+        if c.chars().count() != 1 {
+            return Err("`char` is one character".into());
+        }
+        return Ok(json!({"family": family, "style": style, "char": c}));
+    }
+    let Some(c) = selected_glyph_char(app) else {
+        return Err("select one character to load it in Find".into());
+    };
+    let attrs = crate::panels::text_attrs(app).unwrap_or(Value::Null);
+    let font = |k: &str| attrs["chars"][k].as_str().unwrap_or("").to_owned();
+    Ok(json!({"family": font("fontFamily"), "style": font("fontStyle"), "char": c.to_string()}))
+}
+
 /// Whether a save to `path` writes IDML.
 fn is_idml_path(path: &str) -> bool {
     designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
@@ -639,6 +673,25 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({})));
             Ok(Value::Null)
         }
+        "app.loadGlyphInFind" => match load_glyph(app, p) {
+            Ok(glyph) => {
+                // An open Find/Change keeps what it holds and turns to its Glyph page; else it opens there.
+                match app.ui.dialog.as_mut().filter(|d| d.id == "findChange") {
+                    Some(d) => {
+                        d.fields.insert("glyph".into(), glyph);
+                        if d.set_field("mode", json!("glyph")) {
+                            app.session.reset_find_scope();
+                        }
+                    }
+                    None => {
+                        app.session.reset_find_scope();
+                        app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({"mode": "glyph", "glyph": glyph})));
+                    }
+                }
+                Ok(Value::Null)
+            }
+            Err(e) => Err(e),
+        },
         "app.convertTextToTableDialog" => {
             if !menu_enabled(app, id) {
                 return Some(Err("select the text to convert to a table".into()));

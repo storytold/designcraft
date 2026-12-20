@@ -218,7 +218,7 @@ fn scope_confirm_case(action: &str) {
 /// Successor of `find_scope_dialog_control_effective_noops_retain_bounds`.
 #[test]
 fn find_scope_form_control_effective_noops_retain_bounds() {
-    for (field, value) in [("objectMode", json!(false)), ("story", Value::Null)] {
+    for (field, value) in [("mode", json!("text")), ("story", Value::Null)] {
         let (mut app, ctx, screen, sid) = scope_dialog();
         assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key(field));
         scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "change", "value": "blue"}));
@@ -333,7 +333,7 @@ fn find_scope_form_control_mode_changes_release_bounds() {
     for object_mode in [false, true] {
         let (mut app, ctx, _, sid) = scope_dialog();
         if object_mode {
-            scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "objectMode", "value": true}));
+            scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "mode", "value": "object"}));
         }
         // Direct Session consumers share the retained domain even while Object is shown.
         let p = json!({"find": "red", "change": "blue", "scope": "selection"});
@@ -342,8 +342,9 @@ fn find_scope_form_control_mode_changes_release_bounds() {
         scope_control(&mut app, &ctx, "engine.execute", json!({"command": "find.next", "params": p}));
         scope_selected(&app, sid, 0, 3);
         let before = app.session.doc().unwrap().clone();
-        scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "objectMode", "value": !object_mode}));
-        assert_eq!(app.ui.dialog.as_ref().unwrap().b("objectMode"), !object_mode);
+        let next = if object_mode { "text" } else { "object" };
+        scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "mode", "value": next}));
+        assert_eq!(app.ui.dialog.as_ref().unwrap().s("mode"), next);
         scope_state_unchanged(&app, &before);
         let count = scope_control(&mut app, &ctx, "engine.execute", json!({"command": "find.find", "params": p}));
         assert_eq!(count, json!([{"story": sid.0, "start": 0, "end": 3, "text": "red"}]));
@@ -573,7 +574,7 @@ fn find_scope_form_grep_tab_alone_restarts_original_selection() {
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 0, 3);
     scope_click(&mut app, &ctx, screen, "GREP");
-    assert!(app.ui.dialog.as_ref().unwrap().b("grep"));
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("mode"), "grep");
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("find"), "red");
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 0, 3);
@@ -582,7 +583,7 @@ fn find_scope_form_grep_tab_alone_restarts_original_selection() {
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 4, 7);
     scope_click(&mut app, &ctx, screen, "Text");
-    assert!(!app.ui.dialog.as_ref().unwrap().b("grep"));
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("mode"), "text");
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 0, 3);
     scope_click(&mut app, &ctx, screen, "Count");
@@ -646,7 +647,7 @@ fn find_scope_form_query_reselection_cancel_and_reopen() {
     let (mut app, ctx, screen, sid) = scope_dialog();
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 0, 3);
-    scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "grep", "value": true}));
+    scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "mode", "value": "grep"}));
     scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "find", "value": "r.d"}));
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 0, 3);
@@ -806,7 +807,7 @@ fn find_scope_form_error_confirmation_and_escape_release_context() {
             );
         } else {
             scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "find", "value": "["}));
-            scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "grep", "value": true}));
+            scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "mode", "value": "grep"}));
             scope_click(&mut app, &ctx, screen, "OK");
         }
         assert!(app.ui.dialog.is_none());
