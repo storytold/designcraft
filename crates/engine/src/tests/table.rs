@@ -2270,3 +2270,43 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
     assert_eq!((caret.anchor, caret.focus), (cap.end, cap.end), "the caret stays at the end of the caption's text");
     check(&s);
 }
+
+#[test]
+fn a_return_at_a_captions_outer_end_types_past_it() {
+    // The table alone in its story, so the caption is the
+    // story's last (after) or first (before) paragraph.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = s.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 0})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let caption = |s: &Session| story(s).caption_paras(tid);
+    let dump = |s: &Session| {
+        let st = story(s);
+        st.para_ranges()
+            .iter()
+            .zip(&st.paras)
+            .map(|(r, p)| format!("{:?} table={:?} caption_of={:?}", &st.text[r.clone()], p.table, p.caption_of))
+            .collect::<Vec<_>>()
+    };
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.move", &json!({"dir": "storyEnd"})).unwrap();
+    s.execute("text.insert", &json!({"text": "Table caption"})).unwrap();
+    assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
+
+    // After: the outer end is the end of the caption's last paragraph.
+    let end = story(&s).para_ranges()[caption(&s)[0]].end;
+    s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
+
+    // Before: the outer end is the start of the caption's first paragraph.
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    let start = story(&s).para_ranges()[caption(&s)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": start, "focus": start})).unwrap();
+    s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(caption(&s).len(), 1, "{:?}", dump(&s));
+    check(&s);
+}
