@@ -15,11 +15,13 @@ use crate::styles::{AltFillsAttrs, AltStrokesAttrs, CellStrokeAttrs};
 use crate::table::{AltFills, AltStrokes, Cell, CellStroke, Table, TableOptions};
 use crate::{Document, ItemId};
 
-/// The paragraph and character styles a paste or copy from another document brought in, by name.
+/// The paragraph and character styles a paste or copy from another document brought in, by name,
+/// and the hidden swatches that came in under new names, as the name in the source → the name here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdoptedStyles {
     pub paragraph: BTreeSet<String>,
     pub character: BTreeSet<String>,
+    pub swatches: std::collections::BTreeMap<String, String>,
 }
 
 /// How deep into groups the walks here go: past it a hostile document's nesting is left alone
@@ -102,29 +104,37 @@ impl Names<'_> {
             }
         }
         for c in &mut styles.cell {
-            n.o(&mut c.fill);
-            if let Some(s) = &mut c.stroke {
-                n.cell_stroke(s);
-            }
-            for s in &mut c.strokes {
-                n.stroke_attrs(s);
-            }
+            n.cell_style(c);
         }
         for t in &mut styles.table {
-            if let Some(b) = &mut t.border {
-                n.cell_stroke(b);
-            }
-            for b in &mut t.borders {
-                n.stroke_attrs(b);
-            }
-            if let Some(f) = &mut t.alt_rows {
-                n.alt_fills(f);
-            }
-            n.alt_fill_attrs(&mut t.row_fills);
-            n.alt_fill_attrs(&mut t.column_fills);
-            n.alt_stroke_attrs(&mut t.row_strokes);
-            n.alt_stroke_attrs(&mut t.column_strokes);
+            n.table_style(t);
         }
+    }
+
+    fn cell_style(&self, c: &mut crate::styles::CellStyle) {
+        self.o(&mut c.fill);
+        if let Some(s) = &mut c.stroke {
+            self.cell_stroke(s);
+        }
+        for s in &mut c.strokes {
+            self.stroke_attrs(s);
+        }
+    }
+
+    fn table_style(&self, t: &mut crate::styles::TableStyle) {
+        if let Some(b) = &mut t.border {
+            self.cell_stroke(b);
+        }
+        for b in &mut t.borders {
+            self.stroke_attrs(b);
+        }
+        if let Some(f) = &mut t.alt_rows {
+            self.alt_fills(f);
+        }
+        self.alt_fill_attrs(&mut t.row_fills);
+        self.alt_fill_attrs(&mut t.column_fills);
+        self.alt_stroke_attrs(&mut t.row_strokes);
+        self.alt_stroke_attrs(&mut t.column_strokes);
     }
 
     fn s(&self, v: &mut String) {
@@ -538,7 +548,36 @@ impl Document {
         if added > 0 {
             self.refresh_gradient_stops();
         }
-        (changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1 })
+        (changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1, swatches: renamed })
+    }
+
+    /// Give the styles added since `before` (brought from another document after its swatches
+    /// were adopted) the new names of the hidden swatches `renamed` (name there → name here), so
+    /// they name the copied swatches rather than this document's of the same name.
+    pub fn rename_swatches_in_styles_since(&mut self, before: &crate::styles::Styles, renamed: &std::collections::BTreeMap<String, String>) {
+        if renamed.is_empty() {
+            return;
+        }
+        let rename = |v: &mut String| {
+            if let Some(new) = renamed.get(v.as_str()) {
+                *v = new.clone();
+            }
+        };
+        let n = Names { visit: &rename };
+        let styles = self.styles_mut();
+        for p in styles.paragraph.iter_mut().filter(|s| before.para(&s.name).is_none()) {
+            n.para(&mut p.para);
+            n.chars(&mut p.chars);
+        }
+        for c in styles.character.iter_mut().filter(|s| before.char_style(&s.name).is_none()) {
+            n.chars(&mut c.chars);
+        }
+        for c in styles.cell.iter_mut().filter(|s| !before.cell.iter().any(|b| b.name == s.name)) {
+            n.cell_style(c);
+        }
+        for t in styles.table.iter_mut().filter(|s| !before.table.iter().any(|b| b.name == s.name)) {
+            n.table_style(t);
+        }
     }
 
     /// Copy from `src` the swatches that this document's styles name and its styles `before` did

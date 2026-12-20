@@ -330,3 +330,63 @@ fn a_table_in_an_anchored_frame_pasted_into_another_document_brings_its_cell_sty
     assert!(named.contains(&"Shaded".to_string()), "the anchored frame's table came over: {named:?}");
     assert!(d.styles.cell.iter().any(|c| c.name == "Shaded"), "\"Shaded\" is defined in the second document");
 }
+
+/// A copied cell range pasted at an insertion point in another document makes a table that keeps
+/// its table style, so that style is defined there too.
+#[test]
+fn a_cell_range_pasted_as_a_table_into_another_document_brings_its_table_style() {
+    let (mut s, _, _) = table(2, 2);
+    s.execute("style.table.create", &json!({"name": "Data"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data"})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let style = d.story(sid).unwrap().tables.values().next().expect("a pasted table").style.clone();
+    assert_eq!(style, "Data", "the pasted table keeps its table style");
+    assert!(d.styles.table.iter().any(|t| t.name == style), "{style:?} is defined in the second document");
+}
+
+/// A cell style that comes with pasted cells names the copied hidden swatch, under the name it
+/// takes where the destination has another swatch of its name, not the destination's.
+#[test]
+fn an_adopted_cell_style_follows_a_renamed_hidden_swatch() {
+    use designcraft_color::Color;
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    let hidden = |color: Color| Swatch {
+        name: "Gradient".into(),
+        value: SwatchValue::Color { color, color_type: designcraft_color::ColorType::Process },
+        locked: false,
+        named: false,
+        hidden: true,
+    };
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let (mut s, _, _) = table(2, 2);
+    s.edit(|d, _| {
+        d.swatches.push(hidden(red));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "Gradient"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Shaded", "row": 0, "col": 0})).unwrap();
+    select(&mut s, 0, 0);
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(hidden(Color::rgb(0.0, 0.0, 1.0)));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let style = d.styles.cell.iter().find(|c| c.name == "Shaded").expect("the cell style came over");
+    let fill = style.fill.clone().unwrap_or_default();
+    assert_eq!(d.resolve_color(&fill, 1.0), Some(red), "the style's fill {fill:?} is the copied swatch");
+}

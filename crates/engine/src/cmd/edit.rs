@@ -243,37 +243,51 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
         }
     }
     designcraft_doc::remap_story_assets(slice, &map);
-    // The cell styles its tables' cells name, and those of the tables in its anchored text
+    // The table and cell styles its tables name, and those of the tables in its anchored text
     // frames' stories, read in `src` before those stories take ids of this document.
-    let mut cell = std::collections::BTreeSet::new();
-    cell_style_names(slice, 0, &mut cell);
+    let mut names = TableStyleNames::default();
+    names.story(slice, 0);
     for st in src.anchored_stories(slice).values() {
-        cell_style_names(st, 0, &mut cell);
+        names.story(st, 0);
     }
     d.adopt_anchored_from(slice, src);
     let adopted = d.adopt_text_styles_and_swatches(src, slice);
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
-    // Those cell styles come with what they name.
-    if !cell.is_empty() {
-        let cell: Vec<String> = cell.into_iter().collect();
-        // The one refusal is a style based on itself in `src`: the cells then keep their style
-        // names and attributes, without the definition, as before.
-        let _ = super::load_styles::adopt_used(d, src, &[], &[], &cell, "edit.paste");
+    // Those styles come with what they name, and name the copied hidden swatches under the
+    // names those took here.
+    if !names.cell.is_empty() || !names.table.is_empty() {
+        let (cell, table): (Vec<String>, Vec<String>) = (names.cell.into_iter().collect(), names.table.into_iter().collect());
+        let before = d.styles.clone();
+        // The one refusal is a style based on itself in `src`: the tables and cells then keep
+        // their style names and attributes, without the definitions.
+        let _ = super::load_styles::adopt_used(d, src, &[], &[], &cell, &table, "edit.paste");
+        d.rename_swatches_in_styles_since(&before, &adopted.swatches);
     }
 }
 
-/// The cell styles the tables in `st` name, and those of tables nested in their cells.
-fn cell_style_names(st: &designcraft_doc::Story, depth: usize, out: &mut std::collections::BTreeSet<String>) {
-    // Tables nest at most 8 deep; the bound only stops a malformed story.
-    if depth > 16 {
-        return;
-    }
-    for t in st.tables.values() {
-        for c in &t.cells {
-            if !c.style.is_empty() {
-                out.insert(c.style.clone());
+/// The table and cell styles the tables in a story name, nested tables included.
+#[derive(Default)]
+struct TableStyleNames {
+    table: std::collections::BTreeSet<String>,
+    cell: std::collections::BTreeSet<String>,
+}
+
+impl TableStyleNames {
+    fn story(&mut self, st: &designcraft_doc::Story, depth: usize) {
+        // Tables nest at most 8 deep; the bound only stops a malformed story.
+        if depth > 16 {
+            return;
+        }
+        for t in st.tables.values() {
+            if !t.style.is_empty() {
+                self.table.insert(t.style.clone());
             }
-            cell_style_names(&c.text, depth + 1, out);
+            for c in &t.cells {
+                if !c.style.is_empty() {
+                    self.cell.insert(c.style.clone());
+                }
+                self.story(&c.text, depth + 1);
+            }
         }
     }
 }

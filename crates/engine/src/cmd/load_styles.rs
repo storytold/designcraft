@@ -23,8 +23,6 @@ const KINDS: [StyleKind; 4] = [StyleKind::Paragraph, StyleKind::Character, Style
 /// The styles to load of each kind, in [`KINDS`] order: every one (`None`) or the named ones.
 type Asked<'a> = [Option<&'a [String]>; 4];
 
-const NONE: &[String] = &[];
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -415,22 +413,24 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(report)
 }
 
-/// Bring the paragraph, character and cell styles named `paragraph`, `character` and `cell` that
-/// `src` has into `doc`, with the styles, swatches and lists they name, where `doc` has none of
-/// that name: a style `doc` already has keeps its definition (pages moved from another document,
-/// cells pasted from one).
+/// Bring the paragraph, character, cell and table styles named `paragraph`, `character`, `cell`
+/// and `table` that `src` has into `doc`, with the styles, swatches and lists they name, where
+/// `doc` has none of that name: a style `doc` already has keeps its definition (pages moved from
+/// another document, cells pasted from one).
 pub(crate) fn adopt_used(
     doc: &mut Document,
     src: &Document,
     paragraph: &[String],
     character: &[String],
     cell: &[String],
+    table: &[String],
     command: &str,
 ) -> Result<()> {
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let cell: Vec<String> = cell.iter().filter(|n| *n != NO_CELL_STYLE && src.styles.cell.iter().any(|c| &c.name == *n)).cloned().collect();
-    let asked = [Some(paragraph.as_slice()), Some(character.as_slice()), Some(cell.as_slice()), Some(NONE)];
+    let table: Vec<String> = table.iter().filter(|n| *n != NO_TABLE_STYLE && src.styles.table.iter().any(|t| &t.name == *n)).cloned().collect();
+    let asked = [Some(paragraph.as_slice()), Some(character.as_slice()), Some(cell.as_slice()), Some(table.as_slice())];
     let loaded = merge(doc, src, asked, Conflict::UseExisting, &HashMap::new())?;
     if let Some(looped) = &loaded.looped {
         return Err(bad(command, format!("{looped} would be based on itself here: change what it is based on in the document it comes from first")));
