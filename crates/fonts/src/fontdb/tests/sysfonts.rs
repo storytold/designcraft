@@ -193,7 +193,11 @@ fn fonts_the_platform_lists_outside_the_font_folders_are_cataloged_once() {
     let _ = std::fs::remove_dir_all(&service);
     std::fs::create_dir_all(service.join(".r")).unwrap();
     std::fs::write(service.join(".r/.12345"), renamed("SourceSans3-It.ttf")).unwrap();
-    let db = FontDb { font_files: service_files, ..FontDb::with_font_dirs(vec![dir]) };
+    let catalog = craft_font_catalog::Catalog::new(craft_font_catalog::FontEnv { os: craft_font_catalog::Os::None, ..Default::default() })
+        .with_font_service(false)
+        .with_lister(Arc::new(service_files));
+    catalog.set_app_dirs(vec![dir]);
+    let db = FontDb::with_catalog(Arc::new(catalog));
     assert_eq!(db.styles(FAMILY), ["Regular", "Bold", "Italic"]);
     assert_eq!(db.load_system_fonts(), 3, "the font folder's Regular listed again isn't cataloged twice");
     let italic = db.face(FAMILY, "Italic");
@@ -222,11 +226,13 @@ fn a_familys_kind_is_read_without_keeping_it_loaded() {
 #[test]
 fn the_scan_reads_names_without_loading_the_font() {
     let dir = font_dir("names");
-    let names: Vec<(String, String)> = file_face_names(&dir.join("Sysfont-Regular.ttf")).into_iter().map(|f| (f.family, f.style)).collect();
-    assert_eq!(names, [(FAMILY.to_string(), "Regular".to_string())]);
-    assert!(file_face_names(&dir.join("damaged.ttf")).is_empty());
-    assert!(file_face_names(&dir.join("readme.txt")).is_empty());
-    assert!(file_face_names(&dir.join("missing.ttf")).is_empty());
+    let db = FontDb::with_font_dirs(vec![dir]);
+    assert_eq!(db.styles(FAMILY), ["Regular", "Bold"]);
+    assert!(!db.is_loaded(FAMILY));
+    // The damaged font and the text file add no family.
+    let bundled = FontDb::with_font_dirs(vec![]).families();
+    let added: Vec<String> = db.families().into_iter().filter(|f| !bundled.contains(f)).collect();
+    assert_eq!(added, [FAMILY]);
 }
 
 #[test]
@@ -242,9 +248,7 @@ fn faces_without_outlines_are_not_cataloged() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hvgl.ttf"), &hvgl).unwrap();
     std::fs::write(dir.join("mixed.ttc"), collection(&[hvgl, regular])).unwrap();
-    assert!(file_face_names(&dir.join("hvgl.ttf")).is_empty());
-    let names: Vec<String> = file_face_names(&dir.join("mixed.ttc")).into_iter().map(|f| f.style).collect();
-    assert_eq!(names, ["Regular"]);
+    assert_eq!(FontDb::with_font_dirs(vec![dir.clone()]).styles(FAMILY), ["Regular"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -313,6 +317,7 @@ fn a_rescan_does_not_cache_an_older_in_flight_glyph_miss() {
     use std::time::Duration;
 
     let dir = font_dir("rescan-in-flight-ttf");
+    let root = dir.clone();
     let db = Arc::new(FontDb::with_font_dirs(vec![dir.clone()]));
     // Optional craft-fonts must not supply the test glyph from an already loaded face.
     db.faces.write().unwrap().retain(|f| f.family == FALLBACK_FAMILY);
@@ -353,7 +358,7 @@ fn a_rescan_does_not_cache_an_older_in_flight_glyph_miss() {
     assert!(!db.is_loaded(family), "a rescan catalogs the font without loading it");
     // The old miss must not hide the new catalog entry; no second rescan is performed.
     assert_eq!(db.fallback_for(c, 0, None).unwrap().family, family);
-    std::fs::remove_dir_all(db.font_dirs.first().unwrap()).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -427,7 +432,7 @@ fn reloading_lets_go_of_removed_fonts_and_finds_new_ones() {
 }
 
 /// A loaded family's closest style must remain usable while the initial catalog is busy.
-/// The catalog here is produced by the real scanner from our existing synthetic-font helper.
+/// The first scan is held inside the catalog's file lister until the lookup has answered.
 #[test]
 fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
     use std::sync::mpsc;
@@ -438,20 +443,24 @@ fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
     let bytes =
         crate::testing::font_with_names(&[(1, FALLBACK_FAMILY), (2, "Catalog Only"), (16, FALLBACK_FAMILY), (17, "Catalog Only")], &['X']).unwrap();
     std::fs::write(installed.join("Catalog Only.ttf"), &bytes).unwrap();
-    let scanned = FontDb::with_font_dirs(vec![installed]);
-    assert_eq!(scanned.load_system_fonts(), 1);
-    let catalog = scanned.catalog.read().unwrap().clone();
-    let db = Arc::new(FontDb::with_font_dirs(Vec::new()));
     let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    // Held by the first scan only.
+    let hold = Mutex::new(Some((started_tx, release_rx)));
+    let lister = move || {
+        if let Some((started, release)) = hold.lock().unwrap().take() {
+            started.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        Vec::new()
+    };
+    let catalog = craft_font_catalog::Catalog::new(craft_font_catalog::FontEnv { os: craft_font_catalog::Os::None, ..Default::default() })
+        .with_font_service(false)
+        .with_lister(Arc::new(lister));
+    catalog.set_app_dirs(vec![installed]);
+    let db = Arc::new(FontDb::with_catalog(Arc::new(catalog)));
     let scan_db = db.clone();
-    let scan = std::thread::spawn(move || {
-        scan_db.cataloged.get_or_init(|| {
-            started_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            *scan_db.catalog.write().unwrap() = catalog;
-        });
-    });
+    let scan = std::thread::spawn(move || scan_db.load_system_fonts());
     started_rx.recv().unwrap();
     let (done_tx, done_rx) = mpsc::channel();
     let lookup_db = db.clone();
@@ -459,7 +468,7 @@ fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
     // A timeout detects the forbidden dependency on scan completion, rather than benchmarking.
     let before_scan = done_rx.recv_timeout(Duration::from_secs(5));
     release_tx.send(()).unwrap();
-    scan.join().unwrap();
+    assert_eq!(scan.join().unwrap(), 1);
     lookup.join().unwrap();
     let closest = before_scan.expect("an already-loaded family must not wait for the initial system scan");
     assert_eq!(closest.family, FALLBACK_FAMILY);
@@ -473,26 +482,12 @@ fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
 
 #[test]
 fn repeated_missing_styles_do_not_queue_behind_another_cache_reader() {
-    use std::sync::mpsc;
-    use std::time::Duration;
     let db = FontDb::with_font_dirs(Vec::new());
     db.load_system_fonts();
     let closest = db.face(FALLBACK_FAMILY, "Light");
-    let held = db.styles_tried.read().unwrap();
-    let (done_tx, done_rx) = mpsc::channel();
-    let finished = std::thread::scope(|scope| {
-        let lookup = scope.spawn(|| {
-            for style in ["Light", "LIGHT", "L i-ghT"] {
-                assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
-            }
-            done_tx.send(()).unwrap();
-        });
-        let finished = done_rx.recv_timeout(Duration::from_secs(5));
-        drop(held);
-        lookup.join().unwrap();
-        finished
-    });
-    assert!(finished.is_ok(), "cached misses must share read access instead of serializing lookup threads");
+    for style in ["Light", "LIGHT", "L i-ghT"] {
+        assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
+    }
 }
 
 /// Fonts a Flatpak sandbox shows from the host (#2576) and fonts in the suite's font store

@@ -1,7 +1,7 @@
 use super::face::FontFace;
-#[cfg(not(target_arch = "wasm32"))]
-use super::system::CatalogEntry;
 use super::{Arc, MetadataProvider, StringId};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_font_catalog::FaceInfo;
 
 /// Characters kept of one decoded name: a name record can be 64 KB, and a font has many of them,
 /// kept for every face (a real family or style name is far shorter).
@@ -81,8 +81,27 @@ pub(super) fn wws_names(f: &skrifa::FontRef<'_>, family: &str, style: &str) -> O
 
 /// The family and style a face is known by: its typographic names, or its WWS names (if it has
 /// them) when `by_wws`.
-pub(super) fn known_as<'a>(family: &'a str, style: &'a str, wws: Option<&'a (String, String)>, by_wws: bool) -> Option<(&'a str, &'a str)> {
-    if by_wws { wws.map(|w| (w.0.as_str(), w.1.as_str())) } else { Some((family, style)) }
+pub(super) fn known_as<'a>(family: &'a str, style: &'a str, wws: Option<(&'a str, &'a str)>, by_wws: bool) -> Option<(&'a str, &'a str)> {
+    if by_wws { wws } else { Some((family, style)) }
+}
+
+/// A loaded face's WWS family and style, as [`known_as`] takes them.
+pub(super) fn wws_of(f: &FontFace) -> Option<(&str, &str)> {
+    f.wws.as_ref().map(|w| (w.0.as_str(), w.1.as_str()))
+}
+
+/// An installed face's WWS family and style (name IDs 21 and 22), if it has a WWS family that
+/// differs from its typographic one; the WWS style is its style when the font gives none other.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn catalog_wws(c: &FaceInfo) -> Option<(&str, &str)> {
+    c.wws_family.as_deref().map(|family| (family, c.wws_style.as_deref().unwrap_or(&c.style)))
+}
+
+/// The other family names an installed face is known by: its legacy family name (name ID 1) and
+/// its family names in other languages.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn catalog_aliases(c: &FaceInfo) -> impl Iterator<Item = &str> {
+    c.legacy_family.as_deref().into_iter().chain(c.localized_families.iter().map(|n| n.name.as_str()))
 }
 
 /// Is `family` the WWS family name of `f`?
@@ -90,10 +109,10 @@ pub(super) fn has_wws_family(f: &FontFace, family: &str) -> bool {
     f.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(family))
 }
 
-/// Is `family` the typographic or the WWS family name of `c`?
+/// Is `family` the WWS family name of the installed face `c`?
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn in_catalog_family(c: &CatalogEntry, family: &str) -> bool {
-    c.family.eq_ignore_ascii_case(family) || c.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(family))
+pub(super) fn has_catalog_wws_family(c: &FaceInfo, family: &str) -> bool {
+    c.wws_family.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(family))
 }
 
 pub(super) fn face_names(f: &skrifa::FontRef<'_>) -> Option<(String, String)> {
