@@ -222,6 +222,7 @@ fn text_link(
         remove_styles: remove,
         story_hash: super::links::story_hash(story),
         sheet: None,
+        table: None,
     }
 }
 
@@ -267,12 +268,14 @@ pub(crate) fn reimport(
         }
     }
     let once = spreadsheet && !on_path && options.table == designcraft_doc::SheetTable::FormattedOnce;
-    // A story without a table to refresh is rebuilt.
-    let refreshed = match d.story_mut(sid) {
-        Some(story) if once => refresh::refresh(story, &imp.story),
+    // A story without the linked table to refresh is rebuilt.
+    let linked = d.story(sid).filter(|_| once).and_then(|story| refresh::linked_table(story, link.table));
+    let refreshed = match (d.story_mut(sid), linked) {
+        (Some(story), Some(id)) => refresh::refresh(story, id, &imp.story),
         _ => None,
     };
     let replaced = refreshed.as_ref().is_none_or(|(_, changed)| *changed);
+    let kept = refreshed.as_ref().and(linked);
     if let Some((more, _)) = refreshed {
         imp.warnings.extend(more);
     } else {
@@ -284,8 +287,10 @@ pub(crate) fn reimport(
         fill(story, &imp.story);
     }
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+    // A rebuilt story holds only the import, so its first table is the spreadsheet's.
+    let table = kept.or_else(|| spreadsheet.then(|| refresh::first_table(story)).flatten());
     let sheet = spreadsheet.then(|| Box::new(options));
-    story.file_link = Some(TextFileLink { sheet, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
+    story.file_link = Some(TextFileLink { sheet, table, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
     Ok((imp.warnings, replaced))
 }
 
@@ -750,6 +755,8 @@ pub(super) fn place_text(
             story.file_link = link.as_deref().map(|path| TextFileLink {
                 // A linked spreadsheet keeps its import options for Update Link.
                 sheet: spreadsheet.then(|| Box::new(options.clone())),
+                // The story holds only the import, so its first table is the spreadsheet's.
+                table: spreadsheet.then(|| refresh::first_table(story)).flatten(),
                 ..text_link(path, bytes, before, map.clone(), conflict, remove, story)
             });
             *sel = designcraft_doc::Selection::items(vec![fid]);

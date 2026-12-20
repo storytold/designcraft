@@ -152,7 +152,8 @@ fn import_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 // Spreadsheet Import Options
 //
 // The draft holds what `place.sheets` said about the workbook (`sheets`, `names`, `canFormat`, `canPictures`,
-// `canHidden`) and the choices OK passes to `file.place` as its `sheet` param.
+// `canHidden`) and the choices OK passes to `file.place` as its `sheet` param. `rangeChosen` is set once the user
+// typed a Cell Range or picked a range name, and cleared when the Sheet list puts the sheet's used range back.
 
 /// The entries of the `place.sheets` list `list` (`sheets`, `names`) kept in the draft.
 fn entries(d: &Dialog, list: &str) -> Vec<Value> {
@@ -175,11 +176,13 @@ pub(crate) fn is_range_name(d: &Dialog, range: &str) -> bool {
 }
 
 /// The `range` OK passes for the Cell Range field's `range`: none for an empty field, and none
-/// for the chosen sheet's used range as the dialog showed it, so the engine's own used range,
-/// which takes in the pictures past the cells, applies.
+/// for the chosen sheet's used range the dialog filled in, so the engine's own used range, which
+/// takes in the pictures past the cells, applies. A range the user typed or a range name put in
+/// goes as it is, even when it equals the used range: its bounds hold.
 pub(crate) fn range_param(d: &Dialog, range: &str) -> Value {
     let sheet = d.fields.get("sheet").and_then(Value::as_str).unwrap_or_default();
-    if range.is_empty() || range.eq_ignore_ascii_case(&used_range(d, sheet)) { Value::Null } else { Value::String(range.to_owned()) }
+    let default = !d.b("rangeChosen") && range.eq_ignore_ascii_case(&used_range(d, sheet));
+    if range.is_empty() || default { Value::Null } else { Value::String(range.to_owned()) }
 }
 
 /// Is `text` a cell or a cell range in A1 form (`A1:G15`, `B3`, `$A$1:$C$9`)? Case and `$` signs don't matter.
@@ -205,6 +208,7 @@ pub(crate) fn is_cell_range(text: &str) -> bool {
 /// and cells in instead.
 fn pick_name(d: &mut Dialog, entry: &Value) {
     let Some(name) = entry["name"].as_str() else { return };
+    d.fields.insert("rangeChosen".into(), json!(true));
     let chosen = d.s("sheet");
     let shadowed = entry["sheet"].is_null()
         && entries(d, "names").iter().any(|n| n["sheet"] == chosen.as_str() && n["name"].as_str().is_some_and(|o| o.eq_ignore_ascii_case(name)));
@@ -273,11 +277,16 @@ fn spreadsheet_import_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) 
                     if now != before {
                         let range = used_range(d, &now);
                         d.fields.insert("range".into(), json!(range));
+                        d.fields.insert("rangeChosen".into(), json!(false));
                     }
                 });
                 field(ui, &tr("Cell Range"), "range", |ui| {
                     Row::new().id_salt("sheet_import_range_row").show(ui, |ui, _| {
+                        let typed = d.s("range");
                         text_chars(ui, d, "range", &tr("Cell Range"), true, 16);
+                        if d.s("range") != typed {
+                            d.fields.insert("rangeChosen".into(), json!(true));
+                        }
                         // A picker button: it shows its own label and only writes the name it was given into the field.
                         let label = tr("Range Names");
                         let picked = Select::new(label.clone(), Bind::given(String::new()), &names)
@@ -518,5 +527,21 @@ mod tests {
         let _ = h.get_by_label("Enter a single page number; one page is placed at a time");
         kit::key(&mut h, Key::Escape, Modifiers::NONE);
         assert!(h.state().ui.dialog.is_none(), "Escape cancels");
+    }
+
+    /// A picked range name whose cells equal the sheet's used range keeps its bounds; the used range the dialog filled
+    /// in leaves the range to the engine, which takes in the pictures past the cells.
+    #[test]
+    fn a_picked_range_name_keeps_its_bounds_at_the_used_range() {
+        let names = json!([{"name": "Report", "sheet": null, "range": "Main!A1:B2"}, {"name": "Report", "sheet": "Main", "range": "Main!C1:C2"}]);
+        let mut d = Dialog::new(
+            "spreadsheetImportOptions",
+            json!({"sheets": [{"name": "Main", "usedRange": "A1:B2"}], "names": names, "sheet": "Main", "range": "A1:B2"}),
+        );
+        assert_eq!(range_param(&d, "A1:B2"), Value::Null, "the filled-in used range");
+        let entry = entries(&d, "names").swap_remove(0);
+        pick_name(&mut d, &entry);
+        let range = d.s("range");
+        assert_eq!(range_param(&d, &range), json!(range), "the picked name's cells");
     }
 }

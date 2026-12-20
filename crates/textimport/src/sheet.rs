@@ -521,6 +521,11 @@ fn format_table(table: &mut Table, data: &SheetData, grid: &[GridCell], rows: &[
     let nc = cols.len();
     for (i, g) in grid.iter().enumerate() {
         let Some(cell) = table.cell_mut(i / nc, i % nc) else { continue };
+        // The worksheet's borders are the table's only strokes: an edge without one has none,
+        // on the table's perimeter too.
+        cell.strokes = std::array::from_fn(|_| CellStroke::none());
+        cell.border_overrides = [true; 4];
+        cell.stroke_defined = [true; 4];
         let Some(look) = g.look.and_then(|l| data.looks.get(l)) else {
             align_paras(cell, general_align(g.kind));
             cell.vj = VerticalJustification::Bottom;
@@ -575,8 +580,6 @@ fn format_table(table: &mut Table, data: &SheetData, grid: &[GridCell], rows: &[
                 kind,
                 ..CellStroke::default()
             };
-            cell.border_overrides[edge] = true;
-            cell.stroke_defined[edge] = true;
         }
     }
 }
@@ -826,6 +829,24 @@ mod tests {
         let t = table(&plain);
         assert!(!t.cell(0, 0).unwrap().has_fill() && plain.colors.is_empty());
         assert!(!bold(t));
+    }
+
+    /// A formatted table strokes only the edges the worksheet borders; an unformatted one keeps
+    /// the table's default strokes.
+    #[test]
+    fn a_formatted_import_strokes_only_the_worksheet_s_borders() {
+        let styles = r#"<borders count="2"><border/><border><left/><right/><top/><bottom style="thin"><color rgb="FF000000"/></bottom><diagonal/></border></borders><cellXfs count="2"><xf numFmtId="0" borderId="0"/><xf numFmtId="0" borderId="1" applyBorder="1"/></cellXfs>"#;
+        let body = r#"<sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>ruled</t></is></c><c r="B1" t="inlineStr"><is><t>plain</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>below</t></is></c></row></sheetData>"#;
+        let book = xlsx(&[("S", body)], "", styles);
+        let visible = |t: &Table, r: usize, c: usize, edge: usize| t.cell(r, c).unwrap().strokes[edge].is_visible();
+        let formatted = crate::import_with("b.xlsx", &book, &with(|o| o.table = SheetTable::Formatted)).unwrap();
+        let t = table(&formatted);
+        assert!(visible(t, 0, 0, 2), "the bordered edge is stroked");
+        assert!((0..4).all(|e| !visible(t, 0, 1, e)), "a cell without borders has no strokes");
+        assert!((0..4).all(|e| t.cell(0, 1).unwrap().border_overrides[e]), "not even the table's perimeter border");
+        assert!(!visible(t, 0, 0, 0), "nor does the bordered cell's unbordered edge");
+        let plain = crate::import_with("b.xlsx", &book, &with(|o| o.table = SheetTable::Unformatted)).unwrap();
+        assert!(visible(table(&plain), 0, 1, 0), "an unformatted table keeps its default strokes");
     }
 
     /// A range of cells that hold only a fill is a table when placed formatted, and empty when
