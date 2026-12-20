@@ -279,6 +279,12 @@ struct Search {
 /// The search of a Find/Change request in `doc`: an empty `find` needs a Find Format.
 fn search(p: &Value, doc: &Document) -> Result<Search> {
     let format = FindFormat::from_params(p)?;
+    // A glyph search (params from `glyph::params`) finds its one character as it is.
+    if glyph::requested(p) {
+        let opts = GrepOptions { multi_line: true, ..GrepOptions::default() };
+        let re = Grep::literal(str_param(p, "find").unwrap_or(""), opts).map_err(|e| bad("find", e))?;
+        return Ok(Search { re: Some(re), format });
+    }
     if format.is_some() && str_param(p, "find") == Some("") {
         return Ok(Search { re: None, format });
     }
@@ -448,6 +454,8 @@ enum Domain {
     Story,
     Selection,
     Explicit(StoryId),
+    /// Every open document, each searched as `Document` searches one.
+    AllDocuments,
 }
 
 impl Domain {
@@ -458,6 +466,7 @@ impl Domain {
         match str_param(p, "scope").unwrap_or("document") {
             "story" => Self::Story,
             "selection" => Self::Selection,
+            "allDocuments" => Self::AllDocuments,
             _ => Self::Document,
         }
     }
@@ -475,6 +484,7 @@ struct Matcher {
     case_sensitive: bool,
     whole_word: bool,
     format: Option<FindFormat>,
+    glyph: bool,
 }
 
 impl Matcher {
@@ -485,6 +495,7 @@ impl Matcher {
             case_sensitive: case_sensitive(p),
             whole_word: bool_or(p, "wholeWord", false),
             format: FindFormat::from_params(p).ok().flatten(),
+            glyph: glyph::requested(p),
         }
     }
 }
@@ -507,6 +518,8 @@ pub(crate) struct FindContext {
     target: usize,
     offset: usize,
     last_match_end: Option<usize>,
+    /// All Documents: the uids of the documents Find Next has still to search after this one.
+    docs_left: Vec<u64>,
 }
 
 impl FindContext {
@@ -552,7 +565,7 @@ impl FindContext {
             let at = |want: Option<CellAddr>| self.targets.iter().position(|(sid, cell, _)| *sid == t.story && *cell == want);
             at(t.cell).or_else(|| at(None))
         });
-        if let Some(i) = start.filter(|_| self.domain == Domain::Document) {
+        if let Some(i) = start.filter(|_| matches!(self.domain, Domain::Document | Domain::AllDocuments)) {
             self.order.rotate_left(i);
         }
         let first = self.order.first().and_then(|i| self.targets.get(*i));
@@ -578,6 +591,15 @@ impl FindContext {
         self.offset = self.order.get(self.target).and_then(|i| self.targets.get(*i)).map_or(0, |(_, _, r)| r.start);
     }
 
+    /// Search the domain from its start, not from the caret (All Documents, in a document Find
+    /// Next has moved to).
+    fn rewind(&mut self) {
+        self.order = (0..self.targets.len()).collect();
+        self.target = 0;
+        self.last_match_end = None;
+        self.offset = self.targets.first().map_or(0, |(_, _, r)| r.start);
+    }
+
     fn advance_empty(&mut self, text: &str, relative_end: usize, end: usize) {
         // Move one Unicode scalar, not one byte; an endpoint is returned at most once.
         if let Some(ch) = text.get(relative_end..).and_then(|rest| rest.chars().next()) {
@@ -600,10 +622,12 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
     let st = s.doc()?;
     let domain = Domain::from_params(p);
     let matcher = Matcher::from_params(p);
+    let docs_left = if domain == Domain::AllDocuments { all_documents::others(s) } else { Vec::new() };
     if let Some(previous) = s.find_context.as_ref().filter(|c| c.is_current(st) && c.domain == domain) {
         let mut context = previous.clone();
         if context.matcher != matcher {
             context.matcher = matcher;
+            context.docs_left = docs_left;
             context.restart(st)?;
         }
         return Ok(context);
@@ -624,19 +648,7 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
             target_text(d, t.story, None, &r)?;
             vec![(t.story, None, r)]
         }
-        // Table cells and footnotes hold their own text outside `stories`; search them right after the story that anchors them.
-        Domain::Document => d
-            .stories
-            .values()
-            .flat_map(|x| {
-                let cells = x.tables.iter().flat_map(move |(id, t)| {
-                    let cols = t.ncols().max(1);
-                    t.cells.iter().enumerate().map(move |(i, c)| (x.id, Some(CellAddr { table: *id, row: i / cols, col: i % cols }), 0..c.text.len()))
-                });
-                let notes = x.notes.iter().map(move |n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len()));
-                std::iter::once((x.id, None, 0..x.len())).chain(cells).chain(notes)
-            })
-            .collect(),
+        Domain::Document | Domain::AllDocuments => document_targets(d),
     };
     let mut context = FindContext {
         document: Arc::downgrade(d),
@@ -650,32 +662,76 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
         target: 0,
         offset: 0,
         last_match_end: None,
+        docs_left,
     };
     context.restart(st)?;
     Ok(context)
+}
+
+/// What Document scope searches in `d`: each story, then its table cells and footnotes, which
+/// hold their own text outside `stories`.
+fn document_targets(d: &Document) -> Vec<Target> {
+    d.stories
+        .values()
+        .flat_map(|x| {
+            let cells = x.tables.iter().flat_map(move |(id, t)| {
+                let cols = t.ncols().max(1);
+                t.cells.iter().enumerate().map(move |(i, c)| (x.id, Some(CellAddr { table: *id, row: i / cols, col: i % cols }), 0..c.text.len()))
+            });
+            let notes = x.notes.iter().map(move |n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len()));
+            std::iter::once((x.id, None, 0..x.len())).chain(cells).chain(notes)
+        })
+        .collect()
 }
 
 /// Most matches `find.find` returns.
 const MAX_MATCHES: usize = 10_000;
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
+    let rewritten = glyph::params(&s.doc()?.doc, p, false)?;
+    let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, &s.doc()?.doc)?;
-    re.check(&s.doc()?.doc.styles)?;
+    let all = all_documents::requested(p);
+    if all {
+        all_documents::check(s, &re)?;
+    } else {
+        re.check(&s.doc()?.doc.styles)?;
+    }
     let context = scope(s, p)?;
-    let st = s.doc()?;
     let mut out = Vec::new();
-    for (sid, cell, r) in &context.targets {
-        let text = target_text(&st.doc, *sid, *cell, r)?;
-        for m in re.find_all(&st.doc, *sid, *cell, r, text, MAX_MATCHES.saturating_sub(out.len()))? {
+    if all {
+        // Each document's matches carry its index; the match limit is shared. The search is
+        // built for each document (its fonts, and what its patterns refer to).
+        for (i, st) in s.documents().iter().enumerate() {
+            let re = search(p, &st.doc)?;
+            if re.check(&st.doc.styles).is_ok() {
+                find_in(&re, &st.doc, &document_targets(&st.doc), Some(i), &mut out)?;
+            }
+        }
+    } else {
+        find_in(&re, &s.doc()?.doc, &context.targets, None, &mut out)?;
+    }
+    s.find_context = Some(context);
+    Ok(Value::Array(out))
+}
+
+/// Add the matches of `re` in `targets` of `d` to `out`, up to [`MAX_MATCHES`] in all; with
+/// `document`, each names that document index.
+fn find_in(re: &Search, d: &Document, targets: &[Target], document: Option<usize>, out: &mut Vec<Value>) -> Result<()> {
+    for (sid, cell, r) in targets {
+        let text = target_text(d, *sid, *cell, r)?;
+        for m in re.find_all(d, *sid, *cell, r, text, MAX_MATCHES.saturating_sub(out.len()))? {
             let mut hit = json!({"story": sid.0, "start": r.start + m.start, "end": r.start + m.end, "text": text.get(m)});
             if let Some(c) = cell {
                 hit["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
             }
+            if let Some(i) = document {
+                hit["document"] = json!(i);
+            }
             out.push(hit);
         }
     }
-    s.find_context = Some(context);
-    Ok(Value::Array(out))
+    Ok(())
 }
 
 /// The change string: an expansion template (`$1`…) for GREP with a pattern, literal GREP escapes
@@ -715,6 +771,12 @@ fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
 }
 
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
+    // Change All in every document; Change (`found`) acts on the active one's selection.
+    if all_documents::requested(p) && !bool_or(p, "found", false) {
+        return all_documents::change(s, p);
+    }
+    let rewritten = glyph::params(&s.doc()?.doc, p, true)?;
+    let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, &s.doc()?.doc)?;
     re.check(&s.doc()?.doc.styles)?;
     // With no pattern (a Find Format alone), there are no regex captures, so Change stays literal.
@@ -870,8 +932,14 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
+    let rewritten = glyph::params(&s.doc()?.doc, p, false)?;
+    let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, &s.doc()?.doc)?;
-    re.check(&s.doc()?.doc.styles)?;
+    if all_documents::requested(p) {
+        all_documents::check(s, &re)?;
+    } else {
+        re.check(&s.doc()?.doc.styles)?;
+    }
     let mut context = scope(s, p)?;
     let st = s.doc()?;
     let mut hit = None;
@@ -901,6 +969,11 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
         context.advance_target();
     }
     let Some((sid, cell, a, b)) = hit else {
+        // All Documents: on in the next document with a match, from its start.
+        let mut docs_left = std::mem::take(&mut context.docs_left);
+        if all_documents::next_document(s, p, &mut docs_left)? {
+            return find_next(s, p);
+        }
         s.find_context = Some(context);
         return Ok(Value::Null);
     };
@@ -915,9 +988,14 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(c) = cell_json {
         out["cell"] = c;
     }
+    if all_documents::requested(p) {
+        out["document"] = json!(s.active_index().unwrap_or(0));
+    }
     Ok(out)
 }
 
+mod all_documents;
+mod glyph;
 #[cfg(test)]
 mod tests;
 
