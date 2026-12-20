@@ -119,6 +119,16 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
     Ok(Sheet { spread: si, area, plates, cms, warnings })
 }
 
+/// Whether plate names `a` and `b` denote the same ink, as [`Sheet::ink`] reads them: a process
+/// ink by its name in any case, a spot ink by its normalized name.
+pub fn same_ink(a: &str, b: &str) -> bool {
+    let process = |n: &str| Process::ALL.into_iter().position(|p| p.name().eq_ignore_ascii_case(n));
+    match (process(a), process(b)) {
+        (None, None) => craft_prepress::normalize_name(a) == craft_prepress::normalize_name(b),
+        (pa, pb) => pa == pb,
+    }
+}
+
 impl Sheet {
     /// The ink a plate name denotes: a process ink by its name in any case (`cyan`), or a spot
     /// ink by name.
@@ -131,14 +141,44 @@ impl Sheet {
         self.plates.inks.iter().map(|(_, ink)| (ink.name().to_string(), ink.is_spot())).collect()
     }
 
-    /// The preview as opaque RGBA8 (`plates.width` × `plates.height`): every ink composited,
-    /// or with `plate` one ink alone as gray film (black is 100%). With `ink_limit` (percent of
-    /// total ink) the image is gray and the areas over the limit show in [`OVER_LIMIT`].
-    pub fn image(&self, plate: Option<InkId>, ink_limit: Option<f32>) -> Vec<u8> {
+    /// Which plates a view shows, indexed by [`InkId::index`] with one entry per ink of the sheet:
+    /// with `plate`, that ink alone; otherwise every ink not in `hidden`. Names compare as
+    /// [`Sheet::ink`] reads them, and a name the sheet doesn't print is ignored. A `plate` the
+    /// sheet doesn't print shows every ink, as the composite.
+    pub fn shown(&self, plate: Option<&str>, hidden: &[String]) -> Vec<bool> {
+        let n = self.plates.inks.len();
+        if let Some(id) = plate.and_then(|p| self.ink(p)) {
+            return (0..n).map(|i| i == id.index()).collect();
+        }
+        let mut shown = vec![true; n];
+        for id in hidden.iter().filter_map(|name| self.ink(name)) {
+            if let Some(s) = shown.get_mut(id.index()) {
+                *s = false;
+            }
+        }
+        shown
+    }
+
+    /// The preview as opaque RGBA8 (`plates.width` × `plates.height`) of the inks `shown`
+    /// marks (as [`Sheet::shown`] gives it; inks past its end are shown, so `&[]` shows every
+    /// ink): one ink alone as gray film (black is 100%), several in their own colours, every ink
+    /// as the composite, and none as paper white. With `ink_limit` (percent of total ink) that
+    /// image turns gray and the areas over the limit show in [`OVER_LIMIT`]; the limit counts
+    /// every ink, shown or not, as the press lays them all down.
+    pub fn image(&self, shown: &[bool], ink_limit: Option<f32>) -> Vec<u8> {
         let p = &self.plates;
-        let mut rgb = match plate.and_then(|id| p.plane(id)) {
-            Some(plane) => plane.iter().flat_map(|t| [255 - t; 3]).collect(),
-            None => p.composite(&[], &self.cms),
+        let on: Vec<InkId> = p.inks.iter().map(|(id, _)| id).filter(|id| shown.get(id.index()).copied().unwrap_or(true)).collect();
+        let mut rgb = if on.len() == p.inks.len() {
+            p.composite(&[], &self.cms)
+        } else if on.is_empty() {
+            let len = (p.width as usize).checked_mul(p.height as usize).and_then(|n| n.checked_mul(3)).unwrap_or(0);
+            vec![255; len]
+        } else if let [id] = on[..]
+            && let Some(plane) = p.plane(id)
+        {
+            plane.iter().flat_map(|t| [255 - t; 3]).collect()
+        } else {
+            p.composite(shown, &self.cms)
         };
         if let Some(limit) = ink_limit.filter(|l| l.is_finite()) {
             for px in rgb.as_chunks_mut::<3>().0 {
@@ -205,7 +245,7 @@ mod tests {
         assert!(tint(&sheet, "cyan", 350.0, 122.0) > 250);
 
         // The Gold plate alone: film only where the Gold square is.
-        let img = sheet.image(sheet.ink("Gold"), None);
+        let img = sheet.image(&sheet.shown(Some("Gold"), &[]), None);
         let at = |x: f64, y: f64| {
             let k = f64::from(sheet.plates.dpi) / 72.0;
             let i = (((y - sheet.area.y0) * k) as usize * sheet.plates.width as usize + ((x - sheet.area.x0) * k) as usize) * 4;
@@ -279,7 +319,7 @@ mod tests {
         assert!(r["inks"].as_array().unwrap().iter().any(|i| i["name"] == "Gold" && i["spot"] == true));
 
         let sheet = sheet(&s);
-        let img = sheet.image(None, Some(300.0));
+        let img = sheet.image(&[], Some(300.0));
         let k = f64::from(sheet.plates.dpi) / 72.0;
         let at = |x: f64, y: f64| {
             let i = (((y - sheet.area.y0) * k) as usize * sheet.plates.width as usize + ((x - sheet.area.x0) * k) as usize) * 4;
@@ -288,6 +328,31 @@ mod tests {
         assert_eq!(at(122.0, 450.0), OVER_LIMIT);
         let gray = at(350.0, 122.0);
         assert!(gray[0] == gray[1] && gray[1] == gray[2], "under the limit the preview is gray: {gray:?}");
+    }
+
+    /// PRE-008: two plates of five shown are a composite of those two inks in their colours,
+    /// unlike one plate alone (gray film) or every ink.
+    #[test]
+    fn two_shown_plates_composite_in_their_own_colours() {
+        let mut s = document();
+        // A Gold square overprinting the cyan square, so Cyan and Gold both print there.
+        let id = s.execute("frame.create", &json!({"rect": [300, 72, 400, 172]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "Gold", "ids": [id]})).unwrap();
+        s.execute("object.attributes", &json!({"overprintFill": true, "ids": [id]})).unwrap();
+        let sheet = sheet(&s);
+        let two = sheet.shown(None, &["cyan".to_string(), "Magenta".to_string(), "Yellow".to_string()]);
+        assert_eq!(two.iter().filter(|s| **s).count(), 2, "Black and Gold: {two:?}");
+        let k = f64::from(sheet.plates.dpi) / 72.0;
+        let at = |img: &[u8]| {
+            let i = (((122.0 - sheet.area.y0) * k) as usize * sheet.plates.width as usize + ((350.0 - sheet.area.x0) * k) as usize) * 4;
+            [img[i], img[i + 1], img[i + 2]]
+        };
+        let shown = at(&sheet.image(&two, None));
+        let alone = at(&sheet.image(&sheet.shown(Some("Gold"), &[]), None));
+        let all = at(&sheet.image(&[], None));
+        let apart = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).any(|(x, y)| x.abs_diff(y) > 20);
+        assert!(apart(shown, alone) && apart(shown, all), "two shown {shown:?}, Gold alone {alone:?}, every ink {all:?}");
+        assert!(shown[0].abs_diff(shown[2]) > 20, "Gold shows in its colour, not gray: {shown:?}");
     }
 
     #[test]
