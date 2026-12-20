@@ -110,7 +110,22 @@ pub fn confirm_swatch_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, 
         "gradient" => {}
         _ => return Ok(Value::Null),
     }
-    app.run("swatch.options", p)
+    let r = app.run("swatch.options", p)?;
+    // A selected swatch stays selected in the Swatches panel under its new name.
+    let from = d.s("name");
+    if let Some(to) = r.get("name").and_then(Value::as_str).filter(|to| *to != from)
+        && let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch))
+    {
+        let list = app.ui.lists.swatches.of(doc);
+        let renamed: Vec<_> = list.keys().iter().filter(|key| key.swatch() == Some(from.as_str())).cloned().collect();
+        for key in renamed {
+            if let crate::panels::swatches::RowKey::Swatch { group, .. } = &key {
+                let next = crate::panels::swatches::RowKey::Swatch { group: group.clone(), name: to.to_owned() };
+                list.rename(&key, next);
+            }
+        }
+    }
+    Ok(r)
 }
 
 pub fn open_color_group_options(app: &mut DesignApp, name: &str) -> Result<(), String> {

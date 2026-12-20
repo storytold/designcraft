@@ -258,7 +258,11 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
         if p.get("paragraphStyle").is_some_and(Value::is_null) {
             p.remove("applyNextStyle");
         }
-        app.run("style.object.edit", Value::Object(p)).map_err(|e| e.to_string())
+        let r = app.run("style.object.edit", Value::Object(p)).map_err(|e| e.to_string());
+        if r.is_ok() && name != orig {
+            crate::list_select::style_renamed(app, "object", &orig, &name);
+        }
+        r
     }
 }
 

@@ -1779,7 +1779,7 @@ How to read an entry:
 **Delete Layer**
 
 ```text
-{id}
+{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer
 ```
 
 ### `layer.deleteUnused`
@@ -3909,7 +3909,7 @@ How to read an entry:
 **Delete Swatch**
 
 ```text
-{name}
+{name?: string, names?: [string]} — exactly one of them → {deleted}; unknown names are skipped, special swatches refuse
 ```
 
 ### `swatch.load`

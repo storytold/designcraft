@@ -4624,13 +4624,18 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 if let Some(b) = based {
                     params["basedOn"] = if b == designcraft_doc::NO_CHAR_STYLE { Value::Null } else { json!(b) };
                 }
-                if !rename.is_empty() && rename != name {
+                let renaming = !rename.is_empty() && rename != name;
+                if renaming {
                     params["rename"] = json!(rename);
                 }
                 if let Some(sc) = shortcut {
                     params["shortcut"] = sc;
                 }
-                app.run("style.character.edit", params)
+                let r = app.run("style.character.edit", params);
+                if renaming && r.is_ok() {
+                    crate::list_select::style_renamed(app, "character", &name, &rename);
+                }
+                r
             };
             if let Err(e) = &r {
                 // Keep the dialog open with the reason (a taken name, a based-on loop).
@@ -5839,6 +5844,9 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
                 d.fields.insert("section".into(), json!("general"));
             }
         })?;
+        if renaming {
+            crate::list_select::style_renamed(app, "paragraph", &name, &rename);
+        }
         (r, if renaming { rename } else { name })
     };
     // The style now exists under `style`: if a later step fails, the dialog stays open on it and
