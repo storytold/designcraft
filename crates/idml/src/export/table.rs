@@ -145,6 +145,14 @@ impl<'a> Ex<'a> {
                     .attr("MinimumFirstBaselineOffset", num(cell.first_baseline_min))
                     .attr("RotationAngle", num(cell.rotation));
                 cell_option_attrs(&mut ce, cell);
+                if !cell.diagonal.is_default() {
+                    let lines = cell.diagonal.lines;
+                    use designcraft_doc::DiagonalLines::{Crossed, TopLeft, TopRight};
+                    ce.set("TopLeftDiagonalLine", bool_s(matches!(lines, TopLeft | Crossed)));
+                    ce.set("TopRightDiagonalLine", bool_s(matches!(lines, TopRight | Crossed)));
+                    ce.set("DiagonalLineInFront", bool_s(cell.diagonal.in_front));
+                    self.cell_stroke_attrs(&mut ce, "DiagonalLine", &cell.diagonal.stroke);
+                }
                 for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
                     // Do not turn absent native defaults into explicit shared-edge candidates.
                     if cell.stroke_defined[i]

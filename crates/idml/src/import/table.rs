@@ -309,6 +309,7 @@ impl<'r> Importer<'r> {
         if snapped {
             self.off_quarter_rotations += 1;
         }
+        self.read_cell_diagonal(&mut cell.diagonal, values);
         for (i, (stroke, side)) in options.edge_strokes.iter().cloned().zip(["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"]).enumerate() {
             let mut attrs = self.map_stroke_values(stroke);
             attrs.overprint = values.boolean(&format!("{side}StrokeOverprint"));
@@ -324,6 +325,40 @@ impl<'r> Importer<'r> {
             let hidden = attrs.weight == Some(0.0) || attrs.color.as_deref() == Some(swatch::NONE);
             cell.border_overrides[i] |= border_unset && hidden;
         }
+    }
+}
+
+impl Importer<'_> {
+    /// A cell's diagonal lines (`TopLeftDiagonalLine`, `TopRightDiagonalLine`), their stroke (`DiagonalLineStroke…`,
+    /// as an edge's) and `DiagonalLineInFront`. An attribute left out keeps the cell style's value.
+    fn read_cell_diagonal(&mut self, d: &mut designcraft_doc::CellDiagonal, values: &craft_idml::model::Values) {
+        use designcraft_doc::DiagonalLines::{Crossed, None as No, TopLeft, TopRight};
+        let (down, up) = (values.boolean("TopLeftDiagonalLine"), values.boolean("TopRightDiagonalLine"));
+        if down.is_some() || up.is_some() {
+            let down = down.unwrap_or(matches!(d.lines, TopLeft | Crossed));
+            let up = up.unwrap_or(matches!(d.lines, TopRight | Crossed));
+            d.lines = match (down, up) {
+                (true, true) => Crossed,
+                (true, false) => TopLeft,
+                (false, true) => TopRight,
+                (false, false) => No,
+            };
+        }
+        if let Some(front) = values.boolean("DiagonalLineInFront") {
+            d.in_front = front;
+        }
+        let text = |key: &str| values.prop(key).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let attrs = designcraft_doc::CellStrokeAttrs {
+            weight: values.num("DiagonalLineStrokeWeight").filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1000.0)),
+            color: text("DiagonalLineStrokeColor").map(|v| self.swatch_ref(&v)),
+            tint: tint(values.num("DiagonalLineStrokeTint")),
+            kind: text("DiagonalLineStrokeType").map(|v| names::stroke_type_in(&v)),
+            gap_color: text("DiagonalLineStrokeGapColor").map(|v| self.swatch_ref(&v)),
+            gap_tint: tint(values.num("DiagonalLineStrokeGapTint")),
+            overprint: values.boolean("DiagonalLineStrokeOverprint"),
+            gap_overprint: values.boolean("DiagonalLineStrokeGapOverprint"),
+        };
+        attrs.apply_to(&mut d.stroke);
     }
 }
 
