@@ -50,9 +50,11 @@ impl Exporter<'_> {
             return self.item(s, it, parent, page);
         }
         let story = it.text_frame().map(|t| t.story);
-        // A tagged object is content (an Artifact tag is caught below), so a tagged group or shape
-        // is a Figure too.
-        let figure = !it.alt_text.is_empty() || matches!(it.content, Content::Graphic(_)) || it.has_nested_items() || !it.xml_tag.is_empty();
+        // A group or shape tagged Figure is a Figure too.
+        let figure = !it.alt_text.is_empty()
+            || matches!(it.content, Content::Graphic(_))
+            || it.has_nested_items()
+            || designcraft_doc::struct_role(&it.xml_tag) == designcraft_doc::StructRole::Figure;
         if on_parent || it.is_artifact() || (story.is_none() && !figure) {
             // Page furniture and decoration.
             let kind = if on_parent { ArtifactType::Page } else { ArtifactType::Other };
@@ -129,11 +131,10 @@ impl Exporter<'_> {
         links: &mut HashMap<(StoryId, usize), Vec<Identifier>>,
         out: &mut Vec<TagGroup>,
     ) {
-        // Deeper wrappers are left out; what they hold is emitted after the structure.
+        // Deeper wrappers are left out; what they hold stays in its place. The doc resolver
+        // bounds how deep this recurses.
         const NESTING: usize = 64;
-        if depth >= NESTING {
-            return;
-        }
+        let wrap = depth < NESTING;
         for node in nodes {
             match node.content {
                 XmlContent::None | XmlContent::Unknown => {
@@ -143,6 +144,7 @@ impl Exporter<'_> {
                         continue;
                     }
                     let kind: Option<krilla::tagging::TagKind> = match (node.content, node.role) {
+                        _ if !wrap => None,
                         // A kind from a newer version: its content is read, the element is not written.
                         (XmlContent::Unknown, _) => None,
                         (_, StructRole::Article) => Some(Tag::Article.into()),
@@ -163,6 +165,7 @@ impl Exporter<'_> {
                         continue;
                     }
                     let kind: Option<krilla::tagging::TagKind> = match node.role {
+                        _ if !wrap => None,
                         StructRole::Story => Some(Tag::Section.into()),
                         StructRole::Figure => {
                             let alt = node.frame.and_then(|f| self.doc.item(f)).map(|it| it.alt_text.clone()).filter(|a| !a.is_empty());

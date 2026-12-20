@@ -999,7 +999,7 @@ fn tagged_pdf_follows_the_stored_structure_order() {
 }
 
 /// An Artifact-tagged graphic is decoration, not a figure; a Story-tagged frame is a section; a
-/// Figure-tagged group is a figure.
+/// Figure-tagged group is a figure; a shape with a user tag is not.
 #[test]
 fn artifact_and_story_tags_in_tagged_pdf() {
     let (mut d, ids) = text_frames(&[(36.0, "Story words")]);
@@ -1023,6 +1023,13 @@ fn artifact_and_story_tags_in_tagged_pdf() {
     d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
     let tree = tagged_structure(&d);
     assert!(tree.contains("Figure("), "a tagged group is a figure: {tree}");
+    // A plain shape with a user tag stays decoration.
+    let figures = tree.matches("Figure(").count();
+    let mut note = shape(&mut d, Rect::new(100.0, 500.0, 200.0, 560.0));
+    note.xml_tag = "Note".into();
+    d.insert_item(SpreadRef::Doc(0), note, None).unwrap();
+    let tree = tagged_structure(&d);
+    assert_eq!(tree.matches("Figure(").count(), figures, "a user-tagged shape adds no figure: {tree}");
 }
 
 /// A paragraph style mapped to the preset `H2` gives an `H2`; an untagged story is still in the

@@ -24,9 +24,23 @@ fn safe_name(n: &str, fallback: &str) -> String {
     if valid_name(n) { n.to_string() } else { fallback.to_string() }
 }
 
+/// The XML 1.0 (5th ed.) `Name` production, without `:` (no namespaces).
 fn valid_name(n: &str) -> bool {
     let mut c = n.chars();
-    c.next().is_some_and(|f| f.is_alphabetic() || f == '_') && n.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    c.next().is_some_and(name_start_char) && c.all(name_char)
+}
+
+fn name_start_char(c: char) -> bool {
+    matches!(c,
+        '_' | 'A'..='Z' | 'a'..='z'
+        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
+        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+}
+
+fn name_char(c: char) -> bool {
+    name_start_char(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
 /// The colour a tag gets when it is added: a preset's own, else the next of the cycle.
@@ -41,6 +55,10 @@ fn ensure_tag(d: &mut Document, name: &str) {
         d.xml.tags.push(XmlTag { name: name.to_string(), color });
     }
 }
+
+/// Why a structure element can't take the Artifact tag: tagged PDF marks frames as decoration,
+/// not the elements that group them.
+const ARTIFACT_ON_ELEMENT: &str = "Artifact applies to frames, not structure elements";
 
 /// Attribute values longer than this (in characters) are refused.
 const MAX_ATTR_VALUE: usize = 65_536;
@@ -60,6 +78,12 @@ fn esc(s: &str) -> String {
         }
     }
     out
+}
+
+/// `esc` for an attribute value: tabs and line breaks as character references, which a parser's
+/// attribute-value normalization keeps (a literal one would come back as a space).
+fn esc_attr(s: &str) -> String {
+    esc(s).replace('\t', "&#9;").replace('\n', "&#10;").replace('\r', "&#13;")
 }
 
 /// Plain text of a story (markers dropped, forced breaks as newlines).
@@ -118,7 +142,7 @@ fn attrs_xml(generated: &[(&str, String)], own: &[(String, String)]) -> String {
         generated.iter().map(|(n, v)| (n.to_string(), v.as_str())).chain(own.iter().map(|(n, v)| (safe_name(n, "attribute"), v.as_str())))
     {
         if seen.insert(name.clone()) {
-            out.push_str(&format!(" {name}=\"{}\"", esc(value)));
+            out.push_str(&format!(" {name}=\"{}\"", esc_attr(value)));
         }
     }
     out
@@ -293,6 +317,31 @@ fn holds(x: &XmlSettings, a: u64, b: u64) -> bool {
         }
     }
     false
+}
+
+/// The depth `Document::structure` gives element `id`: 0 for a root child (and for the root).
+fn depth_of(x: &XmlSettings, id: u64) -> usize {
+    let mut depth = 0;
+    let mut cur = x.elements.get(&id).map_or(0, |e| e.parent);
+    while cur != 0 && depth <= x.elements.len() {
+        depth += 1;
+        cur = x.elements.get(&cur).map_or(0, |e| e.parent);
+    }
+    depth
+}
+
+/// How many levels lie below element `id` (0: it holds none). The tree is materialized, so it
+/// is no deeper than the resolver keeps.
+fn height_of(x: &XmlSettings, id: u64) -> usize {
+    x.elements.get(&id).and_then(|e| e.children.iter().map(|c| height_of(x, *c) + 1).max()).unwrap_or(0)
+}
+
+/// Refuses an edit after which an element would sit at `depth`, deeper than the resolver keeps.
+fn check_depth(depth: usize, cmd: &str) -> crate::Result<()> {
+    if depth > designcraft_doc::MAX_STRUCTURE_DEPTH {
+        return Err(bad(cmd, format!("the structure would nest deeper than {} levels", designcraft_doc::MAX_STRUCTURE_DEPTH)));
+    }
+    Ok(())
 }
 
 /// Removes element `id`; the children of a structural element take its place.
@@ -752,6 +801,9 @@ fn tag_frames(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(el) = element_param(p, "element", ID)? {
         let Some(tag) = tag else { return Err(bad(ID, "structure elements need a tag")) };
+        if struct_role(&tag) == StructRole::Artifact {
+            return Err(bad(ID, ARTIFACT_ON_ELEMENT));
+        }
         return s.edit(|d, _| {
             d.materialize_structure();
             match d.xml.elements.get_mut(&el) {
@@ -823,6 +875,9 @@ fn new_element(s: &mut Session, p: &Value) -> Result<Value> {
     if !valid_name(&tag) {
         return Err(bad(ID, format!("`{tag}` isn't a valid XML name")));
     }
+    if struct_role(&tag) == StructRole::Artifact {
+        return Err(bad(ID, ARTIFACT_ON_ELEMENT));
+    }
     let parent = element_param(p, "parent", ID)?;
     let index = p.get("index").and_then(Value::as_u64).map_or(usize::MAX, |i| usize::try_from(i).unwrap_or(usize::MAX));
     let wrap: Vec<Value> = match p.get("wrap") {
@@ -848,6 +903,16 @@ fn new_element(s: &mut Session, p: &Value) -> Result<Value> {
             && outer.iter().any(|w| holds(&d.xml, *w, pid))
         {
             return Err(bad(ID, "a wrapped element can't hold the new element"));
+        }
+        // Where the new element sits: in the first wrapped node's place, or under `parent`.
+        let depth = match (parent, outer.first()) {
+            (None, Some(&first)) => depth_of(&d.xml, first),
+            (Some(pid), _) if pid != 0 => depth_of(&d.xml, pid) + 1,
+            _ => 0,
+        };
+        check_depth(depth, ID)?;
+        for w in &outer {
+            check_depth(depth + 1 + height_of(&d.xml, *w), ID)?;
         }
         let id = next_id(&d.xml);
         d.xml.elements.insert(id, XmlElement { tag: tag.clone(), ..Default::default() });
@@ -884,6 +949,8 @@ fn move_element(s: &mut Session, p: &Value) -> Result<Value> {
         if holds(&d.xml, node, parent) {
             return Err(bad(ID, "a structure element can't move into itself"));
         }
+        let depth = if parent == 0 { 0 } else { depth_of(&d.xml, parent) + 1 };
+        check_depth(depth + height_of(&d.xml, node), ID)?;
         detach(&mut d.xml, node);
         attach(&mut d.xml, node, parent, index);
         Ok(json!({"element": node}))
@@ -993,9 +1060,11 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let text = text_or_path(p, ID)?;
     let elements = parse(&text).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     let d = &s.doc()?.doc;
-    // Stories by tag, in structure order; each element takes the next free one.
-    let mut slots: Vec<(String, StoryId, bool)> = leaves(&d.structure())
-        .into_iter()
+    // Stories directly under the root (the level `parse` reads), by tag, in structure order;
+    // each element takes the next free one.
+    let mut slots: Vec<(String, StoryId, bool)> = d
+        .structure()
+        .iter()
         .filter_map(|n| match n.content {
             XmlContent::Story { story } => Some((n.tag.clone(), story, false)),
             _ => None,

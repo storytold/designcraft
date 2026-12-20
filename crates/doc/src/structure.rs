@@ -111,7 +111,8 @@ pub enum XmlContent {
     Story { story: StoryId },
     /// A tagged frame that is not a text frame (graphic, group, shape).
     Item { item: ItemId },
-    /// A kind written by a newer version: kept, shown, not exported.
+    /// A kind written by a newer version: kept, shown and written to XML as stored; no element
+    /// of its own in tagged PDF.
     #[serde(other)]
     Unknown,
 }
@@ -288,8 +289,8 @@ impl Document {
 }
 
 /// Stored elements nested deeper than this are not resolved: a file can't make resolution (or
-/// what walks its result) recurse without bound.
-const MAX_DEPTH: usize = 256;
+/// what walks its result) recurse without bound. A root child is at depth 0, its children at 1.
+pub const MAX_STRUCTURE_DEPTH: usize = 256;
 
 fn item_node(element: Option<u64>, tag: String, item: ItemId, attrs: Vec<(String, String)>) -> StructNode {
     StructNode {
@@ -329,7 +330,7 @@ impl<'a> Resolver<'a> {
 
     /// The node of stored element `id`, or `None` when it is dead, unknown or already placed.
     fn element(&mut self, id: u64, depth: usize) -> Option<StructNode> {
-        if id == 0 || depth > MAX_DEPTH || !self.seen.insert(id) {
+        if id == 0 || depth > MAX_STRUCTURE_DEPTH || !self.seen.insert(id) {
             return None;
         }
         let doc = self.doc;
@@ -345,6 +346,15 @@ impl<'a> Resolver<'a> {
             }
             XmlContent::Item { item } => {
                 let it = self.on_doc.get(&item).copied()?;
+                // A frame converted to a text frame since (it keeps its id and tag): its story's
+                // node, in the element's place.
+                if let Some(tf) = it.text_frame() {
+                    let st = doc.story(tf.story)?;
+                    if !self.stories.insert(tf.story) {
+                        return None;
+                    }
+                    return Some(self.story_node(Some(id), st, &el.tag, el.attrs.clone()));
+                }
                 if !self.items.insert(item) {
                     return None;
                 }

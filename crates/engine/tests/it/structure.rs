@@ -103,14 +103,16 @@ fn hostile_attributes_are_refused_or_escaped_and_export_stays_well_formed() {
     let set = |s: &mut Session, name: &str, value: &str| s.execute("xml.setAttribute", &json!({"node": {"item": id}, "name": name, "value": value}));
     assert!(set(&mut s, "1bad", "x").is_err());
     assert!(set(&mut s, "a\"b", "x").is_err());
+    assert!(set(&mut s, "a²", "x").is_err(), "U+00B2 is alphanumeric but no XML name character");
     assert!(set(&mut s, "long", &"x".repeat(65_537)).is_err());
-    let hostile = "<\"&'>\u{1}";
+    let hostile = "<\"&'>\n\u{1}";
     set(&mut s, "note", hostile).unwrap();
     let x = export(&mut s);
     let mut strict = craft_xml::Options::local();
     strict.strict = true;
     let root = strict.parse(x.as_bytes()).unwrap_or_else(|e| panic!("{e}: {x}"));
     let story = root.elements().next().unwrap();
-    assert_eq!(story.attr("note"), Some("<\"&'>"), "{x}");
+    // A control character XML can't hold is dropped; the rest, the line break included, comes back.
+    assert_eq!(story.attr("note"), Some(hostile.replace('\u{1}', "").as_str()), "{x}");
     assert_eq!(story.attr("long"), None);
 }
