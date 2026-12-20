@@ -14,7 +14,7 @@ use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::list::List;
 use craft_ui_widgets::runtime::focus::{self, FocusTarget};
 use craft_ui_widgets::style::TypeRole;
-use designcraft_doc::LayerId;
+use designcraft_doc::{LayerId, StyleKind};
 use serde_json::{Value, json};
 
 use crate::panels::styles::StyleRow;
@@ -189,7 +189,9 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
 pub struct ListSelections {
     pub paragraph_styles: ListSelection<StyleRow>,
     pub character_styles: ListSelection<StyleRow>,
-    pub object_styles: ListSelection<String>,
+    pub object_styles: ListSelection<StyleRow>,
+    pub cell_styles: ListSelection<StyleRow>,
+    pub table_styles: ListSelection<StyleRow>,
     pub swatches: ListSelection<RowKey>,
     /// Layer rows only. What they were picked over, per document, is in `layer_picks`.
     pub layers: ListSelection<LayerId>,
@@ -206,33 +208,99 @@ pub struct LayerPick {
 }
 
 impl ListSelections {
+    /// The rows of the style panel of `kind`.
+    pub fn styles(&mut self, kind: StyleKind) -> &mut ListSelection<StyleRow> {
+        match kind {
+            StyleKind::Paragraph => &mut self.paragraph_styles,
+            StyleKind::Character => &mut self.character_styles,
+            StyleKind::Object => &mut self.object_styles,
+            StyleKind::Cell => &mut self.cell_styles,
+            StyleKind::Table => &mut self.table_styles,
+        }
+    }
+
     /// `ui.inspect`'s `listSelections`: the rows of `doc` in pick order (style and swatch names, layer ids) that the
     /// document still has, also while their panel is hidden.
     pub fn report(&self, doc: Option<(DocKey, &designcraft_doc::Document)>) -> Value {
         let Some((key, d)) = doc else {
-            return json!({"paragraphStyles": [], "characterStyles": [], "objectStyles": [], "swatches": [], "layers": []});
+            return json!({
+                "paragraphStyles": [], "characterStyles": [], "objectStyles": [], "cellStyles": [], "tableStyles": [], "swatches": [], "layers": []
+            });
         };
-        let styles = |list: &ListSelection<StyleRow>, has: &dyn Fn(&str) -> bool| -> Vec<String> {
-            list.keys_of(Some(key)).iter().filter_map(StyleRow::style).filter(|name| has(name)).map(str::to_owned).collect()
+        let styles = |list: &ListSelection<StyleRow>, kind: StyleKind| -> Vec<String> {
+            let names = d.styles.names(kind);
+            list.keys_of(Some(key)).iter().filter_map(StyleRow::style).filter(|name| names.contains(name)).map(str::to_owned).collect()
         };
         json!({
-            "paragraphStyles": styles(&self.paragraph_styles, &|name| d.styles.para(name).is_some()),
-            "characterStyles": styles(&self.character_styles, &|name| d.styles.char_style(name).is_some()),
-            "objectStyles": self.object_styles.keys_of(Some(key)).iter().filter(|name| d.styles.object_style(name).is_some()).collect::<Vec<_>>(),
+            "paragraphStyles": styles(&self.paragraph_styles, StyleKind::Paragraph),
+            "characterStyles": styles(&self.character_styles, StyleKind::Character),
+            "objectStyles": styles(&self.object_styles, StyleKind::Object),
+            "cellStyles": styles(&self.cell_styles, StyleKind::Cell),
+            "tableStyles": styles(&self.table_styles, StyleKind::Table),
             "swatches": self.swatches.keys_of(Some(key)).iter().filter_map(RowKey::swatch).filter(|name| d.swatch(name).is_some()).collect::<Vec<_>>(),
             "layers": self.layers.keys_of(Some(key)).iter().filter(|id| d.layer(**id).is_some()).map(|id| id.0).collect::<Vec<_>>(),
         })
     }
 }
 
-/// A style renamed from its options dialog (`kind`: paragraph, character or object): a selected row stays selected.
+/// A style renamed from its options dialog (`kind`: a style kind's id): a selected row stays selected.
 pub fn style_renamed(app: &mut crate::DesignApp, kind: &str, from: &str, to: &str) {
+    let Some(kind) = StyleKind::parse(kind) else { return };
     let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
-    let lists = &mut app.ui.lists;
-    match kind {
-        "paragraph" => lists.paragraph_styles.of(doc).rename(&StyleRow::Style(from.to_owned()), StyleRow::Style(to.to_owned())),
-        "character" => lists.character_styles.of(doc).rename(&StyleRow::Style(from.to_owned()), StyleRow::Style(to.to_owned())),
-        _ => lists.object_styles.of(doc).rename(&from.to_owned(), to.to_owned()),
+    app.ui.lists.styles(kind).of(doc).rename(&StyleRow::Style(from.to_owned()), StyleRow::Style(to.to_owned()));
+}
+
+/// After a command that moved or renamed styles and groups of `kind` (`style.group`, `style.group.create`,
+/// `style.group.rename`): every selected row follows its new name, and each moved group, with the groups inside it,
+/// keeps whether the panel shows it open. `result["renamed"]` maps old style names to new ones; `groups` maps old group
+/// paths to new ones.
+pub fn styles_moved(app: &mut crate::DesignApp, kind: StyleKind, result: &Value, groups: &[(String, String)]) {
+    // A path's new place: by the longest moved group that is the path or holds it.
+    let moved = |path: &str| {
+        groups
+            .iter()
+            .filter_map(|(from, to)| {
+                let rest = path.strip_prefix(from.as_str())?;
+                (rest.is_empty() || rest.starts_with('/')).then(|| (from.len(), format!("{to}{rest}")))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, new)| new)
+    };
+    let open = &mut app.ui.style_groups_open;
+    let shifted: Vec<(String, String, bool)> = open
+        .iter()
+        .filter(|((k, _), _)| *k == kind)
+        .filter_map(|((_, path), on)| moved(path.as_str()).filter(|new| new != path).map(|new| (path.clone(), new, *on)))
+        .collect();
+    for (old, _, _) in &shifted {
+        open.remove(&(kind, old.clone()));
+    }
+    for (_, new, on) in shifted {
+        open.insert((kind, new), on);
+    }
+    let Some(doc) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
+    let list = app.ui.lists.styles(kind).of(doc);
+    for (from, to) in result.get("renamed").and_then(Value::as_object).into_iter().flatten() {
+        if let Some(to) = to.as_str() {
+            list.rename(&StyleRow::Style(from.clone()), StyleRow::Style(to.to_owned()));
+        }
+    }
+    for (from, to) in groups {
+        list.rename(&StyleRow::Group(from.clone()), StyleRow::Group(to.clone()));
+        // The groups inside a renamed or moved group move with it.
+        let inner: Vec<(String, String)> = list
+            .keys()
+            .iter()
+            .filter_map(|k| match k {
+                StyleRow::Group(g) => {
+                    g.strip_prefix(from.as_str()).filter(|rest| rest.starts_with('/')).map(|rest| (g.clone(), format!("{to}{rest}")))
+                }
+                StyleRow::Style(_) => None,
+            })
+            .collect();
+        for (old, new) in inner {
+            list.rename(&StyleRow::Group(old), StyleRow::Group(new));
+        }
     }
 }
 

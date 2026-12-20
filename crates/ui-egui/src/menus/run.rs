@@ -659,7 +659,12 @@ fn open_layout_options(app: &mut DesignApp, id: &str) -> Result<Value, String> {
 
 /// One slice of the UI commands: `None` if `id` isn't one of them.
 fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if let Some(r) = crate::dialogs::framework::style_forms::ui_command(app, id, p) {
+        return Some(r);
+    }
     Some(match id {
+        "app.loadObjectStyles" => app.pick_styles("object"),
+        "app.saveStyles" => app.save_styles(p),
         "app.loadParagraphStyles" => app.pick_styles("paragraph"),
         "app.loadCharacterStyles" => app.pick_styles("character"),
         "app.loadTextStyles" => app.pick_styles(""),

@@ -1,4 +1,5 @@
-//! Paragraph Styles, Character Styles and Object Styles panels.
+//! Paragraph Styles, Character Styles and Object Styles panels, and the style rows, group menus and panel menu items
+//! every style panel (also Table Styles and Cell Styles) shares.
 
 use crate::DesignApp;
 
@@ -10,7 +11,7 @@ pub fn character(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::list(app, ui, false);
 }
 
-/// A row of the Paragraph or Character Styles list: a style group's folder (its path) or a style (its full name).
+/// A row of a style panel: a style group's folder (its path) or a style (its full name).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StyleRow {
     Group(String),
@@ -25,14 +26,23 @@ impl StyleRow {
             StyleRow::Group(_) => None,
         }
     }
+
+    /// The group's path; none for a style.
+    pub fn group(&self) -> Option<&str> {
+        match self {
+            StyleRow::Group(path) => Some(path),
+            StyleRow::Style(_) => None,
+        }
+    }
 }
 
-/// The Paragraph, Character and Object Styles panels: rows, menus, commands and Undo steps, drawn with the framework's
-/// components. Each pass collects what the user asked for and runs it after the components are shown.
-pub(super) mod framework {
+/// The style panels: rows, menus, commands and Undo steps, drawn with the framework's components. Each pass collects
+/// what the user asked for and runs it after the components are shown.
+pub(crate) mod framework {
     use std::borrow::Cow;
+    use std::collections::HashMap;
 
-    use craft_behavior::{DisplayOrder, ItemSource, keyed};
+    use craft_behavior::{DisplayOrder, IconId, ItemSource};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
@@ -42,22 +52,20 @@ pub(super) mod framework {
     use craft_ui_widgets::list::{List, ListRow};
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec};
+    use craft_ui_widgets::runtime::focus::{self, FocusTarget};
     use craft_ui_widgets::style::{TypeRole, Variant};
-    use craft_ui_widgets::text::TextField;
+    use designcraft_doc::{StyleGroupNode, StyleKind, Styles};
     use serde_json::{Value, json};
 
     use super::{StyleRow, object_style_of_selection, selection_overrides_styles};
 
-    /// The look of the row of the current style: a tinted accent fill, which reads as the selected row.
-    pub(in crate::panels) const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
     use crate::DesignApp;
-    use crate::list_select::{NameSelect, SELECT_BY_NAME, applies, multi};
+    use crate::dialogs::framework::style_forms;
+    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, applies, multi};
     use crate::theme::Tokens;
 
-    /// The reason Delete is off while several style rows are selected.
-    const SELECT_ONE_TO_DELETE: &str = "Select one style to delete it";
-    /// The reason Duplicate Style is off while several object style rows are selected.
-    const SELECT_ONE_TO_DUPLICATE: &str = "Select one style to duplicate it";
+    /// Open state of the style groups, by kind and path.
+    pub(crate) type GroupsOpen = HashMap<(StyleKind, String), bool>;
 
     /// What a pass of a panel asks for.
     pub(in crate::panels) enum Act {
@@ -69,29 +77,43 @@ pub(super) mod framework {
         ObjectOptions(String),
         /// The New Object Style dialog.
         ObjectNew,
-        /// A dialog that asks before deleting the named style.
-        Delete(&'static str, String),
+        /// The Delete Style dialog for these styles of the kind.
+        Delete(StyleKind, Vec<String>),
         /// A line in the status bar.
         Status(String),
+        /// Style groups of the kind opened (true) or closed.
+        Open(StyleKind, Vec<(String, bool)>),
+        /// The New Style Group dialog: a group inside the path (`""`: the root) that takes the named styles in.
+        NewGroup(StyleKind, String, Vec<String>),
+        /// The Rename Style Group dialog of the group.
+        RenameGroup(StyleKind, String),
+        /// The Copy To Group dialog for these styles and groups.
+        CopyToGroup(StyleKind, Vec<String>, Vec<String>),
+        /// The Delete Style Group dialog of the group.
+        DeleteGroup(StyleKind, String),
+    }
+
+    impl Act {
+        /// Whether the act opens a dialog: the panel takes the focus back when it closes.
+        pub(in crate::panels) fn opens_dialog(&self) -> bool {
+            matches!(
+                self,
+                Act::Options(..)
+                    | Act::ObjectOptions(_)
+                    | Act::ObjectNew
+                    | Act::Delete(..)
+                    | Act::NewGroup(..)
+                    | Act::RenameGroup(..)
+                    | Act::CopyToGroup(..)
+                    | Act::DeleteGroup(..)
+            )
+        }
     }
 
     pub(in crate::panels) fn finish(app: &mut DesignApp, acts: Vec<Act>) {
         for act in acts {
             match act {
-                Act::Run(id, params) => {
-                    let kind = params.get("kind").and_then(Value::as_str).map(str::to_owned);
-                    // Styles moved into a group are renamed: the selection follows the names the engine gave them.
-                    if let Ok(r) = app.run(id, params)
-                        && id == "style.group"
-                        && let (Some(kind), Some(renamed)) = (kind, r.get("renamed").and_then(Value::as_object))
-                    {
-                        for (from, to) in renamed {
-                            if let Some(to) = to.as_str() {
-                                crate::list_select::style_renamed(app, &kind, from, to);
-                            }
-                        }
-                    }
-                }
+                Act::Run(id, params) => run(app, id, &params),
                 Act::Options(para, name) => {
                     crate::dialogs::open_style_options(app, para, &name);
                 }
@@ -101,13 +123,50 @@ pub(super) mod framework {
                 Act::ObjectNew => {
                     crate::object_style_dialog::open_new(app);
                 }
-                Act::Delete(dialog, name) => {
-                    let doc = crate::object_style_dialog::document_key(app);
-                    app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name, "doc": doc})));
-                }
+                Act::Delete(kind, names) => style_forms::open_delete(app, kind, &names),
                 Act::Status(line) => app.status(line),
+                Act::Open(kind, changes) => {
+                    for (group, open) in changes {
+                        app.ui.style_groups_open.insert((kind, group), open);
+                    }
+                }
+                Act::NewGroup(kind, parent, names) => style_forms::open_new_group(app, kind, &parent, names),
+                Act::RenameGroup(kind, group) => style_forms::open_rename_group(app, kind, &group),
+                Act::CopyToGroup(kind, names, groups) => style_forms::open_copy_to_group(app, kind, names, groups),
+                Act::DeleteGroup(kind, group) => style_forms::open_delete_group(app, kind, &group),
             }
         }
+    }
+
+    /// Runs a panel command; after a move or rename of styles or groups the selected rows follow their new names.
+    fn run(app: &mut DesignApp, id: &'static str, params: &Value) {
+        let Ok(done) = app.run(id, params.clone()) else { return };
+        let Some(kind) = params["kind"].as_str().and_then(StyleKind::parse) else { return };
+        let groups: Vec<(String, String)> = match id {
+            "style.group" => done["groups"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(from, to)| to.as_str().map(|to| (from.clone(), to.to_owned())))
+                .collect(),
+            "style.group.rename" => match (params["group"].as_str(), done["group"].as_str()) {
+                (Some(from), Some(to)) => vec![(from.to_owned(), to.to_owned())],
+                _ => Vec::new(),
+            },
+            "style.group.create" => Vec::new(),
+            _ => return,
+        };
+        crate::list_select::styles_moved(app, kind, &done, &groups);
+    }
+
+    /// `leaf` inside the group `parent` (`""`: the root).
+    pub(crate) fn join(parent: &str, leaf: &str) -> String {
+        if parent.is_empty() { leaf.to_owned() } else { format!("{parent}/{leaf}") }
+    }
+
+    /// A group path as menus show it: "A › B".
+    pub(crate) fn shown_path(path: &str) -> String {
+        path.replace('/', " › ")
     }
 
     /// A row of a style menu; whether it ran.
@@ -132,18 +191,42 @@ pub(super) mod framework {
         if menu { button.popup(PopupKind::Menu).show(ui) } else { button.show(ui) }
     }
 
+    /// The footer's New Style Group button; whether it was clicked.
+    pub(in crate::panels) fn new_group_button(ui: &mut egui::Ui, lang: &str, salt: &str, enabled: bool) -> bool {
+        let label = crate::i18n::tr(lang, "New Style Group").to_owned();
+        IconButton::new(IconSpec::svg(IconId::new("new_folder")))
+            .id_salt(salt.to_owned())
+            .label(label.clone())
+            .tooltip(label)
+            .enabled(enabled)
+            .show(ui)
+            .clicked()
+    }
+
+    /// The label of a panel's menu button: "{Panel} Menu".
+    pub(in crate::panels) fn menu_label(lang: &str, panel: &str) -> String {
+        crate::i18n::tr(lang, "{Panel} Menu").replace("{Panel}", crate::i18n::tr(lang, panel))
+    }
+
     /// Where the list was last pass: an Alt+Cmd press there arms select-by-name before the list shows again.
-    fn last_rect(ui: &egui::Ui, list: egui::Id) -> egui::Rect {
+    pub(in crate::panels) fn last_rect(ui: &egui::Ui, list: egui::Id) -> egui::Rect {
         ui.data(|d| d.get_temp(list.with("rect"))).unwrap_or(egui::Rect::NOTHING)
     }
 
-    fn keep_rect(ui: &egui::Ui, list: egui::Id, rect: egui::Rect) {
+    pub(in crate::panels) fn keep_rect(ui: &egui::Ui, list: egui::Id, rect: egui::Rect) {
         ui.data_mut(|d| d.insert_temp(list.with("rect"), rect));
     }
 
     /// The menu of a list's empty area, opened by a secondary click there (`asked`) and shown until it closes; none while
     /// a row's menu is open. True when its Select by Name ran.
-    fn empty_menu(ui: &mut egui::Ui, lang: &str, (list, label): (egui::Id, &str), opener: &egui::Response, asked: bool, row_menu: bool) -> bool {
+    pub(in crate::panels) fn empty_menu(
+        ui: &mut egui::Ui,
+        lang: &str,
+        (list, label): (egui::Id, &str),
+        opener: &egui::Response,
+        asked: bool,
+        row_menu: bool,
+    ) -> bool {
         let open = list.with("empty-menu");
         if row_menu {
             ui.data_mut(|d| d.remove::<bool>(open));
@@ -164,27 +247,64 @@ pub(super) mod framework {
         shown.inner.unwrap_or(false)
     }
 
-    /// A row of the Paragraph or Character Styles tree.
-    struct StyleLine {
-        key: StyleRow,
-        /// What the row shows: a style's name without its group path (a built-in one translated), or a group's path.
-        text: String,
-        /// `Some(open)` for a group's folder.
-        open: Option<bool>,
-    }
+    // -----------------------------------------------------------------------------------------------------------------
+    // Rows
 
-    impl StyleLine {
-        /// A group's styles stand under its folder.
-        fn depth(&self) -> usize {
-            match &self.key {
-                StyleRow::Style(name) if name.contains('/') => 1,
-                StyleRow::Style(_) | StyleRow::Group(_) => 0,
-            }
+    /// Whether the panel of `kind` leaves `name` out: [No Paragraph Style] and [No table style] are no style to pick.
+    pub(crate) fn hidden(kind: StyleKind, name: &str) -> bool {
+        match kind {
+            StyleKind::Paragraph => name == designcraft_doc::NO_PARA_STYLE,
+            StyleKind::Table => name == designcraft_doc::NO_TABLE_STYLE,
+            StyleKind::Character | StyleKind::Object | StyleKind::Cell => false,
         }
     }
 
-    /// The text style rows in display order: the ungrouped styles, then each group and, while it is open, its styles.
-    struct StyleLines(Vec<StyleLine>);
+    /// Whether a style can be duplicated or copied: every kind's "no style" ([No Paragraph Style], [None]) can't.
+    pub(crate) fn duplicable(name: &str) -> bool {
+        ![
+            designcraft_doc::NO_PARA_STYLE,
+            designcraft_doc::NO_CHAR_STYLE,
+            designcraft_doc::NO_OBJECT_STYLE,
+            designcraft_doc::NO_CELL_STYLE,
+            designcraft_doc::NO_TABLE_STYLE,
+        ]
+        .contains(&name)
+    }
+
+    /// Whether the group `path` shows its contents: open unless closed.
+    pub(crate) fn is_open(open: &GroupsOpen, kind: StyleKind, path: &str) -> bool {
+        open.get(&(kind, path.to_owned())).copied().unwrap_or(true)
+    }
+
+    /// The rows of the style panel of `kind` in display order, each with its depth: at each level its styles, then each
+    /// group's row followed, while the group is open, by its contents.
+    pub(crate) fn style_rows(styles: &Styles, kind: StyleKind, open: &GroupsOpen) -> Vec<(StyleRow, usize)> {
+        fn walk(node: &StyleGroupNode, kind: StyleKind, depth: usize, open: &GroupsOpen, rows: &mut Vec<(StyleRow, usize)>) {
+            rows.extend(node.styles.iter().filter(|n| !hidden(kind, n)).map(|n| (StyleRow::Style(n.clone()), depth)));
+            for group in &node.groups {
+                rows.push((StyleRow::Group(group.path.clone()), depth));
+                if is_open(open, kind, &group.path) {
+                    walk(group, kind, depth + 1, open, rows);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        walk(&styles.group_tree(kind), kind, 0, open, &mut rows);
+        rows
+    }
+
+    /// A row of a style list.
+    pub(in crate::panels) struct StyleLine {
+        pub(in crate::panels) key: StyleRow,
+        /// What the row shows: a style's name without its group path (a built-in one translated), or a group's name.
+        pub(in crate::panels) text: String,
+        pub(in crate::panels) depth: usize,
+        /// `Some(open)` for a group's folder.
+        pub(in crate::panels) open: Option<bool>,
+    }
+
+    /// The rows of a style list in display order.
+    pub(in crate::panels) struct StyleLines(pub(in crate::panels) Vec<StyleLine>);
 
     impl DisplayOrder<StyleRow> for StyleLines {
         fn len(&self) -> usize {
@@ -200,7 +320,7 @@ pub(super) mod framework {
         }
 
         fn depth(&self, at: usize) -> usize {
-            self.0.get(at).map_or(0, StyleLine::depth)
+            self.0.get(at).map_or(0, |line| line.depth)
         }
 
         fn has_children(&self, at: usize) -> bool {
@@ -218,34 +338,275 @@ pub(super) mod framework {
 
     impl ItemSource<StyleRow> for StyleLines {}
 
-    /// The temp-data key of a style group's open state in one document's panel.
-    fn group_open_id(para: bool, identity: (u64, u64), group: &str) -> egui::Id {
-        egui::Id::unique(("style_group_open", para, identity, group))
+    /// A style's name as its row shows it: without its group path; a built-in one translated.
+    pub(in crate::panels) fn style_text<'a>(lang: &str, name: &'a str) -> &'a str {
+        if name.contains('/') { designcraft_doc::leaf_of(name) } else { crate::i18n::style_name(lang, name) }
     }
 
+    /// What one pass of a style panel lists: its rows, every group path and every style it shows.
+    pub(in crate::panels) struct Kit {
+        pub(in crate::panels) kind: StyleKind,
+        pub(in crate::panels) lines: StyleLines,
+        pub(in crate::panels) groups: Vec<String>,
+        pub(in crate::panels) names: Vec<String>,
+    }
+
+    impl Kit {
+        pub(in crate::panels) fn new(styles: &Styles, kind: StyleKind, open: &GroupsOpen, lang: &str) -> Self {
+            let lines = style_rows(styles, kind, open)
+                .into_iter()
+                .map(|(key, depth)| {
+                    let (text, shown) = match &key {
+                        StyleRow::Style(n) => (style_text(lang, n).to_owned(), None),
+                        StyleRow::Group(g) => (designcraft_doc::leaf_of(g).to_owned(), Some(is_open(open, kind, g))),
+                    };
+                    StyleLine { key, text, depth, open: shown }
+                })
+                .collect();
+            let names = styles.names(kind).into_iter().filter(|n| !hidden(kind, n)).map(str::to_owned).collect();
+            Kit { kind, lines: StyleLines(lines), groups: styles.groups_of(kind), names }
+        }
+
+        /// Whether a selected row still exists.
+        pub(in crate::panels) fn shows(&self, key: &StyleRow) -> bool {
+            match key {
+                StyleRow::Style(n) => self.names.contains(n),
+                StyleRow::Group(g) => self.groups.contains(g),
+            }
+        }
+
+        /// The group row of a rows' tree: its folder, its disclosure and its name.
+        pub(in crate::panels) fn group_row<'a>(line: &StyleLine, state: craft_ui_widgets::contract::RowState) -> ListRow<'a> {
+            ListRow::new(line.text.clone()).depth(line.depth).state(state).group(line.open == Some(true)).icon(IconSpec::svg(IconId::new("folder")))
+        }
+    }
+
+    /// The temp-data key of the style a panel showed as current last pass.
+    fn current_id(kind: StyleKind, identity: (u64, u64)) -> egui::Id {
+        egui::Id::unique(("style_panel_current", kind.id(), identity))
+    }
+
+    /// When the current style changed since the last pass, the groups holding it open.
+    pub(in crate::panels) fn reveal_current(app: &mut DesignApp, ctx: &egui::Context, kind: StyleKind, identity: (u64, u64), current: Option<&str>) {
+        let id = current_id(kind, identity);
+        let last: Option<Option<String>> = ctx.data(|d| d.get_temp(id));
+        if last.as_ref().map(Option::as_deref) == Some(current) {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(id, current.map(str::to_owned)));
+        let group = current.map(designcraft_doc::group_of).unwrap_or_default();
+        if group.is_empty() {
+            return;
+        }
+        for (at, _) in group.match_indices('/').chain(std::iter::once((group.len(), ""))) {
+            app.ui.style_groups_open.insert((kind, group[..at].to_owned()), true);
+        }
+    }
+
+    /// What the list's events ask of its groups: a plain click or Enter on a group's row folds or opens it, a disclosure
+    /// opens or closes it; with Cmd (macOS) or Ctrl held, or the list's own every-descendant gesture, its subgroups
+    /// follow. `double`: the activation is a double click's second click; `keyboard`: it came from Enter.
+    pub(in crate::panels) fn group_events<E>(
+        ctx: &egui::Context,
+        kit: &Kit,
+        open: &GroupsOpen,
+        events: &[CollectionEvent<StyleRow, E>],
+        (double, keyboard): (bool, bool),
+    ) -> Vec<(String, bool)> {
+        let mods = craft_ui_widgets::runtime::pointer::mods(ctx);
+        let mut changes: Vec<(String, bool)> = Vec::new();
+        let mut set = |group: &str, to: bool, deep: bool| {
+            changes.push((group.to_owned(), to));
+            if deep {
+                let inside = kit.groups.iter().filter(|p| p.strip_prefix(group).is_some_and(|rest| rest.starts_with('/')));
+                changes.extend(inside.map(|p| (p.clone(), to)));
+            }
+        };
+        for event in events {
+            match event {
+                // A Cmd-click picks the row; Shift extends the selection.
+                CollectionEvent::Activate(StyleRow::Group(g)) if !double && !mods.shift && (keyboard || !mods.cmd) => {
+                    set(g, !is_open(open, kit.kind, g), mods.cmd);
+                }
+                CollectionEvent::Open(change) => {
+                    if let StyleRow::Group(g) = &change.key {
+                        set(g, change.open, change.all || mods.cmd);
+                    }
+                }
+                _ => {}
+            }
+        }
+        changes
+    }
+
+    /// What the selected rows of a style panel give its menus.
+    pub(in crate::panels) struct Picked {
+        /// The selected styles a group command moves: no built-in one.
+        pub(in crate::panels) names: Vec<String>,
+        /// The selected styles Duplicate Style and Copy To Group copy, or the current style when none is selected.
+        pub(in crate::panels) copies: Vec<String>,
+        /// The selected groups.
+        pub(in crate::panels) groups: Vec<String>,
+        /// The group whose row has the focus (the selection's lead).
+        pub(in crate::panels) lead_group: Option<String>,
+    }
+
+    impl Picked {
+        pub(in crate::panels) fn of(store: &ListSelection<StyleRow>, kind: StyleKind, current: Option<&str>) -> Self {
+            let styles = || store.keys().iter().filter_map(StyleRow::style);
+            let mut copies: Vec<String> = styles().filter(|n| duplicable(n)).map(str::to_owned).collect();
+            // The current style stands in only when no style row is picked: a picked [None] copies nothing.
+            if styles().next().is_none() {
+                copies.extend(current.filter(|n| duplicable(n)).map(str::to_owned));
+            }
+            Picked {
+                names: styles().filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect(),
+                copies,
+                groups: store.keys().iter().filter_map(StyleRow::group).map(str::to_owned).collect(),
+                lead_group: store.lead().and_then(StyleRow::group).map(str::to_owned),
+            }
+        }
+
+        /// Where a new group goes: inside the focused group, else at the root.
+        fn parent(&self) -> String {
+            self.lead_group.clone().unwrap_or_default()
+        }
+    }
+
+    /// The panel menu's group items: New Style Group…, New Group From Styles…, Copy To Group…, Duplicate Style and Delete
+    /// Style Group….
+    pub(in crate::panels) fn panel_group_items(ui: &mut egui::Ui, lang: &str, kind: StyleKind, picked: &Picked, acts: &mut Vec<Act>) {
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+        if item(ui, "new_group", tr("New Style Group…"), true) {
+            acts.push(Act::NewGroup(kind, picked.parent(), Vec::new()));
+        }
+        if item(ui, "new_group_from_styles", tr("New Group From Styles…"), !picked.names.is_empty()) {
+            acts.push(Act::NewGroup(kind, picked.parent(), picked.names.clone()));
+        }
+        let copies = picked.copies.iter().filter(|n| !kind.is_builtin(n)).cloned().collect::<Vec<_>>();
+        if item(ui, "copy_to_group", tr("Copy To Group…"), !copies.is_empty() || !picked.groups.is_empty()) {
+            acts.push(Act::CopyToGroup(kind, copies, picked.groups.clone()));
+        }
+        if item(ui, "duplicate_style", tr("Duplicate Style"), !picked.copies.is_empty()) {
+            acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "names": picked.copies})));
+        }
+        if item(ui, "delete_group", tr("Delete Style Group…"), picked.lead_group.is_some())
+            && let Some(g) = &picked.lead_group
+        {
+            acts.push(Act::DeleteGroup(kind, g.clone()));
+        }
+    }
+
+    /// The Save Styles… item: the panel's styles to a file other documents load from.
+    pub(in crate::panels) fn save_item(ui: &mut egui::Ui, lang: &str, kind: StyleKind, enabled: bool, acts: &mut Vec<Act>) {
+        if item(ui, "save_styles", crate::i18n::tr(lang, "Save Styles…").to_owned(), enabled) {
+            acts.push(Act::Run("app.saveStyles", json!({"kind": kind.id()})));
+        }
+    }
+
+    /// The menu of a group's row (right click, the Menu key, Shift+F10). `targets`: the styles and groups Copy To Group
+    /// copies. True when Select by Name ran.
+    pub(in crate::panels) fn group_menu(
+        ui: &mut egui::Ui,
+        (opener, menu_id): (&egui::Response, egui::Id),
+        lang: &str,
+        (kind, group): (StyleKind, &str),
+        targets: (Vec<String>, Vec<String>),
+        acts: &mut Vec<Act>,
+    ) -> bool {
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+        let shown = Menu::context(designcraft_doc::leaf_of(group).to_owned(), opener).id(menu_id).show(ui, |ui, _| {
+            if item(ui, "new_group", tr("New Style Group…"), true) {
+                acts.push(Act::NewGroup(kind, group.to_owned(), Vec::new()));
+            }
+            if item(ui, "rename_group", tr("Rename Group…"), true) {
+                acts.push(Act::RenameGroup(kind, group.to_owned()));
+            }
+            if item(ui, "duplicate_group", tr("Duplicate Group"), true) {
+                acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "group": group})));
+            }
+            if item(ui, "copy_to_group", tr("Copy To Group…"), true) {
+                acts.push(Act::CopyToGroup(kind, targets.0.clone(), targets.1.clone()));
+            }
+            if item(ui, "delete_group", tr("Delete Style Group…"), true) {
+                acts.push(Act::DeleteGroup(kind, group.to_owned()));
+            }
+            Divider::horizontal().show(ui);
+            item(ui, "select_by_name", tr(SELECT_BY_NAME), true)
+        });
+        shown.inner.unwrap_or(false)
+    }
+
+    /// A style row menu's group items: Duplicate Style and Copy To Group… on `copies`, Move to Group › on `names` (to the
+    /// root, an existing group, or a new one named in the group name dialog).
+    pub(in crate::panels) fn style_group_items(
+        ui: &mut egui::Ui,
+        lang: &str,
+        kind: StyleKind,
+        (names, copies): (&[String], &[String]),
+        groups: &[String],
+        acts: &mut Vec<Act>,
+    ) {
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+        if item(ui, "duplicate", tr("Duplicate Style"), !copies.is_empty()) {
+            acts.push(Act::Run("style.duplicate", json!({"kind": kind.id(), "names": copies})));
+        }
+        let copied: Vec<String> = copies.iter().filter(|n| !kind.is_builtin(n)).cloned().collect();
+        if item(ui, "copy_to_group", tr("Copy To Group…"), !copied.is_empty()) {
+            acts.push(Act::CopyToGroup(kind, copied, Vec::new()));
+        }
+        if names.is_empty() {
+            return;
+        }
+        let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
+            let into = |group: &str| Act::Run("style.group", json!({"kind": kind.id(), "names": names, "group": group}));
+            if names.iter().any(|t| t.contains('/')) && item(ui, "root", tr("[Root]"), true) {
+                acts.push(into(""));
+            }
+            for g in groups {
+                let all_in = names.iter().all(|t| designcraft_doc::group_of(t) == g);
+                if !all_in && item(ui, &format!("group:{g}"), shown_path(g), true) {
+                    acts.push(into(g));
+                }
+            }
+            Divider::horizontal().show(ui);
+            if item(ui, "new_group", tr("New Group…"), true) {
+                acts.push(Act::NewGroup(kind, String::new(), names.to_vec()));
+            }
+        });
+    }
+
+    /// The id of the style list of `kind` in one document's panel.
+    pub(in crate::panels) fn list_id(kind: StyleKind, identity: (u64, u64)) -> egui::Id {
+        egui::Id::unique(("style-list", kind.id(), identity))
+    }
+
+    /// The temp-data key of the list a dialog was opened from.
+    fn opener_id() -> egui::Id {
+        egui::Id::unique("style_panel_dialog_opener")
+    }
+
+    /// Before a panel draws its list: gives the list the focus back once the dialog it opened has closed.
+    pub(in crate::panels) fn before_list(app: &mut DesignApp, ctx: &egui::Context, list: egui::Id) {
+        if app.ui.dialog.is_none() && ctx.data(|d| d.get_temp::<egui::Id>(opener_id())) == Some(list) {
+            ctx.data_mut(|d| d.remove::<egui::Id>(opener_id()));
+            focus::request(ctx, FocusTarget::Id(list));
+        }
+    }
+
+    /// After a panel's pass: when it opens a dialog (`opens`), the list is where the focus returns.
+    pub(in crate::panels) fn remember_opener(ctx: &egui::Context, list: egui::Id, opens: bool) {
+        if opens {
+            ctx.data_mut(|d| d.insert_temp(opener_id(), list));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // Paragraph and Character Styles
+
     pub(super) fn list(app: &mut DesignApp, ui: &mut egui::Ui, para: bool) {
-        let Some(st) = app.session.active() else { return };
-        let identity = (st.uid, st.identity_epoch);
-        let names: Vec<String> = if para {
-            st.doc.styles.paragraph.iter().map(|s| s.name.clone()).collect()
-        } else {
-            st.doc.styles.character.iter().map(|s| s.name.clone()).collect()
-        };
-        // Each style's shortcut as menus show it and as a screen reader names it, by style name.
-        let platform = app.keymap.platform();
-        let held: Vec<(&String, &String)> = if para {
-            st.doc.styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
-        } else {
-            st.doc.styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
-        };
-        let shortcuts: std::collections::HashMap<String, (String, String)> = held
-            .into_iter()
-            .filter(|(_, sc)| !sc.is_empty())
-            .map(|(n, sc)| {
-                let texts = craft_keymap::Chord::parse(sc).map_or_else(|_| (sc.clone(), sc.clone()), |c| (c.display(platform), c.spoken(platform)));
-                (n.clone(), texts)
-            })
-            .collect();
+        let kind = if para { StyleKind::Paragraph } else { StyleKind::Character };
+        let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
         let attrs = crate::panels::text_attrs(app);
         let current = attrs.as_ref().and_then(|a| a[if para { "paragraphStyle" } else { "characterStyle" }].as_str().map(str::to_string));
         let overrides = attrs
@@ -258,55 +619,48 @@ pub(super) mod framework {
                 }
             })
             .unwrap_or(0);
+        let ctx = ui.ctx().clone();
+        reveal_current(app, &ctx, kind, identity, current.as_deref());
         let lang = app.ui.language.clone();
+        let Some(st) = app.session.active() else { return };
+        let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
+        // Each style's shortcut as menus show it and as a screen reader names it, by style name.
+        let platform = app.keymap.platform();
+        let held: Vec<(&String, &String)> = if para {
+            st.doc.styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        } else {
+            st.doc.styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        };
+        let shortcuts: HashMap<String, (String, String)> = held
+            .into_iter()
+            .filter(|(_, sc)| !sc.is_empty())
+            .map(|(n, sc)| {
+                let texts = craft_keymap::Chord::parse(sc).map_or_else(|_| (sc.clone(), sc.clone()), |c| (c.display(platform), c.spoken(platform)));
+                (n.clone(), texts)
+            })
+            .collect();
+        let open = app.ui.style_groups_open.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
         let summary = match &current {
             Some(c) => format!("{}{}", crate::i18n::style_name(&lang, c), if overrides > 0 { "+" } else { "" }),
             None => tr("No text selected"),
         };
-        // Groups (`Group/Name`) as folders, ungrouped styles first.
-        let groups: Vec<String> = {
-            let mut g: Vec<String> = names.iter().filter_map(|n| n.rsplit_once('/').map(|(g, _)| g.to_string())).collect();
-            g.sort();
-            g.dedup();
-            g
-        };
-        let hidden = |n: &str| para && n == designcraft_doc::NO_PARA_STYLE;
-        let mut lines: Vec<StyleLine> = names
-            .iter()
-            .filter(|n| !n.contains('/') && !hidden(n))
-            .map(|n| StyleLine { key: StyleRow::Style(n.clone()), text: crate::i18n::style_name(&lang, n).to_owned(), open: None })
-            .collect();
-        for g in &groups {
-            let open = ui.data(|d| d.get_temp::<bool>(group_open_id(para, identity, g))).unwrap_or(true);
-            lines.push(StyleLine { key: StyleRow::Group(g.clone()), text: g.clone(), open: Some(open) });
-            if open {
-                for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                    let shown = n.rsplit('/').next().unwrap_or(n);
-                    lines.push(StyleLine { key: StyleRow::Style(n.clone()), text: shown.to_owned(), open: None });
-                }
-            }
-        }
-        let lines = StyleLines(lines);
-        let exists = |key: &StyleRow| match key {
-            StyleRow::Style(n) => !hidden(n) && names.contains(n),
-            StyleRow::Group(g) => groups.contains(g),
-        };
         let state = (current.as_deref(), overrides > 0);
-        let list_label = tr(if para { "Paragraph Styles" } else { "Character Styles" });
-        let store = if para { &mut app.ui.lists.paragraph_styles } else { &mut app.ui.lists.character_styles };
-        let store = store.of(identity);
+        let panel = if para { "Paragraph Styles" } else { "Character Styles" };
+        let list_label = tr(panel);
         let mut acts: Vec<Act> = Vec::new();
         let mut create = false;
+        let list_id = list_id(kind, identity);
+        before_list(app, &ctx, list_id);
+        let store = app.ui.lists.styles(kind).of(identity);
         ui.push_id(("framework-styles", para, identity), |ui| {
             Stack::new().id_salt("styles").fill_width().show(ui, |ui, _| {
                 Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-                let ctx = ui.ctx().clone();
-                let list_id = ui.make_persistent_id(("style-list", para));
                 let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
                 let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
                 let before = store.bound().clone();
-                let current_row = current.clone().filter(|c| !hidden(c)).map(StyleRow::Style);
+                let current_row = current.clone().filter(|c| !hidden(kind, c)).map(StyleRow::Style);
+                let lines = &kit.lines;
                 let mut out = multi(List::<StyleRow>::new(list_label.clone()), &names_sel)
                     .id(list_id)
                     .activate(ActivateOn::Click)
@@ -315,14 +669,14 @@ pub(super) mod framework {
                     .sizing(Sizing::FillWidth)
                     .current(current_row)
                     .selection(Bind::bound(store.bound()))
-                    .show_items(ui, &lines, &mut |_, icx| {
+                    .show_items(ui, lines, &mut |_, icx| {
                         let Some(line) = lines.0.get(icx.at) else { return ListRow::spacer() };
                         match &line.key {
-                            StyleRow::Group(_) => ListRow::new(line.text.clone()).depth(0).state(icx.row.clone()).group(line.open == Some(true)),
+                            StyleRow::Group(_) => Kit::group_row(line, icx.row.clone()),
                             StyleRow::Style(n) => {
                                 let plus = state.0 == Some(n.as_str()) && state.1;
                                 let row =
-                                    ListRow::new(format!("{}{}", line.text, if plus { "+" } else { "" })).depth(line.depth()).state(icx.row.clone());
+                                    ListRow::new(format!("{}{}", line.text, if plus { "+" } else { "" })).depth(line.depth).state(icx.row.clone());
                                 match shortcuts.get(n) {
                                     Some((shown, spoken)) => row.trailing(shown.clone()).description(format!("{} {spoken}", tr("Shortcut"))),
                                     None => row,
@@ -333,20 +687,17 @@ pub(super) mod framework {
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);
                 names_sel.after(ui, held, before, store.bound(), &mut events);
-                store.settle(exists);
+                store.settle(|key| kit.shows(key));
+                let changes = group_events(&ctx, &kit, &open, &events, (out.activation_clicks >= 2, out.activation_clicks == 0));
+                if !changes.is_empty() {
+                    acts.push(Act::Open(kind, changes));
+                }
                 let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
                 let mods = craft_ui_widgets::runtime::pointer::mods(&ctx);
+                let several = store.keys().iter().filter(|k| k.style().is_some()).count() > 1;
                 let mut empty_asked = false;
                 for event in &events {
                     match event {
-                        CollectionEvent::Activate(StyleRow::Group(g)) => {
-                            // A plain click folds or opens the group; a double click's second click leaves it.
-                            if out.activation_clicks < 2 && applies(&ctx) {
-                                let id = group_open_id(para, identity, g);
-                                let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
-                                ui.data_mut(|d| d.insert_temp(id, !open));
-                            }
-                        }
                         CollectionEvent::Activate(StyleRow::Style(n)) if applies(&ctx) => {
                             let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
                             if out.activation_clicks >= 2 {
@@ -354,20 +705,10 @@ pub(super) mod framework {
                                 if editable {
                                     acts.push(Act::Options(para, n.clone()));
                                 }
-                            } else if out.activation_clicks == 0 && store.len() > 1 {
+                            } else if out.activation_clicks == 0 && several {
                                 acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else {
                                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": mods.alt && !mods.cmd})));
-                            }
-                        }
-                        CollectionEvent::Open(change) => {
-                            if let StyleRow::Group(g) = &change.key {
-                                ui.data_mut(|d| d.insert_temp(group_open_id(para, identity, g), change.open));
-                            }
-                            if change.all {
-                                for g in &groups {
-                                    ui.data_mut(|d| d.insert_temp(group_open_id(para, identity, g), change.open));
-                                }
                             }
                         }
                         CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
@@ -377,23 +718,22 @@ pub(super) mod framework {
                 let mut arm = false;
                 if let Some(row) = out.menu.as_ref().map(|request| request.key.clone()) {
                     let menu_id = list_id.with("row-menu");
+                    let names = store.targets(&row, |k| k.style().filter(|n| !kind.is_builtin(n)).map(str::to_owned));
                     match &row {
                         StyleRow::Style(n) => {
                             let menu = StyleMenu {
                                 lang: &lang,
                                 para,
                                 current: state,
-                                groups: &groups,
-                                targets: store.targets(&row, |k| k.style().filter(|n| !n.starts_with('[')).map(str::to_owned)),
-                                several: store.keys().iter().filter(|k| k.style().is_some()).count() > 1,
+                                groups: &kit.groups,
+                                copies: store.targets(&row, |k| k.style().filter(|n| duplicable(n)).map(str::to_owned)),
+                                targets: names,
                             };
                             arm |= style_menu(ui, (&out.response, menu_id), n, &menu, &mut acts);
                         }
                         StyleRow::Group(g) => {
-                            let shown = Menu::context(g.clone(), &out.response)
-                                .id(menu_id)
-                                .show(ui, |ui, _| item(ui, "select_by_name", tr(SELECT_BY_NAME), true));
-                            arm |= shown.inner.unwrap_or(false);
+                            let groups = store.targets(&row, |k| k.group().map(str::to_owned));
+                            arm |= group_menu(ui, (&out.response, menu_id), &lang, (kind, g), (names, groups), &mut acts);
                         }
                     }
                 }
@@ -402,6 +742,7 @@ pub(super) mod framework {
                     names_sel.arm(&ctx, list_id);
                 }
                 names_sel.keep(&ctx);
+                let picked = Picked::of(store, kind, current.as_deref());
                 Row::new().id_salt("styles_footer").fill_width().show(ui, |ui, _| {
                     let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
                     Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
@@ -410,15 +751,21 @@ pub(super) mod framework {
                     } else {
                         ("Load Character Styles…", "app.loadCharacterStyles")
                     };
-                    let opener = glyph_button(ui, "styles_menu_opener", "menu", &tr("Load Styles"), true, true);
-                    let _ =
-                        Menu::new(tr("Load Styles")).id_salt(("styles_menu", para)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
-                            for (label, id) in [(load, command), ("Load All Text Styles…", "app.loadTextStyles")] {
-                                if item(ui, id, tr(label), true) {
-                                    acts.push(Act::Run(id, json!({})));
-                                }
+                    let label = menu_label(&lang, panel);
+                    let opener = glyph_button(ui, "styles_menu_opener", "menu", &label, true, true);
+                    let _ = Menu::new(label).id_salt(("styles_menu", para)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+                        panel_group_items(ui, &lang, kind, &picked, &mut acts);
+                        Divider::horizontal().show(ui);
+                        for (label, id) in [(load, command), ("Load All Text Styles…", "app.loadTextStyles")] {
+                            if item(ui, id, tr(label), true) {
+                                acts.push(Act::Run(id, json!({})));
                             }
-                        });
+                        }
+                        save_item(ui, &lang, kind, true, &mut acts);
+                    });
+                    if new_group_button(ui, &lang, "styles_new_group", true) {
+                        acts.push(Act::NewGroup(kind, picked.lead_group.clone().unwrap_or_default(), Vec::new()));
+                    }
                     create |= create_button(app_label(&lang), ui, para, identity);
                 });
             });
@@ -428,6 +775,7 @@ pub(super) mod framework {
             let base = if para { "Paragraph Style 1" } else { "Character Style 1" };
             acts.push(Act::Run(cmd, json!({"name": base, "fromSelection": true})));
         }
+        remember_opener(&ctx, list_id, acts.iter().any(Act::opens_dialog));
         finish(app, acts);
     }
 
@@ -453,26 +801,26 @@ pub(super) mod framework {
         /// The text's style, and whether the text overrides it.
         current: (Option<&'a str>, bool),
         groups: &'a [String],
-        /// The styles Move to Group moves: every selected style when the menu's row is selected, else the row's.
+        /// The styles Move to Group and Delete take: every selected style but the built-in ones when the menu's row is
+        /// selected, else the row's.
         targets: Vec<String>,
-        /// More than one style row is selected: Delete takes one style.
-        several: bool,
+        /// The styles Duplicate Style and Copy To Group copy, chosen as `targets` are.
+        copies: Vec<String>,
     }
 
     /// The menu of the text style `n`, hung from the list's response: Edit, Apply, Redefine, Apply and Clear Overrides
-    /// and Break Link act on `n`, Move to Group on the menu's targets, Delete on `n` alone. True when Select by Name ran.
+    /// and Break Link act on `n`; Duplicate, Copy To Group, Move to Group and Delete on the menu's targets. True when
+    /// Select by Name ran.
     fn style_menu(ui: &mut egui::Ui, (opener, menu_id): (&egui::Response, egui::Id), n: &str, m: &StyleMenu<'_>, acts: &mut Vec<Act>) -> bool {
         let (lang, para) = (m.lang, m.para);
+        let kind = if para { StyleKind::Paragraph } else { StyleKind::Character };
         let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-        let shown = n.rsplit('/').next().unwrap_or(n);
-        let label = if n.contains('/') { shown } else { crate::i18n::style_name(lang, shown) };
+        let label = style_text(lang, n);
         let (current, overridden) = m.current;
         let is_current = current == Some(n);
         let row_label = format!("{label}{}", if is_current && overridden { "+" } else { "" });
         let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
         let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
-        let kind = if para { "paragraph" } else { "character" };
-        let targets = &m.targets;
         let menu = Menu::context(row_label, opener).id(menu_id).show(ui, |ui, _| {
             if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", label), true) {
                 acts.push(Act::Options(para, n.to_owned()));
@@ -488,45 +836,15 @@ pub(super) mod framework {
                 acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": true})));
             }
             if is_current && item(ui, "break", tr("Break Link to Style"), true) {
-                acts.push(Act::Run("style.breakLink", json!({"kind": kind})));
+                acts.push(Act::Run("style.breakLink", json!({"kind": kind.id()})));
             }
-            // Built-in styles stay put, but a menu opened on one still moves the other selected styles.
-            if !targets.is_empty() {
-                let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
-                    if targets.iter().any(|t| t.contains('/')) && item(ui, "no_group", tr("[No Group]"), true) {
-                        acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": ""})));
-                    }
-                    for g in m.groups {
-                        let all_in = targets.iter().all(|t| t.rsplit_once('/').map(|(x, _)| x) == Some(g.as_str()));
-                        if !all_in && item(ui, &format!("group:{g}"), g.clone(), true) {
-                            acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": g})));
-                        }
-                    }
-                    Divider::horizontal().show(ui);
-                    let id = ui.make_persistent_id(("new_style_group", para));
-                    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                    let hint = tr("New group…");
-                    let out = TextField::new(hint.clone(), Bind::bound(&mut name))
-                        .id_salt(("new_style_group", para))
-                        .placeholder(hint)
-                        .limit(None)
-                        .submits()
-                        .show(ui);
-                    if out.events.committed().is_some() && !name.trim().is_empty() {
-                        acts.push(Act::Run("style.group", json!({"kind": kind, "names": targets, "group": name.trim()})));
-                        name.clear();
-                    }
-                    ui.data_mut(|d| d.insert_temp(id, name));
-                });
-            }
-            if !n.starts_with('[') {
+            Divider::horizontal().show(ui);
+            style_group_items(ui, lang, kind, (m.targets.as_slice(), m.copies.as_slice()), m.groups, acts);
+            if !m.targets.is_empty() {
                 Divider::horizontal().show(ui);
-                let (dialog, label) =
-                    if para { ("deleteParagraphStyle", "Delete Paragraph Style…") } else { ("deleteCharacterStyle", "Delete Character Style…") };
-                if m.several {
-                    let _ = MenuItem::new(tr(label)).id_salt("delete".to_owned()).disabled_reason(tr(SELECT_ONE_TO_DELETE)).show(ui);
-                } else if item(ui, "delete", tr(label), true) {
-                    acts.push(Act::Delete(dialog, n.to_owned()));
+                let label = if para { "Delete Paragraph Style…" } else { "Delete Character Style…" };
+                if item(ui, "delete", tr(label), true) {
+                    acts.push(Act::Delete(kind, m.targets.clone()));
                 }
             }
             Divider::horizontal().show(ui);
@@ -535,72 +853,97 @@ pub(super) mod framework {
         menu.inner.unwrap_or(false)
     }
 
+    // -----------------------------------------------------------------------------------------------------------------
+    // Object Styles
+
     pub(super) fn object(app: &mut DesignApp, ui: &mut egui::Ui) {
+        let kind = StyleKind::Object;
         let t = Tokens::get(ui.ctx());
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-        let Some(st) = app.session.active() else { return };
-        let identity = (st.uid, st.identity_epoch);
-        let names: Vec<String> = st.doc.styles.object.iter().map(|s| s.name.clone()).collect();
-        let (default_graphic, default_text) = (st.doc.styles.default_graphic_frame.clone(), st.doc.styles.default_text_frame.clone());
+        let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
         let current = object_style_of_selection(app);
+        let ctx = ui.ctx().clone();
+        reveal_current(app, &ctx, kind, identity, current.as_ref().map(|(n, _)| n.as_str()));
+        let Some(st) = app.session.active() else { return };
+        let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
+        let (default_graphic, default_text) = (st.doc.styles.default_graphic_frame.clone(), st.doc.styles.default_text_frame.clone());
+        let open = app.ui.style_groups_open.clone();
         let selected = current.is_some();
         let over = selection_overrides_styles(app);
-        let shown = |n: &str, over: bool| format!("{}{}", crate::i18n::style_name(&lang, n), if over { "+" } else { "" });
-        let summary = current.as_ref().map_or_else(String::new, |(n, over)| shown(n, *over));
+        let shown = |n: &str, over: bool| format!("{}{}", style_text(&lang, n), if over { "+" } else { "" });
+        let summary =
+            current.as_ref().map_or_else(String::new, |(n, over)| format!("{}{}", crate::i18n::style_name(&lang, n), if *over { "+" } else { "" }));
         let icon = t.icon;
         let mut acts: Vec<Act> = Vec::new();
         let (mut create, mut clear, mut trash) = (None, false, None::<String>);
-        // The style Delete and Duplicate act on: the selection's, unless it is a built-in one.
+        // The style Delete acts on: the selection's, unless it is a built-in one.
         let deletable = current.as_ref().map(|(n, _)| n.clone()).filter(|n| !designcraft_doc::is_builtin_object_style(n));
         let list_label = tr("Object Styles");
-        let store = app.ui.lists.object_styles.of(identity);
+        let list_id = list_id(kind, identity);
+        before_list(app, &ctx, list_id);
+        let store = app.ui.lists.styles(kind).of(identity);
         ui.push_id(("framework-object-styles", identity), |ui| {
             Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
                 if !summary.is_empty() {
                     Text::new(summary.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 }
-                let ctx = ui.ctx().clone();
-                let list_id = ui.make_persistent_id("object-style-list");
                 let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
                 let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
                 let before = store.bound().clone();
-                let rows = keyed(&names, String::clone).with_text(|n| Cow::Borrowed(crate::i18n::style_name(&lang, n)));
-                let mut out = multi(List::<String>::new(list_label.clone()), &names_sel)
+                let lines = &kit.lines;
+                let mut out = multi(List::<StyleRow>::new(list_label.clone()), &names_sel)
                     .id(list_id)
                     .activate(ActivateOn::Click)
+                    .tree(true)
                     .natural_height(true)
                     .sizing(Sizing::FillWidth)
-                    .current(current.as_ref().map(|(n, _)| n.clone()))
+                    .current(current.as_ref().map(|(n, _)| StyleRow::Style(n.clone())))
                     .selection(Bind::bound(store.bound()))
-                    .show_items(ui, &rows, &mut |n, icx| {
+                    .show_items(ui, lines, &mut |_, icx| {
+                        let Some(line) = lines.0.get(icx.at) else { return ListRow::spacer() };
+                        let StyleRow::Style(n) = &line.key else { return Kit::group_row(line, icx.row.clone()) };
                         let is_current = current.as_ref().is_some_and(|(c, _)| c == n);
                         let label = shown(n, is_current && current.as_ref().is_some_and(|c| c.1));
                         let (graphic, text) = (*n == default_graphic, *n == default_text);
+                        // The marks' meaning, for a screen reader.
+                        let marks: Vec<String> =
+                            [graphic.then(|| tr("Default style for new graphic frames")), text.then(|| tr("Default style for new text frames"))]
+                                .into_iter()
+                                .flatten()
+                                .collect();
                         // The default styles of new graphic and text frames, as InDesign marks them.
-                        ListRow::new(label).state(icx.row.clone()).lead_painter(move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
-                            if graphic || text {
-                                let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
-                                cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
-                                if text {
-                                    cx.painter.text(mark.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(8.5), icon);
+                        let row = ListRow::new(label).depth(line.depth).state(icx.row.clone()).lead_painter(
+                            move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
+                                if graphic || text {
+                                    let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
+                                    cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
+                                    if text {
+                                        cx.painter.text(mark.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(8.5), icon);
+                                    }
                                 }
-                            }
-                        })
+                            },
+                        );
+                        if marks.is_empty() { row } else { row.description(marks.join(", ")) }
                     });
                 keep_rect(ui, list_id, out.response.rect);
                 let mut events = std::mem::take(&mut out.events);
                 names_sel.after(ui, held, before, store.bound(), &mut events);
-                store.settle(|n| names.contains(n));
+                store.settle(|key| kit.shows(key));
+                let changes = group_events(&ctx, &kit, &open, &events, (out.activation_clicks >= 2, out.activation_clicks == 0));
+                if !changes.is_empty() {
+                    acts.push(Act::Open(kind, changes));
+                }
+                let several = store.keys().iter().filter(|k| k.style().is_some()).count() > 1;
                 let mut empty_asked = false;
                 for event in &events {
                     match event {
-                        CollectionEvent::Activate(n) if applies(&ctx) => {
+                        CollectionEvent::Activate(StyleRow::Style(n)) if applies(&ctx) => {
                             if out.activation_clicks >= 2 {
                                 if n != designcraft_doc::NO_OBJECT_STYLE {
                                     acts.push(Act::ObjectOptions(n.clone()));
                                 }
-                            } else if out.activation_clicks == 0 && store.len() > 1 {
+                            } else if out.activation_clicks == 0 && several {
                                 acts.push(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang)));
                             } else if selected {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
@@ -612,67 +955,69 @@ pub(super) mod framework {
                 }
                 let mut arm = false;
                 if let Some(row) = out.menu.as_ref().map(|request| request.key.clone()) {
-                    let n = &row;
-                    let editable = n != designcraft_doc::NO_OBJECT_STYLE;
-                    let several = store.len() > 1;
-                    let name = crate::i18n::style_name(&lang, n);
-                    let label = shown(n, current.as_ref().is_some_and(|(c, over)| c == n && *over));
-                    let menu = Menu::context(label, &out.response).id(list_id.with("row-menu")).show(ui, |ui, _| {
-                        if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", name), true) {
-                            acts.push(Act::ObjectOptions(n.clone()));
+                    let menu_id = list_id.with("row-menu");
+                    let names = store.targets(&row, |k| k.style().filter(|n| !kind.is_builtin(n)).map(str::to_owned));
+                    match &row {
+                        StyleRow::Group(g) => {
+                            let groups = store.targets(&row, |k| k.group().map(str::to_owned));
+                            arm |= group_menu(ui, (&out.response, menu_id), &lang, (kind, g), (names, groups), &mut acts);
                         }
-                        if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), name), selected) {
-                            acts.push(Act::Run("style.object.apply", json!({"name": n})));
+                        StyleRow::Style(n) => {
+                            let copies = store.targets(&row, |k| k.style().filter(|n| duplicable(n)).map(str::to_owned));
+                            let editable = n != designcraft_doc::NO_OBJECT_STYLE;
+                            let name = style_text(&lang, n);
+                            let label = shown(n, current.as_ref().is_some_and(|(c, over)| c == n && *over));
+                            let menu = Menu::context(label, &out.response).id(menu_id).show(ui, |ui, _| {
+                                if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", name), true) {
+                                    acts.push(Act::ObjectOptions(n.clone()));
+                                }
+                                if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), name), selected) {
+                                    acts.push(Act::Run("style.object.apply", json!({"name": n})));
+                                }
+                                Divider::horizontal().show(ui);
+                                style_group_items(ui, &lang, kind, (names.as_slice(), copies.as_slice()), &kit.groups, &mut acts);
+                                if item(ui, "delete", tr("Delete Style…"), !names.is_empty()) {
+                                    acts.push(Act::Delete(kind, names.clone()));
+                                }
+                                Divider::horizontal().show(ui);
+                                item(ui, "select_by_name", tr(SELECT_BY_NAME), true)
+                            });
+                            arm |= menu.inner.unwrap_or(false);
                         }
-                        if several {
-                            let _ = MenuItem::new(tr("Duplicate Style"))
-                                .id_salt("duplicate".to_owned())
-                                .disabled_reason(tr(SELECT_ONE_TO_DUPLICATE))
-                                .show(ui);
-                            let _ =
-                                MenuItem::new(tr("Delete Style…")).id_salt("delete".to_owned()).disabled_reason(tr(SELECT_ONE_TO_DELETE)).show(ui);
-                        } else {
-                            if item(ui, "duplicate", tr("Duplicate Style"), editable) {
-                                acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
-                            }
-                            if item(ui, "delete", tr("Delete Style…"), !designcraft_doc::is_builtin_object_style(n)) {
-                                acts.push(Act::Delete("deleteObjectStyle", n.clone()));
-                            }
-                        }
-                        Divider::horizontal().show(ui);
-                        item(ui, "select_by_name", tr(SELECT_BY_NAME), true)
-                    });
-                    arm |= menu.inner.unwrap_or(false);
+                    }
                 }
                 arm |= empty_menu(ui, &lang, (list_id, &list_label), &out.response, empty_asked, out.menu.is_some());
                 if arm {
                     names_sel.arm(&ctx, list_id);
                 }
                 names_sel.keep(&ctx);
+                let picked = Picked::of(store, kind, current.as_ref().map(|(n, _)| n.as_str()));
                 Row::new().id_salt("object_styles_footer").fill_width().show(ui, |ui, _| {
-                    let opener = glyph_button(ui, "object_styles_menu_opener", "menu", &tr("Object Styles"), true, true);
-                    let _ =
-                        Menu::new(tr("Object Styles")).id_salt("object_styles_menu").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
-                            if item(ui, "new", tr("New Object Style…"), true) {
-                                acts.push(Act::ObjectNew);
-                            }
-                            if let Some((n, _)) = current.as_ref().filter(|(n, _)| n != designcraft_doc::NO_OBJECT_STYLE)
-                                && item(ui, "options", tr("Object Style Options…"), true)
-                            {
-                                acts.push(Act::ObjectOptions(n.clone()));
-                            }
-                            if let Some((n, _)) = current.as_ref().filter(|(n, _)| n != designcraft_doc::NO_OBJECT_STYLE)
-                                && item(ui, "duplicate_current", tr("Duplicate Style"), true)
-                            {
-                                acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
-                            }
-                            if item(ui, "delete_current", tr("Delete Style…"), deletable.is_some())
-                                && let Some(n) = &deletable
-                            {
-                                acts.push(Act::Delete("deleteObjectStyle", n.clone()));
-                            }
-                        });
+                    let label = menu_label(&lang, "Object Styles");
+                    let opener = glyph_button(ui, "object_styles_menu_opener", "menu", &label, true, true);
+                    let _ = Menu::new(label).id_salt("object_styles_menu").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+                        if item(ui, "new", tr("New Object Style…"), true) {
+                            acts.push(Act::ObjectNew);
+                        }
+                        if let Some((n, _)) = current.as_ref().filter(|(n, _)| n != designcraft_doc::NO_OBJECT_STYLE)
+                            && item(ui, "options", tr("Object Style Options…"), true)
+                        {
+                            acts.push(Act::ObjectOptions(n.clone()));
+                        }
+                        if item(ui, "delete_current", tr("Delete Style…"), deletable.is_some())
+                            && let Some(n) = &deletable
+                        {
+                            acts.push(Act::Delete(kind, vec![n.clone()]));
+                        }
+                        Divider::horizontal().show(ui);
+                        panel_group_items(ui, &lang, kind, &picked, &mut acts);
+                        Divider::horizontal().show(ui);
+                        save_item(ui, &lang, kind, true, &mut acts);
+                    });
                     clear |= glyph_button(ui, "object_styles_clear", "style-clear", &tr("Clear Overrides"), over, false).clicked() && over;
+                    if new_group_button(ui, &lang, "object_styles_new_group", true) {
+                        acts.push(Act::NewGroup(kind, picked.lead_group.clone().unwrap_or_default(), Vec::new()));
+                    }
                     let new = glyph_button(ui, "object_styles_new", "style-new", &tr("Create New Style"), true, false);
                     if new.clicked() {
                         create = Some(new.mods.alt);
@@ -684,7 +1029,7 @@ pub(super) mod framework {
             });
         });
         if let Some(n) = trash {
-            acts.push(Act::Delete("deleteObjectStyle", n));
+            acts.push(Act::Delete(kind, vec![n]));
         }
         if clear {
             acts.push(Act::Run("style.object.clearOverrides", json!({})));
@@ -695,6 +1040,7 @@ pub(super) mod framework {
             Some(_) => acts.push(Act::Run("style.object.create", json!({"name": "Object Style 1", "fromSelection": true}))),
             None => {}
         }
+        remember_opener(&ctx, list_id, acts.iter().any(Act::opens_dialog));
         finish(app, acts);
     }
 }

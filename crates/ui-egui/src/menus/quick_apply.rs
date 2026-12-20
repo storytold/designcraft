@@ -460,6 +460,12 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 /// dialog to ask for it, or without one they reset a setting. Each stays in the menu, panel or
 /// dialog that gives it the value (the workspace menus, Keyboard Shortcuts, Preferences…).
 const NOT_SEARCHED: &[&str] = &[
+    // A style panel's group and file commands: each acts on the kind of the panel it is run from.
+    "app.saveStyles",
+    "app.newStyleGroup",
+    "app.newGroupFromStyles",
+    "app.copyToGroup",
+    "app.deleteStyleGroup",
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
     // The Special Characters panel's view, which its menu sets.

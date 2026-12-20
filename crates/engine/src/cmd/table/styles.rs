@@ -249,7 +249,7 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     cell_style_fields(&mut cs, p, stroke, edges, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
-        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
+        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (designcraft_doc::StyleKind::Cell, &name))?;
         cs.name = name.clone();
         cs.shortcut = shortcut;
         d.styles_mut().cell.push(cs);
@@ -471,18 +471,18 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
     );
 }
 
-/// The `rename` of a style edit: the new name when it differs, checked. Built-in styles
-/// (`built_in`) keep their name, and no style takes a name in brackets.
-fn rename_param(p: &Value, name: &str, cmd: &str, kind: &str, built_in: &str, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
+/// The `rename` of a style edit: the new name when it differs, checked. Built-in styles keep
+/// their name (custom styles in brackets can be renamed), and no style takes a name in brackets.
+fn rename_param(p: &Value, name: &str, cmd: &str, kind: designcraft_doc::StyleKind, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
     let Some(new) = str_param(p, "rename").map(str::trim).filter(|n| *n != name) else { return Ok(None) };
-    if name == built_in {
-        return Err(bad(cmd, "built-in styles can't be renamed"));
+    if kind.is_builtin(name) {
+        return Err(bad(cmd, format!("`{name}` is built in and can't be renamed")));
     }
     if new.is_empty() || new.starts_with('[') {
         return Err(bad(cmd, format!("can't rename to `{new}`")));
     }
     if taken(new) {
-        return Err(bad(cmd, format!("a {kind} style named `{new}` already exists")));
+        return Err(bad(cmd, format!("a {} style named `{new}` already exists", kind.label())));
     }
     Ok(Some(new.to_string()))
 }
@@ -530,7 +530,7 @@ fn loops_back(name: &str, styles: &[(String, Option<String>)]) -> bool {
 
 /// Refuse a style edit whose final catalog has `name` based on itself: a rename to the name another
 /// style's missing base has, or a base that now loops. `styles` is the catalog after the edit.
-fn check_no_loop(cmd: &str, name: &str, styles: &[(String, Option<String>)]) -> Result<()> {
+pub(crate) fn check_no_loop(cmd: &str, name: &str, styles: &[(String, Option<String>)]) -> Result<()> {
     if loops_back(name, styles) { Err(bad(cmd, "based-on would create a cycle")) } else { Ok(()) }
 }
 
@@ -611,11 +611,11 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let rename = rename_param(&p, &name, ID, "cell", designcraft_doc::NO_CELL_STYLE, |n| d.styles.cell.iter().any(|c| c.name == n))?;
+        let rename = rename_param(&p, &name, ID, designcraft_doc::StyleKind::Cell, |n| d.styles.cell.iter().any(|c| c.name == n))?;
         check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         if let Some(sc) = &shortcut {
-            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
+            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (designcraft_doc::StyleKind::Cell, &name))?;
         }
         let before = Arc::clone(&d.styles);
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
@@ -628,7 +628,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Last: the cells just restyled carry the old name.
         if let Some(new) = &rename {
-            rename_cell_style(d, &name, new);
+            crate::cmd::style::kinds::rename_style_of(d, designcraft_doc::StyleKind::Cell, &name, new).map_err(|e| bad(ID, e))?;
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })
@@ -664,27 +664,9 @@ pub(crate) fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
     );
 }
 
-/// `style.cell.duplicate`: a copy of a cell style, under `to` or "<name> copy" (made unique).
+/// `style.cell.duplicate`: `style.duplicate` for one cell style → `{name}`.
 pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
-    const ID: &str = "style.cell.duplicate";
-    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
-    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
-    if to.is_some_and(|n| n.starts_with('[')) {
-        return Err(bad(ID, "can't copy to a built-in name"));
-    }
-    let base = to.map_or_else(|| format!("{} copy", name.trim_matches(['[', ']'])), str::to_string);
-    s.edit(|d, _| {
-        let mut copy = d.styles.cell.iter().find(|c| c.name == name).cloned().ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
-        copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
-        // A chord belongs to one style; the copy starts without one.
-        copy.shortcut = Default::default();
-        let made = copy.name.clone();
-        let mut after: Vec<_> = d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect();
-        after.push((made.clone(), copy.based_on.clone()));
-        check_no_loop(ID, &made, &after)?;
-        d.styles_mut().cell.push(copy);
-        Ok(json!({"name": made}))
-    })
+    crate::cmd::style::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Cell, "style.cell.duplicate")
 }
 
 /// Fill in the table style fields given in `p`; `null` removes an attribute from the style.
@@ -857,7 +839,7 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     table_style_fields(&mut ts, p, strokes, ID)?;
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|c| c.name == n), &base);
-        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
+        crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (designcraft_doc::StyleKind::Table, &name))?;
         ts.name = name.clone();
         ts.shortcut = shortcut;
         d.styles_mut().table.push(ts);
@@ -898,11 +880,11 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let shortcut = crate::cmd::style::shortcut::param(ID, p)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let rename = rename_param(&p, &name, ID, "table", designcraft_doc::BASIC_TABLE, |n| d.styles.table.iter().any(|t| t.name == n))?;
+        let rename = rename_param(&p, &name, ID, designcraft_doc::StyleKind::Table, |n| d.styles.table.iter().any(|t| t.name == n))?;
         check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         if let Some(sc) = &shortcut {
-            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
+            crate::cmd::style::shortcut::check_free(ID, &d.styles, sc, (designcraft_doc::StyleKind::Table, &name))?;
         }
         let before = Arc::clone(&d.styles);
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
@@ -917,7 +899,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Last: the tables just restyled carry the old name.
         if let Some(new) = &rename {
-            rename_table_style(d, &name, new);
+            crate::cmd::style::kinds::rename_style_of(d, designcraft_doc::StyleKind::Table, &name, new).map_err(|e| bad(ID, e))?;
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })
@@ -940,48 +922,9 @@ pub(crate) fn rename_table_style(d: &mut Document, from: &str, to: &str) {
     change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
 }
 
-/// `style.table.duplicate`: a copy of a table style, under `to` or "<name> copy" (made unique).
+/// `style.table.duplicate`: `style.duplicate` for one table style → `{name}`.
 pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
-    const ID: &str = "style.table.duplicate";
-    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
-    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
-    if to.is_some_and(|n| n.starts_with('[')) {
-        return Err(bad(ID, "can't copy to a built-in name"));
-    }
-    let base = to.map_or_else(|| format!("{} copy", name.trim_matches(['[', ']'])), str::to_string);
-    s.edit(|d, _| {
-        let mut copy = d.styles.table.iter().find(|t| t.name == name).cloned().ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
-        copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|t| t.name == n), &base);
-        // A chord belongs to one style; the copy starts without one.
-        copy.shortcut = Default::default();
-        let made = copy.name.clone();
-        let mut after: Vec<_> = d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect();
-        after.push((made.clone(), copy.based_on.clone()));
-        check_no_loop(ID, &made, &after)?;
-        d.styles_mut().table.push(copy);
-        Ok(json!({"name": made}))
-    })
-}
-
-/// `name` and `replaceWith` (default `default`) of a style deletion, checked, and whether the
-/// uses lose the deleted style's formatting: `preserveFormatting: false`, read only when the
-/// replacement is the built-in `default`.
-fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String, bool)> {
-    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing name"))?.to_string();
-    let repl = str_param(p, "replaceWith").unwrap_or(default).to_string();
-    if name == default {
-        return Err(bad(cmd, "built-in styles can't be deleted"));
-    }
-    if repl == name {
-        return Err(bad(cmd, "`replaceWith` can't be the deleted style"));
-    }
-    let preserve = match p.get("preserveFormatting") {
-        None => true,
-        Some(Value::Bool(keep)) => *keep,
-        Some(_) => return Err(bad(cmd, "`preserveFormatting` must be true or false")),
-    };
-    let strip = repl == default && !preserve;
-    Ok((name, repl, strip))
+    crate::cmd::style::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Table, "style.table.duplicate")
 }
 
 /// Deleting with Preserve Formatting off: the attributes the styles of `chain` (resolved, in the
@@ -1024,113 +967,112 @@ fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_d
     t.style.clear();
 }
 
-/// `style.cell.delete`: the cells using the style, the table styles naming it and the styles
-/// based on it take `replaceWith` (default [None], which keeps the cells' look unless
-/// `preserveFormatting` is false).
+/// `style.cell.delete`: `style.delete` for one cell style.
 pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
-    const ID: &str = "style.cell.delete";
-    let (name, repl, strip) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
-    s.edit(|d, _| {
-        let parent = d.styles.cell.iter().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?.based_on.clone();
-        if !d.styles.cell.iter().any(|c| c.name == repl) {
-            return Err(bad(ID, format!("no cell style `{repl}`")));
-        }
-        let chain: Vec<_> = d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())).collect();
-        // A replacement based on the deleted style, directly or through others, takes the deleted
-        // style's parent, so the styles based on the deleted one can be based on it.
-        let detach = descends_from(&repl, &name, &chain);
-        let before = Arc::clone(&d.styles);
-        let st = d.styles_mut();
-        if detach && let Some(r) = st.cell.iter_mut().find(|c| c.name == repl) {
-            r.based_on = parent.clone().filter(|b| *b != repl);
-        }
-        for c in st.cell.iter_mut().filter(|c| c.based_on.as_deref() == Some(name.as_str())) {
-            c.based_on = Some(repl.clone());
-        }
-        for t in &mut st.table {
-            for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
-                if region.as_deref() == Some(name.as_str()) {
-                    *region = Some(repl.clone());
-                }
-            }
-        }
-        st.cell.retain(|c| c.name != name);
-        // The built-in style is no style: the cells holding the deleted one keep their look, even
-        // when the built-in was edited. Any other replacement applies to them, keeping overrides.
-        let keep_look = repl == designcraft_doc::NO_CELL_STYLE;
-        // Every other cell whose styles resolve differently now (styles based on the deleted one,
-        // also beyond the resolver's depth from it) follows, keeping its overrides. Cells that had
-        // the deleted style as a region style keep their look too, unless formatting is stripped.
-        let follow =
-            Follow { cell: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), keep_cell_look: keep_look && !strip, ..Follow::default() };
-        follow_styles(d, &before, follow);
-        if keep_look {
-            let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
-            change_document_tables(
-                d,
-                |t| t.cells.iter().any(|c| c.style == name),
-                |t| {
-                    for cell in t.cells.iter_mut().filter(|c| c.style == name) {
-                        if strip {
-                            strip_cell_styles(std::slice::from_ref(&gone), cell);
-                        }
-                        cell.style.clear();
-                    }
-                },
-            );
-        }
-        ok()
-    })
+    crate::cmd::style::delete::delete_as(s, p, designcraft_doc::StyleKind::Cell, "style.cell.delete").map(|_| Value::Null)
 }
 
-/// `style.table.delete`: the tables using the style and the styles based on it take
-/// `replaceWith` (default [Basic Table], which keeps the tables' look unless `preserveFormatting`
-/// is false).
+/// `style.table.delete`: `style.delete` for one table style.
 pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
-    const ID: &str = "style.table.delete";
-    let (name, repl, strip) = delete_params(p, ID, designcraft_doc::BASIC_TABLE)?;
-    s.edit(|d, _| {
-        let parent = d.styles.table.iter().find(|t| t.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?.based_on.clone();
-        if !d.styles.table.iter().any(|t| t.name == repl) {
-            return Err(bad(ID, format!("no table style `{repl}`")));
+    crate::cmd::style::delete::delete_as(s, p, designcraft_doc::StyleKind::Table, "style.table.delete").map(|_| Value::Null)
+}
+
+/// Delete cell style `name`: the cells using it, the table styles naming it and the styles based
+/// on it take `repl`. [None] keeps the cells' look unless `strip` (Preserve Formatting off).
+pub(crate) fn delete_cell_style(d: &mut Document, name: &str, repl: &str, strip: bool) -> std::result::Result<(), String> {
+    let parent = d.styles.cell.iter().find(|c| c.name == name).ok_or_else(|| format!("no cell style `{name}`"))?.based_on.clone();
+    if !d.styles.cell.iter().any(|c| c.name == repl) {
+        return Err(format!("no cell style `{repl}`"));
+    }
+    let chain: Vec<_> = d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())).collect();
+    // A replacement based on the deleted style, directly or through others, takes the deleted
+    // style's parent, so the styles based on the deleted one can be based on it.
+    let detach = descends_from(repl, name, &chain);
+    let before = Arc::clone(&d.styles);
+    let st = d.styles_mut();
+    if detach && let Some(r) = st.cell.iter_mut().find(|c| c.name == repl) {
+        r.based_on = parent.clone().filter(|b| b != repl);
+    }
+    for c in st.cell.iter_mut().filter(|c| c.based_on.as_deref() == Some(name)) {
+        c.based_on = Some(repl.to_string());
+    }
+    for t in &mut st.table {
+        for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
+            if region.as_deref() == Some(name) {
+                *region = Some(repl.to_string());
+            }
         }
-        let chain: Vec<_> = d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())).collect();
-        let detach = descends_from(&repl, &name, &chain);
-        let before = Arc::clone(&d.styles);
-        let st = d.styles_mut();
-        if detach && let Some(r) = st.table.iter_mut().find(|t| t.name == repl) {
-            r.based_on = parent.clone().filter(|b| *b != repl);
-        }
-        for t in st.table.iter_mut().filter(|t| t.based_on.as_deref() == Some(name.as_str())) {
-            t.based_on = Some(repl.clone());
-        }
-        st.table.retain(|t| t.name != name);
-        if st.default_table == name {
-            st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.clone() };
-        }
-        // The built-in style is no style: the tables using the deleted one keep their look, even
-        // when the built-in was edited. Any other replacement applies to them, keeping overrides
-        // and directly applied cell styles.
-        let keep_look = repl == designcraft_doc::BASIC_TABLE;
-        // Every other table whose style resolves differently now follows, keeping its overrides.
-        follow_styles(d, &before, Follow { table: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
-        if keep_look {
-            let gone = before.resolve_table_style(&name);
-            change_document_tables(
-                d,
-                |t| t.style == name,
-                |t| {
+    }
+    st.cell.retain(|c| c.name != name);
+    // The built-in style is no style: the cells holding the deleted one keep their look, even
+    // when the built-in was edited. Any other replacement applies to them, keeping overrides.
+    let keep_look = repl == designcraft_doc::NO_CELL_STYLE;
+    // Every other cell whose styles resolve differently now (styles based on the deleted one,
+    // also beyond the resolver's depth from it) follows, keeping its overrides. Cells that had
+    // the deleted style as a region style keep their look too, unless formatting is stripped.
+    let follow = Follow { cell: Some((name, (!keep_look).then_some(repl))), keep_cell_look: keep_look && !strip, ..Follow::default() };
+    follow_styles(d, &before, follow);
+    if keep_look {
+        let gone = designcraft_doc::resolve_cell_style(&before.cell, name);
+        change_document_tables(
+            d,
+            |t| t.cells.iter().any(|c| c.style == name),
+            |t| {
+                for cell in t.cells.iter_mut().filter(|c| c.style == name) {
                     if strip {
-                        strip_table_style(&gone, &before.cell, t);
-                    } else {
-                        clear_region_names(&before, t);
+                        strip_cell_styles(std::slice::from_ref(&gone), cell);
                     }
-                    t.style.clear();
-                },
-            );
-        }
-        ok()
-    })
+                    cell.style.clear();
+                }
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Delete table style `name`: the tables using it and the styles based on it take `repl`.
+/// [Basic Table] keeps the tables' look unless `strip` (Preserve Formatting off).
+pub(crate) fn delete_table_style(d: &mut Document, name: &str, repl: &str, strip: bool) -> std::result::Result<(), String> {
+    let parent = d.styles.table.iter().find(|t| t.name == name).ok_or_else(|| format!("no table style `{name}`"))?.based_on.clone();
+    if !d.styles.table.iter().any(|t| t.name == repl) {
+        return Err(format!("no table style `{repl}`"));
+    }
+    let chain: Vec<_> = d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())).collect();
+    let detach = descends_from(repl, name, &chain);
+    let before = Arc::clone(&d.styles);
+    let st = d.styles_mut();
+    if detach && let Some(r) = st.table.iter_mut().find(|t| t.name == repl) {
+        r.based_on = parent.clone().filter(|b| b != repl);
+    }
+    for t in st.table.iter_mut().filter(|t| t.based_on.as_deref() == Some(name)) {
+        t.based_on = Some(repl.to_string());
+    }
+    st.table.retain(|t| t.name != name);
+    if st.default_table == name {
+        st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.to_string() };
+    }
+    // The built-in style is no style: the tables using the deleted one keep their look, even
+    // when the built-in was edited. Any other replacement applies to them, keeping overrides
+    // and directly applied cell styles.
+    let keep_look = repl == designcraft_doc::BASIC_TABLE;
+    // Every other table whose style resolves differently now follows, keeping its overrides.
+    follow_styles(d, &before, Follow { table: Some((name, (!keep_look).then_some(repl))), ..Follow::default() });
+    if keep_look {
+        let gone = before.resolve_table_style(name);
+        change_document_tables(
+            d,
+            |t| t.style == name,
+            |t| {
+                if strip {
+                    strip_table_style(&gone, &before.cell, t);
+                } else {
+                    clear_region_names(&before, t);
+                }
+                t.style.clear();
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Cells whose `style` is the name of their winning region style under `t`'s style in `styles`

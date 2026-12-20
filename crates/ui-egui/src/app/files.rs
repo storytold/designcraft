@@ -162,9 +162,11 @@ impl DesignApp {
         self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
     }
 
-    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`, `character`, `cell`,
-    /// `table`, `tableAndCell`, or empty for paragraph and character styles. A native dialog's answer opens the
-    /// dialog that chooses among the file's styles of those kinds; in a browser they all load when the file arrives.
+    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`, `character`, `object`,
+    /// `cell`, `table`, `tableAndCell`, or empty for paragraph and character styles. A native dialog's answer opens the
+    /// dialog that chooses among the file's styles of those kinds, with both definitions of each conflicting style read
+    /// once for its comparison; in a browser they all load when the file arrives. A file that can't be read gets an
+    /// alert.
     #[track_caller]
     pub fn pick_styles(&mut self, kind: &str) -> Result<Value, String> {
         designcraft_engine::cmd::has_doc(&self.session)?;
@@ -172,6 +174,7 @@ impl DesignApp {
             "" => &["paragraph", "character"],
             "paragraph" => &["paragraph"],
             "character" => &["character"],
+            "object" => &["object"],
             "cell" => &["cell"],
             "table" => &["table"],
             "tableAndCell" => &["table", "cell"],
@@ -183,32 +186,75 @@ impl DesignApp {
             return Ok(Value::Null);
         }
         self.ask_open("styles", file_dialogs::Bound::Document, move |app, path| {
-            let found = app.run("style.load.list", json!({"path": path}))?;
+            let found = app.run("style.load.list", json!({"path": path, "describe": true})).inspect_err(|e| app.report_styles_failed(e))?;
             let mut fields = json!({"path": path, "conflicts": "redefine"});
-            for k in ["paragraph", "character", "table", "cell"] {
+            for k in ["paragraph", "character", "object", "table", "cell"] {
                 fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
             }
-            // The styles load into the document active now; OK in another one is refused.
-            let mut d = dialogs::Dialog::new("loadStyles", fields);
-            d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
-            app.ui.dialog = Some(d);
+            // Bound to the document the listing compared against: OK loads into no other.
+            let mut dialog = dialogs::Dialog::new("loadStyles", fields);
+            dialog.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            app.ui.dialog = Some(dialog);
             Ok(Value::Null)
         })
     }
 
-    /// Says in the status bar how many styles the `style.load` result `done` brought in: they land
-    /// in panels away from the dialog or file request that loaded them.
-    pub(crate) fn status_loaded_styles(&mut self, done: &Value) {
-        let n: usize = ["paragraph", "character", "cell", "table"]
+    /// After a Load Styles from the window (the dialog's OK, a dropped or delivered file): the status line says how many
+    /// styles came, or, when none did, that the document's own definitions were kept (`kept`: the request kept some of
+    /// the document's styles over the incoming ones) or that the document already has them, and the polite live region
+    /// reads it; what the load could not keep (an IDML file's warnings, a shortcut not kept) opens an alert titled Load
+    /// Styles.
+    pub(crate) fn report_styles_loaded(&mut self, result: &Value, kept: bool) {
+        let n: usize = designcraft_doc::StyleKind::ALL
             .iter()
             .map(|kind| {
-                let r = &done[*kind];
-                let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
+                let r = &result[kind.id()];
+                let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, serde_json::Map::len);
                 len("added") + len("replaced") + len("renamed")
             })
             .sum();
-        let text = crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
-        self.status(text);
+        let text = if n == 0 && kept {
+            crate::i18n::tr(&self.ui.language, "No styles loaded: the existing definitions were kept").to_owned()
+        } else if n == 0 {
+            crate::i18n::tr(&self.ui.language, "No styles loaded: this document already has them").to_owned()
+        } else {
+            crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string())
+        };
+        self.status(text.clone());
+        self.ui.style_announcement = Some(text);
+        let lines: Vec<&str> = ["warnings", "shortcutsDropped"]
+            .iter()
+            .flat_map(|k| result[*k].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .filter(|line| !line.is_empty())
+            .collect();
+        if !lines.is_empty() {
+            self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Load Styles", "message": lines.join("\n")})));
+        }
+    }
+
+    /// A Load Styles that failed (the file can't be read, the load was refused): an alert with the reason.
+    pub(crate) fn report_styles_failed(&mut self, error: &str) {
+        self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Load Styles", "message": error})));
+    }
+
+    /// Save Styles… (`app.saveStyles {kind, path?}`): the document's styles of `kind`, with everything they need, to a
+    /// `.designcraft` file other documents load styles from. Without `path`, a save dialog asks where.
+    pub fn save_styles(&mut self, p: &Value) -> Result<Value, String> {
+        designcraft_engine::cmd::has_doc(&self.session)?;
+        let k = p.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let kind = designcraft_doc::StyleKind::parse(k).ok_or_else(|| format!("unknown kind `{k}`"))?;
+        let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_owned) else {
+            let p = p.clone();
+            return self.ask_save("Styles.designcraft", file_dialogs::Bound::Document, move |app, path| {
+                app.save_styles(&file_dialogs::with_path(&p, "path", path))
+            });
+        };
+        let saved = self.run("style.save", json!({"kinds": [kind.id()]}))?;
+        let bytes = designcraft_engine::cmd::base64_decode(saved["base64"].as_str().unwrap_or_default());
+        match self.services.write.as_mut() {
+            Some(write) => write(&path, &bytes).map(|_| json!({"path": path, "styles": saved["styles"].clone()})),
+            None => Err("no writer".into()),
+        }
     }
 
     /// Ask an asynchronous host (web) for files for `purpose`; they arrive through the inbox.
@@ -473,35 +519,48 @@ impl DesignApp {
         }
     }
 
+    /// `style.load` of a delivered file (`params`: its name and bytes) for the kinds `kind` asked for (`""` or
+    /// `":paragraph"`, `":character"`, `":object"`, `":cell"`, `":table"`, `":tableAndCell"`): paragraph and character
+    /// styles load as the command loads them by default; object, cell and table styles load by name, every one of the
+    /// kinds asked for.
+    fn load_delivered_styles(&mut self, kind: &str, mut params: Value) -> Result<Value, String> {
+        match kind {
+            ":paragraph" => params["character"] = json!([]),
+            ":character" => params["paragraph"] = json!([]),
+            ":object" | ":cell" | ":table" | ":tableAndCell" => {
+                let found = self.run("style.load.list", params.clone())?;
+                let names = |k: &str| -> Vec<String> {
+                    found[k].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()).map(str::to_string).collect()
+                };
+                params["paragraph"] = json!([]);
+                params["character"] = json!([]);
+                match kind {
+                    ":object" => params["object"] = json!(names("object")),
+                    ":cell" => params["cell"] = json!(names("cell")),
+                    ":table" => params["table"] = json!(names("table")),
+                    _ => {
+                        params["cell"] = json!(names("cell"));
+                        params["table"] = json!(names("table"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.run("style.load", params)
+    }
+
     /// Imports `file`; a placed one is added to the place cursor when `append`.
     fn import_file(&mut self, file: ImportedFile, append: bool) -> Result<Value, String> {
         let format = craft_file_formats::detect(&file.name, &file.bytes);
         if let Some(kind) = file.request.purpose.strip_prefix("styles") {
             self.activate_import_target(&file.request)?;
-            let mut params = json!({"name": file.name, "base64": designcraft_engine::cmd::base64_encode(&file.bytes)});
-            match kind {
-                ":paragraph" => params["character"] = json!([]),
-                ":character" => params["paragraph"] = json!([]),
-                ":cell" | ":table" | ":tableAndCell" => {
-                    // Cell and table styles load by name only: every one of the kinds asked for.
-                    let found = self.run("style.load.list", params.clone())?;
-                    let names = |k: &str| -> Vec<String> {
-                        found[k].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()).map(str::to_string).collect()
-                    };
-                    params["paragraph"] = json!([]);
-                    params["character"] = json!([]);
-                    if kind != ":table" {
-                        params["cell"] = json!(names("cell"));
-                    }
-                    if kind != ":cell" {
-                        params["table"] = json!(names("table"));
-                    }
-                }
-                _ => {}
+            let params = json!({"name": file.name, "base64": designcraft_engine::cmd::base64_encode(&file.bytes)});
+            let loaded = self.load_delivered_styles(kind, params);
+            match &loaded {
+                Ok(done) => self.report_styles_loaded(done, false),
+                Err(e) => self.report_styles_failed(e),
             }
-            let done = self.run("style.load", params)?;
-            self.status_loaded_styles(&done);
-            return Ok(done);
+            return loaded;
         }
         // A zipped package (a document with its Document Fonts) opens like the document.
         let layout = opens_as_document(&file.name)
@@ -1964,9 +2023,12 @@ mod load_styles_tests {
         app.settle_dialogs();
         let d = app.ui.dialog.as_mut().expect("the Load Styles dialog");
         let row = |name: &str, conflict: bool| json!({"name": name, "conflict": conflict});
+        // Each row's name and conflict; a conflicting row also carries both definitions for the comparison.
+        let rows =
+            |v: &Value| -> Vec<Value> { v.as_array().unwrap().iter().map(|r| json!({"name": r["name"], "conflict": r["conflict"]})).collect() };
         assert_eq!(d.id, "loadStyles");
-        assert_eq!(d.fields["paragraph"], json!([row("[Basic Paragraph]", false), row("Body", true), row("Head", false)]));
-        assert_eq!(d.fields["character"], json!([row("Lead", false)]));
+        assert_eq!(rows(&d.fields["paragraph"]), [row("[Basic Paragraph]", false), row("Body", true), row("Head", false)]);
+        assert_eq!(rows(&d.fields["character"]), [row("Lead", false)]);
         // Lead is unchecked; the rest loads, and Body takes the file's definition.
         d.fields["character"][0]["on"] = json!(false);
         dialogs::confirm(&mut app).unwrap();
@@ -2017,6 +2079,9 @@ mod load_styles_tests {
         let d = h.state().app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.fields["paragraph"][4]["on"], false);
         assert_eq!(d.fields["paragraph"][0], 1, "what is no style row stays as it is");
+        // With a row ticked again, OK reaches the load, which can't read the file.
+        let button = h.get_by_label("Select All").rect().center();
+        test_window::click_at(&mut h, button);
         assert!(dialogs::confirm(&mut h.state_mut().app).is_err(), "there is no file `x`");
     }
 
