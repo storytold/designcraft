@@ -2863,6 +2863,15 @@ fn proportional_fitting_contains_the_selected_anchored_image() {
     assert!((picture.width() / picture.height() - 2.0).abs() < 1e-8);
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(object(&app).item.content, before.item.content);
+
+    let layer = before.item.layer.0;
+    for (flag, unavailable) in [("locked", true), ("visible", false)] {
+        app.run("layer.set", json!({"id": layer, flag: unavailable})).unwrap();
+        assert!(app.session.doc().unwrap().selection.anchored.is_some());
+        assert!(!menu_enabled(&app, "fit.contentProportionally"));
+        app.run("layer.set", json!({"id": layer, flag: !unavailable})).unwrap();
+        assert!(menu_enabled(&app, "fit.contentProportionally"));
+    }
 }
 
 #[test]

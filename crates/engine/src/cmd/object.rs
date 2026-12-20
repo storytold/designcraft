@@ -4040,9 +4040,7 @@ fn fit_ref_param(p: &Value) -> Result<Option<usize>> {
 }
 
 fn fit_enabled(s: &Session) -> std::result::Result<(), String> {
-    if s.active()
-        .is_some_and(|st| st.selection.anchored.and_then(|a| st.doc.story(a.story)?.objects.get(a.index)).is_some_and(|o| o.item.graphic().is_some()))
-    {
+    if s.active().and_then(|st| st.selection.anchored).is_some_and(|anchor| super::anchored::fit_available(s, anchor)) {
         return Ok(());
     }
     has_selection(s)

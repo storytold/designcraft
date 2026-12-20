@@ -344,6 +344,11 @@ fn check_unlocked(s: &Session, sid: StoryId, k: usize, cmd: &str) -> Result<()> 
     Ok(())
 }
 
+pub(super) fn fit_available(s: &Session, anchor: AnchoredSel) -> bool {
+    s.active().and_then(|st| st.doc.story(anchor.story)?.objects.get(anchor.index)).is_some_and(|object| object.item.graphic().is_some())
+        && matches!(is_locked(s, anchor.story, anchor.index), Ok(false))
+}
+
 pub(super) fn fit_graphic(s: &mut Session, anchor: AnchoredSel) -> Result<Value> {
     const CMD: &str = "object.fit";
     check_unlocked(s, anchor.story, anchor.index, CMD)?;
