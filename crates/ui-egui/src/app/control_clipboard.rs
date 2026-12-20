@@ -65,9 +65,22 @@ fn swap_clipboard_services(a: &mut Services, b: &mut Services) {
 }
 
 impl DesignApp {
-    /// Whether pastes under control read the control clipboard.
-    pub(super) fn control_clipboard_routed(&self) -> bool {
-        self.control_clipboard.routed
+    /// What a command is run with once Paste has read its clipboard: the system clipboard for the
+    /// person's runs, the control clipboard for control's once a script set it, none otherwise.
+    /// `Err` is the finished result of a paste that became another command or found nothing.
+    pub(super) fn paste_input(&mut self, id: &str, params: Value, system_clipboard: bool) -> Result<(Value, Vec<String>), Result<Value, String>> {
+        let pasted = if system_clipboard {
+            self.with_system_clipboard(id, params)
+        } else if self.control_clipboard.routed {
+            self.with_control_clipboard(id, params)
+        } else {
+            return Ok((params, Vec::new()));
+        };
+        match pasted {
+            Pasted::Params { params, dropped } => Ok((params, dropped)),
+            Pasted::Image(image) => Err(self.paste_clipboard_image(image)),
+            Pasted::Nothing => Err(self.nothing_to_paste()),
+        }
     }
 
     /// [`Self::with_system_clipboard`] over the control clipboard.
