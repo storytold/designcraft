@@ -182,10 +182,10 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     // A selection of only markers (a footnote's or endnote's reference, a page number marker) has no plain text. The
     // system clipboard still needs some, or Paste never comes back to paste this copy: U+FFFC (object replacement
     // character).
-    let table = lone_table(&slice).filter(|_| t.cell.is_none());
+    let lone = lone_table(&slice);
     // A table on its own gives other apps its cells, as a copy of a cell range does: its plain
     // text holds only the anchor marker.
-    let text = table
+    let text = lone
         .as_deref()
         .map(cells_copy::tabbed_text)
         .filter(|t| !t.is_empty())
@@ -194,8 +194,13 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     // Anchored text frames take their stories along, and graphics their files.
     let source = text_source(&st.doc, &slice);
     let slice = Arc::new(slice);
-    s.copied_table =
-        table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table, cut_out: false });
+    s.copied_table = lone.filter(|_| t.cell.is_none()).map(|table| crate::clipboard::TableCopy {
+        slice: slice.clone(),
+        doc: st.doc.clone(),
+        story: t.story,
+        table,
+        cut_out: false,
+    });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     s.copied_tracks = None;
     Ok(Some(text))

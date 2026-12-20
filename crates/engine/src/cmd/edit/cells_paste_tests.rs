@@ -131,6 +131,20 @@ fn a_whole_table_copy_gives_other_apps_its_cells() {
     assert_eq!(grid, texts(&tbl(&s, sid, tid)), "one field per cell: {text:?}");
 }
 
+/// A table nested in a cell gives other apps its cells too, not the anchor stand-in.
+#[test]
+fn a_whole_nested_table_copy_gives_other_apps_its_cells() {
+    let (mut s, _, _) = table(2, 2);
+    let inner = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        s.execute("table.setCell", &json!({"table": inner, "row": r, "col": c, "text": format!("n{r}{c}")})).unwrap();
+    }
+    s.execute("table.select", &json!({"table": inner, "rows": [0, 1], "cols": [0, 1]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!text.contains('\u{FFFC}'), "{text:?}");
+    assert!(["n00", "n01", "n10", "n11"].iter().all(|t| text.contains(t)), "{text:?}");
+}
+
 /// Cut takes the range grown over merged cells, as Copy does, and empties all of it.
 #[test]
 fn cut_empties_every_cell_it_copied_and_nothing_else() {
