@@ -241,6 +241,7 @@ fn reset_edge(edge: &CellStrokeAttrs, cell: &mut Cell, i: usize, blank: &Cell) {
     if same_stroke(&cell.strokes[i], &blank.strokes[i]) {
         cell.border_overrides[i] = blank.border_overrides[i];
         cell.stroke_defined[i] = blank.stroke_defined[i];
+        cell.stroke_priorities[i] = blank.stroke_priorities[i];
     }
 }
 
