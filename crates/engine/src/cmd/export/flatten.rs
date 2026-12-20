@@ -169,7 +169,9 @@ fn level_effects(it: &designcraft_doc::Item) -> bool {
 /// A copy of `d` where spread-level objects with soft effects, on themselves or on an object
 /// inside them, are 300 ppi images of their whole appearance (transparent around them, so they
 /// composite over what's behind). Objects in `skip` stay as they are, and so do objects holding a
-/// frame of a threaded story. Parent items are drawn by the PDF writer, without these effects.
+/// frame of a threaded story or a printed button or form field (an image has no widget, so the
+/// PDF writer draws such an object, without these effects). Parent items are drawn by the PDF
+/// writer, without these effects.
 pub(super) fn rasterize_effects(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -183,7 +185,27 @@ fn effects_image(
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
     it: &designcraft_doc::Item,
 ) -> bool {
-    raster_effects_within(it) && !threaded_within(d, it, 0) && !skip.contains_key(&it.id)
+    raster_effects_within(it) && !threaded_within(d, it, 0) && !interactive_within(it) && !skip.contains_key(&it.id)
+}
+
+/// Spread objects whose soft or level effects stay undrawn because the object holds a button or
+/// form field, which an effects image would lose: the export says so.
+pub(super) fn interactive_effects_kept(
+    d: &designcraft_doc::Document,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+) -> usize {
+    d.spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .filter(|it| !it.hidden && !skip.contains_key(&it.id) && raster_effects_within(it) && interactive_within(it))
+        .count()
+}
+
+/// Whether `it` or an object a printing render draws inside it is a button or form field.
+fn interactive_within(it: &designcraft_doc::Item) -> bool {
+    let mut found = false;
+    walk_printed(it, &mut |x| found |= x.button.is_some() || x.form_field.is_some());
+    found
 }
 
 /// Whether `it` or an object a printing render draws inside it has [`raster_effects`]: the PDF
@@ -440,14 +462,16 @@ fn rasterize_where_with_links(
         let opts = designcraft_render::RenderOptions { paper: false, background: None, printing_only: true, ..Default::default() };
         let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(si), xf: designcraft_geom::Affine::IDENTITY }];
         let mut img = rr.render(&solo, cache, &placed, (w, h), view, &opts);
-        if backdrop && let Some(pos) = d.spreads[si].items.iter().position(|x| x.id == id) {
-            // The spread up to the object, without it and with it (its blend mode included).
-            let mut stack = |upto: usize| {
-                let mut below = d.clone();
-                std::sync::Arc::make_mut(&mut below.spreads[si]).items.truncate(upto);
-                rr.render(&below, cache, &placed, (w, h), view, &opts)
+        if backdrop {
+            // What the spread draws up to the object, without it and with it (its blend mode
+            // included).
+            let above = drawn_above(d, si, id);
+            let mut stack = |hidden: Vec<ItemId>| {
+                let opts = designcraft_render::RenderOptions { hidden, ..opts.clone() };
+                rr.render(d, cache, &placed, (w, h), view, &opts)
             };
-            let (under, over) = (stack(pos), stack(pos + 1));
+            let under = stack(above.iter().copied().chain([id]).collect());
+            let over = stack(above);
             img = matte(&img, &under, &over);
         }
         let aid = AssetId(out.alloc());
@@ -508,6 +532,24 @@ fn rasterize_where_with_links(
         }
     }
     (Some(out), n)
+}
+
+/// The items spread `si` draws after its item `id`, in the renderer's order (layers back to
+/// front; within a layer, the shown parent items first, then the spread's items in order): the
+/// spread's items later in its layer or on a layer above it, and the parent items on a layer above.
+fn drawn_above(d: &designcraft_doc::Document, si: usize, id: designcraft_doc::ItemId) -> Vec<designcraft_doc::ItemId> {
+    let sp = &d.spreads[si];
+    let Some(pos) = sp.items.iter().position(|x| x.id == id) else { return Vec::new() };
+    // `doc.layers` lists layers front to back. An item on a layer not in the list isn't drawn.
+    let rank = |l: designcraft_doc::LayerId| d.layers.iter().position(|x| x.id == l);
+    let own = rank(sp.items[pos].layer);
+    let in_front = |l| rank(l) < own;
+    let mut out: Vec<_> =
+        sp.items.iter().enumerate().filter(|(i, x)| in_front(x.layer) || (*i > pos && x.layer == sp.items[pos].layer)).map(|(_, x)| x.id).collect();
+    for pi in 0..sp.pages.len() {
+        out.extend(d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi).iter().filter(|s| in_front(s.item.layer)).map(|s| s.item.id));
+    }
+    out
 }
 
 /// Whether a blend mode inside `it`'s object level blends with what's behind `it`: a fill,

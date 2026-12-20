@@ -242,7 +242,13 @@ fn inspect_item(doc: &Document, it: &Item, opts: &RenderOptions, depth: usize, t
     if it.hidden || opts.hidden.contains(&it.id) || opts.printing_only && it.nonprinting {
         return true;
     }
-    let mut levels = crate::fx::PART_LEVELS.into_iter().filter_map(|l| crate::fx::level_of(it, l));
+    // As drawing does, a Fill level with no fill and a Stroke level with no stroke paint nothing.
+    let paints = |l: &designcraft_doc::Level| match l {
+        designcraft_doc::Level::Fill => !it.fill.is_none(),
+        designcraft_doc::Level::Stroke => !it.stroke.is_none(),
+        _ => true,
+    };
+    let mut levels = crate::fx::PART_LEVELS.into_iter().filter(paints).filter_map(|l| crate::fx::level_of(it, l));
     if depth >= 64
         || !supported(it.blend)
         || !effects_supported(&it.effects)
@@ -861,5 +867,22 @@ mod tests {
         doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow.mode = DcBlend::Multiply;
         draw(&doc, &mut renderer);
         assert!(renderer.cmyk_passes > 0, "a separable inner shadow keeps the ink passes");
+    }
+
+    /// With no fill the Fill level draws nothing, so its effect's mode doesn't take the spread
+    /// off the ink passes.
+    #[test]
+    fn an_effect_mode_on_a_level_that_paints_nothing_keeps_the_ink_passes() {
+        let mut doc = document();
+        let id = dodge(&mut doc, SpreadRef::Doc(0));
+        let it = doc.item_mut(id).unwrap();
+        it.fill = Fill::none();
+        let shadow = &mut it.levels.fill.effects.inner_shadow;
+        shadow.on = true;
+        shadow.mode = DcBlend::Hue;
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        draw(&doc, &mut renderer);
+        assert!(renderer.cmyk_passes > 0, "the unpainted Fill level's Hue inner shadow must not force the RGB approximation");
     }
 }

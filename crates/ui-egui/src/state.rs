@@ -718,6 +718,10 @@ pub struct UiState {
     /// start of either is told from its continuation (`follow_effects_level`).
     #[serde(skip)]
     pub(crate) effects_level_seen: (bool, bool),
+    /// The document (its `identity_epoch`) the Effects level state belongs to: another document, or the same one
+    /// closed and reopened, starts again at Object.
+    #[serde(skip)]
+    pub(crate) effects_level_doc: Option<u64>,
 }
 
 impl Default for UiState {
@@ -856,6 +860,7 @@ impl Default for UiState {
             effects_levels: vec![designcraft_doc::Level::Object],
             effects_levels_anchor: None,
             effects_level_seen: (false, false),
+            effects_level_doc: None,
         }
     }
 }
@@ -881,8 +886,14 @@ impl UiState {
     /// selection starts (`text`), to Graphic when a content selection starts (`content`), and to Object (or the only
     /// level there is) when the selection lacks the current one. A change leaves that level the only one selected;
     /// otherwise the selected levels the selection lacks drop out. True when the level changed, for the panel to say so.
-    pub(crate) fn follow_effects_level(&mut self, text: bool, content: bool, available: &[designcraft_doc::Level]) -> bool {
+    /// In another document than last time (`doc`, its `identity_epoch`) the state starts over at Object, unannounced.
+    pub(crate) fn follow_effects_level(&mut self, doc: Option<u64>, text: bool, content: bool, available: &[designcraft_doc::Level]) -> bool {
         use designcraft_doc::Level;
+        if doc != self.effects_level_doc {
+            self.effects_level_doc = doc;
+            self.select_effects_level(Level::Object);
+            self.effects_level_seen = (false, false);
+        }
         let before = self.effects_level;
         let (was_text, was_content) = self.effects_level_seen;
         self.effects_level_seen = (text, content);
@@ -1032,4 +1043,25 @@ pub struct Perf {
     pub frame_ms: f64,
     pub render_ms: f64,
     pub fps: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UiState;
+    use designcraft_doc::Level;
+
+    /// The Effects level is session state of one open document: the same document keeps the chosen level, and
+    /// another one (or the same file closed and reopened, which gets a new identity) starts at Object.
+    #[test]
+    fn the_effects_level_starts_at_object_in_another_document() {
+        let mut ui = UiState::default();
+        let all = [Level::Object, Level::Stroke, Level::Fill, Level::Text];
+        ui.follow_effects_level(Some(1), false, false, &all);
+        ui.select_effects_level(Level::Fill);
+        assert!(!ui.follow_effects_level(Some(1), false, false, &all));
+        assert_eq!(ui.effects_level, Level::Fill, "the same document keeps the chosen level");
+        assert!(!ui.follow_effects_level(Some(2), false, false, &all), "the reset is not announced as a level change");
+        assert_eq!(ui.effects_level, Level::Object);
+        assert_eq!(ui.effects_levels, vec![Level::Object]);
+    }
 }

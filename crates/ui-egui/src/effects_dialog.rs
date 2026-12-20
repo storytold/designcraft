@@ -181,7 +181,8 @@ pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
     if let Some(info) = levels_info(app) {
         let (text, content) =
             app.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
-        app.ui.follow_effects_level(text, content, &info.available);
+        let doc = app.session.active().map(|st| st.identity_epoch);
+        app.ui.follow_effects_level(doc, text, content, &info.available);
     }
     let level = app.ui.effects_level;
     open_at(app, Some(page), level)
@@ -220,6 +221,7 @@ pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<
             (l.id().to_owned(), json!({"opacity": t.opacity, "blend": t.blend.label(), "fx": effects_json(&t.effects)}))
         })
         .collect();
+    let asked = page.is_some();
     let page = match page {
         Some(page) => PAGES.iter().find(|p| p.0 == page).map_or("transparency", |p| p.0),
         None => it.transparency(level).and_then(|t| first_page(&t.effects)).unwrap_or("transparency"),
@@ -234,7 +236,11 @@ pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<
     if let Some(fx) = d.fields.get_mut("fx") {
         turn_on(fx, page);
     }
-    mark_forced(&mut d, page, true);
+    // A page the caller asked for turns its effect on for every object; the page shown by
+    // default is one the first object already has on, which the others keep as they are.
+    if asked {
+        mark_forced(&mut d, page, true);
+    }
     crate::dialogs::replace_dialog(app, d);
     Ok(())
 }
@@ -1212,6 +1218,20 @@ mod tests {
         assert_eq!(params(&d)["levels"]["fill"]["effects"], json!({"dropShadow": {"on": true}}));
         mark_forced(&mut d, "dropShadow", false);
         assert!(!changes(&params(&d)), "switching it off again forgets the choice");
+    }
+
+    /// Opened with no page, the dialog shows the first object's first effect; leaving it untouched
+    /// sends nothing, so the other objects don't get that effect.
+    #[test]
+    fn the_page_shown_by_default_is_not_sent_as_turned_on() {
+        let (mut app, a) = app_with_frame();
+        let b = app.run("frame.create", json!({"rect": [400, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.dropShadow", json!({"ids": [a], "on": true})).unwrap();
+        app.run("selection.set", json!({"ids": [a, b]})).unwrap();
+        open_at(&mut app, None, Level::Object).unwrap();
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.fields["page"], json!("dropShadow"), "the dialog shows the first object's shadow");
+        assert!(!changes(&params(d)), "an untouched draft changes nothing: {}", params(d));
     }
 
     fn app_with_frame() -> (DesignApp, u64) {
