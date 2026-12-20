@@ -174,15 +174,17 @@ fn book_button_id(app: &DesignApp, ui: &egui::Ui, salt: &'static str) -> egui::I
 }
 
 fn book_action(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str, enabled: bool) -> bool {
+    book_action_focus(app, ui, salt, label, enabled, false)
+}
+
+/// `book_action`; with `focus`, the button takes the focus in this pass through the framework's one-shot request. A bare
+/// egui focus request loses to the framework's own focus record, which still names the control that just went away.
+fn book_action_focus(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str, enabled: bool, focus: bool) -> bool {
     use craft_ui_widgets::contract::{Props as _, Show as _};
     let id = book_button_id(app, ui, salt);
-    craft_ui_widgets::buttons::Button::new(label.to_owned())
-        .painted(label.to_owned())
-        .id(id)
-        .tooltip(label.to_owned())
-        .enabled(enabled)
-        .show(ui)
-        .clicked()
+    let button = craft_ui_widgets::buttons::Button::new(label.to_owned()).painted(label.to_owned()).id(id).tooltip(label.to_owned()).enabled(enabled);
+    let button = if focus { button.request_focus(craft_ui_widgets::runtime::focus::FocusRequest::Take) } else { button };
+    button.show(ui).clicked()
 }
 
 /// Set by Close Book: the next frame focuses Open….
@@ -403,11 +405,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             if book_button(app_ref, ui, "book_new", &tr("New Book…")) {
                 acts.push(BookAction::New);
             }
-            if focus_open {
-                let id = book_button_id(app_ref, ui, "book_open");
-                ui.memory_mut(|m| m.request_focus(id));
-            }
-            if book_button(app_ref, ui, "book_open", &tr("Open…")) {
+            if book_action_focus(app_ref, ui, "book_open", &tr("Open…"), true, focus_open) {
                 acts.push(BookAction::Open);
             }
             if info.is_some() {
