@@ -108,7 +108,9 @@ pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, acti
                 let label = designcraft_engine::find_command(id).map_or(id, |c| c.label);
                 if MenuItem::new(row_label(tr(lang, label))).show(ui).ran {
                     pick = Some(match (id, tag) {
-                        ("spelling.addWord", Some(tag)) if *dictionaries => Pick::Run("dictionary.addWord".into(), json!({"word": word, "language": tag})),
+                        ("spelling.addWord", Some(tag)) if *dictionaries => {
+                            Pick::Run("dictionary.addWord".into(), json!({"word": word, "language": tag}))
+                        }
                         ("spelling.ignoreWord", Some(tag)) => Pick::Run(id.into(), json!({"word": word, "language": tag})),
                         _ => Pick::Run(id.into(), json!({"word": word})),
                     });

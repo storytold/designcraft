@@ -13,6 +13,7 @@ pub mod atomic;
 pub mod autosize;
 pub mod clipboard;
 pub mod cmd;
+pub mod dictionaries;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
 pub mod dtd;

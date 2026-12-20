@@ -14,8 +14,8 @@ use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, ItemSource
 use craft_theme::variant::Tone;
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::contract::{
-    Bind, CollectionEvent, ColumnSpec, Entry, Props as _, ReorderMove, ReorderRule, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing,
+    Bind, CollectionEvent, ColumnSpec, Entry, Props as _, ReorderMove, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::Field;
@@ -197,9 +197,7 @@ fn opening_language(app: &mut DesignApp) -> String {
         .then(|| app.session.execute("type.selectionAttrs", &json!({})).ok())
         .flatten()
         .and_then(|a| a.get("chars").and_then(|c| c.get("language")).and_then(Value::as_str).map(str::to_owned));
-    let name = at_selection.or_else(|| {
-        app.session.active().map(|st| st.doc.styles.resolve_para(&designcraft_doc::ParaFormat::default()).1.language)
-    });
+    let name = at_selection.or_else(|| app.session.active().map(|st| st.doc.styles.resolve_para(&designcraft_doc::ParaFormat::default()).1.language));
     name.as_deref().and_then(designcraft_doc::language_tag).map_or_else(|| "*".to_owned(), str::to_lowercase)
 }
 
@@ -486,13 +484,7 @@ fn move_entry(app: &mut DesignApp, d: &mut Dialog, lang: &str, entry: &Listed, t
 
 /// Runs `command` once a file dialog answered, then reads the store again into the open Preferences and says what
 /// happened there (`said`), selecting `select`. A refusal shows on the page.
-fn after_pick(
-    app: &mut DesignApp,
-    command: &str,
-    params: Value,
-    select: Option<String>,
-    said: impl FnOnce(&str) -> String,
-) -> Result<Value, String> {
+fn after_pick(app: &mut DesignApp, command: &str, params: Value, select: Option<String>, said: impl FnOnce(&str) -> String) -> Result<Value, String> {
     let ran = app.run(command, params);
     let Some(mut d) = app.ui.dialog.take_if(|d| d.id == "preferences") else { return ran.map(|_| Value::Null) };
     let lang = app.ui.language.clone();
@@ -555,9 +547,7 @@ fn installed_rows(d: &Dialog) -> Vec<Installed> {
     let Some(v) = d.fields.get(INSTALLED) else { return Vec::new() };
     let v = v.get("languages").unwrap_or(v);
     match v {
-        Value::Array(rows) => {
-            rows.iter().filter_map(|r| Some(Installed::read(r.get("language").or_else(|| r.get("tag"))?.as_str()?, r))).collect()
-        }
+        Value::Array(rows) => rows.iter().filter_map(|r| Some(Installed::read(r.get("language").or_else(|| r.get("tag"))?.as_str()?, r))).collect(),
         Value::Object(map) => map.iter().filter(|(_, r)| r.is_object()).map(|(language, r)| Installed::read(language, r)).collect(),
         _ => Vec::new(),
     }

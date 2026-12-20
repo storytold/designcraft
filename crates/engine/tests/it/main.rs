@@ -37,6 +37,8 @@ mod save_readability;
 mod save_state_atomicity;
 #[cfg(not(target_arch = "wasm32"))]
 mod scripting_guide;
+#[cfg(not(target_arch = "wasm32"))]
+mod settings_lock;
 mod stroke_tint_range;
 mod table_layout;
 mod text_decorations;
@@ -44,6 +46,8 @@ mod text_frame_options_enabled;
 mod text_insert_memory;
 mod text_thread_regressions;
 mod thread_color_safety;
+#[cfg(not(target_arch = "wasm32"))]
+mod user_dictionaries;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod save_conflict;

@@ -338,7 +338,8 @@ mod imp {
                 }
             }
             if s.kind == Kind::Hyphenation
-                && let Some(error) = hyphenation.iter().find(|h| h.file.file_name().is_some_and(|f| f.to_string_lossy() == s.name)).and_then(|h| h.error.clone())
+                && let Some(error) =
+                    hyphenation.iter().find(|h| h.file.file_name().is_some_and(|f| f.to_string_lossy() == s.name)).and_then(|h| h.error.clone())
             {
                 warnings.push(format!("{} can't be read: {error}", s.name));
             }
@@ -362,7 +363,8 @@ mod imp {
             return Err(refuse("This dictionary comes from the app; remove it there."));
         }
         let path = Path::new(given);
-        let name = path.file_name().and_then(|n| n.to_str()).and_then(base_name).ok_or_else(|| refuse(format!("{given} isn't an installed dictionary")))?;
+        let name =
+            path.file_name().and_then(|n| n.to_str()).and_then(base_name).ok_or_else(|| refuse(format!("{given} isn't an installed dictionary")))?;
         // A bare name is a file in the folder; a path must lead into the folder.
         if path.parent().is_some_and(|dir| !dir.as_os_str().is_empty()) {
             let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
@@ -445,7 +447,9 @@ mod imp {
             // Spelling: the file read now, else the first candidate (the automatic choice).
             let reading = in_use.iter().find(|(l, _)| *l == lang).and_then(|(_, f)| f.clone()).or_else(|| craft_proof::pack_dictionary_file(lang));
             let spelling_choice = match &reading {
-                Some(file) => listed(DictionaryKind::Spelling).find(|c| c.file.as_ref() == Some(file)).or_else(|| listed(DictionaryKind::Spelling).next()),
+                Some(file) => {
+                    listed(DictionaryKind::Spelling).find(|c| c.file.as_ref() == Some(file)).or_else(|| listed(DictionaryKind::Spelling).next())
+                }
                 None => listed(DictionaryKind::Spelling).find(|c| c.source == DictionarySource::BuiltIn),
             };
             let mut spelling = json!({"source": spelling_choice.map(|c| source_name(c.source))});
@@ -469,7 +473,11 @@ mod imp {
                 },
             };
             let tag = lang.tag().to_ascii_lowercase();
-            if let Some(error) = hyphenation.iter().find(|h| h.error.is_some() && (h.locale == tag || designcraft_doc::language_subtag(&h.locale) == tag)).and_then(|h| h.error.clone()) {
+            if let Some(error) = hyphenation
+                .iter()
+                .find(|h| h.error.is_some() && (h.locale == tag || designcraft_doc::language_subtag(&h.locale) == tag))
+                .and_then(|h| h.error.clone())
+            {
                 hyph["error"] = json!(error);
             }
             languages.push(json!({"language": tag, "spelling": spelling, "hyphenation": hyph}));

@@ -25,7 +25,8 @@ use crate::DesignApp;
 mod dictionary;
 
 pub(crate) use dictionary::{
-    MISSING_DICTIONARIES, WORD_LIST_CHOICE, confirm_word_list_choice, dictionary_fields, note_window_focus, notice_missing_dictionaries, offer_word_list_choice,
+    MISSING_DICTIONARIES, WORD_LIST_CHOICE, confirm_word_list_choice, dictionary_fields, note_window_focus, notice_missing_dictionaries,
+    offer_word_list_choice,
 };
 
 /// Edit › Preferences. It opens as wide as the native window was, so the options pane has room beside the list.
@@ -1019,8 +1020,10 @@ mod tests {
     #[test]
     fn alt_up_moves_a_user_dictionary_and_says_where_it_went() {
         let settings = tempfile::tempdir().unwrap();
-        designcraft_engine::cmd::spelling::use_settings_dictionaries(Some(settings.path().to_path_buf()));
         let mut app = with_preferences("dictionary");
+        // A store of this session's own: the process-wide default store stays as other tests expect it.
+        let store = designcraft_engine::dictionaries::DictionaryStore::open(settings.path());
+        app.session.set_dictionary_store(Some(std::sync::Arc::new(std::sync::Mutex::new(store))));
         for name in ["Shared", "Clients"] {
             let path = settings.path().join(format!("{name}.txt"));
             app.run("dictionary.new", json!({"language": "fr", "path": path})).unwrap();
@@ -1053,7 +1056,6 @@ mod tests {
         let at = |list: &[String]| list.iter().position(|n| n == "Clients");
         assert!(at(&after) < at(&before), "Clients moves up: {before:?} → {after:?}");
         assert!(said.iter().any(|a| a.starts_with("Clients moved to position")), "the move is announced: {said:?}");
-        designcraft_engine::cmd::spelling::use_settings_dictionaries(None);
     }
 
     /// The word-list question after an open starts on Keep Both (Document First): Enter and Escape keep the document

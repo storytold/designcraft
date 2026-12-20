@@ -3,13 +3,9 @@
 //! restart, until it is removed.
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use designcraft_engine::Session;
 use serde_json::{Value, json};
-
-/// The settings folder is one for the process: one test at a time sets it.
-static SETTINGS: Mutex<()> = Mutex::new(());
 
 /// A fresh settings folder (`settings`) beside a folder for the files to install (`files`), with
 /// the settings folder in use.
@@ -19,7 +15,7 @@ fn folders(name: &str) -> (PathBuf, PathBuf) {
     let (settings, files) = (base.join("settings"), base.join("files"));
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::create_dir_all(&files).unwrap();
-    designcraft_engine::cmd::spelling::use_settings_dictionaries(Some(settings.clone()));
+    let _ = designcraft_engine::cmd::spelling::use_settings_dictionaries(Some(settings.clone()));
     (settings, files)
 }
 
@@ -54,14 +50,17 @@ fn install(s: &mut Session, path: &Path) -> Result<Value, String> {
 
 #[test]
 fn an_archive_stays_inside_the_dictionaries_folder_and_its_caps() {
-    let _one = SETTINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = crate::settings_lock::hold();
     let (settings, files) = folders("hostile");
     let dictionaries = settings.join("dictionaries");
     let mut s = Session::new();
 
     // Entry names with a path are taken by their file name, inside the folder; others are left out.
     let escaping = files.join("escaping.zip");
-    archive(&escaping, &[("../x.aff", b"SET UTF-8\n".as_slice()), ("../x.dic", b"1\nzorbel\n".as_slice()), ("../../README.txt", b"read me".as_slice())]);
+    archive(
+        &escaping,
+        &[("../x.aff", b"SET UTF-8\n".as_slice()), ("../x.dic", b"1\nzorbel\n".as_slice()), ("../../README.txt", b"read me".as_slice())],
+    );
     install(&mut s, &escaping).unwrap();
     let written = files_under(&settings);
     assert!(written.iter().any(|f| f.file_name().is_some_and(|n| n == "x.dic")), "the pair is installed: {written:?}");
@@ -97,7 +96,7 @@ fn checked(s: &mut Session, tag: &str) -> bool {
 
 #[test]
 fn an_installed_pair_checks_its_language_until_it_is_removed() {
-    let _one = SETTINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = crate::settings_lock::hold();
     let (_settings, files) = folders("pair");
     // A private-use language, which no system has a dictionary for.
     let tag = "qaa";

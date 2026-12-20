@@ -65,13 +65,13 @@ mod prepress;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
+pub mod dictionary_install;
 mod qr;
 pub mod reference;
 mod rulers;
 mod scripts;
 mod select;
 pub mod spelling;
-pub mod dictionary_install;
 mod states;
 mod strokes;
 mod style;
