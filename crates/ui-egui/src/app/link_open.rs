@@ -61,9 +61,12 @@ pub(crate) struct LinkOpen {
     seen: HashSet<u64>,
     /// Documents waiting for their statuses, their search, or a moment to show the warning.
     pending: HashMap<u64, Step>,
-    /// The output dialog (`pdfExport`, `print`, `epubExport`) waiting while `linkCheckOutput`
+    /// The output dialog (`pdfExport`, `print`, `printBooklet`, `epubExport`) waiting while `linkCheckOutput`
     /// asks: confirmed again to continue, shown again to cancel.
     pub(crate) held_output: Option<crate::dialogs::Dialog>,
+    /// The automation read roots in force where a document was opened (an agent's request or
+    /// queued input), by uid: the search near that document stays inside them.
+    roots: HashMap<u64, Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 /// Whether the search near the document runs once its statuses are known.
@@ -110,6 +113,7 @@ impl DesignApp {
         let state = &mut self.link_open;
         state.seen.retain(|uid| open.contains(uid));
         state.pending.retain(|uid, _| open.contains(uid));
+        state.roots.retain(|uid, _| open.contains(uid));
         for uid in &open {
             if state.seen.insert(*uid) {
                 state.pending.insert(*uid, Step::Settling { search: Search::Pref, warn: true });
@@ -121,6 +125,17 @@ impl DesignApp {
         }
         self.link_rows(ctx);
         self.advance_link_open(uid, ctx);
+    }
+
+    /// After a command: a document it opened inside an agent's folders (the automation roots in
+    /// force) keeps them for its search near the document. Runs before the next frame notes the
+    /// document, so only a document not seen yet takes them.
+    pub(crate) fn note_link_open_roots(&mut self) {
+        let Some(roots) = designcraft_engine::file_access::current() else { return };
+        let Some(uid) = self.session.active().map(|d| d.uid) else { return };
+        if !self.link_open.seen.contains(&uid) {
+            self.link_open.roots.entry(uid).or_insert(roots);
+        }
     }
 
     /// The warning's Search Near Document: searches for the missing links of document `uid` as
@@ -246,12 +261,15 @@ impl DesignApp {
     fn start_link_search(&mut self, uid: u64, problems: &LinkProblems, ctx: &egui::Context, warn: bool) -> Option<Step> {
         let st = self.session.documents().iter().find(|d| d.uid == uid)?;
         let rows = self.link_rows_of(uid)?;
+        let document = st.path.as_deref().map(std::path::Path::new);
+        // A stored link may be relative to the document: its folder is resolved as the engine's
+        // own default roots are.
         let ok_dirs: Vec<std::path::PathBuf> = rows
             .iter()
             .filter(|row| row["asset"].is_u64() && row["status"] == "ok")
-            .filter_map(|row| std::path::Path::new(row["path"].as_str()?).parent().map(std::path::Path::to_path_buf))
+            .filter_map(|row| designcraft_engine::io::document_path(row["path"].as_str()?, document).ok()?.parent().map(std::path::Path::to_path_buf))
             .collect();
-        let roots = default_search_roots(st.path.as_deref().map(std::path::Path::new), ok_dirs);
+        let roots = default_search_roots(document, ok_dirs);
         let links: Vec<MissingLink> = problems
             .missing
             .iter()
@@ -272,10 +290,13 @@ impl DesignApp {
         let stop = Stop::default();
         let stopped = Arc::clone(&stop.0);
         let ctx = ctx.clone();
+        let confined = self.link_open.roots.get(&uid).cloned();
         std::thread::Builder::new()
             .name("designcraft-find-links".into())
             .spawn(move || {
-                let search = search_missing(&links, &roots, FILES_PER_ROOT, &|| stopped.load(Ordering::Relaxed));
+                let search = designcraft_engine::file_access::confine(confined.as_ref(), || {
+                    search_missing(&links, &roots, FILES_PER_ROOT, &|| stopped.load(Ordering::Relaxed))
+                });
                 if tx.send(search).is_ok() {
                     ctx.request_repaint();
                 }
@@ -297,7 +318,8 @@ impl DesignApp {
         let count = if found.is_empty() {
             0
         } else {
-            match self.run("links.findMissing", json!({"found": found})) {
+            let confined = self.session.active().and_then(|d| self.link_open.roots.get(&d.uid).cloned());
+            match designcraft_engine::file_access::confine(confined.as_ref(), || self.run("links.findMissing", json!({"found": found}))) {
                 Ok(v) => v["relinked"].as_array().map_or(0, Vec::len),
                 Err(e) => {
                     self.status_error("Find Missing Links", e);

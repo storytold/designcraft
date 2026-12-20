@@ -61,13 +61,24 @@ pub(crate) fn open_relink_extension(app: &mut DesignApp, p: &Value) -> Result<Va
     if !st.doc.assets.contains_key(&designcraft_doc::AssetId(asset)) {
         return Err(format!("{CMD}: no asset {asset}"));
     }
-    app.ui.dialog = Some(Dialog::new(EXTENSION, json!({"asset": asset, "extension": "", "all": false})));
+    app.ui.dialog = Some(Dialog::new(EXTENSION, json!({"uid": st.uid, "asset": asset, "extension": "", "all": false})));
     Ok(json!({"asset": asset}))
 }
 
-/// The question before graphic `asset`, named `name`, is unlinked while its file is missing.
-pub(crate) fn unlink_question(asset: u64, name: &str) -> Dialog {
-    Dialog::new(UNLINK_MISSING, json!({"asset": asset, "name": name}))
+/// The question before graphic `asset` of document `uid`, named `name`, is unlinked while its
+/// file is missing.
+pub(crate) fn unlink_question(uid: u64, asset: u64, name: &str) -> Dialog {
+    Dialog::new(UNLINK_MISSING, json!({"uid": uid, "asset": asset, "name": name}))
+}
+
+/// `Err` when another document than the one dialog `d` was opened over (its `uid`) is active:
+/// its graphic ids are another document's, so nothing is changed.
+fn same_document(app: &DesignApp, d: &Dialog) -> Result<(), String> {
+    let uid = d.fields.get("uid").and_then(Value::as_u64);
+    if uid.is_some() && app.session.active().map(|st| st.uid) != uid {
+        return Err(tr(app, "The document this dialog was opened for is no longer the active one; nothing was changed"));
+    }
+    Ok(())
 }
 
 /// The dialog's status line (a refused extension), in the interface language.
@@ -122,13 +133,22 @@ fn extension_of(name: &str) -> Option<String> {
     std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase())
 }
 
-/// Graphic `asset` and every other graphic whose file has its extension (any case).
+/// Graphic `asset` and every other placed, linked graphic whose file has its extension (any case).
 fn same_extension(app: &DesignApp, asset: u64) -> Vec<u64> {
     let Some(st) = app.session.active() else { return vec![asset] };
     let Some(wanted) = st.doc.assets.get(&designcraft_doc::AssetId(asset)).and_then(|a| extension_of(stored_name(a))) else {
         return vec![asset];
     };
-    let mut ids: Vec<u64> = st.doc.assets.values().filter(|a| extension_of(stored_name(a)).as_ref() == Some(&wanted)).map(|a| a.id.0).collect();
+    // Placed graphics that link to a file: a pasted graphic or one no placement uses has no
+    // file to look for.
+    let used = st.doc.used_assets();
+    let mut ids: Vec<u64> = st
+        .doc
+        .assets
+        .values()
+        .filter(|a| a.link.is_some() && used.contains(&a.id) && extension_of(stored_name(a)).as_ref() == Some(&wanted))
+        .map(|a| a.id.0)
+        .collect();
     if !ids.contains(&asset) {
         ids.push(asset);
     }
@@ -148,6 +168,10 @@ pub(crate) fn confirm_extension(app: &mut DesignApp, d: Dialog) -> Result<Value,
     // The engine strips one leading `.` and refuses an empty or overlong extension.
     let extension = d.s("extension").trim().to_owned();
     let Some(asset) = d.fields.get("asset").and_then(Value::as_u64) else { return Ok(Value::Null) };
+    if let Err(e) = same_document(app, &d) {
+        app.status(e.clone());
+        return Err(e);
+    }
     let assets = if d.b("all") { same_extension(app, asset) } else { vec![asset] };
     match app.run("links.relinkFolder", json!({"extension": extension, "assets": assets, "missingOnly": false})) {
         Ok(v) => {
@@ -161,6 +185,10 @@ pub(crate) fn confirm_extension(app: &mut DesignApp, d: Dialog) -> Result<Value,
 /// The unlink question's Unlink: the graphic keeps its preview in the document.
 pub(crate) fn confirm_unlink(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let Some(asset) = d.fields.get("asset").and_then(Value::as_u64) else { return Ok(Value::Null) };
+    if let Err(e) = same_document(app, &d) {
+        app.status(e.clone());
+        return Err(e);
+    }
     run_unlink(app, asset)
 }
 

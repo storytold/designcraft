@@ -31,7 +31,7 @@ pub use flex::flex_panel;
 use flex::flex_properties;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use links::relink_to_folder;
-pub(crate) use links::run_update_links;
+pub(crate) use links::{edited_linked_stories, run_update_links};
 pub use links::{info_panel, links_panel, preflight_panel, update_links};
 #[cfg(test)]
 pub(crate) use object::align_to_icon;

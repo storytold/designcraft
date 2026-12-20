@@ -574,10 +574,11 @@ fn eps_status_tracks_source_bytes_across_save_update_relink_and_embed() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
-    let dir = std::env::temp_dir().join(format!("dc-links-placement-relink-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = TempDir::new("placement-relink");
+    let dir = &tmp.0;
     let a = dir.join("a.png");
     let b = dir.join("b.png");
     let c = dir.join("c.png");
@@ -654,16 +655,15 @@ fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, shared);
     assert!(s.doc().unwrap().doc.assets.contains_key(&shared), "undo restores the removed source asset");
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A placement relinked to a flat raster loses its layer options; the other placements of the
 /// old file keep theirs.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_one_placement_to_flat_raster_clears_only_its_layer_options() {
-    let dir = std::env::temp_dir().join(format!("dc-links-placement-layers-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = TempDir::new("placement-layers");
+    let dir = &tmp.0;
     let a = dir.join("a.png");
     let b = dir.join("b.png");
     std::fs::write(&a, png(10, 10)).unwrap();
@@ -683,13 +683,13 @@ fn relink_one_placement_to_flat_raster_clears_only_its_layer_options() {
     let layers = |s: &Session, id| s.doc().unwrap().doc.item(id).and_then(Item::graphic).unwrap().layer_options.is_some();
     assert!(!layers(&s, second), "the relinked placement drops its layer options");
     assert!(layers(&s, first), "the other placement keeps its layer options");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn link_commands_reject_conflicting_and_invalid_item_targets() {
-    let dir = std::env::temp_dir().join(format!("dc-links-invalid-target-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = TempDir::new("invalid-target");
+    let dir = &tmp.0;
     let path = dir.join("a.png");
     std::fs::write(&path, png(10, 10)).unwrap();
 
@@ -713,7 +713,6 @@ fn link_commands_reject_conflicting_and_invalid_item_targets() {
     Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(graphic).unwrap().content = Content::Graphic(broken);
     let e = s.execute("links.relink", &json!({"item": graphic.0, "path": file})).unwrap_err().to_string();
     assert!(e.contains("missing asset"), "{e}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1764,4 +1763,62 @@ fn find_missing_takes_no_fifo_symlink_loop_or_part_of_a_backslash_name() {
     assert!(r["relinked"].as_array().unwrap().is_empty(), "{r}");
     assert_eq!(r["notFound"].as_array().unwrap().len(), ids.len(), "{r}");
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "the document is untouched");
+}
+
+/// A small bitmap placed twice from one file, kept in the document by the size rule and embedded
+/// by choice, stays two graphics: only the first follows the file. Once the file changed, Embed of
+/// the first is refused (update it first), as for a linked graphic.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_auto_embedded_graphic_stays_apart_from_an_embedded_copy_and_embed_checks_its_file() {
+    let dir = TempDir::new("auto-embed-apart");
+    let small = dir.0.join("small.png");
+    std::fs::write(&small, same_size_pngs().0).unwrap();
+    set_age(&small, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let auto = placed(&mut s, json!({"path": small.to_string_lossy()}));
+    s.doc_mut().unwrap().selection = Default::default();
+    let chosen = placed(&mut s, json!({"path": small.to_string_lossy(), "embed": true, "x": 200}));
+    assert_ne!(auto, chosen, "one follows the file, the other doesn't");
+    assert!(asset_of(&s, auto).auto_embedded && !asset_of(&s, chosen).auto_embedded);
+
+    std::fs::write(&small, png(12, 12)).unwrap();
+    set_age(&small, 30);
+    let e = s.execute("links.embed", &json!({"asset": auto.0})).unwrap_err().to_string();
+    assert!(e.contains("changed"), "{e}");
+    assert!(asset_of(&s, auto).auto_embedded, "a refused Embed leaves it following its file");
+}
+
+/// Relink to Folder over every graphic (`missingOnly: false`): a link that already names the file
+/// there is left alone, a graphic whose file moved there is relinked, and of the graphics with no
+/// file there only the missing one is named not found, not the OK one linked elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn relink_folder_over_every_graphic_leaves_links_there_alone_and_names_only_missing_ones() {
+    let dir = TempDir::new("relink-folder-all");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+    let (folder, elsewhere) = (dir.0.join("folder"), dir.0.join("elsewhere"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let place = |s: &mut Session, path: &Path| {
+        std::fs::write(path, svg).unwrap();
+        s.doc_mut().unwrap().selection = Default::default();
+        placed(s, json!({"path": path.to_string_lossy()}))
+    };
+    let there = place(&mut s, &folder.join("there.svg"));
+    let moved = place(&mut s, &elsewhere.join("moved.svg"));
+    let ok = place(&mut s, &elsewhere.join("ok.svg"));
+    place(&mut s, &elsewhere.join("gone.svg"));
+    std::fs::rename(elsewhere.join("moved.svg"), folder.join("moved.svg")).unwrap();
+    std::fs::remove_file(elsewhere.join("gone.svg")).unwrap();
+
+    let r = s.execute("links.relinkFolder", &json!({"dir": folder.to_string_lossy(), "missingOnly": false})).unwrap();
+    assert_eq!(r["relinked"], 1, "{r}");
+    assert_eq!(r["notFound"], json!(["gone.svg"]), "{r}");
+    assert_eq!(asset_of(&s, moved).link.as_deref(), folder.join("moved.svg").to_str());
+    assert_eq!(asset_of(&s, there).link.as_deref(), folder.join("there.svg").to_str());
+    assert_eq!(asset_of(&s, ok).link.as_deref(), elsewhere.join("ok.svg").to_str());
 }

@@ -26,7 +26,7 @@ pub(super) fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
         }
         LinkSelector::Asset(aid) => (None, aid),
         LinkSelector::Item(iid) => {
-            let it = s.doc()?.doc.item(iid).ok_or_else(|| bad(ID, "no such item"))?;
+            let it = super::placed_item(&s.doc()?.doc, iid, ID)?;
             (Some(iid), it.graphic().ok_or_else(|| bad(ID, "item is not a placed graphic"))?.asset)
         }
     };

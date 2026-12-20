@@ -4729,6 +4729,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
+            // Missing or modified links are said before the booklet is printed or saved.
+            if let Some(held) = link_forms::hold_output(app, &d) {
+                return held;
+            }
             if params["print"] != json!(true) {
                 return crate::menus::print_booklet(app, &params, d);
             }

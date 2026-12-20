@@ -683,7 +683,13 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
         }
         let Some(path) = packaged_link_candidates(link, Some(package)).into_iter().find(|p| crate::io::is_file(p)) else { continue };
         // Another file than the link named, found again by name: the bytes weren't read from it.
-        std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), None);
+        // A graphic that follows its file (auto-embedded) keeps the size it recorded with an
+        // unverified time, so its status and Update check the found file's bytes against its hash.
+        let kept = asset
+            .link_fingerprint
+            .filter(|_| asset.auto_embedded)
+            .map(|f| designcraft_doc::Fingerprint { size: f.size, mtime: super::links::UNVERIFIED_MTIME });
+        std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), kept);
     }
 }
 

@@ -57,7 +57,8 @@ struct Search {
     /// Exact name matches only was off: the search matches exact names all the same, and says so.
     exact_names: bool,
     cancel: Arc<AtomicBool>,
-    result: mpsc::Receiver<MissingSearch>,
+    /// What the search found, or why it couldn't search the folder.
+    result: mpsc::Receiver<Result<MissingSearch, String>>,
 }
 
 impl Drop for Search {
@@ -258,7 +259,7 @@ pub(crate) fn relinked_status(lang: &str, result: &Value) -> String {
 fn search(app: &mut DesignApp, asset: u64, folder: &str, exact_names: bool, ctx: Option<&egui::Context>) {
     let lang = app.ui.language.clone();
     let root = PathBuf::from(folder);
-    if folder.is_empty() || !designcraft_engine::io::is_dir(&root) {
+    if folder.is_empty() {
         message(app, tr(&lang, "{folder} is not a folder").replace("{folder}", folder));
         return;
     }
@@ -270,8 +271,17 @@ fn search(app: &mut DesignApp, asset: u64, folder: &str, exact_names: bool, ctx:
     let cancel = Arc::new(AtomicBool::new(false));
     let (send, result) = mpsc::channel();
     let (stop, ctx) = (cancel.clone(), ctx.cloned());
+    // The automation roots in force here (an agent's queued input) apply on the thread too.
+    let roots = designcraft_engine::file_access::current();
+    let folder = folder.to_owned();
     let spawned = std::thread::Builder::new().name("find-missing-link".into()).spawn(move || {
-        let found = designcraft_engine::cmd::search_missing(&[wanted], &[root], FILES_PER_ROOT, &|| stop.load(Ordering::Relaxed));
+        // Looked at here, not on the UI thread: a folder on a share that doesn't answer blocks.
+        let found = designcraft_engine::file_access::confine(roots.as_ref(), || {
+            if !designcraft_engine::io::is_dir(&root) {
+                return Err(tr(&lang, "{folder} is not a folder").replace("{folder}", &folder));
+            }
+            Ok(designcraft_engine::cmd::search_missing(&[wanted], &[root], FILES_PER_ROOT, &|| stop.load(Ordering::Relaxed)))
+        });
         // The dialog closed or searched again: nobody waits for this answer.
         let _ = send.send(found);
         if let Some(ctx) = ctx {
@@ -285,11 +295,24 @@ fn search(app: &mut DesignApp, asset: u64, folder: &str, exact_names: bool, ctx:
     }
 }
 
-/// Hands a finished search's file to the dialog as the candidate.
+/// Hands a finished search's file to the dialog as the candidate of the row it was for. Once
+/// another row is selected (a click, or a relink that moved the selection), the search is
+/// stopped and its answer dropped: it would show, and Link would relink, that row to another
+/// graphic's file.
 fn poll_search(host: &mut FindMissing) {
     let Some(search) = host.search.as_ref() else { return };
+    let selected = host.dialog.selected_row().and_then(|at| host.dialog.rows().get(at)).map(|row| row.link.key);
+    if selected != Some(search.asset) {
+        host.search = None;
+        return;
+    }
     let found = match search.result.try_recv() {
-        Ok(found) => found,
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => {
+            host.search = None;
+            host.dialog.set_message(e);
+            return;
+        }
         Err(mpsc::TryRecvError::Empty) => return,
         Err(mpsc::TryRecvError::Disconnected) => MissingSearch::default(),
     };

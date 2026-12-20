@@ -247,7 +247,14 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             picked = Some(LinkOption::Unlink(aid, ask, name.to_owned()));
         }
         Divider::horizontal().show(ui);
-        if MenuItem::new(tr("Search for Missing Links in the Chosen Folder")).id_salt("search_folder").check(search_folder).show(ui).ran {
+        // The browser relinks only the missing graphics, from files it is handed, and can't look
+        // for the others: the setting would change nothing there.
+        let mut search_item =
+            MenuItem::new(tr("Search for Missing Links in the Chosen Folder")).id_salt("search_folder").check(search_folder).enabled(!browser);
+        if browser {
+            search_item = search_item.disabled_reason(tr(crate::dialogs::relink_forms::NEEDS_DESKTOP));
+        }
+        if search_item.show(ui).ran {
             picked = Some(LinkOption::SearchFolder(!search_folder));
         }
         picked
@@ -257,7 +264,8 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
         Some(LinkOption::Extension(aid)) => app.run("links.relinkExtensionDialog", json!({"asset": aid})).map_err(|e| ("Relink File Extension", e)),
         Some(LinkOption::FindMissing) => app.run("links.findMissingDialog", json!({})).map_err(|e| ("Find Missing Links", e)),
         Some(LinkOption::Unlink(aid, true, name)) => {
-            app.ui.dialog = Some(crate::dialogs::relink_forms::unlink_question(aid, &name));
+            let uid = app.session.active().map_or(0, |st| st.uid);
+            app.ui.dialog = Some(crate::dialogs::relink_forms::unlink_question(uid, aid, &name));
             Ok(Value::Null)
         }
         // Its error is already in the status line.
@@ -428,6 +436,18 @@ pub(crate) fn relink_to_folder(app: &mut DesignApp, asset: Option<u64>) -> Resul
 /// first when a linked text story edited in the layout would lose those edits, as InDesign's
 /// Links panel does. The `links.update` command itself doesn't ask (as in InDesign scripting).
 pub fn update_links(app: &mut DesignApp, target: Value) {
+    let edited = edited_linked_stories(app, &target);
+    if edited.is_empty() {
+        let _ = run_update_links(app, target);
+    } else {
+        let files = edited.join(", ");
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("updateLink", json!({"target": target, "files": files})));
+    }
+}
+
+/// The names of the linked text files `links.update target` would read again over edits made
+/// in the layout: stories edited here whose files changed too.
+pub(crate) fn edited_linked_stories(app: &mut DesignApp, target: &Value) -> Vec<String> {
     let one = target.get("story").and_then(Value::as_u64);
     let all = one.is_none() && target.get("asset").is_none();
     let wanted = |r: &Value| (all || (one.is_some() && r["story"].as_u64() == one)) && r["edited"] == true;
@@ -438,18 +458,11 @@ pub fn update_links(app: &mut DesignApp, target: Value) {
         let document = st.path.as_deref().map(std::path::Path::new);
         designcraft_engine::cmd::preview_document_links(&st.doc, &app.session.cache, document).iter().any(wanted)
     });
-    let rows = if any_edited {
-        app.session.execute("links.list", &json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let edited: Vec<&str> = rows.iter().filter(|r| wanted(r) && r["status"] == "modified").filter_map(|r| r["name"].as_str()).collect();
-    if edited.is_empty() {
-        let _ = run_update_links(app, target);
-    } else {
-        let files = edited.join(", ");
-        app.ui.dialog = Some(crate::dialogs::Dialog::new("updateLink", json!({"target": target, "files": files})));
+    if !any_edited {
+        return Vec::new();
     }
+    let rows = app.session.execute("links.list", &json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    rows.iter().filter(|r| wanted(r) && r["status"] == "modified").filter_map(|r| r["name"].as_str().map(str::to_owned)).collect()
 }
 
 /// Run `links.update`; its first warning goes to the status bar.

@@ -210,12 +210,7 @@ pub(crate) fn confirm_warning(app: &mut DesignApp, d: Dialog) -> Result<Value, S
         return Ok(Value::Null);
     }
     let uid = d.fields.get("uid").and_then(Value::as_u64);
-    if let Some(uid) = uid
-        && app.session.active().map(|st| st.uid) != Some(uid)
-    {
-        let index = app.session.documents().iter().position(|st| st.uid == uid).ok_or("The document this dialog was opened for has closed")?;
-        app.run("file.activate", json!({"index": index}))?;
-    }
+    activate_checked(app, &d)?;
     match chosen.as_str() {
         "update" => crate::panels::properties::update_links(app, json!({})),
         "search" => {
@@ -241,22 +236,38 @@ pub(crate) fn confirm_warning(app: &mut DesignApp, d: Dialog) -> Result<Value, S
     Ok(Value::Null)
 }
 
+/// Makes the document the dialog `d` is about (its `uid`) the active one again, if another is.
+fn activate_checked(app: &mut DesignApp, d: &Dialog) -> Result<(), String> {
+    let Some(uid) = d.fields.get("uid").and_then(Value::as_u64) else { return Ok(()) };
+    if app.session.active().map(|st| st.uid) != Some(uid) {
+        let index = app.session.documents().iter().position(|st| st.uid == uid).ok_or("The document this dialog was opened for has closed")?;
+        app.run("file.activate", json!({"index": index}))?;
+    }
+    Ok(())
+}
+
 /// The output check's answer: Update and Continue or Continue Anyway confirm the held output
 /// dialog again, past this check; Cancel (the default button) shows it again as it was.
 pub(crate) fn confirm_output(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let Some(mut held) = app.link_open.held_output.take() else { return Ok(Value::Null) };
     let chosen = d.s("action");
-    if chosen == "update"
-        && let Err(e) = crate::panels::properties::run_update_links(app, json!({}))
-    {
-        // Nothing is output with links that couldn't be updated: back to the output dialog.
-        app.status(e.clone());
-        app.ui.dialog = Some(held);
-        return Err(e);
-    }
     if chosen != "update" && chosen != "continue" {
         app.ui.dialog = Some(held);
         return Ok(Value::Null);
+    }
+    // The output is of the document the check was about, made active again if another one is
+    // (closed meanwhile: nothing is output).
+    if let Err(e) = activate_checked(app, &d) {
+        app.status(e.clone());
+        return Err(e);
+    }
+    if chosen == "update"
+        && let Err(e) = update_before_output(app, names(&d, "modified").len())
+    {
+        // Nothing is output with links that weren't updated: back to the output dialog.
+        app.status(e.clone());
+        app.ui.dialog = Some(held);
+        return Err(e);
     }
     held.fields.insert(CHECKED.into(), json!(true));
     app.ui.dialog = Some(held);
@@ -266,4 +277,23 @@ pub(crate) fn confirm_output(app: &mut DesignApp, d: Dialog) -> Result<Value, St
         d.fields.remove(CHECKED);
     }
     result
+}
+
+/// Update and Continue's update: every changed link, unless that would read a linked text file
+/// again over edits made in the layout (the Links panel's Update asks first). `Err` when it
+/// didn't run, or updated fewer than the `listed` changed links.
+fn update_before_output(app: &mut DesignApp, listed: usize) -> Result<(), String> {
+    let edited = crate::panels::properties::edited_linked_stories(app, &json!({}));
+    if !edited.is_empty() {
+        return Err(tr(app, "{files} changed and were edited in the layout: update them from the Links panel, or continue anyway")
+            .replace("{files}", &edited.join(", ")));
+    }
+    let r = crate::panels::properties::run_update_links(app, json!({}))?;
+    let updated = r["updated"].as_u64().unwrap_or(0) as usize;
+    if updated < listed {
+        return Err(tr(app, "{n} of {m} changed links were updated; the Links panel shows the others")
+            .replace("{n}", &updated.to_string())
+            .replace("{m}", &listed.to_string()));
+    }
+    Ok(())
 }

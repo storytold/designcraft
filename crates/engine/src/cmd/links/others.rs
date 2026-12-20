@@ -8,7 +8,7 @@ use std::sync::Arc;
 use craft_docpath::links::derive_remap;
 use designcraft_doc::{Asset, AssetId};
 
-use super::{ImageChecks, folder_candidate, image_status, relinked_file, stored_file_name};
+use super::{ImageChecks, folder_candidate, image_status, relinked_file, same_recorded_file, sought_missing, stored_file_name};
 use crate::{Result, Session};
 
 /// What the search for the others found: each graphic's replacement with its natural size (for
@@ -37,7 +37,7 @@ pub(super) fn find_others(s: &mut Session, relinked: AssetId, new_path: &Path) -
 fn find_others_with(s: &Session, relinked: AssetId, new_path: &Path, images: &mut ImageChecks) -> Result<Option<Others>> {
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
-    let mut missing = |a: &Asset| a.link.is_some() && image_status(a, document, images, Some(&st.links)).0 == "missing";
+    let mut missing = |a: &Asset| sought_missing(a, image_status(a, document, images, Some(&st.links)).0, document);
     let Some(first) = d.assets.get(&relinked) else { return Ok(None) };
     if !missing(first.as_ref()) {
         return Ok(None);
@@ -64,13 +64,13 @@ fn find_others_with(s: &Session, relinked: AssetId, new_path: &Path, images: &mu
 }
 
 /// `a` relinked to the file at `path`, with its natural size, when that file may stand for `a`'s:
-/// a regular file this session may read that, when `a` recorded the hash of its bytes, holds
-/// those bytes (a same-named file with other contents is another graphic).
+/// a regular file this session may read that holds the bytes or the size `a` recorded
+/// ([`same_recorded_file`]; a same-named file with other contents is another graphic).
 fn candidate(a: &Asset, path: &Path, document: Option<&Path>) -> Option<(Arc<Asset>, (f64, f64))> {
     crate::file_access::check_read(path).ok()?;
     if !crate::io::is_file(path) {
         return None;
     }
     let (fresh, natural) = relinked_file(a, path, document, false).ok()?;
-    (a.link_hash.is_none() || fresh.link_hash == a.link_hash).then_some((fresh, natural))
+    same_recorded_file(a, &fresh).then_some((fresh, natural))
 }

@@ -6,13 +6,15 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft_docpath::links::{FileInfo, FolderEntry, LinkFiles, LinkIdentity, SystemLinkFiles};
 use designcraft_doc::AssetId;
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::{ImageChecks, image_status, put_relinked, relinked_file, size, stored_file_name};
+use super::{ImageChecks, image_status, put_relinked, relinked_file, same_recorded_file, size, sought_missing, stored_file_name};
 use crate::{Result, Session};
 
 /// The most default search folders: the document's folder and the folders of its OK links.
@@ -87,7 +89,7 @@ pub fn search_missing(links: &[MissingLink], roots: &[PathBuf], limit: usize, ca
 /// Fills `out.found` and `out.truncated` ([`search_missing`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn search_roots(links: &[MissingLink], roots: &[PathBuf], limit: usize, cancelled: &dyn Fn() -> bool, out: &mut MissingSearch) {
-    use craft_docpath::links::{Candidate, CandidateProblem, Link, LinkSearch, MatchCriteria, SearchEnd, SearchUpdate, SystemLinkFiles};
+    use craft_docpath::links::{Candidate, CandidateProblem, Link, LinkSearch, MatchCriteria, SearchEnd, SearchUpdate};
 
     // Each searchable link with its plain file name; the others are never found.
     let mut left: Vec<(&MissingLink, &str)> = links
@@ -123,7 +125,7 @@ fn search_roots(links: &[MissingLink], roots: &[PathBuf], limit: usize, cancelle
             c
         };
         let mut hits: Vec<Option<PathBuf>> = vec![None; left.len()];
-        let end = search.run(&wanted, &SystemLinkFiles, &checker, cancelled, &mut |update| {
+        let end = search.run(&wanted, &CheckedLinkFiles, &checker, cancelled, &mut |update| {
             // Each link's hits come best first: the first that passes wins.
             if let SearchUpdate::Hit(hit) = update
                 && hit.candidate.ok
@@ -149,6 +151,30 @@ fn search_roots(links: &[MissingLink], roots: &[PathBuf], limit: usize, cancelle
         if matches!(end, SearchEnd::Cancelled) {
             break;
         }
+    }
+}
+
+/// The file system as the search sees it: a folder, file or symbolic link target outside the
+/// automation read roots is not there, so nothing outside them is listed or read, not even to
+/// identify a candidate the checker would then refuse.
+#[cfg(not(target_arch = "wasm32"))]
+struct CheckedLinkFiles;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LinkFiles for CheckedLinkFiles {
+    fn stat(&self, path: &Path) -> Option<FileInfo> {
+        crate::file_access::check_read(path).ok()?;
+        SystemLinkFiles.stat(path)
+    }
+
+    fn identity(&self, path: &Path) -> std::io::Result<LinkIdentity> {
+        crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+        SystemLinkFiles.identity(path)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<FolderEntry>> {
+        crate::file_access::check_read(dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+        SystemLinkFiles.list(dir)
     }
 }
 
@@ -221,21 +247,14 @@ fn find_missing_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Re
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
 
-    // The UI searches once its own worker has settled, while the open check may still say `checking`:
-    // then a graphic counts as missing when no file is at its stored path or its relative fallback.
-    let no_file = |a: &designcraft_doc::Asset| {
-        designcraft_doc::LinkedSource::of(a, document).is_none_or(|src| crate::asset_io::candidates(&src).iter().all(|p| !crate::io::is_file(p)))
-    };
-    // The missing graphics, and the folders of the OK ones (default search roots). An auto-embedded
-    // graphic keeps its bytes in the document and isn't missing (as in `links.summary`).
+    // The missing graphics ([`sought_missing`]: the open check may still say `checking`), and the
+    // folders of the OK ones (default search roots).
     let mut missing = Vec::new();
     let mut ok_dirs = Vec::new();
     for a in d.assets.values() {
         let Some(link) = a.link.as_deref() else { continue };
         match image_status(a, document, images, Some(&st.links)).0 {
-            "missing" | "checking" if a.auto_embedded => {}
-            "checking" if found.is_none() || !no_file(a) => {}
-            "missing" | "checking" => missing.push(MissingLink {
+            status if sought_missing(a, status, document) => missing.push(MissingLink {
                 asset: a.id,
                 stored: link.to_string(),
                 size: a.link_fingerprint.as_ref().map(|f| f.size),
@@ -274,8 +293,8 @@ fn find_missing_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Re
         }
         let Some(a) = d.assets.get(&aid) else { continue };
         match relinked_file(a, &path, document, false) {
-            // A file whose bytes changed since the search is another graphic.
-            Ok((asset, _)) if a.link_hash.is_some() && asset.link_hash != a.link_hash => {}
+            // A file whose bytes or size changed since the search is another graphic.
+            Ok((asset, _)) if !same_recorded_file(a, &asset) => {}
             Ok((asset, natural)) => {
                 relinked.push(json!({"asset": aid.0, "name": a.name, "path": path.to_string_lossy()}));
                 fresh.push((aid, asset, natural));

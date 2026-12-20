@@ -235,9 +235,15 @@ impl DesignApp {
         {
             use designcraft_engine::RelinkFolder;
             let original = || {
-                let doc = self.session.active().map(|d| &d.doc);
-                let link = asset.and_then(|a| doc?.assets.get(&designcraft_doc::AssetId(a))?.link.as_deref());
-                link.and_then(folder_of).filter(|folder| folder.is_dir()).or_else(|| self.open_dialog_document_folder())
+                let st = self.session.active();
+                let link = asset.and_then(|a| st?.doc.assets.get(&designcraft_doc::AssetId(a))?.link.as_deref());
+                // A stored link may be relative to the document.
+                let document = st.and_then(|st| st.path.as_deref()).map(std::path::Path::new);
+                let resolved = link.and_then(|link| designcraft_engine::io::document_path(link, document).ok());
+                resolved
+                    .and_then(|path| folder_of(&path.to_string_lossy()))
+                    .filter(|folder| folder.is_dir())
+                    .or_else(|| self.open_dialog_document_folder())
             };
             match self.session.prefs.relink_folder {
                 RelinkFolder::Original => original(),

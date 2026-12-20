@@ -116,8 +116,10 @@ impl DesignApp {
         r
     }
 
-    /// Handle requests produced by tools/commands (dialogs, view changes, file pickers).
+    /// Handle requests produced by tools/commands (dialogs, view changes, file pickers), and keep
+    /// the agent roots of a document a command just opened ([`Self::note_link_open_roots`]).
     pub fn after_engine(&mut self) {
+        self.note_link_open_roots();
         let reqs = std::mem::take(&mut self.session.ui_requests);
         for r in reqs {
             let was_find = self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");

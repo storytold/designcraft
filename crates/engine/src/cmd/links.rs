@@ -116,7 +116,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let ids = match selector {
                 LinkSelector::Story(sid) => st.doc.story(sid).ok_or_else(|| bad("links.goTo", "no such story"))?.frames.clone(),
                 LinkSelector::Item(id) => {
-                    let it = st.doc.item(id).ok_or_else(|| bad("links.goTo", "no such item"))?;
+                    let it = placed_item(&st.doc, id, "links.goTo")?;
                     if it.graphic().is_none() {
                         return Err(bad("links.goTo", "item is not a placed graphic"));
                     }
@@ -169,6 +169,15 @@ fn link_selector(p: &Value, cmd: &str) -> Result<LinkSelector> {
         (None, None, None) => Err(bad(cmd, "give exactly one of asset, item or story")),
         _ => Err(bad(cmd, "`asset`, `item` and `story` are mutually exclusive")),
     }
+}
+
+/// The item `id` the `item` selector of `cmd` names. A graphic anchored in text is listed among
+/// its asset's uses but isn't reached through `item`: the error says to give the `asset`.
+fn placed_item<'a>(d: &'a Document, id: ItemId, cmd: &str) -> Result<&'a Item> {
+    d.item(id).ok_or_else(|| match d.anchored_item(id) {
+        Some(_) => bad(cmd, "the item is anchored in text, which `item` doesn't reach; give its `asset`"),
+        None => bad(cmd, "no such item"),
+    })
 }
 
 /// Streaming FNV-1a (64-bit) writer so large stories and tables hash without buffering JSON.
@@ -817,6 +826,32 @@ fn image_status(
     }
 }
 
+/// Whether the commands that look for missing graphics (`findOthers`, `links.findMissing`) take
+/// `a`, whose status is `status`, as missing. An auto-embedded graphic keeps its bytes in the
+/// document and never is (as in `links.summary`). One the open check hasn't reached yet
+/// (`checking`) is when no file is at its stored path or its relative fallback.
+fn sought_missing(a: &Asset, status: &str, document: Option<&Path>) -> bool {
+    if a.link.is_none() || a.auto_embedded {
+        return false;
+    }
+    match status {
+        "missing" => true,
+        "checking" => LinkedSource::of(a, document).is_none_or(|src| crate::asset_io::candidates(&src).iter().all(|p| !crate::io::is_file(p))),
+        _ => false,
+    }
+}
+
+/// Whether `fresh`, `a` read again from a file found by name, may stand for `a`: the same bytes
+/// when `a` recorded their hash, else the same size when `a` recorded that. A graphic that
+/// recorded neither (IDML imports, older documents) is found by name alone.
+fn same_recorded_file(a: &Asset, fresh: &Asset) -> bool {
+    match (&a.link_hash, a.link_fingerprint) {
+        (Some(hash), _) => fresh.link_hash.as_ref() == Some(hash),
+        (None, Some(recorded)) => fresh.data.len() == recorded.size,
+        (None, None) => true,
+    }
+}
+
 /// The largest linked text file read (the Data Merge source limit). Only regular files are read,
 /// so a link to a FIFO or a device (e.g. `/dev/zero`) can't block or fill memory.
 const MAX_TEXT_LINK_BYTES: u64 = super::datamerge::MAX_DATA_FILE_BYTES;
@@ -1452,7 +1487,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         // item check must leave both the asset map and the document id counter untouched.
         let (aid, only_use, fresh, natural) = {
             let st = s.doc()?;
-            let it = st.doc.item(iid).ok_or_else(|| bad("links.relink", "no such item"))?;
+            let it = placed_item(&st.doc, iid, "links.relink")?;
             let g = it.graphic().ok_or_else(|| bad("links.relink", "item is not a placed graphic"))?;
             let a = st.doc.assets.get(&g.asset).ok_or_else(|| bad("links.relink", "placed graphic refers to a missing asset"))?;
             let aid = g.asset;
@@ -1639,9 +1674,16 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     let mut todo: Vec<(AssetId, std::path::PathBuf)> = Vec::new();
     let mut not_found = Vec::new();
     for a in d.assets.values() {
-        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0)) || (missing_only && image_status(a, document, images, Some(&st.links)).0 != "missing")
-        {
+        let listed = only.as_ref().map(|o| o.contains(&a.id.0));
+        if listed == Some(false) {
             continue;
+        }
+        let mut missing = None;
+        if missing_only {
+            if image_status(a, document, images, Some(&st.links)).0 != "missing" {
+                continue;
+            }
+            missing = Some(true);
         }
         // Only a link is a stored path; a graphic without one is looked for by its own name.
         let stored = match a.link.as_deref() {
@@ -1661,8 +1703,15 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         };
         let cand = folder.and_then(|f| folder_candidate(stored, &f, ext.as_deref()));
         if let Some(cand) = cand.filter(|c| crate::io::exists(c)) {
-            todo.push((a.id, cand));
-        } else {
+            // A link that already names this file is left alone (Update reads a changed one).
+            let linked = a.link.as_deref().and_then(|l| crate::io::document_path(l, document).ok());
+            let real = |p: &Path| crate::io::canonicalize(p).ok();
+            let already = linked.is_some_and(|l| l == cand || real(&l).is_some_and(|l| real(&cand) == Some(l)));
+            if !already {
+                todo.push((a.id, cand));
+            }
+        } else if listed.is_some() || missing.unwrap_or_else(|| image_status(a, document, images, Some(&st.links)).0 == "missing") {
+            // Not found is said of the graphics asked for or missing, not of every other one.
             not_found.push(name);
         }
     }
@@ -1842,7 +1891,9 @@ fn embed(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let document = st.path.as_deref().map(Path::new);
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad(ID, "no such graphic"))?;
-    if a.storage == Storage::Linked {
+    // An auto-embedded graphic follows its file like a linked one: what is embedded is what the
+    // file holds now. The web can't look at its file and embeds the bytes the document holds.
+    if a.storage == Storage::Linked || (a.auto_embedded && cfg!(not(target_arch = "wasm32"))) {
         if cfg!(target_arch = "wasm32") {
             return Err(bad(ID, format!("{}: linked files can't be read on the web", a.name)));
         }
