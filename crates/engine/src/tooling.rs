@@ -371,13 +371,23 @@ impl Session {
     }
 
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
+        // A failed preview stops the batch, except its Commit or Cancel: a release previews again with its own
+        // modifiers before it commits, and the gesture ends whether or not that preview worked.
+        let mut failed = None;
         for a in actions {
+            if failed.is_some() && !matches!(a, Action::Commit | Action::Cancel) {
+                continue;
+            }
             match a {
                 Action::Begin(label) => self.begin_gesture(&label)?,
                 // A refused gesture leaves the open interaction alone until it ends.
                 Action::Preview(..) if self.refused_gesture => {}
                 Action::Commit | Action::Cancel if self.refused_gesture => self.refused_gesture = false,
-                Action::Preview(cmd, p) => self.preview(&cmd, p)?,
+                Action::Preview(cmd, p) => {
+                    if let Err(e) = self.preview(&cmd, p) {
+                        failed = Some(e);
+                    }
+                }
                 Action::Commit => self.commit_interaction()?,
                 Action::Cancel => self.cancel_interaction(),
                 Action::Exec(cmd, p) => {
@@ -389,7 +399,7 @@ impl Session {
                 Action::Handled => {}
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Open an interaction (a dialog's preview) on the active document. Marked text of an IME
@@ -469,6 +479,7 @@ impl Session {
 
     pub fn commit_interaction(&mut self) -> Result<()> {
         let st = self.doc_mut()?;
+        let gesture = st.interaction.as_ref().and_then(|it| crate::cmd::table::gesture_change(&st.doc, it));
         let Some(it) = st.interaction.take() else { return Ok(()) };
         if !Arc::ptr_eq(&it.doc, &st.doc) {
             // Previews skip the live caption refresh, so the committed change brings captions up
@@ -494,6 +505,7 @@ impl Session {
         }
         // The interaction's last preview is the transform to repeat; the next one starts afresh.
         self.transforms.2 = false;
+        self.committed_table_gesture = gesture;
         Ok(())
     }
 
