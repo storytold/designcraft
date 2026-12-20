@@ -19,13 +19,13 @@ impl DesignApp {
     }
 
     /// The Paste whose profile question was just answered, run with `params` (the answers in `profiles`) over the
-    /// objects it took from the clipboard when it asked: the clipboard is not read again.
+    /// objects or formatted text it took from the clipboard when it asked: the clipboard is not read again.
     pub(crate) fn resume_paste(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let dropped = match self.asked_paste.take() {
-            Some((clip, dropped)) => {
-                self.session.clipboard = Some(clip);
-                self.session.text_clipboard = None;
-                dropped
+            Some(asked) => {
+                self.session.clipboard = asked.clipboard;
+                self.session.text_clipboard = asked.text_clipboard;
+                asked.dropped
             }
             None => Vec::new(),
         };

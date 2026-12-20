@@ -736,8 +736,9 @@ impl DesignApp {
     }
 
     /// A paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
-    /// alert asks it, and its OK runs the same paste again with the answers, over the objects
-    /// taken from the clipboard now (`dropped`: what they lose). Returns whether it asked.
+    /// alert asks it, and its OK runs the same paste again with the answers, over the objects and
+    /// formatted text taken from the clipboard now (`dropped`: what they lose). Returns whether it
+    /// asked.
     pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Result<Value, String>, dropped: &[String]) -> bool {
         let Some(question) =
             result.as_ref().ok().and_then(|r| r.get("profileQuestion")).and_then(Value::as_object).filter(|_| asks_paste_profiles(id))
@@ -758,7 +759,11 @@ impl DesignApp {
         if let Some(o) = again.as_object_mut() {
             o.remove("askProfiles");
         }
-        self.asked_paste = self.session.clipboard.clone().map(|clip| (clip, dropped.to_vec()));
+        self.asked_paste = Some(crate::AskedPaste {
+            clipboard: self.session.clipboard.clone(),
+            text_clipboard: self.session.text_clipboard.clone(),
+            dropped: dropped.to_vec(),
+        });
         let extra = json!({"paste": true, "pasteCommand": id, "pasteParams": again}).as_object().cloned().unwrap_or_default();
         self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(self, questions, extra));
         true
