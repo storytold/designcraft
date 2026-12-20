@@ -194,8 +194,13 @@ fn import_within(bytes: &[u8], opts: &SheetImport, caps: Caps) -> Result<Importe
     let mut package = open(bytes)?;
     let workbook = package.workbook().map_err(corrupt)?;
     let sheets: Vec<SheetRef> = workbook.sheets.iter().map(|s| SheetRef { name: &s.name, worksheet: is_worksheet(s) }).collect();
-    let names: Vec<NameRef> =
-        workbook.defined_names.iter().map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula }).collect();
+    // Hidden names are not listed for picking, so none stands in for a listed one.
+    let names: Vec<NameRef> = workbook
+        .defined_names
+        .iter()
+        .filter(|n| !n.hidden)
+        .map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula })
+        .collect();
     let (at, window) = sheet::resolve(opts, &sheets, &names)?;
     let entry = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
     let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window, caps)?;

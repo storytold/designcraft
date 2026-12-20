@@ -797,6 +797,20 @@ mod tests {
         assert!(n.nrows() < w.nrows() && n.ncols() < w.ncols(), "{}x{} inside {}x{}", n.nrows(), n.ncols(), w.nrows(), w.ncols());
     }
 
+    /// A hidden range name isn't listed, so it never stands in for the listed name it shares: a
+    /// workbook-wide name picked on a sheet that keeps a hidden one of the same name places its own
+    /// cells.
+    #[test]
+    fn a_hidden_range_name_does_not_shadow_a_listed_one() {
+        let body = data(&[&[("A1", "global"), ("B1", "hidden")]]);
+        let names = r#"<definedNames><definedName name="Report">S!$A$1</definedName><definedName name="Report" localSheetId="0" hidden="1">S!$B$1</definedName></definedNames>"#;
+        let book = xlsx(&[("S", body.as_str())], names, "");
+        let listed = crate::sheets("b.xlsx", &book).unwrap().names;
+        assert!(listed.iter().all(|n| n.sheet.is_none()), "only the workbook-wide name is listed");
+        let placed = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some("Report".into()))).unwrap();
+        assert_eq!(text(table(&placed), 0, 0), "global", "the listed name's cell");
+    }
+
     #[test]
     fn hidden_rows_left_out_shrink_merges_across_them() {
         let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>merged</t></is></c><c r="B1" t="inlineStr"><is><t>1</t></is></c></row><row r="2" hidden="1"><c r="B2" t="inlineStr"><is><t>2</t></is></c></row><row r="3"><c r="B3" t="inlineStr"><is><t>3</t></is></c></row><row r="4"><c r="B4" t="inlineStr"><is><t>4</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:A3"/></mergeCells>"#;
