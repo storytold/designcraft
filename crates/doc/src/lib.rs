@@ -1117,6 +1117,11 @@ pub struct Document {
     /// Words added to the document's user dictionary (spelling).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_words: Vec<String>,
+    /// Words removed from the document's dictionary: flagged as misspelled even when a language's
+    /// dictionary knows them, and never suggested. Lower-case; a word is never in both this list
+    /// and `user_words`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_words: Vec<String>,
     /// User dictionary hyphenation exceptions: `ex~am~ple` (breaks only at `~`), or a word with
     /// no `~` that never hyphenates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

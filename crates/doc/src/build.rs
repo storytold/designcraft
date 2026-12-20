@@ -208,6 +208,7 @@ impl Document {
             data_merge: DataMerge::default(),
             bookmarks: vec![],
             user_words: vec![],
+            removed_words: vec![],
             hyphenation_exceptions: vec![],
             tocs: vec![],
             toc_styles: vec![],
