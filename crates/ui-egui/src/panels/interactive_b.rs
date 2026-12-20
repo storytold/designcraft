@@ -611,8 +611,7 @@ fn support_note(app: &DesignApp, v: &ActionsView, i: usize) -> Option<String> {
 
 /// The Buttons section: the Event menu, the action list with its buttons, the selected action's settings, Hidden
 /// Until Triggered and the export target the markers check. It returns what it asks for.
-fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, mut text: Option<&mut InteractiveDraft<String>>) -> Vec<ActionEdit> {
-    use ButtonAction as B;
+fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, text: Option<&mut InteractiveDraft<String>>) -> Vec<ActionEdit> {
     let editable = InteractiveFields::editable(ui);
     let mut edits: Vec<ActionEdit> = Vec::new();
     caption(ui, "button_event_caption", tr(app, "Event:"));
@@ -632,10 +631,8 @@ fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, mut text: Option<
     let selected = v.selected.filter(|i| *i < v.rows.len());
     draw_action_buttons(app, ui, v, editable, selected, &mut edits);
 
-    if let Some(i) = selected
-        && let Some(entry) = v.rows.get(i)
-    {
-        draw_action_settings(app, ui, v, editable, i, entry, text.as_deref_mut(), &mut edits);
+    if let Some(i) = selected {
+        draw_action_settings(app, ui, v, editable, i, text, &mut edits);
     }
 
     if let Some(hidden) = v.hidden {
@@ -768,18 +765,18 @@ fn draw_action_buttons(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: 
     });
 }
 
-/// The settings of the selected action `entry`, row `i`.
+/// The settings of the selected action, row `i`.
 fn draw_action_settings(
     app: &DesignApp,
     ui: &mut Ui,
     v: &ActionsView,
     editable: bool,
     i: usize,
-    entry: &ActionEntry,
     mut text: Option<&mut InteractiveDraft<String>>,
     edits: &mut Vec<ActionEdit>,
 ) {
     use ButtonAction as B;
+    let Some(entry) = v.rows.get(i) else { return };
     if let Some(note) = support_note(app, v, i) {
         hint(ui, "button_action_support", note);
     }
