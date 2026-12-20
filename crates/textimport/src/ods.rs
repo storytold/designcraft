@@ -462,4 +462,28 @@ mod tests {
             other => panic!("expected TooLarge error for oversized ods, got {other:?}"),
         }
     }
+
+    /// A whole-column or whole-row range ends with the content inside it, not with the rest of
+    /// the sheet's.
+    #[test]
+    fn a_whole_column_or_row_range_ends_with_its_own_content() {
+        let s = |t: &str| format!(r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#);
+        let row = |cells: &[&str]| {
+            format!(
+                "<table:table-row>{}</table:table-row>",
+                cells.iter().map(|c| if c.is_empty() { "<table:table-cell/>".into() } else { s(c) }).collect::<String>()
+            )
+        };
+        let mut rows = vec![row(&["a", "b", "c", "d"]), row(&["a", "b"])];
+        rows.extend((0..20).map(|_| row(&["", "b"])));
+        let bytes = ods_with_tables(&format!(r#"<table:table table:name="S">{}</table:table>"#, rows.concat()));
+        let place = |range: &str| {
+            let opts = SheetImport { range: Some(range.into()), ..SheetImport::default() };
+            let imp = crate::import_with("s.ods", &bytes, &opts).unwrap();
+            let t = imp.story.tables.values().next().expect("a table").clone();
+            (t.nrows(), t.ncols())
+        };
+        assert!(place("A:A").0 < place("B:B").0, "column A ends above column B: {:?} {:?}", place("A:A"), place("B:B"));
+        assert!(place("2:2").1 < place("1:1").1, "row 2 ends left of row 1: {:?} {:?}", place("2:2"), place("1:1"));
+    }
 }

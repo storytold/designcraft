@@ -36,7 +36,9 @@ fn read(bytes: &[u8], opts: &SheetImport, limits: craft_xls::Limits, max_cells: 
     let parsed = craft_xls::read_with(bytes, limits).map_err(map_error)?;
     let book = &parsed.workbook;
     let sheets: Vec<SheetRef> = book.sheets.iter().map(|s| SheetRef { name: &s.name, worksheet: true }).collect();
-    let names: Vec<NameRef> = book.names.iter().map(|n| NameRef { name: &n.name, scope: n.scope, formula: &n.formula }).collect();
+    // Hidden names are not listed for picking, so none stands in for a listed one.
+    let names: Vec<NameRef> =
+        book.names.iter().filter(|n| !n.hidden).map(|n| NameRef { name: &n.name, scope: n.scope, formula: &n.formula }).collect();
     let (at, window) = sheet::resolve(opts, &sheets, &names)?;
     let ws = book.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
     let formatted = opts.table.formatted();

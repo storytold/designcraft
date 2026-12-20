@@ -615,6 +615,8 @@ impl Story {
         let mut moved: Vec<(usize, Arc<Table>)> = Vec::new();
         // Cell text copied into `out`: (offset in `out`, cell story, byte range in it).
         let mut pieces: Vec<(usize, &Story, std::ops::Range<usize>)> = Vec::new();
+        // A moved table's caption paragraphs, each its own paragraph: (start in `out`, table id).
+        let mut captions: Vec<(usize, u64)> = Vec::new();
         // A moved table's anchor ends its paragraph: whatever follows starts a new one.
         let mut break_next = false;
         let push = |out: &mut String, break_next: &mut bool, s: &str| -> usize {
@@ -639,15 +641,32 @@ impl Story {
                 push(&mut out, &mut break_next, sep);
                 let Some(cell) = t.cell(r, c) else { continue };
                 let st = &cell.text;
-                let mut prev_table = false;
+                let caption_of: std::collections::HashMap<usize, u64> =
+                    st.tables.keys().flat_map(|&tid| st.caption_paras(tid).into_iter().map(move |i| (i, tid))).collect();
+                let mut prev_own = false;
                 for (k, pr) in st.para_ranges().into_iter().enumerate() {
                     let piece = &st.text[pr.clone()];
                     let nested =
                         st.paras.get(k).and_then(|p| p.table).and_then(|tid| Some((Arc::clone(st.tables.get(&tid)?), piece.find(TABLE_ANCHOR)?)));
-                    if k > 0 && !prev_table && nested.is_none() {
+                    let caption = caption_of.get(&k).copied();
+                    // A moved table and its caption paragraphs keep paragraphs of their own.
+                    let own = nested.is_some() || caption.is_some();
+                    if k > 0 && !prev_own && !own {
                         push(&mut out, &mut break_next, " ");
                     }
-                    prev_table = nested.is_some();
+                    prev_own = own;
+                    if let Some(tid) = caption {
+                        // A paragraph before it ended, even an empty caption paragraph.
+                        if std::mem::take(&mut break_next) || (!out.is_empty() && !out.ends_with('\n')) {
+                            out.push('\n');
+                        }
+                        captions.push((a + out.len(), tid));
+                        // Its markers' payloads come along, as the cell's other text's do.
+                        pieces.push((out.len(), st, pr.clone()));
+                        out.push_str(piece);
+                        break_next = true;
+                        continue;
+                    }
                     let Some((nt, at)) = nested else {
                         let o = push(&mut out, &mut break_next, piece);
                         pieces.push((o, st, pr));
@@ -655,7 +674,7 @@ impl Story {
                     };
                     let o = push(&mut out, &mut break_next, &piece[..at]);
                     pieces.push((o, st, pr.start..pr.start + at));
-                    if !out.is_empty() && !out.ends_with('\n') {
+                    if std::mem::take(&mut break_next) || (!out.is_empty() && !out.ends_with('\n')) {
                         out.push('\n');
                     }
                     moved.push((a + out.len(), nt));
@@ -674,13 +693,22 @@ impl Story {
         if !moved.is_empty() {
             let mut free = None;
             let mut claims = Vec::new();
+            let mut renamed = std::collections::HashMap::new();
             for (at, mut nt) in moved {
                 // Ids are unique in the tree; a damaged file may still repeat one.
                 if self.tables.contains_key(&nt.id) {
+                    let old = nt.id;
                     Arc::make_mut(&mut nt).id = free.get_or_insert_with(|| FreeTableIds::of(self)).take();
+                    renamed.insert(old, nt.id);
                 }
                 claims.push((at, nt.id));
                 self.tables.insert(nt.id, nt);
+            }
+            for (at, tid) in captions {
+                let pi = self.para_at(at);
+                if let Some(p) = self.paras.get_mut(pi) {
+                    p.caption_of = Some(renamed.get(&tid).copied().unwrap_or(tid));
+                }
             }
             self.fix_tables_with(&claims);
             self.rev = self.rev.wrapping_add(1);

@@ -42,18 +42,39 @@ fn table_style_in(
     Ok(Some((styles.resolve_table_style(name), styles.cell.clone())))
 }
 
-/// The largest top plus bottom cell inset of the table `table.insert` with parameters `p` makes in
-/// `doc`, with `header` and `footer` rows and `cols` columns, under the table style it takes, so a
-/// frame drawn for the table can be made tall enough for its rows.
-pub fn insert_row_insets(doc: &designcraft_doc::Document, p: &Value, header: usize, footer: usize, cols: usize) -> f64 {
+/// The least row height of the table `table.insert` with parameters `p` makes in `doc`, with `header` and `footer`
+/// rows and `cols` columns: the largest top plus bottom cell inset with one line of the cell's paragraph style, under
+/// the table style the table takes, so a frame drawn for the table can be made tall enough for its rows. A drawn
+/// frame's cells start on the default paragraph style; a cell style with a paragraph style puts its cells on that.
+pub fn insert_row_height(doc: &designcraft_doc::Document, p: &Value, header: usize, footer: usize, cols: usize) -> f64 {
     // Region styles differ by row kind and by first, middle or last column only, so a table with
     // at most one row of each kind and three columns holds every cell look of the full one.
     let mut table = Table::new(0, 1, cols.clamp(1, 3), header.min(1), footer.min(1), 100.0);
+    for c in &mut table.cells {
+        if let Some(para) = c.text.paras.first_mut() {
+            para.style = doc.styles.default_paragraph.clone();
+        }
+    }
     // A style `table.insert` refuses makes no table; the default cell's insets stand in.
     if let Ok(Some((ts, cells))) = table_style_in(doc, p, "table.insert") {
         ts.apply_to(&mut table, &cells);
     }
-    table.cells.iter().map(|c| c.insets[0] + c.insets[2]).fold(0.0, f64::max)
+    let line = |style: &str| {
+        let (pp, cp) = doc.styles.resolve_para_style(style);
+        let leading = match cp.leading {
+            designcraft_doc::Leading::Auto => cp.size * pp.auto_leading,
+            designcraft_doc::Leading::Points(v) => v,
+        };
+        leading.max(cp.size)
+    };
+    table
+        .cells
+        .iter()
+        .map(|c| {
+            let style = c.text.paras.first().map_or(doc.styles.default_paragraph.as_str(), |para| para.style.as_str());
+            c.insets[0] + c.insets[2] + line(style)
+        })
+        .fold(0.0, f64::max)
 }
 
 /// The `rect` of `table.insert`: absent, or four finite numbers, normalized so x0 < x1 and
@@ -409,7 +430,7 @@ pub(super) fn delete_table(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn insert_row(s: &mut Session, p: &Value, above: Option<bool>) -> Result<Value> {
     let g = target(s, p, "table.insertRow")?;
     let above = above.unwrap_or(str_param(p, "where") == Some("above"));
-    let n = count(p, "table.insertRow")?;
+    let n = count(p, "table.insertRow", designcraft_doc::MAX_TABLE_ROWS)?;
     // The new rows copy the target's first row above it, its last below it.
     let (at, src) = if above { (g.range.r0, g.range.r0) } else { (g.range.r1 + 1, g.range.r1) };
     edit_table_inserting(s, &g, "table.insertRow", (at, n, true), |t| {
@@ -471,7 +492,7 @@ pub(super) fn insert_col(s: &mut Session, p: &Value, left: Option<bool>) -> Resu
         .story(g.story)
         .and_then(|st| st.find_table(g.table))
         .is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft);
-    let n = count(p, "table.insertColumn")?;
+    let n = count(p, "table.insertColumn", designcraft_doc::MAX_TABLE_COLS)?;
     // In logical order: the new columns copy the target's first column before it, its last after it.
     let (at, src) = if left != rtl { (g.range.c0, g.range.c0) } else { (g.range.c1 + 1, g.range.c1) };
     let width = p.get("width").and_then(Value::as_f64);

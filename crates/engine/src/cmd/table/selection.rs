@@ -233,6 +233,7 @@ pub(crate) fn step_cell(s: &mut Session, forward: bool) -> Result<Value> {
         None if forward => {
             let g = Tgt { story: t.story, table: c.table, range: CellRange::cell(nr - 1, 0) };
             edit_table(s, &g, "table.nextCell", |tb| {
+                tb.check_growth(1, 0).map_err(|e| bad("table.nextCell", e))?;
                 tb.insert_rows(nr, 1);
                 ok()
             })?;

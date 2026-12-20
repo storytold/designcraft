@@ -383,6 +383,15 @@ impl Follow<'_> {
         matches!(self.cell, Some((gone, None)) if gone == style)
     }
 
+    /// Whether a cell with the chain `old` loses the deleted style's formatting but keeps its
+    /// paragraph styles: a delete that strips formatting, as [`strip_cell_styles`] does.
+    fn keeps_paragraphs(&self, old: &designcraft_doc::CellChain) -> bool {
+        match self.cell {
+            Some((gone, None)) if !self.keep_cell_look => old.styles.iter().any(|s| s.name == gone),
+            _ => false,
+        }
+    }
+
     /// Whether a cell with the chain `old` keeps its values ([`Self::keep_cell_look`]).
     fn keeps_look(&self, old: &designcraft_doc::CellChain) -> bool {
         match self.cell {
@@ -417,6 +426,8 @@ struct CellMove {
     new: designcraft_doc::CellChain,
     style: String,
     restyle: bool,
+    /// Whether its paragraphs keep their paragraph styles through the move ([`Follow::keeps_paragraphs`]).
+    keep_paragraphs: bool,
 }
 
 /// The move of `t` from the catalogs `before` to `after`, or `None` when nothing of it resolves
@@ -436,8 +447,8 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
             let new = CellChain::build(&after.cell, &new_ts, t, r, c, &direct, false);
             if old != new {
                 let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
-                let restyle = !f.keeps_look(&old);
-                cells.push(CellMove { at: (r, c), old, new, style, restyle });
+                let (restyle, keep_paragraphs) = (!f.keeps_look(&old), f.keeps_paragraphs(&old));
+                cells.push(CellMove { at: (r, c), old, new, style, restyle, keep_paragraphs });
             }
         }
     }
@@ -462,7 +473,13 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
             for cm in m.cells {
                 if let Some(cell) = t.cell_mut(cm.at.0, cm.at.1) {
                     if cm.restyle {
+                        let paragraphs: Vec<String> = cell.text.paras.iter().map(|p| p.style.clone()).collect();
                         designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                        if cm.keep_paragraphs {
+                            for (p, style) in cell.text.paras.iter_mut().zip(paragraphs) {
+                                p.style = style;
+                            }
+                        }
                     }
                     cell.style = cm.style;
                 }
@@ -939,7 +956,7 @@ fn strip_cell_styles(chain: &[designcraft_doc::CellStyle], cell: &mut designcraf
 
 /// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
 /// not override go back to a new table's values, cells still holding a region style `style`
-/// names lose it and the other region styles their place gives them, as in
+/// names, or no style name, lose it and the other region styles their place gives them, as in
 /// [`strip_cell_styles`], and the table loses the style name.
 fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
     let overridden = style.differs(t);
@@ -955,10 +972,18 @@ fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_d
     let nc = t.columns.len();
     for r in 0..t.rows.len() {
         for c in 0..nc {
-            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()).filter(|h| names.contains(&h)) else { continue };
-            // The cell holds the highest-precedence style it got, applied over the lower ones.
-            let mut chain: Vec<_> = style.region_styles(t, r, c).into_iter().filter(|n| *n != held).collect();
-            chain.push(held);
+            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()) else { continue };
+            let mut chain = style.region_styles(t, r, c);
+            if names.contains(&&held) {
+                // The cell holds the highest-precedence style it got, applied over the lower ones.
+                chain.retain(|n| *n != held);
+                chain.push(held);
+            } else if !held.is_empty() {
+                // A cell style applied to the cell itself stays.
+                continue;
+            }
+            // A cell without a style name (as IDML import leaves a cell the file gives no cell
+            // style) holds the region styles its place gives it.
             let chain: Vec<_> = chain.iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
             if let Some(cell) = t.cells.get_mut(r * nc + c) {
                 strip_cell_styles(&chain, cell);

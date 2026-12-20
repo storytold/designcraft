@@ -4054,6 +4054,27 @@ fn uniform_stroke_overprint_off_overrides_the_parent_style() {
     assert_eq!((table.borders[2].overprint, table.borders[2].gap_overprint), (Some(false), Some(false)));
 }
 
+/// A cell's own edge with overprint off keeps it off after a round trip, though its cell style turns it on.
+#[test]
+fn a_cell_edge_s_overprint_off_overrides_its_cell_style() {
+    use designcraft_doc::{CellStroke, CellStrokeAttrs};
+    let mut d = Document::new(&NewDocument::default());
+    let mut style = designcraft_doc::CellStyle { name: "Overprinting".into(), ..Default::default() };
+    style.strokes[0] = CellStrokeAttrs { weight: Some(2.0), overprint: Some(true), gap_overprint: Some(true), ..Default::default() };
+    d.styles_mut().cell.push(style);
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 200.0);
+    let c = t.cell_mut(0, 0).unwrap();
+    c.style = "Overprinting".into();
+    c.strokes[0] = CellStroke { weight: 2.0, ..Default::default() };
+    c.stroke_defined[0] = true;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let cell = back.stories.values().flat_map(|s| s.tables.values()).next().unwrap().cell(0, 0).unwrap().clone();
+    assert_eq!(cell.style, "Overprinting", "the cell keeps its style");
+    assert!(!cell.strokes[0].overprint && !cell.strokes[0].gap_overprint, "{:?}", cell.strokes[0]);
+}
+
 #[test]
 fn table_style_row_fills_overlay_legacy_alt_rows_on_idml_roundtrip() {
     let mut document = import_idml(&fixture()).unwrap();
