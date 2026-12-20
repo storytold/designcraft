@@ -574,6 +574,78 @@ mod framework {
         Text::new(text.to_owned()).role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).x
     }
 
+    /// Canvas selection fingerprint for the Links panel (omits text caret offsets so typing in a
+    /// linked story doesn't override a row clicked in the panel).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct CanvasSelection {
+        items: Vec<u64>,
+        anchored: Option<(u64, usize)>,
+        text_story: Option<u64>,
+    }
+
+    impl CanvasSelection {
+        fn of(st: &designcraft_engine::DocState) -> Self {
+            Self {
+                items: st.selection.items.iter().map(|item| item.0).collect(),
+                anchored: st.selection.anchored.map(|a| (a.story.0, a.index)),
+                text_story: st.selection.text.map(|t| t.story.0).or_else(|| st.selection.cells.map(|c| c.story.0)),
+            }
+        }
+    }
+
+    /// The Links panel's selection state: the single row targeted by action buttons (`chosen`) and
+    /// every row highlighted in the list (`highlighted` holds all active canvas links when following
+    /// the canvas, or just `[chosen]` after a click in the panel).
+    #[derive(Clone, Default)]
+    struct LinksSelection {
+        chosen: Option<u64>,
+        highlighted: Vec<u64>,
+    }
+
+    /// The asset or linked-story id for a single placed item: a direct graphic, a frame holding one
+    /// pasted-into graphic (matching `Item::takes_graphic`), or a frame of a linked text file.
+    fn item_link_id(doc: &designcraft_doc::Document, item: &designcraft_doc::Item) -> Option<u64> {
+        match &item.content {
+            designcraft_doc::Content::Graphic(g) => Some(g.asset.0),
+            designcraft_doc::Content::Group { items } if item.has_nested_items() => match items.as_slice() {
+                [child] => match &child.content {
+                    designcraft_doc::Content::Graphic(g) => Some(g.asset.0),
+                    _ => None,
+                },
+                _ => None,
+            },
+            designcraft_doc::Content::Text(tf) if doc.story(tf.story).is_some_and(|st| st.file_link.is_some()) => Some(tf.story.0),
+            _ => None,
+        }
+    }
+
+    /// Every Links row id actively selected on the canvas, in selection order without duplicates.
+    fn selected_link_ids(st: &designcraft_engine::DocState, rows: &[Value], row_id: impl Fn(&Value) -> Option<u64>) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut push = |id: u64| {
+            if !out.contains(&id) && rows.iter().any(|r| row_id(r) == Some(id)) {
+                out.push(id);
+            }
+        };
+        for item in &st.selection.items {
+            if let Some(id) = st.doc.item(*item).and_then(|it| item_link_id(&st.doc, it)) {
+                push(id);
+            }
+        }
+        if let Some(a) = st.selection.anchored
+            && let Some(obj) = st.doc.story(a.story).and_then(|s| s.objects.get(a.index))
+            && let Some(id) = item_link_id(&st.doc, &obj.item)
+        {
+            push(id);
+        }
+        if let Some(sid) = st.selection.text.map(|t| t.story).or_else(|| st.selection.cells.map(|c| c.story))
+            && st.doc.story(sid).is_some_and(|s| s.file_link.is_some())
+        {
+            push(sid.0);
+        }
+        out
+    }
+
     pub(super) fn links_body(app: &mut DesignApp, ui: &mut egui::Ui) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -606,34 +678,42 @@ mod framework {
         // The chosen row belongs to the document it was chosen in, and holds only while that document still lists it: a
         // row of another document, or one gone from this list, is no choice.
         let row_id = |r: &Value| r["asset"].as_u64().or_else(|| r["story"].as_u64());
-        let sel_key = egui::Id::unique("links_panel_sel").with(app.session.active().map(|st| st.uid));
-        let mut chosen: Option<u64> = ui.data(|d| d.get_temp(sel_key)).filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
-        if chosen.is_none() {
-            ui.data_mut(|d| d.remove::<u64>(sel_key));
+        let uid = app.session.active().map(|st| st.uid);
+        let sel_key = egui::Id::unique("links_panel_sel").with(uid);
+        let mut sel: LinksSelection = ui.data(|d| d.get_temp(sel_key)).unwrap_or_default();
+        sel.highlighted.retain(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
+        sel.chosen = sel.chosen.filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid))).or_else(|| sel.highlighted.first().copied());
+        if sel.chosen.is_none() {
+            ui.data_mut(|d| d.remove::<LinksSelection>(sel_key));
         }
         if rows.is_empty() {
             Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
             return;
         }
-        // The canvas selection leads the chosen row: when it changes to a placed graphic, that graphic's asset becomes the
-        // chosen one. Between changes a click on a row still picks it.
-        let seen_key = egui::Id::unique(("links_panel_seen", app.session.active().map(|st| st.uid)));
-        let selected: Vec<u64> = app.session.active().map(|st| st.selection.items.iter().map(|item| item.0).collect()).unwrap_or_default();
-        if ui.data(|d| d.get_temp::<Vec<u64>>(seen_key)).as_ref() != Some(&selected) {
-            let followed = app
-                .session
-                .active()
-                .and_then(|st| {
-                    st.selection.items.iter().find_map(|item| match &st.doc.item(*item)?.content {
-                        designcraft_doc::Content::Graphic(g) => Some(g.asset.0),
-                        _ => None,
-                    })
-                })
-                .filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
-            if followed.is_some() {
-                chosen = followed;
+        // The canvas selection leads the highlighted rows: when it changes, every selected placed item's row is
+        // highlighted (and cleared when nothing linked is selected). Between changes a click on a row still picks it.
+        let seen_key = egui::Id::unique(("links_panel_seen", uid));
+        let canvas_sel =
+            app.session.active().map(CanvasSelection::of).unwrap_or(CanvasSelection { items: Vec::new(), anchored: None, text_story: None });
+        let prev_seen = ui.data(|d| d.get_temp::<CanvasSelection>(seen_key));
+        let mut scroll_to: Option<u64> = None;
+        if prev_seen.as_ref() != Some(&canvas_sel) {
+            let old_chosen = sel.chosen;
+            let active = app.session.active().map(|st| selected_link_ids(st, &rows, row_id)).unwrap_or_default();
+            sel.chosen = active.first().copied();
+            sel.highlighted = active;
+            if sel.chosen != old_chosen
+                && let Some(aid) = sel.chosen
+            {
+                scroll_to = Some(aid);
+                if prev_seen.is_some()
+                    && let Some(name) = rows.iter().find(|r| row_id(r) == Some(aid)).and_then(|r| r["name"].as_str())
+                {
+                    let msg = tr("Selected link: {name}").replace("{name}", name);
+                    craft_ui_widgets::contract::announce(ui.ctx(), msg, craft_ui_widgets::contract::Politeness::Polite);
+                }
             }
-            ui.data_mut(|d| d.insert_temp(seen_key, selected));
+            ui.data_mut(|d| d.insert_temp(seen_key, canvas_sel));
         }
         // Status and Page · PPI are as wide as their widest entry (a chip sized to its words, a short readout) and Name
         // takes the rest, so a file name stays readable and every column fits the panel; long source paths are cut.
@@ -657,7 +737,6 @@ mod framework {
         let status_x = name_width + COLUMN_GAP;
         let info_x = status_x + status_w + COLUMN_GAP;
         let info_room = (width - info_x).max(0.0);
-        let uid = app.session.active().map(|st| st.uid);
         // The column headers sort the list: each is a button, so the keyboard reaches them, and the sorted one shows
         // its direction. Panel state only; the document's order is untouched.
         let sort_key = egui::Id::unique(("links_panel_sort", uid));
@@ -693,7 +772,8 @@ mod framework {
         }
         ui.data_mut(|d| d.insert_temp(sort_key, sort));
         let order = super::sort::order(&rows, sort, |r| r["uses"].as_array()?.first()?["pageIndex"].as_u64().map(|p| p as usize));
-        let band = Tokens::get(ui.ctx()).panel_darker;
+        let tokens = Tokens::get(ui.ctx());
+        let rtl = crate::i18n::is_rtl(&lang);
         for (index, &at) in order.iter().enumerate() {
             let (r, (words, look), chip, (info, low)) = (&rows[at], &looks[at], &chips[at], &uses[at]);
             // Asset and story ids come from one counter: a row is chosen by either.
@@ -703,9 +783,24 @@ mod framework {
             let path = r["path"].as_str().filter(|path| !path.is_empty());
             let thumb = if r["story"].is_null() { app.session.active().and_then(|st| proxy_thumb(ui.ctx(), st.uid, &st.doc, aid)) } else { None };
             let b = block(ui, if path.is_some() { 38.0 } else { THUMB });
-            // Every second row sits on the darker rounded band the native striped grid gave it, the first one included.
-            if index % 2 == 0 {
-                ui.painter().rect_filled(b.expand2(vec2(3.0, 2.0)), 3.0, band);
+            let row_rect = b.expand2(vec2(3.0, 2.0));
+            let is_selected = sel.highlighted.contains(&aid);
+            // Selected rows carry the full-row selection fill plus a leading accent bar (non-colour cue); unselected
+            // even rows keep the alternating darker band.
+            if is_selected {
+                ui.painter().rect_filled(row_rect, 3.0, tokens.row_selected);
+                let bar_w = 3.0_f32.min(row_rect.width().max(0.0));
+                let bar = if rtl {
+                    Rect::from_min_max(pos2(row_rect.right() - bar_w, row_rect.top()), row_rect.max)
+                } else {
+                    Rect::from_min_size(row_rect.min, vec2(bar_w, row_rect.height()))
+                };
+                ui.painter().rect_filled(bar, 1.5, tokens.accent);
+            } else if index % 2 == 0 {
+                ui.painter().rect_filled(row_rect, 3.0, tokens.panel_darker);
+            }
+            if scroll_to == Some(aid) {
+                ui.scroll_to_rect(row_rect, None);
             }
             let mut x = 0.0;
             if let Some(tex) = thumb {
@@ -718,7 +813,7 @@ mod framework {
                 .id(id)
                 .variant(Variant::GHOST)
                 .size(ControlSize::Sm)
-                .selected(chosen == Some(aid))
+                .selected(is_selected)
                 .show_at(ui, sub(b, x, 0.0, name_width - x, 20.0))
                 .clicked();
             let picked_path = path.is_some_and(|path| {
@@ -731,7 +826,8 @@ mod framework {
                     .clicked()
             });
             if picked || picked_path {
-                chosen = Some(aid);
+                sel.chosen = Some(aid);
+                sel.highlighted = vec![aid];
             }
             let mut sx = status_x;
             if !storage.is_empty() {
@@ -752,8 +848,11 @@ mod framework {
             small(ui, Some(sub(b, info_x, 2.0, info_room, 16.0)), info, Shade::Muted, low.then_some(Tone::Warn));
             ui.add_space(4.0);
         }
-        if let Some(c) = chosen {
-            ui.data_mut(|d| d.insert_temp(sel_key, c));
+        let chosen = sel.chosen;
+        if chosen.is_some() {
+            ui.data_mut(|d| d.insert_temp(sel_key, sel));
+        } else {
+            ui.data_mut(|d| d.remove::<LinksSelection>(sel_key));
         }
         ui.add_space(6.0);
         if let Some(path) = rows
@@ -809,7 +908,10 @@ mod ui223_links_tests {
     use super::*;
     use designcraft_doc::{Asset, AssetData, AssetId, Content, Graphic, ItemId, Storage, StoryId, TextFileLink};
     use egui::{Event, Key, Modifiers, PointerButton};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use std::sync::Arc;
 
     const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#4488cc"/></svg>"##;
@@ -1087,6 +1189,133 @@ mod ui223_links_tests {
         assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
     }
 
+    /// Rect shapes filled with `color` whose vertical span covers `y`.
+    fn row_rects_at(h: &Harness<'_, DesignApp>, color: egui::Color32, y: f32) -> Vec<egui::Rect> {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == color && r.rect.y_range().contains(y) => Some(r.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ui223_links_selected_rows_paint_full_row_highlight_follow_multi_select_and_clear_on_deselect() {
+        let (mut app, items, assets) = graphics();
+        app.session.active_mut().unwrap().selection.items.clear();
+        let mut h = harness(app);
+        let tokens = Tokens::get(&h.ctx);
+        let y0 = row_y(&h, "studio-a/photo.svg");
+        let y1 = row_y(&h, "studio-b/photo.svg");
+        let y2 = row_y(&h, "embedded.svg");
+
+        assert!(row_rects_at(&h, tokens.row_selected, y0).is_empty(), "no row is highlighted before selection");
+        assert!(
+            !h.query_all_by_role(egui::accesskit::Role::Status).any(|n| n.accesskit_node().label().is_some_and(|l| !l.is_empty())),
+            "initial panel render does not announce"
+        );
+
+        // Selecting a placed graphic highlights its full row (wider than the name button) with an accent cue
+        // and announces the off-focus change through the polite live region.
+        h.state_mut().session.active_mut().unwrap().selection.items = vec![items[1]];
+        frame(&mut h, None);
+        let name_w = h.get_by_role_and_label(egui::accesskit::Role::Button, "studio-b/photo.svg").rect().width();
+        assert!(row_rects_at(&h, tokens.row_selected, y1).iter().any(|r| r.width() > name_w), "selected row fill spans wider than the name column");
+        assert!(!row_rects_at(&h, tokens.accent, y1).is_empty(), "selected row paints a leading accent bar as a non-colour cue");
+        assert!(row_rects_at(&h, tokens.row_selected, y0).is_empty());
+        assert!(
+            h.query_all_by_role(egui::accesskit::Role::Status).any(|n| n.accesskit_node().label().is_some_and(|l| l.contains("photo.svg"))),
+            "canvas selection announces the selected link in the polite live region"
+        );
+
+        // Selecting multiple placed items highlights every active link row; clicking one row in the panel
+        // narrows the highlight to the clicked row.
+        h.state_mut().session.active_mut().unwrap().selection.items = vec![items[0], items[2]];
+        idle(&mut h, 3);
+        assert!(!row_rects_at(&h, tokens.row_selected, y0).is_empty(), "first selected graphic is highlighted");
+        assert!(row_rects_at(&h, tokens.row_selected, y1).is_empty(), "unselected graphic is not highlighted");
+        assert!(!row_rects_at(&h, tokens.row_selected, y2).is_empty(), "second selected graphic is highlighted");
+        click(&mut h, "embedded.svg");
+        assert!(row_rects_at(&h, tokens.row_selected, y0).is_empty(), "panel click narrows highlight to chosen row");
+        assert!(!row_rects_at(&h, tokens.row_selected, y2).is_empty());
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[2].0}));
+
+        // Deselecting on the canvas clears the stale highlight.
+        h.state_mut().session.active_mut().unwrap().selection.items.clear();
+        idle(&mut h, 3);
+        for y in [y0, y1, y2] {
+            assert!(row_rects_at(&h, tokens.row_selected, y).is_empty(), "deselect clears row highlight");
+        }
+        assert!(h.query_by_label("Choose a link.").is_some());
+    }
+
+    #[test]
+    fn ui223_links_follows_pasted_into_graphic_anchored_graphic_and_linked_text() {
+        let (mut app, items, assets) = graphics();
+        // 1. Frame with a single graphic pasted into it (Content::Group with has_nested_items).
+        let container = ItemId(app.run("frame.create", json!({"rect": [72, 200, 144, 272]})).unwrap()["id"].as_u64().unwrap());
+        {
+            let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+            let nested_child = doc.item(items[0]).unwrap().clone();
+            doc.item_mut(container).unwrap().content = Content::Group { items: vec![Arc::new(nested_child)] };
+        }
+        // 2. Linked text file story + an anchored graphic inside it.
+        let text_res = app.run("frame.create", json!({"rect": [72, 300, 300, 380], "content": "text", "text": "Linked copy"})).unwrap();
+        let text_frame = ItemId(text_res["id"].as_u64().unwrap());
+        let story = StoryId(text_res["story"].as_u64().unwrap());
+        {
+            let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+            let anchored_item = doc.item(items[1]).unwrap().clone();
+            let st = doc.story_mut(story).unwrap();
+            st.file_link = Some(TextFileLink { path: "studio-c/article.txt".into(), ..Default::default() });
+            st.objects.push(Arc::new(designcraft_doc::AnchoredObject::new(anchored_item, designcraft_doc::AnchorPosition::default())));
+        }
+        app.session.active_mut().unwrap().selection.items.clear();
+        let mut h = harness(app);
+
+        // Selecting the Paste-Into graphic frame selects its child graphic's asset row.
+        h.state_mut().session.active_mut().unwrap().selection.items = vec![container];
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[0].0}));
+
+        // Selecting an anchored graphic (selection.anchored, items empty) selects its asset row.
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            st.selection.items.clear();
+            st.selection.anchored = Some(designcraft_doc::AnchoredSel { story, index: 0 });
+        }
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
+
+        // Selecting the linked text frame selects its story row.
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            st.selection.anchored = None;
+            st.selection.items = vec![text_frame];
+        }
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"story": story.0}));
+
+        // Placing the text caret in the linked story selects its story row without clobbering panel clicks on caret moves.
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            st.selection.items.clear();
+            st.selection.text = Some(designcraft_doc::TextSel::caret(story, 0));
+        }
+        idle(&mut h, 3);
+        click(&mut h, "embedded.svg");
+        h.state_mut().session.active_mut().unwrap().selection.text = Some(designcraft_doc::TextSel::caret(story, 4));
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[2].0}));
+    }
+
     #[test]
     fn ui223_links_missing_graphic_update_and_embed_are_inert() {
         let (app, _, _) = graphics();
@@ -1172,6 +1401,8 @@ mod ui223_links_tests {
                 Some(TextFileLink { path: path.into(), ..Default::default() });
             stories.push(story);
         }
+        // Nothing is selected at first, so the row is chosen by the click below.
+        app.session.active_mut().unwrap().selection = Default::default();
         let mut h = harness(app);
         click(&mut h, "studio-b/chapter.txt");
         assert!(!button(&h, "Update").facts.as_ref().unwrap().disabled, "text can always be imported again");
