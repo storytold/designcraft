@@ -17373,13 +17373,14 @@ fn a_kept_heading_moves_with_the_first_row_of_a_split_table() {
     assert_eq!(last_line_frame(&cs, i - 1), fi, "the bridge goes on");
 
     // The second frame holds the first row alone, not below the heading; the third holds both.
+    // Sending the heading on to the third would leave the second empty: it stays.
     let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &[48.0, 26.0, 45.0, 100.0], &rows);
     d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
-    let fi = first_fragment_frame(&cs);
-    assert!(fi > 1, "the first row goes on past the frame too short for both");
-    assert_eq!(last_line_frame(&cs, i - 1), fi, "the heading goes on with the first row");
+    let heading = last_line_frame(&cs, i - 1);
+    assert_eq!(first_fragment_frame(&cs), heading + 1, "the first row starts in the next frame, which is not left empty");
+    assert!(cs.frames[heading].lines.iter().filter(|l| l.para == i - 1).all(|l| l.keep_violation), "the broken keep is flagged");
 }
 
 #[test]
@@ -17410,7 +17411,7 @@ fn moving_a_heading_never_oversets_a_table_that_fitted() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset(), "the table is set, as without the keep");
     assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
-    assert!(first_fragment_frame(&cs) > 0);
+    assert_eq!(first_fragment_frame(&cs), 1, "the first row starts in the next frame, which is not left empty");
     assert!(cs.frames[0].lines.iter().filter(|l| l.para == i - 1).all(|l| l.keep_violation), "the broken keep is flagged");
 }
 
