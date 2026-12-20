@@ -234,17 +234,7 @@ impl<'a> Face<'a> {
 
 /// When the file at `path` was added (created, else last modified), in seconds since the Unix epoch.
 fn file_added(path: &std::path::Path) -> Option<u64> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let meta = std::fs::metadata(path).ok()?;
-        let at = meta.created().or_else(|_| meta.modified()).ok()?;
-        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = path;
-        None
-    }
+    Some(super::system::file_added(path)?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
 }
 
 impl ScopedFonts<'_> {
