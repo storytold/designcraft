@@ -2012,12 +2012,6 @@ pub fn placed_table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag,
     out
 }
 
-/// [`placed_table_frags`] with only the translation of each fragment's map. It is exact for a
-/// fragment no turned container text holds; [`placed_table_frags`] places every fragment.
-pub fn table_frags(ft: &crate::FrameText, table: u64) -> Vec<(&TableFrag, designcraft_geom::kurbo::Vec2, Option<Rect>)> {
-    placed_table_frags(ft, table).into_iter().map(|(t, xf, clip)| (t, xf.translation(), clip)).collect()
-}
-
 /// Frame index and placed cell for a cell address (the first, non-repeated occurrence), also
 /// in nested tables. The cell's own coordinates are those of its table's container; see
 /// [`find_cell_placed`] for where it lies in the frame.

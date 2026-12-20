@@ -41,7 +41,7 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // A nested table shows in a frame only where a container cell holding it does.
             let cs = s.cache.get(&st.doc, g.story, None);
-            let shows_table = cs.frame(fid).is_some_and(|ft| !super::compose::table_frags(ft, g.table).is_empty());
+            let shows_table = cs.frame(fid).is_some_and(|ft| !super::compose::placed_table_frags(ft, g.table).is_empty());
             if !shows_table {
                 return Err(bad("table.select", format!("frame {} does not show table {}", fid.0, g.table)));
             }
@@ -120,29 +120,29 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let cs = s.cache.get(&st.doc, g.story, None);
     // The part of the table that shows the row, its frame, and the cells that cover the row there.
-    // A nested table's fragment and cells are placed in its container cell; `offset` moves them
-    // into the frame's inner space.
+    // A nested table's fragment and cells are in its container cell's coordinates, turned with
+    // turned cell text; `place` maps them into the frame's inner space.
     let placed = cs.frames.iter().find_map(|ft| {
-        super::compose::table_frags(ft, g.table).into_iter().find_map(|(t, offset, _)| {
+        super::compose::placed_table_frags(ft, g.table).into_iter().find_map(|(t, place, _)| {
             let covering: Vec<designcraft_geom::Rect> =
-                t.cells.iter().filter(|c| !c.repeated && cells.contains(&(c.row, c.col))).map(|c| c.rect + offset).collect();
-            (!covering.is_empty()).then_some((ft.frame, t, offset, covering))
+                t.cells.iter().filter(|c| !c.repeated && cells.contains(&(c.row, c.col))).map(|c| c.rect).collect();
+            (!covering.is_empty()).then_some((ft.frame, t, place, covering))
         })
     });
     let frame = placed.as_ref().map(|(f, _, _, _)| *f);
     let on_spread = frame.and_then(|f| frame_on_spread(&st.doc, &s.cache, g.story, f));
     // The document page under the row's first cell: a frame can span two pages of a spread.
-    let page = placed.as_ref().zip(on_spread).and_then(|((_, _, _, covering), (spread, xf))| {
+    let page = placed.as_ref().zip(on_spread).and_then(|((_, _, place, covering), (spread, xf))| {
         let designcraft_doc::SpreadRef::Doc(si) = spread else { return None };
-        let at = xf * covering.first()?.center();
+        let at = xf * *place * covering.first()?.center();
         Some(st.doc.first_page_of_spread(si) + st.doc.spreads.get(si)?.page_at_x(at.x).unwrap_or(0) + 1)
     });
     // The row on its spread: across, the cells that cover it; from top to bottom, the row alone, also
     // inside cells merged across several rows.
-    let bounds = placed.as_ref().zip(on_spread).and_then(|((_, t, offset, covering), (_, xf))| {
+    let bounds = placed.as_ref().zip(on_spread).and_then(|((_, t, place, covering), (_, xf))| {
         let across = covering.iter().copied().reduce(|a, b| a.union(b))?;
         let &(_, top, bottom) = t.rows.iter().find(|r| r.0 == index)?;
-        Some(xf.transform_rect_bbox(designcraft_geom::Rect::new(across.x0, top + offset.y, across.x1, bottom + offset.y)))
+        Some((xf * *place).transform_rect_bbox(designcraft_geom::Rect::new(across.x0, top, across.x1, bottom)))
     });
     let spread = on_spread.map(|(si, _)| si);
     // The caret is shown in the frame that shows the row, and in no frame when the row is overset.
@@ -537,5 +537,30 @@ mod go_to_row_tests {
         s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
         s.execute("table.setColumnWidth", &json!({"cols": [0, 1], "width": 50})).unwrap();
         assert_eq!(s.execute("table.goToRow", &json!({"row": 2})).unwrap()["page"], 2);
+    }
+
+    #[test]
+    fn go_to_row_bounds_a_row_of_a_table_nested_in_turned_cell_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+        let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].clone();
+        s.execute("table.setColumnWidth", &json!({"cols": [0, 1], "width": 120})).unwrap();
+        s.execute("table.setRowHeight", &json!({"row": 0, "height": 300, "mode": "exactly"})).unwrap();
+        // The caret is in the outer table's first cell, so the second table goes into that cell.
+        let inner = s.execute("table.insert", &json!({"rows": 2, "cols": 1})).unwrap()["table"].clone();
+        s.execute("table.setCell", &json!({"table": outer, "row": 0, "col": 0, "rotation": 90})).unwrap();
+        let bounds = |s: &mut Session, table: &serde_json::Value| -> Vec<f64> {
+            let r = s.execute("table.goToRow", &json!({"table": table, "row": 1})).unwrap();
+            r["rowBounds"].as_array().map(|a| a.iter().filter_map(serde_json::Value::as_f64).collect()).unwrap_or_default()
+        };
+        let (cell_row, row) = (bounds(&mut s, &outer), bounds(&mut s, &inner));
+        assert_eq!((cell_row.len(), row.len()), (4, 4), "{cell_row:?} {row:?}");
+        // The container cell is the outer row's left half.
+        let (x0, y0, x1, y1) = (cell_row[0], cell_row[1], (cell_row[0] + cell_row[2]) / 2.0, cell_row[3]);
+        let eps = 1e-6;
+        assert!(row[0] >= x0 - eps && row[1] >= y0 - eps && row[2] <= x1 + eps && row[3] <= y1 + eps, "{row:?} in {cell_row:?}");
+        assert!(row[3] - row[1] > row[2] - row[0], "the turned row runs down the cell: {row:?}");
     }
 }
