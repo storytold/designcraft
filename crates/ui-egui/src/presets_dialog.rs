@@ -379,6 +379,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         d.fields.insert(KIND.into(), json!(kind.id()));
     }
     let mut steps: Steps = Vec::new();
+    let asking = pending_delete(&d, kind.id()).is_some();
     for event in out.taken.events {
         match event {
             PresetEvent::Selection(SelectionChange::Set(keys)) => set_selected(&mut d, kind.id(), keys.last().cloned()),
@@ -409,6 +410,20 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         steps.push(Box::new(move |app: &mut DesignApp| run_action(app, kind, action, None)));
     }
     let close = out.closed.is_some();
+    // The control that asked for the delete (the list or the footer's Delete) gets the focus back on Cancel, in the
+    // pass after the confirmation closed, so its closing doesn't take it again.
+    use craft_ui_widgets::runtime::focus::{self, FocusTarget};
+    let asked_from = egui::Id::unique("designcraft_presets_delete_from").with(opening);
+    let give_back = egui::Id::unique("designcraft_presets_delete_give_back").with(opening);
+    if let Some(from) = ctx.data(|data| data.get_temp::<egui::Id>(give_back))
+        && focus::request(ctx, FocusTarget::Id(from))
+    {
+        ctx.data_mut(|data| data.remove::<egui::Id>(give_back));
+    }
+    if !asking && pending_delete(&d, kind.id()).is_some() {
+        let focused = ctx.memory(|m| m.focused());
+        ctx.data_mut(|data| data.insert_temp(asked_from, focused));
+    }
     if let Some(names) = pending_delete(&d, kind.id()) {
         match confirm_delete(ctx, &lang, opening, &names) {
             Some(true) => {
@@ -417,6 +432,10 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
             }
             Some(false) => {
                 d.fields.remove(PENDING_DELETE);
+                if let Some(Some(from)) = ctx.data_mut(|data| data.remove_temp::<Option<egui::Id>>(asked_from)) {
+                    ctx.data_mut(|data| data.insert_temp(give_back, from));
+                    ctx.request_repaint();
+                }
             }
             None => {}
         }
@@ -744,5 +763,58 @@ fn export_with(app: &mut DesignApp, params: Value) -> Result<Value, String> {
             report(app, e.clone());
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dialogs::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    use egui::{Key, Modifiers};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use serde_json::json;
+
+    type Harness = egui_kittest::Harness<'static, crate::DesignApp>;
+
+    /// The manager on the document kind with `select` chosen, and a user preset `A`.
+    fn manager(select: &str) -> Harness {
+        let mut app = kit::app(1, false);
+        app.run("file.savePreset", json!({"name": "A", "width": 400, "height": 600})).unwrap();
+        app.run("app.managePresets", json!({"kind": "document", "select": select})).unwrap();
+        kit::harness_sized(app, egui::vec2(1440.0, 900.0))
+    }
+
+    /// The list row whose name starts with `name` then its source.
+    fn row<'a>(h: &'a Harness, name: &str) -> egui_kittest::Node<'a> {
+        let lead = format!("{name}, ");
+        h.query_all_by(move |n| n.role() == Role::TreeItem && n.label().is_some_and(|l| l.starts_with(&lead))).next().expect("a row of that name")
+    }
+
+    /// The browser's keys: the arrows move the focus, Space selects the focused row.
+    #[test]
+    fn arrow_down_moves_the_focus_and_space_selects_the_row() {
+        let mut h = manager("Letter");
+        row(&h, "Letter").focus();
+        kit::steps(&mut h, 2);
+        kit::key(&mut h, Key::ArrowDown, Modifiers::NONE);
+        kit::steps(&mut h, 2);
+        assert!(row(&h, "Legal").is_focused(), "Legal has the focus");
+        kit::key(&mut h, Key::Space, Modifiers::NONE);
+        kit::steps(&mut h, 2);
+        assert_eq!(row(&h, "Legal").accesskit_node().is_selected(), Some(true), "Legal is selected");
+        assert_eq!(super::selected_key(kit::draft(&h), "document").as_deref(), Some("builtIn:Legal"));
+    }
+
+    #[test]
+    fn cancel_in_the_delete_confirmation_gives_the_focus_back_to_the_row() {
+        let mut h = manager("A");
+        row(&h, "A").focus();
+        kit::steps(&mut h, 2);
+        kit::key(&mut h, Key::Delete, Modifiers::NONE);
+        kit::steps(&mut h, 2);
+        assert!(kit::shows(&h, "Delete Presets"), "the confirmation is open");
+        kit::click(&mut h, &[Role::Button], "Cancel", 0);
+        kit::steps(&mut h, 3);
+        assert!(row(&h, "A").is_focused(), "the row has the focus again");
     }
 }
