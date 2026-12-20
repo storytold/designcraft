@@ -419,12 +419,14 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
     let a = egui::pos2(f("x"), f("y"));
     let end = if drag { egui::pos2(f("toX"), f("toY")) } else { a };
     let mut events = Vec::new();
-    let mut shown = egui::Modifiers::NONE;
+    // What egui was last told. With `mods` or `modsAt` the first call always tells it, NONE
+    // included, so a modifier held by something else (a real key) cannot reach the gesture.
+    let mut shown: Option<egui::Modifiers> = None;
     let mut hold = |events: &mut Vec<egui::Event>, step: u64| {
         let m = held.at_step(step);
-        if held.announce && m != shown {
+        if held.announce && shown != Some(m) {
             events.push(egui::Event::ModifiersChanged(m));
-            shown = m;
+            shown = Some(m);
         }
         m
     };
@@ -444,7 +446,7 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
         events.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
         events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     }
-    if shown != egui::Modifiers::NONE {
+    if shown.is_some_and(|m| m != egui::Modifiers::NONE) {
         events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     }
     // Modifier changes are the only events `pointer_counts` did not count.

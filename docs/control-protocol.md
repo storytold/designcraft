@@ -89,7 +89,7 @@ The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and oth
 most 10,003 pending synthetic events, including control input already waiting for native frames. A
 click uses `1 + 2 * count` events; a drag uses `1 + steps + 2 * count`. The count includes the
 initial click or drag; further clicks occur at its endpoint. An empty queue therefore accepts
-a single drag with up to 10,000 steps. Modifier changes count as events too: each `modsAt` entry adds one, and held modifiers add one more to set them and one to release them. `count` is a JSON integer from 1 through 255 and `steps` a
+a single drag with up to 10,000 steps. Modifier changes count as events too: with `mods` or `modsAt`, one event sets the modifiers before the press (even when none are held), one more is added for each step where they change, and one releases them after the gesture if any are still held. `count` is a JSON integer from 1 through 255 and `steps` a
 positive JSON integer when supplied; invalid or over-budget requests return `ok: false` and leave pending
 input unchanged. Oversized gestures are rejected rather than truncated. Wait for queued input
 to finish before retrying a request that would exceed the pending-event limit.

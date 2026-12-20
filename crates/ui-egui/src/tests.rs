@@ -2346,6 +2346,14 @@ fn control_drag_changes_modifiers_at_a_step() {
     assert!(after.iter().any(|(_, alt)| *alt), "Alt is on from step 2: {frames:?}");
     assert!(!frames.last().unwrap().1, "Alt is released after the gesture: {frames:?}");
 
+    // Alt held by something else (a real key) is released by a gesture that names its modifiers.
+    app.control_synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers { alt: true, ..Default::default() }));
+    assert!(drain_control_input(&mut app, &ctx).last().is_some_and(|(_, alt)| *alt), "Alt is held before the gesture");
+    let reply = drag(&mut app, json!({"x": 100, "y": 100, "toX": 180, "toY": 100, "steps": 4, "mods": {}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let frames = drain_control_input(&mut app, &ctx);
+    assert!(frames.len() > 2 && frames.iter().all(|(_, alt)| !alt), "Alt is off throughout: {frames:?}");
+
     // An invalid shape is refused and queues nothing.
     for bad in [
         json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "steps": 4, "modsAt": [{"step": 5, "mods": {"alt": true}}]}),
