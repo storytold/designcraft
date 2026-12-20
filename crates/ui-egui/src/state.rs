@@ -95,6 +95,31 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// The set of controls the Control panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlBarMode {
+    /// The Page tool's page controls.
+    Page,
+    /// The Character or Paragraph Formatting Controls.
+    Text,
+    /// The Table Formatting Controls (cells selected, or chosen in a table).
+    Table,
+    /// The object controls.
+    Object,
+}
+
+impl ControlBarMode {
+    /// The name `ui.inspect` reports.
+    pub fn id(self) -> &'static str {
+        match self {
+            ControlBarMode::Page => "page",
+            ControlBarMode::Text => "text",
+            ControlBarMode::Table => "table",
+            ControlBarMode::Object => "object",
+        }
+    }
+}
+
 /// Where the Control panel docks in the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -525,6 +550,16 @@ pub struct UiState {
     /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
+    /// The mode the user chose with the mode strip for one table: (story, table, true for the Table Formatting
+    /// Controls, false for the text controls). Session state; cleared when the selection leaves that table.
+    #[serde(skip)]
+    pub control_bar_table_choice: Option<(designcraft_doc::StoryId, u64, bool)>,
+    /// The mode the Control panel showed on its last pass, so a change made by the selection is announced once.
+    #[serde(skip)]
+    pub control_bar_last_mode: Option<ControlBarMode>,
+    /// Set by `window.controlBarMode`: the next mode change came from the user's choice and is not announced.
+    #[serde(skip)]
+    pub control_bar_mode_chosen: bool,
     pub tools_double_column: bool,
     /// The front tab of the default layout's Properties · Pages · Layers · Links group. `dock_tab`,
     /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
@@ -750,6 +785,9 @@ impl Default for UiState {
             control_bar_dock: ControlBarDock::Top,
             control_bar_para_mode: false,
             control_bar_focus_pending: false,
+            control_bar_table_choice: None,
+            control_bar_last_mode: None,
+            control_bar_mode_chosen: false,
             tools_double_column: false,
             dock_tab: "properties".into(),
             open_panel: None,

@@ -49,6 +49,7 @@ pub mod render_worker;
 mod rtl;
 mod screen_picker;
 mod section_options;
+mod selection_context;
 pub mod separations;
 mod shortcut_import;
 mod shortcuts_dialog;
