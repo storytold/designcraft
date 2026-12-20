@@ -1,0 +1,472 @@
+//! Find/Change › Object: the criteria an object must meet (attribute paths, effect switches, object
+//! style) and the changes Change (Object) and Change All (Object) make.
+//!
+//! An `attrs` path names a field of the item as the document serializes it, below one of
+//! [`ROOTS`]. A criterion holds when setting the path on a copy of the item's field leaves the
+//! field as it was; a change sets the path and clamps the result as the field's own commands do.
+
+use designcraft_doc::color::BlendMode;
+use designcraft_doc::geom::corners::CornerOptions;
+use designcraft_doc::{Content, Document, Effects, Fill, Item, ItemId, LayerId, Shape, Stroke, TextWrap};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use super::same_value;
+use crate::Result;
+use crate::cmd::object::{check_stroke_kind, known_swatch};
+use crate::cmd::{bad, str_param};
+
+/// Item fields an `attrs` path may start with.
+const ROOTS: [(&str, Root); 8] = [
+    ("fill", Root::Fill),
+    ("stroke", Root::Stroke),
+    ("corners", Root::Corners),
+    ("opacity", Root::Opacity),
+    ("blend", Root::Blend),
+    ("effects", Root::Effects),
+    ("wrap", Root::Wrap),
+    ("nonprinting", Root::Nonprinting),
+];
+
+/// Short forms of serialized paths: the stroke type's kind, and a setting of all four corners.
+const ALIASES: [(&str, &str); 3] =
+    [("stroke.kind", "stroke.type.kind"), ("corners.shape", "corners.corners.shape"), ("corners.size", "corners.corners.size")];
+
+/// The effects `effectsOn` switches. Basic Feather is on while its width is above 0.
+const EFFECTS: [&str; 9] =
+    ["dropShadow", "innerShadow", "outerGlow", "innerGlow", "bevel", "satin", "basicFeather", "directionalFeather", "gradientFeather"];
+
+/// Last path segments that name a swatch: a change to one must name a swatch of the document.
+const SWATCH_FIELDS: [&str; 5] = ["swatch", "gapSwatch", "color", "highlight", "shadow"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Root {
+    Fill,
+    Stroke,
+    Corners,
+    Opacity,
+    Blend,
+    Effects,
+    Wrap,
+    Nonprinting,
+}
+
+fn to_json<T: Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+fn decode<T: DeserializeOwned>(v: Value) -> std::result::Result<T, String> {
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+impl Root {
+    fn name(self) -> &'static str {
+        ROOTS.iter().find(|(_, r)| *r == self).map_or("", |(n, _)| n)
+    }
+
+    fn read(self, it: &Item) -> Value {
+        match self {
+            Root::Fill => to_json(&it.fill),
+            Root::Stroke => to_json(&it.stroke),
+            Root::Corners => to_json(&it.corners),
+            Root::Opacity => to_json(&it.opacity),
+            Root::Blend => to_json(&it.blend),
+            Root::Effects => to_json(&it.effects),
+            Root::Wrap => to_json(&it.wrap),
+            Root::Nonprinting => to_json(&it.nonprinting),
+        }
+    }
+
+    /// The field with every key its type serializes present (the defaults leave optional ones
+    /// out), so a path can be checked against it.
+    fn probe(self) -> Value {
+        match self {
+            Root::Fill => to_json(&Fill { gradient_angle: Some(0.0), gradient_vector: Some([0.0; 4]), ..Fill::default() }),
+            Root::Stroke => to_json(&Stroke { gap_overprint: true, gradient_angle: Some(0.0), gradient_vector: Some([0.0; 4]), ..Stroke::default() }),
+            Root::Corners => to_json(&CornerOptions::default()),
+            Root::Opacity => to_json(&1.0f32),
+            Root::Blend => to_json(&BlendMode::Normal),
+            Root::Effects => {
+                let mut fx = Effects::default();
+                fx.drop_shadow.global_light = true;
+                fx.feather_options.choke = 1.0;
+                fx.inner_shadow.on = true;
+                fx.inner_shadow.global_light = true;
+                fx.outer_glow.on = true;
+                fx.gradient_feather.on = true;
+                fx.gradient_feather.vector = Some([0.0; 4]);
+                fx.inner_glow.on = true;
+                fx.bevel.on = true;
+                fx.bevel.global_light = true;
+                fx.satin.on = true;
+                fx.directional_feather.on = true;
+                to_json(&fx)
+            }
+            Root::Wrap => to_json(&TextWrap {
+                user_modified: true,
+                inside_edges: true,
+                alpha_threshold: 0,
+                contour_path: "probe".into(),
+                ..TextWrap::default()
+            }),
+            Root::Nonprinting => to_json(&true),
+        }
+    }
+
+    /// `v` read as this field and written back: the form [`Root::read`] gives.
+    fn normalize(self, v: Value) -> std::result::Result<Value, String> {
+        Ok(match self {
+            Root::Fill => to_json(&decode::<Fill>(v)?),
+            Root::Stroke => to_json(&decode::<Stroke>(v)?),
+            Root::Corners => to_json(&decode::<CornerOptions>(v)?),
+            Root::Opacity => to_json(&decode::<f32>(v)?),
+            Root::Blend => to_json(&decode::<BlendMode>(v)?),
+            Root::Effects => to_json(&decode::<Effects>(v)?),
+            Root::Wrap => to_json(&decode::<TextWrap>(v)?),
+            Root::Nonprinting => to_json(&decode::<bool>(v)?),
+        })
+    }
+
+    /// Sets the field from `v`, clamped as the field's own commands clamp it: opacities and tints
+    /// to 0–1, weights, sizes and distances to 0 or more.
+    fn store(self, it: &mut Item, v: Value) -> std::result::Result<(), String> {
+        match self {
+            Root::Fill => {
+                let mut f: Fill = decode(v)?;
+                f.tint = f.tint.clamp(0.0, 1.0);
+                it.fill = f;
+            }
+            Root::Stroke => {
+                let mut s: Stroke = decode(v)?;
+                s.tint = s.tint.clamp(0.0, 1.0);
+                s.gap_tint = s.gap_tint.clamp(0.0, 1.0);
+                s.weight = s.weight.clamp(0.0, 1000.0);
+                s.miter_limit = s.miter_limit.clamp(1.0, 500.0);
+                it.stroke = s;
+            }
+            Root::Corners => {
+                let mut c: CornerOptions = decode(v)?;
+                for corner in &mut c.corners {
+                    corner.size = corner.size.max(0.0);
+                }
+                it.corners = c;
+            }
+            Root::Opacity => it.opacity = decode::<f32>(v)?.clamp(0.0, 1.0),
+            Root::Blend => it.blend = decode(v)?,
+            Root::Effects => it.effects = decode::<Effects>(v)?.sanitized()?,
+            Root::Wrap => it.wrap = decode(v)?,
+            Root::Nonprinting => it.nonprinting = decode(v)?,
+        }
+        Ok(())
+    }
+}
+
+/// Whether `v` has the path `segs`. A number indexes a list; another name applies to every entry.
+fn has_path(v: &Value, segs: &[String]) -> bool {
+    let Some((first, rest)) = segs.split_first() else { return true };
+    match v {
+        Value::Object(m) => m.get(first).is_some_and(|c| has_path(c, rest)),
+        Value::Array(a) => match first.parse::<usize>() {
+            Ok(i) => a.get(i).is_some_and(|c| has_path(c, rest)),
+            Err(_) => !a.is_empty() && a.iter().all(|c| has_path(c, segs)),
+        },
+        _ => false,
+    }
+}
+
+/// Sets the path `segs` of `v` to `val`; false when `v` doesn't have it. A key the serializer
+/// left out (a default) is added. A `kind` that changes replaces its object, since the fields
+/// of an internally tagged enum belong to the kind (a stroke type's dash pattern).
+fn set_path(v: &mut Value, segs: &[String], val: &Value) -> bool {
+    let Some((first, rest)) = segs.split_first() else {
+        *v = val.clone();
+        return true;
+    };
+    if v.is_null() {
+        *v = Value::Object(Map::new());
+    }
+    match v {
+        Value::Object(m) => {
+            if rest.is_empty() && first == "kind" && m.get("kind") != Some(val) {
+                m.clear();
+                m.insert("kind".into(), val.clone());
+                return true;
+            }
+            let child = m.entry(first.clone()).or_insert_with(|| Value::Object(Map::new()));
+            set_path(child, rest, val)
+        }
+        Value::Array(a) => match first.parse::<usize>() {
+            Ok(i) => a.get_mut(i).is_some_and(|c| set_path(c, rest, val)),
+            Err(_) => a.iter_mut().all(|c| set_path(c, segs, val)),
+        },
+        _ => false,
+    }
+}
+
+/// One `attrs` entry.
+struct Attr {
+    /// As given, for messages.
+    key: String,
+    root: Root,
+    path: Vec<String>,
+    value: Value,
+}
+
+impl Attr {
+    /// Whether `it`'s field already has this value.
+    fn holds(&self, it: &Item) -> bool {
+        let orig = self.root.read(it);
+        let mut patched = orig.clone();
+        set_path(&mut patched, &self.path, &self.value) && self.root.normalize(patched).is_ok_and(|p| same_value(&p, &orig))
+    }
+
+    /// Sets this value on `it`.
+    fn apply(&self, it: &mut Item, cmd: &str, what: &str) -> Result<()> {
+        let mut v = self.root.read(it);
+        if !set_path(&mut v, &self.path, &self.value) {
+            return Err(bad(cmd, format!("{what} `{}`: the object's {} has no such field", self.key, self.root.name())));
+        }
+        self.root.store(it, v).map_err(|e| bad(cmd, format!("{what} `{}`: {e}", self.key)))
+    }
+}
+
+/// Reads `attrs` (`what` names it in messages): every path must lie under one of [`ROOTS`], exist
+/// in its field's type and take the value given.
+fn parse_attrs(v: Option<&Value>, cmd: &str, what: &str) -> Result<Vec<Attr>> {
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(vec![]) };
+    let Some(map) = v.as_object() else { return Err(bad(cmd, format!("{what} must be an object of path: value"))) };
+    let roots = ROOTS.map(|(n, _)| n).join(", ");
+    let mut out = Vec::new();
+    for (key, value) in map {
+        let full = ALIASES.iter().find(|(a, _)| a == key).map_or(key.as_str(), |(_, to)| to);
+        let mut segs = full.split('.').map(str::to_string);
+        let head = segs.next().unwrap_or_default();
+        let Some(root) = ROOTS.iter().find(|(n, _)| *n == head).map(|(_, r)| *r) else {
+            return Err(bad(cmd, format!("{what} `{key}`: `{head}` isn't an object attribute; paths start with {roots}")));
+        };
+        let path: Vec<String> = segs.collect();
+        let probe = root.probe();
+        if path.iter().any(String::is_empty) || !has_path(&probe, &path) {
+            return Err(bad(cmd, format!("{what} `{key}`: the object's {head} has no such field")));
+        }
+        // A kind's own fields (a dash pattern) aren't known here, so a kind is only checked for
+        // being a name; an unknown one matches nothing and can't be set.
+        let checked = if path.last().is_some_and(|l| l == "kind") {
+            value.is_string().then_some(()).ok_or_else(|| "a kind is a name".to_string())
+        } else {
+            let mut patched = probe;
+            if set_path(&mut patched, &path, value) { root.normalize(patched).map(drop) } else { Err("no such field".into()) }
+        };
+        if let Err(e) = checked {
+            return Err(bad(cmd, format!("{what} `{key}` can't be {value}: {e}")));
+        }
+        out.push(Attr { key: key.clone(), root, path, value: value.clone() });
+    }
+    Ok(out)
+}
+
+/// Reads `effectsOn`: effect name → on. A null value is left out, as an absent key.
+fn parse_effects_on(v: Option<&Value>, cmd: &str, what: &str) -> Result<Vec<(&'static str, bool)>> {
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(vec![]) };
+    let Some(map) = v.as_object() else { return Err(bad(cmd, format!("{what} must be an object of effect: true or false"))) };
+    let mut out = Vec::new();
+    for (key, value) in map {
+        let Some(name) = EFFECTS.iter().find(|e| *e == key) else {
+            return Err(bad(cmd, format!("{what}: unknown effect `{key}`; the effects are {}", EFFECTS.join(", "))));
+        };
+        match value {
+            Value::Null => {}
+            Value::Bool(on) => out.push((*name, *on)),
+            _ => return Err(bad(cmd, format!("{what}.{key} must be true or false, not {value}"))),
+        }
+    }
+    Ok(out)
+}
+
+fn effect_on(fx: &Effects, name: &str) -> bool {
+    match name {
+        "dropShadow" => fx.drop_shadow.on,
+        "innerShadow" => fx.inner_shadow.on,
+        "outerGlow" => fx.outer_glow.on,
+        "innerGlow" => fx.inner_glow.on,
+        "bevel" => fx.bevel.on,
+        "satin" => fx.satin.on,
+        "basicFeather" => fx.feather > 0.0,
+        "directionalFeather" => fx.directional_feather.on,
+        "gradientFeather" => fx.gradient_feather.on,
+        _ => false,
+    }
+}
+
+/// Turns an effect on or off. Basic Feather is turned on by its width, which the change's
+/// `attrs` must give.
+fn set_effect_on(fx: &mut Effects, name: &str, on: bool) {
+    match name {
+        "dropShadow" => fx.drop_shadow.on = on,
+        "innerShadow" => fx.inner_shadow.on = on,
+        "outerGlow" => fx.outer_glow.on = on,
+        "innerGlow" => fx.inner_glow.on = on,
+        "bevel" => fx.bevel.on = on,
+        "satin" => fx.satin.on = on,
+        "basicFeather" if !on => fx.feather = 0.0,
+        "directionalFeather" => fx.directional_feather.on = on,
+        "gradientFeather" => fx.gradient_feather.on = on,
+        _ => {}
+    }
+}
+
+/// The criteria of `find.objects`, `find.nextObject` and `find.changeObjects`.
+pub(super) struct Criteria {
+    fill: Option<String>,
+    stroke: Option<String>,
+    weight: Option<f64>,
+    opacity: Option<f64>,
+    kind: Option<String>,
+    /// `Some(None)`: a layer was named that the document doesn't have, so nothing matches.
+    layer: Option<Option<LayerId>>,
+    label: Option<String>,
+    attrs: Vec<Attr>,
+    effects_on: Vec<(&'static str, bool)>,
+    object_style: Option<String>,
+}
+
+impl Criteria {
+    pub(super) fn parse(d: &Document, p: &Value, cmd: &str) -> Result<Criteria> {
+        let owned = |k: &str| str_param(p, k).map(str::to_string);
+        Ok(Criteria {
+            fill: owned("fill"),
+            stroke: owned("stroke"),
+            weight: p.get("strokeWeight").and_then(Value::as_f64),
+            opacity: p.get("opacity").and_then(Value::as_f64),
+            kind: owned("kind"),
+            layer: str_param(p, "layer").map(|n| d.layers.iter().find(|l| l.name == n).map(|l| l.id)),
+            label: owned("label"),
+            attrs: parse_attrs(p.get("attrs"), cmd, "attrs")?,
+            effects_on: parse_effects_on(p.get("effectsOn"), cmd, "effectsOn")?,
+            object_style: owned("objectStyle"),
+        })
+    }
+
+    fn kind_of(it: &Item) -> &'static str {
+        match (&it.content, it.shape) {
+            (_, Shape::Group) => "group",
+            (Content::Text(_), _) => "text",
+            (Content::Graphic(_), _) => "graphic",
+            (_, Shape::GraphicLine) => "line",
+            _ => "shape",
+        }
+    }
+
+    pub(super) fn matches(&self, it: &Item) -> bool {
+        self.fill.as_ref().is_none_or(|f| it.fill.swatch == *f)
+            && self.stroke.as_ref().is_none_or(|c| it.stroke.swatch == *c && it.stroke.weight > 0.0)
+            && self.weight.is_none_or(|w| (it.stroke.weight - w).abs() < 1e-6)
+            && self.opacity.is_none_or(|o| (it.opacity as f64 - o).abs() < 1e-3)
+            && self.kind.as_ref().is_none_or(|k| k == Self::kind_of(it))
+            && self.layer.is_none_or(|l| l == Some(it.layer))
+            && self.label.as_ref().is_none_or(|lb| it.label == *lb)
+            && self.object_style.as_ref().is_none_or(|s| it.object_style == *s)
+            && self.effects_on.iter().all(|(e, on)| effect_on(&it.effects, e) == *on)
+            && self.attrs.iter().all(|a| a.holds(it))
+    }
+
+    /// Every object in document order (spreads, then parent spreads, nested ones included) with
+    /// whether it meets the criteria.
+    pub(super) fn walk(&self, d: &Document) -> Vec<(ItemId, bool)> {
+        let mut out = Vec::new();
+        for sp in d.spreads.iter().chain(d.parents.iter()) {
+            for top in &sp.items {
+                top.walk(&mut |it| out.push((it.id, self.matches(it))));
+            }
+        }
+        out
+    }
+
+    /// The objects that meet the criteria, in document order.
+    pub(super) fn find(&self, d: &Document) -> Vec<ItemId> {
+        self.walk(d).into_iter().filter_map(|(id, ok)| ok.then_some(id)).collect()
+    }
+}
+
+/// `find.changeObjects`' `change`.
+pub(super) struct Change {
+    fill: Option<String>,
+    stroke: Option<String>,
+    weight: Option<f64>,
+    opacity: Option<f64>,
+    attrs: Vec<Attr>,
+    effects_on: Vec<(&'static str, bool)>,
+}
+
+impl Change {
+    pub(super) fn parse(d: &Document, ch: &Value, cmd: &str) -> Result<Change> {
+        if !ch.is_object() {
+            return Err(bad(cmd, "`change` required"));
+        }
+        let attrs = parse_attrs(ch.get("attrs"), cmd, "change.attrs")?;
+        let effects_on = parse_effects_on(ch.get("effectsOn"), cmd, "change.effectsOn")?;
+        for a in &attrs {
+            if let (Some(last), Some(name)) = (a.path.last(), a.value.as_str())
+                && SWATCH_FIELDS.contains(&last.as_str())
+            {
+                known_swatch(d, name, cmd, &format!("change.attrs `{}`", a.key))?;
+            }
+        }
+        if effects_on.contains(&("basicFeather", true)) {
+            let width = attrs.iter().find(|a| a.root == Root::Effects && a.path == ["feather"]).and_then(|a| a.value.as_f64());
+            if !width.is_some_and(|w| w > 0.0) {
+                return Err(bad(cmd, "give a feather width to turn Basic Feather on"));
+            }
+        }
+        Ok(Change {
+            fill: str_param(ch, "fill").map(str::to_string),
+            stroke: str_param(ch, "stroke").map(str::to_string),
+            weight: ch.get("strokeWeight").and_then(Value::as_f64),
+            opacity: ch.get("opacity").and_then(Value::as_f64),
+            attrs,
+            effects_on,
+        })
+    }
+
+    /// `it` with the change made: the named fields, then the `attrs` patches in key order, then
+    /// the effect switches.
+    pub(super) fn apply(&self, d: &Document, it: &Item, cmd: &str) -> Result<Item> {
+        let mut out = it.clone();
+        if let Some(f) = &self.fill {
+            out.fill = Fill::swatch(f);
+        }
+        if let Some(c) = &self.stroke {
+            out.stroke.swatch = c.clone();
+        }
+        if let Some(w) = self.weight {
+            out.stroke.weight = w.max(0.0);
+        }
+        if let Some(o) = self.opacity {
+            out.opacity = o.clamp(0.0, 1.0) as f32;
+        }
+        for a in &self.attrs {
+            a.apply(&mut out, cmd, "change.attrs")?;
+        }
+        for (e, on) in &self.effects_on {
+            set_effect_on(&mut out.effects, e, *on);
+        }
+        if out.stroke.kind != it.stroke.kind {
+            check_stroke_kind(d, &out.stroke.kind, cmd)?;
+        }
+        Ok(out)
+    }
+}
+
+/// Copies the fields Change (Object) can set from `from` to `to`, leaving its content and nested
+/// objects alone.
+pub(super) fn copy_changed(from: &Item, to: &mut Item) {
+    to.fill = from.fill.clone();
+    to.stroke = from.stroke.clone();
+    to.corners = from.corners;
+    to.opacity = from.opacity;
+    to.blend = from.blend;
+    to.effects = from.effects.clone();
+    to.wrap = from.wrap.clone();
+    to.nonprinting = from.nonprinting;
+}
