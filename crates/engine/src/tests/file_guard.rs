@@ -23,7 +23,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("engine/src/file_access.rs", "the root check itself (resolves links with the file system)"),
     (
         "engine/src/atomic.rs",
-        "how a write reaches the disk; commands call it only through io::write_file, io::write_file_checked and io::replace_with",
+        "how a write reaches the disk; commands call it only through io::write_file, io::write_file_checked, io::replace_with and io::replace_checked",
     ),
     (
         "engine/src/recovery.rs",

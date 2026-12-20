@@ -5371,6 +5371,9 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             // The document may have moved in the tab row (or gone) while the dialog was open.
             let uid = d.fields.get("uid").and_then(Value::as_u64);
             if d.b("quitting") {
+                if d.b("book") {
+                    return app.confirm_quit_book(d.b("discard"));
+                }
                 return app.confirm_quit_document(uid.ok_or("Missing document in quit confirmation")?, d.b("discard"));
             }
             let index = move |app: &DesignApp| app.session.documents().iter().position(|doc| Some(doc.uid) == uid);

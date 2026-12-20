@@ -236,7 +236,7 @@ How to read an entry:
 **Add Document**
 
 ```text
-{path, at?: index}
+{path, at?: index, convertTo?: path, overwrite?: bool} or {paths: [path], at?: index} — insert the documents at `at` (default the end), in order; every file is checked before any is added. An interchange file (IDML, InDesign) needs convertTo with a single path: it is opened, saved there as a DesignCraft document (an existing file only with overwrite) and closed, and the copy is added; the source is never written → {added, convertedTo?}
 ```
 
 ### `book.close`
@@ -244,7 +244,7 @@ How to read an entry:
 **Close Book**
 
 ```text
-{}
+{discard?: bool} — refused while the book has unsaved changes, unless discard closes it without saving them
 ```
 
 ### `book.exportPdf`
@@ -260,7 +260,7 @@ How to read an entry:
 **Book**
 
 ```text
-{} → {path, styleSource, numberingNeedsUpdate, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), pages, firstPage}]}
+{} → {path, modified (book changes not yet saved with book.save), styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes)}]}; a document is read again only when its file's length or modified time changed
 ```
 
 ### `book.move`
@@ -268,7 +268,7 @@ How to read an entry:
 **Move Book Document**
 
 ```text
-{from, to} — zero-based indices; to is the final index after removal (0..document count). Saves only the manifest; then Update Numbering and TOC
+{from, to} — zero-based indices; to is the final index after removal (0..document count). Changes only the session's book (book.save writes it); then Update Numbering and TOC
 ```
 
 ### `book.new`
@@ -276,7 +276,7 @@ How to read an entry:
 **New Book** · menu: File › New
 
 ```text
-{path} — an empty book file (.dcbook)
+{path, discard?: bool} — an empty book file (.dcbook), which replaces the open book; refused while the open book has unsaved changes, unless discard drops them
 ```
 
 ### `book.open`
@@ -284,7 +284,7 @@ How to read an entry:
 **Open Book**
 
 ```text
-{path} → {documents}
+{path, discard?: bool} — open a book file, which replaces the open book; refused while the open book has unsaved changes, unless discard drops them → {documents}
 ```
 
 ### `book.openDocument`
@@ -308,7 +308,7 @@ How to read an entry:
 **Update Numbering**
 
 ```text
-{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
+{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
 ```
 
 ### `book.refreshToc`
@@ -324,7 +324,39 @@ How to read an entry:
 **Remove Document**
 
 ```text
-{index}
+{index} or {documents: [index]} — remove the documents at these zero-based indices; the style source stays with its document, or moves to the next one when it is removed → {removed}
+```
+
+### `book.replace`
+
+**Replace Document**
+
+```text
+{index, path, convertTo?: path, overwrite?: bool} — the document at this zero-based index is replaced by `path` at the same position (and stays the style source if it was), checked and converted as book.add does; the same file changes nothing → {replaced, convertedTo?}
+```
+
+### `book.save`
+
+**Save Book**
+
+```text
+{overwrite?: bool} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite → {path, bytes}
+```
+
+### `book.saveAs`
+
+**Save Book As…**
+
+```text
+{path, overwrite?: bool} — write the book to a new .dcbook file and keep working on that one; the old file is not touched, and stored document paths are rewritten to name the same files (an existing file needs overwrite). The book's own file is saved as book.save saves it, without overwrite → {path, bytes}
+```
+
+### `book.select`
+
+**Select Book Documents**
+
+```text
+{documents: [index], mode?: "replace"|"add"|"toggle"} — the Book panel's selection, kept only in this session (default replace; replace with [] clears) → {selection}
 ```
 
 ### `book.styleSource`
@@ -332,7 +364,15 @@ How to read an entry:
 **Style Source**
 
 ```text
-{index}
+{index} — make the document at this zero-based index the style source
+```
+
+### `book.syncOptions`
+
+**Synchronize Options**
+
+```text
+{paragraphStyles?: bool, characterStyles?: bool, swatches?: bool} — the kinds book.syncStyles copies from the style source; stored in the book, at least one on (no params: the stored options) → {paragraphStyles, characterStyles, swatches}
 ```
 
 ### `book.syncStyles`
@@ -340,7 +380,7 @@ How to read an entry:
 **Synchronize Book**
 
 ```text
-{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}
+{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, categories, outsideFolder}
 ```
 
 ### `book.tocFreshness`

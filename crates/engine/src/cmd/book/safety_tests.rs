@@ -1,4 +1,4 @@
-use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, export_pdf_with, load, outside_book_folder, written_outside};
+use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, export_pdf_with, load, load_hashed, outside_book_folder, written_outside};
 use crate::Session;
 use serde_json::json;
 use std::sync::Arc;
@@ -20,12 +20,13 @@ fn a_commit_failure_reports_the_completed_prefix_and_cleans_staging() {
     }
     let mut batch = ChapterBatch::new(3, "book.paginate").unwrap();
     for path in [&first, &second, &third] {
-        batch.stage(path.to_str().unwrap(), &changed).unwrap();
+        let (_, loaded) = load_hashed(path.to_str().unwrap()).unwrap();
+        batch.stage(path.to_str().unwrap(), &changed, loaded).unwrap();
     }
     let staging = batch.directory.path().to_path_buf();
     let mut calls = 0;
     let error = batch
-        .commit_with(|path, staged| {
+        .commit_with(|path, staged, _| {
             calls += 1;
             if path == second { Err(std::io::Error::other("synthetic disk full")) } else { crate::io::replace_with(path, staged) }
         })
@@ -41,6 +42,47 @@ fn a_commit_failure_reports_the_completed_prefix_and_cleans_staging() {
     assert_eq!(std::fs::read(second).unwrap(), old_bytes);
     assert_eq!(std::fs::read(third).unwrap(), old_bytes);
     assert!(!staging.exists(), "temporary chapter snapshots must be removed on a partial failure");
+}
+
+/// A chapter another session saves between the load and the commit keeps that session's bytes,
+/// and the batch stops there, naming the chapters it already replaced.
+#[test]
+fn a_chapter_changed_after_loading_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.designcraft");
+    let second = dir.path().join("second.designcraft");
+    let third = dir.path().join("third.designcraft");
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let old = (*s.doc().unwrap().doc).clone();
+    let mut changed = old.clone();
+    changed.sections.first_mut().unwrap().start_number = Some(9);
+    let old_bytes = designcraft_format::save(&old).unwrap();
+    for path in [&first, &second, &third] {
+        std::fs::write(path, &old_bytes).unwrap();
+    }
+    let mut batch = ChapterBatch::new(3, "book.paginate").unwrap();
+    for path in [&first, &second, &third] {
+        let (_, loaded) = load_hashed(path.to_str().unwrap()).unwrap();
+        batch.stage(path.to_str().unwrap(), &changed, loaded).unwrap();
+    }
+    let other_session = b"saved by another session";
+    let error = batch
+        .commit_with(|path, staged, unchanged| {
+            if path == second {
+                std::fs::write(path, other_session)?;
+            }
+            crate::io::replace_checked(path, staged, unchanged)
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("changed on disk during the update"), "{error}");
+    assert!(error.contains(second.to_str().unwrap()), "{error}");
+    let completed = error.split("completed chapter paths:").nth(1).unwrap();
+    assert_eq!(completed.trim(), format!("{:?}", [first.to_str().unwrap()]), "{error}");
+    assert_ne!(std::fs::read(&first).unwrap(), old_bytes, "the chapter before it was replaced");
+    assert_eq!(std::fs::read(&second).unwrap(), other_session);
+    assert_eq!(std::fs::read(&third).unwrap(), old_bytes);
 }
 
 #[test]

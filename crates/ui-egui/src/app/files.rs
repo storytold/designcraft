@@ -46,11 +46,15 @@ impl DesignApp {
         if !designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_document(path.to_string());
         }
-        let opened = self.open_file("book.open", json!({"path": path}))?;
-        if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
-            log::warn!("{path}: {e}");
-        }
-        Ok(opened)
+        let path = path.to_string();
+        // Opening replaces the open book, so its unsaved changes are asked about first.
+        crate::panels::library::with_saved_book(self, "Save the changes to {name} first?", move |app, discard| {
+            let opened = app.open_file("book.open", crate::panels::library::with_discard(json!({"path": path}), discard))?;
+            if let Err(e) = app.run("window.panel.activate", json!({"panel": "book"})) {
+                log::warn!("{path}: {e}");
+            }
+            Ok(opened)
+        })
     }
 
     /// [`Self::open_path`] for the control channel's `app.open`: a book file opens in the Book
