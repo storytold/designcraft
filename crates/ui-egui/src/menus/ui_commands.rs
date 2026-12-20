@@ -480,7 +480,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "links.findMissingDialog",
         "Find Missing Links…",
         None,
-        "{} → {missing: n}: opens Find Missing Links over the active document's missing linked graphics; Search, Locate…, Link and Leave Offline act on one row at a time, each relink its own undo step; an error when nothing is missing, and on the web",
+        "{} → {missing: n}: opens Find Missing Links over the active document's missing linked graphics; Search, Locate…, Link and Leave Offline act on one row at a time, each relink its own undo step; when nothing is missing it says so in the status line; an error on the web",
     ),
     (
         "links.relinkExtensionDialog",

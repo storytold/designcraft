@@ -101,7 +101,8 @@ pub(crate) fn open(app: &mut DesignApp) -> Result<Value, String> {
     let Some(uid) = app.session.active().map(|st| st.uid) else { return Err("links.findMissingDialog: no document is open".into()) };
     let rows = missing_rows(app, &[])?;
     if rows.is_empty() {
-        return Err("links.findMissingDialog: no linked graphic is missing".into());
+        app.ui.status = tr(&app.ui.language, "No linked graphic is missing.").to_owned();
+        return Ok(json!({"missing": 0}));
     }
     crate::dialogs::cancel(app);
     let lang = app.ui.language.clone();
