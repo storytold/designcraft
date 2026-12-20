@@ -114,6 +114,37 @@ impl Root {
         }
     }
 
+    /// The field's typed default with every sub-object the serializer leaves out at its default
+    /// present, and an optional vector as zeros, so a path below one starts from its default.
+    fn template(self) -> Value {
+        match self {
+            Root::Fill => to_json(&Fill { gradient_vector: Some([0.0; 4]), ..Fill::default() }),
+            Root::Stroke => to_json(&Stroke { gradient_vector: Some([0.0; 4]), ..Stroke::default() }),
+            Root::Corners => to_json(&CornerOptions::default()),
+            Root::Effects => {
+                let mut fx = Effects::default();
+                fx.gradient_feather.vector = Some([0.0; 4]);
+                let mut v = to_json(&fx);
+                if let Some(m) = v.as_object_mut() {
+                    for (k, sub) in [
+                        ("featherOptions", to_json(&fx.feather_options)),
+                        ("innerShadow", to_json(&fx.inner_shadow)),
+                        ("outerGlow", to_json(&fx.outer_glow)),
+                        ("innerGlow", to_json(&fx.inner_glow)),
+                        ("bevel", to_json(&fx.bevel)),
+                        ("satin", to_json(&fx.satin)),
+                        ("directionalFeather", to_json(&fx.directional_feather)),
+                    ] {
+                        m.entry(k).or_insert(sub);
+                    }
+                }
+                v
+            }
+            Root::Wrap => to_json(&TextWrap::default()),
+            Root::Opacity | Root::Blend | Root::Nonprinting => Value::Null,
+        }
+    }
+
     /// `v` read as this field and written back: the form [`Root::read`] gives.
     fn normalize(self, v: Value) -> std::result::Result<Value, String> {
         Ok(match self {
@@ -175,6 +206,28 @@ fn has_path(v: &Value, segs: &[String]) -> bool {
     }
 }
 
+/// Adds the keys along `segs` that `v` lacks from `template` (see [`Root::template`]), so a patch
+/// below a sub-object the serializer left out finds that sub-object's lists and fields.
+fn fill_missing(v: &mut Value, template: &Value, segs: &[String]) {
+    let Some((first, rest)) = segs.split_first() else { return };
+    match (v, template) {
+        (Value::Object(m), Value::Object(t)) => {
+            if let Some(tc) = t.get(first) {
+                fill_missing(m.entry(first.clone()).or_insert_with(|| tc.clone()), tc, rest);
+            }
+        }
+        (Value::Array(a), Value::Array(t)) => match first.parse::<usize>() {
+            Ok(i) => {
+                if let (Some(c), Some(tc)) = (a.get_mut(i), t.get(i)) {
+                    fill_missing(c, tc, rest);
+                }
+            }
+            Err(_) => a.iter_mut().zip(t).for_each(|(c, tc)| fill_missing(c, tc, segs)),
+        },
+        _ => {}
+    }
+}
+
 /// Sets the path `segs` of `v` to `val`; false when `v` doesn't have it. A key the serializer
 /// left out (a default) is added. A `kind` that changes replaces its object, since the fields
 /// of an internally tagged enum belong to the kind (a stroke type's dash pattern).
@@ -204,6 +257,17 @@ fn set_path(v: &mut Value, segs: &[String], val: &Value) -> bool {
     }
 }
 
+/// The swatch names in `v`, the value of key `key`: a string under one of [`SWATCH_FIELDS`], at
+/// any depth of an object or list.
+fn swatch_names<'a>(key: Option<&str>, v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(name) if key.is_some_and(|k| SWATCH_FIELDS.contains(&k)) => out.push(name.as_str()),
+        Value::Object(m) => m.iter().for_each(|(k, c)| swatch_names(Some(k.as_str()), c, out)),
+        Value::Array(a) => a.iter().for_each(|c| swatch_names(key, c, out)),
+        _ => {}
+    }
+}
+
 /// One `attrs` entry.
 struct Attr {
     /// As given, for messages.
@@ -218,13 +282,19 @@ impl Attr {
     fn holds(&self, it: &Item) -> bool {
         let orig = self.root.read(it);
         let mut patched = orig.clone();
-        set_path(&mut patched, &self.path, &self.value) && self.root.normalize(patched).is_ok_and(|p| same_value(&p, &orig))
+        self.set(&mut patched) && self.root.normalize(patched).is_ok_and(|p| same_value(&p, &orig))
+    }
+
+    /// Sets this value's path in `v`, the field as serialized.
+    fn set(&self, v: &mut Value) -> bool {
+        fill_missing(v, &self.root.template(), &self.path);
+        set_path(v, &self.path, &self.value)
     }
 
     /// Sets this value on `it`.
     fn apply(&self, it: &mut Item, cmd: &str, what: &str) -> Result<()> {
         let mut v = self.root.read(it);
-        if !set_path(&mut v, &self.path, &self.value) {
+        if !self.set(&mut v) {
             return Err(bad(cmd, format!("{what} `{}`: the object's {} has no such field", self.key, self.root.name())));
         }
         self.root.store(it, v).map_err(|e| bad(cmd, format!("{what} `{}`: {e}", self.key)))
@@ -407,9 +477,9 @@ impl Change {
         let attrs = parse_attrs(ch.get("attrs"), cmd, "change.attrs")?;
         let effects_on = parse_effects_on(ch.get("effectsOn"), cmd, "change.effectsOn")?;
         for a in &attrs {
-            if let (Some(last), Some(name)) = (a.path.last(), a.value.as_str())
-                && SWATCH_FIELDS.contains(&last.as_str())
-            {
+            let mut names = Vec::new();
+            swatch_names(a.path.last().map(String::as_str), &a.value, &mut names);
+            for name in names {
                 known_swatch(d, name, cmd, &format!("change.attrs `{}`", a.key))?;
             }
         }
@@ -447,6 +517,12 @@ impl Change {
         }
         for a in &self.attrs {
             a.apply(&mut out, cmd, "change.attrs")?;
+        }
+        // As Text Wrap sets them: a custom boundary has the offsets built in, and an outline
+        // edited on the canvas belongs to the mode it was made in.
+        let wrap_edit = |field: &str| self.attrs.iter().any(|a| a.root == Root::Wrap && a.path.first().is_some_and(|f| f == field));
+        if wrap_edit("offsets") || (wrap_edit("mode") && out.wrap.mode != it.wrap.mode && it.wrap.user_modified) {
+            out.wrap.clear_path();
         }
         for (e, on) in &self.effects_on {
             set_effect_on(&mut out.effects, e, *on);

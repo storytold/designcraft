@@ -4,7 +4,7 @@
 use designcraft_doc::Document;
 use serde_json::{Value, json};
 
-use super::{Domain, Search, document_targets, glyph, search, target_text};
+use super::{Domain, Search, bad, change_request, document_targets, glyph, replacement, search, target_text};
 use crate::{Result, Session};
 
 /// Whether `p` searches all open documents.
@@ -29,9 +29,13 @@ pub(super) fn others(s: &Session) -> Vec<u64> {
 }
 
 /// Whether `d` has text the search `p` finds (its glyph resolved against `d`'s fonts). `None`:
-/// `d` lacks a style its Find Format names, so it can't hold a match.
-fn has_match(d: &Document, p: &Value) -> Result<Option<bool>> {
-    let rewritten = glyph::params(d, p, false)?;
+/// `d` lacks a style its Find Format names, or, when it isn't the `active` document, a font the
+/// glyph search names, so it can't hold a match.
+fn has_match(d: &Document, p: &Value, active: bool) -> Result<Option<bool>> {
+    let rewritten = match glyph::params(d, p, false) {
+        Err(_) if !active => return Ok(None),
+        r => r?,
+    };
     let re = search(rewritten.as_ref().unwrap_or(p), d)?;
     if re.check(&d.styles).is_err() {
         return Ok(None);
@@ -62,16 +66,26 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let first_only = super::bool_or(p, "first", false);
     let start = s.doc()?.uid;
     // The request itself is checked against the active document (a glyph Change needs its
-    // `changeGlyph`), whether or not any document has a match.
-    glyph::params(&s.doc()?.doc, p, true)?;
+    // `changeGlyph`, Change to must parse), whether or not any document has a match.
+    {
+        let active = &s.doc()?.doc;
+        let rewritten = glyph::params(active, p, true)?;
+        let rp = rewritten.as_ref().unwrap_or(p);
+        replacement(rp, search(rp, active)?.re.is_some())?;
+    }
     // Which documents have a match, decided before any changes. Another document whose fonts
     // can't resolve the glyph has none.
     let mut todo = Vec::new();
     let mut searchable = false;
     for st in s.documents() {
-        let found = if st.uid == start { has_match(&st.doc, p)? } else { has_match(&st.doc, p).unwrap_or(None) };
+        let found = has_match(&st.doc, p, st.uid == start)?;
         searchable |= found.is_some();
         if found == Some(true) {
+            // Every document to change takes the request, or none is changed.
+            if st.interaction.is_some() {
+                return Err(bad("find.change", format!("`{}` has an unfinished edit; finish or cancel it first", st.title())));
+            }
+            change_request(&st.doc, p)?;
             todo.push(st.uid);
         }
     }
@@ -130,8 +144,10 @@ pub(super) fn next_document(s: &mut Session, p: &Value, docs_left: &mut Vec<u64>
     while !docs_left.is_empty() {
         let uid = docs_left.remove(0);
         let Some(i) = s.documents().iter().position(|st| st.uid == uid) else { continue };
-        // A document whose fonts can't resolve the glyph has no match.
-        let found = s.documents().get(i).and_then(|st| has_match(&st.doc, p).ok()).flatten();
+        let found = match s.documents().get(i) {
+            Some(st) => has_match(&st.doc, p, false)?,
+            None => None,
+        };
         if found != Some(true) {
             continue;
         }

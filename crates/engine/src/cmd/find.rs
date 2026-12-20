@@ -764,19 +764,24 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
 }
 
 /// `new` with each column, frame or page break ending its paragraph (story.rs contract), and the
-/// clipboard offsets `clip_at` moved with the text after them.
+/// clipboard offsets `clip_at` moved with the text after them. A formatted clipboard copy goes in
+/// at each offset, so a break just before one is not directly before the `\n` after it.
 fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize]) -> String {
-    let mut chars = new.char_indices().peekable();
+    let mut out = String::with_capacity(new.len() + 1);
     let mut added = Vec::new();
+    let mut chars = new.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if designcraft_doc::is_break_char(c) && chars.peek().map(|&(_, n)| n).or(next) != Some('\n') {
-            added.push(i + c.len_utf8());
+        out.push(c);
+        let after = i + c.len_utf8();
+        if designcraft_doc::is_break_char(c) && (clip_at.contains(&after) || chars.peek().map(|&(_, n)| n).or(next) != Some('\n')) {
+            out.push('\n');
+            added.push(after);
         }
     }
     for o in clip_at.iter_mut() {
         *o += added.iter().filter(|&&a| a <= *o).count();
     }
-    designcraft_doc::end_paragraphs_at_breaks(new, next)
+    out
 }
 
 /// Repair byte validity of a text selection once against the final story, without remapping valid offsets.
@@ -804,12 +809,28 @@ fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
     Ok(over)
 }
 
+/// What a Change refuses in document `d` before it edits anything: a glyph Change whose
+/// `changeGlyph` doesn't resolve in `d`'s fonts, and a Change Format naming a style or fill `d`
+/// lacks. Returns the params with the glyph search rewritten (see [`glyph::params`]).
+fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
+    let rewritten = glyph::params(d, p, true)?;
+    let p = rewritten.as_ref().unwrap_or(p);
+    super::text::validate_char_fill(d, &char_overrides(p.get("attrs"))?, "find.change")?;
+    if let Some(n) = str_param(p, "charStyle").filter(|n| d.styles.char_style(n).is_none()) {
+        return Err(bad("find.change", format!("no character style `{n}`")));
+    }
+    if let Some(n) = str_param(p, "paraStyle").filter(|n| d.styles.para(n).is_none()) {
+        return Err(bad("find.change", format!("no paragraph style `{n}`")));
+    }
+    Ok(rewritten)
+}
+
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
     // Change All in every document; Change (`found`) acts on the active one's selection.
     if all_documents::requested(p) && !bool_or(p, "found", false) {
         return all_documents::change(s, p);
     }
-    let rewritten = glyph::params(&s.doc()?.doc, p, true)?;
+    let rewritten = change_request(&s.doc()?.doc, p)?;
     let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, &s.doc()?.doc)?;
     re.check(&s.doc()?.doc.styles)?;
@@ -826,16 +847,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_object)
         .map(|o| o.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect())
         .unwrap_or_default();
-    super::text::validate_char_fill(&s.doc()?.doc, &over, "find.change")?;
     let char_style = str_param(p, "charStyle").map(str::to_string);
     let para_style = str_param(p, "paraStyle").map(str::to_string);
-    let styles = &s.doc()?.doc.styles;
-    if let Some(n) = char_style.as_ref().filter(|n| styles.char_style(n).is_none()) {
-        return Err(bad("find.change", format!("no character style `{n}`")));
-    }
-    if let Some(n) = para_style.as_ref().filter(|n| styles.para(n).is_none()) {
-        return Err(bad("find.change", format!("no paragraph style `{n}`")));
-    }
     // InDesign: with a Change Format and nothing in Change to, the found text is only formatted.
     let format_only =
         str_param(p, "change").unwrap_or("").is_empty() && (char_style.is_some() || para_style.is_some() || !over.is_empty() || !cleared.is_empty());
