@@ -10,7 +10,7 @@
 //! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen", mods?}], mods?}`:
 //!   drive the active tool through the same path as the mouse; an event's `mods` replace the request's
 //! - `ui.key {key, shift?, alt?, cmd?}`: synthetic keyboard input
-//! - `ui.clipboard.set {text?, html?}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
+//! - `ui.clipboard.set {text, html?}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
 //!   from, in place of the system clipboard (another application's copy, with its HTML flavour; what
 //!   Copy and Cut wrote)
 //! - `ui.text {text}`: insert at the explicit caret, or type into a focused UI field
@@ -517,7 +517,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             let event = match (s("text"), s("html"), s("image")) {
                 (Some(text), None, None) => egui::Event::Paste(text.to_string()),
                 (Some(text), Some(html), None) => {
-                    app.control_clipboard.set_from_elsewhere(Some(text.to_string()), Some(html.to_string()));
+                    app.control_clipboard.set_from_elsewhere(text.to_string(), Some(html.to_string()));
                     egui::Event::Paste(text.to_string())
                 }
                 (None, Some(_), None) => return err("`html` comes with the `text` the other application puts beside it"),
@@ -542,11 +542,10 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         // Another application's copy: Paste commands run afterwards by control read it, until a
         // Copy or Cut under control replaces it. The system clipboard is never touched.
         "ui.clipboard.set" => {
-            let (text, html) = (s("text"), s("html"));
-            if text.is_none() && html.is_none() {
-                return err("missing `text` or `html`");
-            }
-            app.control_clipboard.set_from_elsewhere(text.map(str::to_string), html.map(str::to_string));
+            let Some(text) = s("text") else {
+                return err(if s("html").is_some() { "`html` comes with the `text` the other application puts beside it" } else { "missing `text`" });
+            };
+            app.control_clipboard.set_from_elsewhere(text.to_string(), s("html").map(str::to_string));
             ok(Value::Null)
         }
         // What the control clipboard holds: the text of the last Copy or Cut under control, or of
@@ -1351,7 +1350,9 @@ mod tests {
 
         let html = "<table><tr><td>Item</td><td>Price</td></tr><tr><td>Tea</td><td>4.50</td></tr></table>";
         let text = "Item\tPrice\nTea\t4.50\n";
-        assert_eq!(call(&mut h, "ui.paste", json!({"html": html}))["ok"], false, "the other application's text comes with its HTML");
+        for method in ["ui.paste", "ui.clipboard.set"] {
+            assert_eq!(call(&mut h, method, json!({"html": html}))["ok"], false, "{method}: the other application's text comes with its HTML");
+        }
         assert_eq!(call(&mut h, "ui.paste", json!({"text": text, "html": html}))["ok"], true);
         crate::dialogs::table_layout_kit::steps(&mut h, 3);
         let story = h.state().session.active().unwrap().doc.story(sid).unwrap().clone();

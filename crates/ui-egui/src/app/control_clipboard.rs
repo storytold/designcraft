@@ -46,8 +46,8 @@ impl ControlClipboard {
 
     /// Another application copies `text`, with `html` beside it when it offers that flavour:
     /// whatever was copied here before is gone.
-    pub(crate) fn set_from_elsewhere(&mut self, text: Option<String>, html: Option<String>) {
-        *self.clip.borrow_mut() = ControlClip { text, html, ..Default::default() };
+    pub(crate) fn set_from_elsewhere(&mut self, text: String, html: Option<String>) {
+        *self.clip.borrow_mut() = ControlClip { text: Some(text), html, ..Default::default() };
         self.routed = true;
     }
 
