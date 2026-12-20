@@ -280,6 +280,8 @@ fn stroke_attrs_value(a: &CellStrokeAttrs) -> Map<String, Value> {
     put("type", a.kind.as_ref().and_then(|k| serde_json::to_value(k).ok()));
     put("gapColor", a.gap_color.as_ref().map(|x| json!(x)));
     put("gapTint", a.gap_tint.map(|x| json!(x)));
+    put("overprint", a.overprint.map(|x| json!(x)));
+    put("gapOverprint", a.gap_overprint.map(|x| json!(x)));
     v
 }
 
@@ -727,7 +729,13 @@ fn pattern_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, p: &Pattern, own: 
         if p.strokes {
             let key = format!("{run}Stroke");
             let sub = pattern.get(&key).cloned().unwrap_or_else(|| json!({}));
-            if let Some((attribute, value)) = stroke::table_stroke_fields(app, ui, &salt, &sub, true) {
+            // The overprint flags go along with an edit but are not offered here, as in the edge form.
+            let mut fields = sub.clone();
+            if let Some(o) = fields.as_object_mut() {
+                o.remove("overprint");
+                o.remove("gapOverprint");
+            }
+            if let Some((attribute, value)) = stroke::table_stroke_fields(app, ui, &salt, &fields, true) {
                 let mut sub = sub.as_object().cloned().unwrap_or_default();
                 sub.insert(attribute.into(), value);
                 pattern.insert(key, Value::Object(sub));
@@ -1262,6 +1270,22 @@ mod tests {
         let mut h = open(app);
         click(&mut h, Role::Button, "OK");
         assert_eq!(cell_style(&h, "Edged").unwrap().strokes[1], edge);
+    }
+
+    #[test]
+    fn editing_an_edge_keeps_its_overprint_flags() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Edged"})).unwrap();
+        let edge = designcraft_doc::CellStrokeAttrs { weight: Some(3.0), overprint: Some(true), gap_overprint: Some(true), ..Default::default() };
+        let doc = std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc);
+        doc.styles_mut().cell.iter_mut().find(|c| c.name == "Edged").unwrap().strokes[1] = edge;
+        super::open_options(&mut app, true, "Edged");
+        let mut h = open(app);
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("strokes".into(), json!({"left": {"weight": 4}}));
+        click(&mut h, Role::Button, "OK");
+        let left = cell_style(&h, "Edged").unwrap().strokes[1].clone();
+        assert_eq!(left.weight, Some(4.0), "the edit applied");
+        assert_eq!((left.overprint, left.gap_overprint), (Some(true), Some(true)), "the overprint flags stay");
     }
 
     #[test]
