@@ -215,6 +215,8 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let profile_line = tr(app, "the document's colour profiles and intents (Edit › Assign Profiles)");
     let output_settings = count("outputSettings");
     let output_line = tr(app, "Output settings stored with the document (PDF export, print)");
+    let inks = count("inkSettings");
+    let ink_line = tr(app, "{} ink setting(s) of inks without a swatch").replace("{}", &inks.to_string());
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);
         if notes > 0 {
@@ -231,6 +233,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if output_settings > 0 {
             Text::new(format!("•  {output_line}")).shade(Shade::Muted).show(ui);
+        }
+        if inks > 0 {
+            Text::new(format!("•  {ink_line}")).shade(Shade::Muted).show(ui);
         }
         Text::new(keeps.clone()).show(ui);
         check(ui, d, "dontAskAgain", again.clone(), true);

@@ -2889,6 +2889,7 @@ version = "0.23.0"
 dependencies = [
  "craft-file-formats",
  "craft-idml",
+ "craft-prepress",
  "craft-xml",
  "designcraft-color",
  "designcraft-compose",

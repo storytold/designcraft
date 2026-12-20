@@ -331,6 +331,10 @@ impl Document {
         if from == to {
             return;
         }
+        // The renamed ink's settings replace any kept under the new name (a placed graphic's ink).
+        if self.inks.inks.iter().any(|s| s.name == from) && !crate::is_process_ink(from) && !crate::is_process_ink(to) {
+            self.inks.inks.retain(|s| s.name != to);
+        }
         let rename = |v: &mut String| {
             if v == from {
                 *v = to.to_string();
@@ -359,6 +363,15 @@ impl Document {
         for (a, b) in &mut self.inks.aliases {
             n.s(a);
             n.s(b);
+        }
+        // A spot renamed to a process name prints on that process plate: its own settings go.
+        if crate::is_process_ink(to) && !crate::is_process_ink(from) {
+            self.inks.inks.retain(|s| s.name != from);
+        }
+        for ink in &mut self.inks.inks {
+            if !crate::is_process_ink(&ink.name) {
+                n.s(&mut ink.name);
+            }
         }
         n.s(&mut self.footnote_options.rule.color);
         n.s(&mut self.settings.new_object.fill);

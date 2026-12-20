@@ -281,19 +281,37 @@ fn show_export_warnings(app: &mut DesignApp, path: &str, result: &Value) {
     app.show_warnings("Export Warnings", &file, result);
 }
 
-/// View › Separations Preview (`view.separations`): updates the plate and the ink limit and
-/// reports the plates of the spread nearest the view center.
+/// View › Separations Preview (`view.separations`): updates the plate, the hidden plates and the
+/// ink limit and reports the plates of the spread nearest the view center.
 pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let toggle = match p.get("toggle") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) => return Err(format!("`toggle`: an ink name, not {v}")),
+    };
+    if toggle.is_some() && (p.get("plate").is_some() || p.get("hide").is_some() || p.get("on") == Some(&Value::Bool(false))) {
+        return Err("give `toggle` alone".into());
+    }
     let mut sep = app.ui.separations.clone().unwrap_or_default();
     let mut on = app.ui.separations.is_some();
+    // Names given by the plate the current spread prints by that name (a spot named `cyan` is not
+    // process Cyan), as the panel's plate rows send them.
+    let cached = crate::separations::cached_sheet(app);
+    let same = |a: &str, b: &str| cached.as_ref().map_or_else(|| designcraft_engine::separations::same_ink(a, b), |sheet| sheet.same_ink(a, b));
+    let plate_name = |s: &str| {
+        let spot = cached
+            .as_ref()
+            .is_some_and(|sheet| sheet.plates.inks.lookup(s).and_then(|id| sheet.plates.inks.get(id)).is_some_and(|ink| ink.is_spot()));
+        if spot { s.to_string() } else { process_name(s) }
+    };
     match p.get("plate") {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("all") || s.is_empty() => {
             sep.plate = None;
+            sep.hidden.clear();
             on = true;
         }
         Some(Value::String(s)) => {
-            let process = ["Cyan", "Magenta", "Yellow", "Black"].into_iter().find(|n| n.eq_ignore_ascii_case(s));
-            sep.plate = Some(process.map_or_else(|| s.clone(), str::to_string));
+            sep.plate = Some(plate_name(s));
             on = true;
         }
         Some(Value::Null) => {
@@ -302,6 +320,26 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         }
         Some(v) => return Err(format!("`plate`: an ink name, \"all\" or null, not {v}")),
         None => {}
+    }
+    match p.get("hide") {
+        None => {}
+        Some(Value::Null) => {
+            sep.hidden.clear();
+            on = true;
+        }
+        Some(v) => {
+            let names = v
+                .as_array()
+                .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| format!("`hide`: a list of ink names, not {v}"))?;
+            sep.hidden.clear();
+            for name in names {
+                if !sep.hidden.iter().any(|h| same(h, name)) {
+                    sep.hidden.push(plate_name(name));
+                }
+            }
+            on = true;
+        }
     }
     match p.get("inkLimit") {
         Some(Value::Null) => sep.ink_limit = None,
@@ -312,28 +350,49 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         }
         None => {}
     }
-    on |= sep.ink_limit.is_some();
+    on |= sep.ink_limit.is_some() || toggle.is_some();
     if let Some(v) = p.get("on").and_then(Value::as_bool) {
         on = v;
     }
+    let mut warning = None;
+    if on && let Some(name) = &toggle {
+        if app.session.active().is_none() {
+            return Err("no document".into());
+        }
+        let sheet = crate::separations::current_sheet(app)?;
+        sep.toggle(name, &sheet);
+        if sheet.ink(name).is_none() {
+            warning = Some(format!("this spread prints no `{name}` plate"));
+        }
+    }
+    // Turned off, the preview forgets its view: on again it starts with every plate shown.
     app.ui.separations = on.then_some(sep.clone());
-    let mut out = json!({"on": on, "plate": sep.plate.as_deref().unwrap_or("all"), "inkLimit": sep.ink_limit});
+    let mut out = json!({"on": on, "plate": sep.plate.as_deref().unwrap_or("all"), "inkLimit": sep.ink_limit, "hidden": sep.hidden});
     if on && app.session.active().is_some() {
         match crate::separations::current_sheet(app) {
             Ok(sheet) => {
                 if let Some(name) = &sep.plate
                     && sheet.ink(name).is_none()
                 {
-                    out["warning"] = json!(format!("this spread prints no `{name}` plate"));
+                    warning = Some(format!("this spread prints no `{name}` plate"));
                 }
                 out["spread"] = json!(sheet.spread);
                 out["dpi"] = json!(sheet.plates.dpi);
                 out["inks"] = sheet.inks().into_iter().map(|(name, spot)| json!({"name": name, "spot": spot})).collect();
+                out["shown"] = json!(sep.shown(&sheet));
             }
             Err(e) => out["error"] = json!(e),
         }
     }
+    if let Some(w) = warning {
+        out["warning"] = json!(w);
+    }
     Ok(out)
+}
+
+/// A process ink's name in title case (`cyan` is `Cyan`); any other name as given.
+fn process_name(s: &str) -> String {
+    ["Cyan", "Magenta", "Yellow", "Black"].into_iter().find(|n| n.eq_ignore_ascii_case(s)).map_or_else(|| s.to_string(), str::to_string)
 }
 
 /// File › Export PDF…: ask for a path, export through `file.exportPdf` and write the bytes with the

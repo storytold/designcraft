@@ -334,11 +334,91 @@ pub struct InkManager {
     pub to_process: Vec<String>,
     /// Ink Alias: (spot ink, the ink it prints on).
     pub aliases: Vec<(String, String)>,
+    /// Per-ink settings that differ from the defaults, in the order they were first set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inks: Vec<InkSettings>,
+}
+
+/// One ink's output and trapping settings. Entries equal to the defaults are not kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InkSettings {
+    /// The ink: `Cyan`, `Magenta`, `Yellow`, `Black`, or a spot ink's name as its swatch (or a
+    /// placed graphic) names it.
+    pub name: String,
+    /// Output makes a plate for this ink.
+    pub print: bool,
+    /// Neutral density typed by the user; `None` uses the ink's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neutral_density: Option<f32>,
+}
+
+impl Default for InkSettings {
+    fn default() -> Self {
+        InkSettings { name: String::new(), print: true, neutral_density: None }
+    }
+}
+
+impl InkSettings {
+    fn is_default(&self) -> bool {
+        self.print && self.neutral_density.is_none()
+    }
+}
+
+/// The four process ink names, in plate order.
+pub const PROCESS_INKS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
+
+/// `name` as a process ink name in title case, when it is one in any ASCII case. Commands
+/// accept process names in any case; the document stores and matches them in title case only,
+/// as output does: a spot ink named `cyan` has a plate of its own.
+pub fn process_ink_name(name: &str) -> Option<&'static str> {
+    PROCESS_INKS.into_iter().find(|p| p.eq_ignore_ascii_case(name))
+}
+
+/// Whether `name` is one of the four process ink names, exactly.
+pub fn is_process_ink(name: &str) -> bool {
+    PROCESS_INKS.contains(&name)
 }
 
 impl InkManager {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.inks.iter().position(|s| s.name == name)
+    }
+
+    /// The settings stored for ink `name`, matched exactly.
+    pub fn settings(&self, name: &str) -> Option<&InkSettings> {
+        self.position(name).map(|i| &self.inks[i])
+    }
+
+    /// Changes `name`'s settings with `f`, adding an entry when there is none. An entry left equal to the defaults is removed, so a document whose
+    /// inks were changed back saves as one that never changed them.
+    pub fn set(&mut self, name: &str, f: impl FnOnce(&mut InkSettings)) {
+        let i = match self.position(name) {
+            Some(i) => i,
+            None => {
+                self.inks.push(InkSettings { name: name.to_string(), ..InkSettings::default() });
+                self.inks.len() - 1
+            }
+        };
+        f(&mut self.inks[i]);
+        if self.inks[i].is_default() {
+            self.inks.remove(i);
+        }
+    }
+
+    /// Whether output makes a plate for `name`.
+    pub fn prints(&self, name: &str) -> bool {
+        self.settings(name).is_none_or(|s| s.print)
+    }
+
+    /// Whether `self` and `other` print the same colours: they differ at most in per-ink print
+    /// and density settings, which change neither rendering nor composite output.
+    pub fn same_output_colors(&self, other: &InkManager) -> bool {
+        self.all_to_process == other.all_to_process && self.to_process == other.to_process && self.aliases == other.aliases
     }
 }
 

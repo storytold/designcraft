@@ -984,7 +984,7 @@ impl Deps {
         self.colors == designcraft_color::cms::active_settings()
             && self.swatches == doc.swatches
             && self.settings == doc.settings
-            && self.inks == doc.inks
+            && self.inks.same_output_colors(&doc.inks)
             && self.stroke_styles == doc.stroke_styles
             && self.layers == doc.layers
             && self.assets.len() == doc.assets.len()

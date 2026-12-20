@@ -495,11 +495,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.colorSettings", "Color Settings…", None, "{} — the working spaces, intent and black-point compensation"),
     ("app.assignProfiles", "Assign Profiles…", None, "{} — tag the document with RGB and CMYK profiles and intents"),
     ("app.imageColorSettings", "Image Color Settings…", None, "{} — source profile and rendering intent of the selected placed images"),
+    ("app.inkManager", "Ink Manager…", None, "{} — open the Ink Manager: each ink's plate output, neutral density and conversion to process"),
     (
         "view.separations",
         "Separations Preview",
         None,
-        "{on?: bool, plate?: all|cyan|magenta|yellow|black|spot ink name|null (null: all inks, and off unless an ink limit stays), inkLimit?: percent|null} — the plates of the PDF Export PDF writes → {on, plate, inkLimit, spread, inks: [{name, spot}], dpi, warning?, error?}",
+        "{on?: bool, plate?: all|cyan|magenta|yellow|black|spot ink name|null (null: all inks, and off unless an ink limit stays; all also shows every hidden plate), hide?: [ink names]|null (the plates hidden while no single plate is picked; turns the preview on), toggle?: ink name (hides or shows one plate; with a plate picked, first hides every other plate; turns the preview on; give it alone, without plate or hide), inkLimit?: percent|null} — the plates of the PDF Export PDF writes → {on, plate, inkLimit, hidden, shown: [plates of the spread shown], spread, inks: [{name, spot}], dpi, warning?, error?}",
     ),
     ("view.overprintPreview", "Overprint Preview", Some("Cmd+Alt+Shift+Y"), "{} — show how overprinting inks mix"),
     ("view.fastDisplay", "Fast Display", Some("Cmd+Alt+Shift+Z"), "{} — placed graphics as grey boxes, no effects"),

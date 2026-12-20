@@ -29,6 +29,9 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.exportBookPdf" {
         return app.session.book.is_some();
     }
+    if id == "app.inkManager" {
+        return app.session.active().is_some();
+    }
     if matches!(id, "links.editOriginal" | "links.reveal") {
         return app.services.open_path.is_some() && app.session.active().is_some();
     }
@@ -130,6 +133,9 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.overprintPreview" => app.ui.overprint_preview,
         "view.separations" => {
             let sep = app.ui.separations.as_ref();
+            if let Some(ink) = params.get("toggle").and_then(Value::as_str) {
+                return Some(sep.is_some_and(|x| x.shows(ink, crate::separations::cached_sheet(app).as_deref())));
+            }
             match (params.get("plate"), params.get("inkLimit")) {
                 (Some(Value::Null), _) => sep.is_none(),
                 (Some(Value::String(s)), _) if s == "all" => sep.is_some_and(|x| x.plate.is_none()),
@@ -285,6 +291,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     }
     if id == "app.insertIndentToHere" {
         return enabled(app, "text.insert");
+    }
+    if id == "app.inkManager" {
+        return enabled(app, id);
     }
     // With no insertion point it opens Create Table, so its shortcut works (a disabled macOS menu
     // item would swallow the key).

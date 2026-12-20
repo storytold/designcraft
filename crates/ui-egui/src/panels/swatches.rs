@@ -1273,7 +1273,7 @@ mod framework {
                     actions.push(Action::Run("swatch.newColorGroup", json!({})));
                 }
                 let current = fill_cur.filter(|n| doc.swatch(n).is_some_and(|w| !w.hidden)).map(str::to_owned);
-                actions.extend(panel_menu(ui, &mut app.session, &lang, identity, current));
+                actions.extend(panel_menu(ui, &lang, identity, current));
             });
         });
         if deleted && app.run("swatch.delete", json!({"names": selected})).is_ok() {
@@ -1284,7 +1284,7 @@ mod framework {
 
     /// The panel menu: Swatch Options of the swatch in front, Color Theme, the Ink Manager, New Color Group and the
     /// swatch files.
-    fn panel_menu(ui: &mut Ui, session: &mut designcraft_engine::Session, lang: &str, identity: (u64, u64), current: Option<String>) -> Vec<Action> {
+    fn panel_menu(ui: &mut Ui, lang: &str, identity: (u64, u64), current: Option<String>) -> Vec<Action> {
         let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
             .id_salt(("swatches-menu-opener", identity))
             .label(tr(lang, "Swatches").to_owned())
@@ -1303,25 +1303,9 @@ mod framework {
                 if item(ui, "Color Theme…", true) {
                     picked.push(Action::ColorTheme);
                 }
-                let _ = Menu::submenu_row(ui, tr(lang, "Ink Manager").to_owned(), |ui, _| {
-                    let Ok(l) = session.execute("ink.list", &json!({})) else { return };
-                    let all = l["allToProcess"].as_bool().unwrap_or(false);
-                    if MenuItem::new(tr(lang, "All Spots to Process").to_owned()).id_salt("all-to-process").check(all).show(ui).ran {
-                        picked.push(Action::Run("ink.options", json!({"allToProcess": !all})));
-                    }
-                    Divider::horizontal().show(ui);
-                    let inks = l["inks"].as_array().cloned().unwrap_or_default();
-                    if inks.is_empty() {
-                        let _ = MenuItem::new(tr(lang, "No spot inks").to_owned()).id_salt("no-inks").enabled(false).show(ui);
-                    }
-                    for ink in inks {
-                        let name = ink["name"].as_str().unwrap_or("").to_string();
-                        let process = ink["process"].as_bool().unwrap_or(false);
-                        if MenuItem::new(format!("{name} → process")).id_salt(("ink", name.clone())).check(process).enabled(!all).show(ui).ran {
-                            picked.push(Action::Run("ink.options", json!({"ink": name, "toProcess": !process})));
-                        }
-                    }
-                });
+                if item(ui, "Ink Manager…", true) {
+                    picked.push(Action::Run("app.inkManager", json!({})));
+                }
                 if item(ui, "New Color Group", true) {
                     picked.push(Action::Run("swatch.newColorGroup", json!({})));
                 }

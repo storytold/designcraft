@@ -87,6 +87,9 @@ pub struct Unwritten {
     pub color_profiles: bool,
     /// Output settings kinds stored with the document (`pdfExport`, `print`): not written at all.
     pub output_settings: usize,
+    /// Print and density settings of inks without a spot swatch (a placed graphic's inks): IDML
+    /// keeps ink settings only on an ink definition, which these don't have.
+    pub ink_settings: usize,
 }
 
 impl Unwritten {
@@ -112,6 +115,7 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         hyphenation_exceptions: d.hyphenation_exceptions.len(),
         color_profiles,
         output_settings: usize::from(output.pdf_export.is_some()) + usize::from(output.print.is_some()),
+        ink_settings: unwritten_ink_settings(d),
         ..Unwritten::default()
     };
     d.stories.values().fold(all, |u, st| Unwritten {
@@ -119,6 +123,21 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
         ..u
     })
+}
+
+/// How many ink settings the IDML writer leaves out: those of inks that are neither a process ink
+/// nor a spot swatch.
+pub(crate) fn unwritten_ink_settings(d: &designcraft_doc::Document) -> usize {
+    d.inks
+        .inks
+        .iter()
+        .filter(|i| {
+            !designcraft_doc::is_process_ink(&i.name)
+                && !d.swatch(&i.name).is_some_and(|s| {
+                    matches!(s.value, designcraft_color::swatch::SwatchValue::Color { color_type: designcraft_color::ColorType::Spot, .. })
+                })
+        })
+        .count()
 }
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).

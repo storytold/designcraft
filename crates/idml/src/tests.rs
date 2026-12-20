@@ -926,6 +926,40 @@ fn color_and_tint_export_preserves_decimal_values_and_round_trips() {
     }
 }
 
+#[test]
+fn ink_density_and_print_flag_round_trip() {
+    let inks = r#"<Ink Self="Ink/Brand" Name="Brand" NeutralDensity="0.9" PrintInk="false"/>
+<Ink Self="Ink/$ID/Process Cyan" Name="$ID/Process Cyan" NeutralDensity="0.610" PrintInk="true"/>
+<Ink Self="Ink/$ID/Process Black" Name="$ID/Process Black" NeutralDensity="1.2"/>
+<Ink Self="Ink/Unlisted" Name="Unlisted" NeutralDensity="2.5"/>"#;
+    let graphic = GRAPHIC.replace("</idPkg:Graphic>", &format!("{inks}</idPkg:Graphic>"));
+    let input = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", &graphic),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let original = import_idml_with(&input, &|_| None).unwrap();
+    let check = |d: &Document| {
+        let brand = d.inks.settings("Brand").unwrap();
+        assert_eq!((brand.neutral_density, brand.print), (Some(0.9), false));
+        assert_eq!(d.inks.settings("Black").unwrap().neutral_density, Some(1.2));
+        assert!(d.inks.settings("Cyan").is_none(), "a density equal to the default is not stored");
+    };
+    check(&original);
+    assert_eq!(original.inks.settings("Unlisted").unwrap().neutral_density, Some(2.5));
+    let (output, warnings) = export_idml_report(&original, &ExportOptions::default());
+    let graphics = zip_text(&output, "Resources/Graphic.xml");
+    assert!(graphics.contains(r#"NeutralDensity="0.9""#) && graphics.contains(r#"NeutralDensity="1.2""#), "{graphics}");
+    assert_eq!(graphics.matches(r#"PrintInk="false""#).count(), 1);
+    assert!(!graphics.contains("Unlisted"));
+    assert!(warnings.iter().any(|w| w.starts_with("1 ink setting(s) for inks without a swatch")), "{warnings:?}");
+    check(&import_idml_with(&output, &|_| None).unwrap());
+}
+
 fn assert_fixture_settings_and_pages(d: &Document) {
     assert_eq!(d.title, "Fixture");
     assert!(d.settings.facing_pages);

@@ -32,10 +32,13 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
-    let opts = designcraft_idml::ExportOptions { embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true) };
     // A data-merge preview's fill is session state: the unfilled template is exported (as
     // `file.serialize` and the saves write it).
     let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
+    let opts = designcraft_idml::ExportOptions {
+        embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true),
+        ink_densities: idml_ink_densities(doc),
+    };
     let (bytes, warnings) = idml_bytes(doc, &opts)?;
     let mut out = match str_param(p, "path") {
         Some(path) => {
@@ -67,6 +70,28 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
     })
 }
 
+/// Each ink's resolved neutral density by name, as the Ink Manager shows it: the IDML export
+/// writes these (the IDML crate can't compute spot defaults from the output colour setup).
+pub(crate) fn idml_ink_densities(doc: &Document) -> std::collections::BTreeMap<String, f32> {
+    designcraft_pdf::inks::ink_list(doc).into_iter().filter_map(|i| i.neutral_density.map(|d| (i.name, d))).collect()
+}
+
+/// Drops imported densities equal to the ink's default as the Ink Manager computes it (through the
+/// working CMYK space), which the IDML reader can only approximate for spots not defined in CMYK.
+fn drop_default_densities(d: &mut Document) {
+    for ink in designcraft_pdf::inks::ink_list(d) {
+        let typed = d.inks.settings(&ink.name).and_then(|s| s.neutral_density);
+        if let (Some(t), Some(def)) = (typed, ink.default_neutral_density)
+            && (t - def).abs() <= 0.0005
+        {
+            d.inks.set(&ink.name, |s| s.neutral_density = None);
+        }
+    }
+}
+
+/// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
+/// write it).
+///
 /// Each placement gets its own embedded variant so two frames sharing a PDF can
 /// choose different layers. The live document and original linked bytes stay untouched.
 ///
@@ -78,6 +103,14 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// write it). The warnings also say when buttons and form fields are left out, for a save as much
 /// as an export.
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    // Every IDML write gives inks the densities the Ink Manager shows.
+    let with_densities;
+    let opts = if opts.ink_densities.is_empty() {
+        with_densities = designcraft_idml::ExportOptions { ink_densities: idml_ink_densities(doc), ..opts.clone() };
+        &with_densities
+    } else {
+        opts
+    };
     let (doc, unread) = with_recorded_boxes(doc);
     let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
@@ -244,6 +277,7 @@ pub(crate) fn import_idml_confined_report(
     let imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?;
     let mut d = imported.document;
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
+    drop_default_densities(&mut d);
     Ok((d, imported.story_warnings))
 }
 
@@ -433,6 +467,7 @@ fn import_within(
     }
     #[cfg(not(target_arch = "wasm32"))]
     resolve_pdf_crops(&mut document, &crop_sizes.borrow());
+    drop_default_densities(&mut document);
     #[cfg(target_arch = "wasm32")]
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
@@ -901,7 +936,7 @@ mod tests {
             Arc::make_mut(asset).link = Some(link.into());
             Ok(Value::Null)
         })?;
-        let bytes = designcraft_idml::export_idml_with(&session.doc()?.doc, &designcraft_idml::ExportOptions { embed_images });
+        let bytes = designcraft_idml::export_idml_with(&session.doc()?.doc, &designcraft_idml::ExportOptions { embed_images, ..Default::default() });
         Ok((bytes, png))
     }
 
@@ -970,7 +1005,10 @@ mod tests {
         let mut session = Session::new();
         session.execute("file.new", &json!({})).unwrap();
         session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
-        let idml = designcraft_idml::export_idml_with(&session.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let idml = designcraft_idml::export_idml_with(
+            &session.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
         let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
@@ -1407,7 +1445,10 @@ mod tests {
             doc_src.execute("edit.deselectAll", &json!({})).unwrap();
             doc_src.execute("file.place", &json!({"path": pdf_path, "pdfCrop": "trim", "width": 630, "x": x, "y": 10})).unwrap();
         }
-        let idml = designcraft_idml::export_idml_with(&doc_src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml = designcraft_idml::export_idml_with(
+            &doc_src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         // Drop the second placement's GraphicBounds so `resolve_pdf_crops` must also apply the
         // precomputed crop size to a boundsless frame after linking.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -1455,7 +1496,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         // Strip only the second <Contents> element so the embedded graphic appears first and still
         // shares its LinkResourceURI with the later linked placement.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -1525,7 +1569,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         let imported = import(&idml, Some(&dir.path().join("x.idml"))).unwrap();
 
         // Both URI spellings of page 1 Trim deduplicate once resolved to the same path; page 2 and
