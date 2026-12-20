@@ -1,3 +1,5 @@
+use designcraft_images::colour::ReadAs;
+
 use super::pdf_raster::{is_pdf, pdf_page_size, render_pdf_page};
 use super::{Pixmap, vello_cpu};
 
@@ -63,6 +65,12 @@ fn drawn_size(bytes: &[u8], page: u32) -> Option<(f64, f64)> {
 
 /// [`decode_pixmap`] for page `page` of a PDF (other formats have one page).
 pub fn decode_pixmap_page(bytes: &[u8], page: u32) -> Option<Pixmap> {
+    decode_pixmap_page_as(bytes, page, &ReadAs::STORED)
+}
+
+/// [`decode_pixmap_page`] with a raster's pixels (an EPS's proxy too) read as `read` says. PDF
+/// pages and SVGs ignore it.
+pub fn decode_pixmap_page_as(bytes: &[u8], page: u32, read: &ReadAs) -> Option<Pixmap> {
     // Documents retain the EPS source; only display its TIFF preview or placeholder.
     let proxy = if designcraft_images::is_eps(bytes) { Some(designcraft_images::eps_proxy(bytes)?.0) } else { None };
     let bytes = proxy.as_deref().unwrap_or(bytes);
@@ -73,7 +81,7 @@ pub fn decode_pixmap_page(bytes: &[u8], page: u32) -> Option<Pixmap> {
         let (px, w, h) = designcraft_images::render_svg(bytes, VECTOR_SIDE)?;
         return Some(Pixmap::from_parts(premul_pixels(px), w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16));
     }
-    let img = designcraft_images::decode_rgba(bytes)?;
+    let img = designcraft_images::decode_rgba_as(bytes, read)?;
     premultiplied(img.width(), img.height(), img.into_raw())
 }
 
@@ -81,7 +89,12 @@ pub fn decode_pixmap_page(bytes: &[u8], page: u32) -> Option<Pixmap> {
 /// [`designcraft_images::MAX_REDUCED_SHRINK`], without a full-size decode. `None` where only a
 /// full decode applies (other formats, CMYK JPEGs).
 pub(crate) fn decode_pixmap_reduced(bytes: &[u8], shrink: u8) -> Option<Pixmap> {
-    let img = designcraft_images::decode_rgba_reduced(bytes, shrink)?;
+    decode_pixmap_reduced_as(bytes, shrink, &ReadAs::STORED)
+}
+
+/// [`decode_pixmap_reduced`] with the pixels read as `read` says.
+pub(crate) fn decode_pixmap_reduced_as(bytes: &[u8], shrink: u8, read: &ReadAs) -> Option<Pixmap> {
+    let img = designcraft_images::decode_rgba_reduced_as(bytes, shrink, read)?;
     premultiplied(img.width(), img.height(), img.into_raw())
 }
 

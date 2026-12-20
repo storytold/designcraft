@@ -4,26 +4,33 @@
 use craft_psd::header::ColorMode;
 
 use crate::CmykRaster;
-use crate::colour::{DisplayColour, Pixels, to_display_rgba};
+use crate::colour::{Pixels, ReadAs};
 
 /// The largest decoded raster in RGBA bytes.
 const MAX_RGBA_BYTES: u64 = 512 << 20;
 
-/// The merged composite as straight RGBA8, `None` when the file is damaged or unsupported.
-pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
+/// The merged composite as straight RGBA8, read as `read` says; `None` when the file is damaged
+/// or unsupported.
+pub(crate) fn decode(bytes: &[u8], read: &ReadAs) -> Option<image::RgbaImage> {
     let (file, pixels) = open(bytes)?;
     let header = &file.header;
     if header.color_mode == ColorMode::Cmyk {
         let raster = cmyk(&file, pixels)?;
-        return to_display_rgba(Pixels::Cmyk(raster), file.icc_profile(), &DisplayColour::active());
+        return read.display(Pixels::Cmyk(raster), file.icc_profile());
     }
     let composite = file.composite_rgba8().ok()?;
     let rgba = image::RgbaImage::from_raw(composite.width, composite.height, composite.data)?;
-    match (header.color_mode, file.icc_profile()) {
-        (ColorMode::Grayscale | ColorMode::Duotone, Some(icc)) => to_display_rgba(Pixels::Gray(rgba), Some(icc), &DisplayColour::active()),
-        (ColorMode::Rgb, Some(icc)) => to_display_rgba(Pixels::Rgb(rgba), Some(icc), &DisplayColour::active()),
+    match header.color_mode {
+        ColorMode::Grayscale | ColorMode::Duotone => read.display(Pixels::Gray(rgba), file.icc_profile()),
+        ColorMode::Rgb => read.display(Pixels::Rgb(rgba), file.icc_profile()),
         _ => Some(rgba),
     }
+}
+
+/// The ICC profile embedded in a Photoshop document; `None` without one or for a damaged file.
+pub(crate) fn icc_profile(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (file, _) = craft_psd::PsdFile::from_bytes_salvaging(bytes).ok()?;
+    file.icc_profile().map(<[u8]>::to_vec)
 }
 
 /// A grey or duotone document's composite as the file stores it (no profile applied) with its

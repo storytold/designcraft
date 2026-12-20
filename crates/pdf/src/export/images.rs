@@ -66,9 +66,10 @@ pub(super) const UNCONVERTED_WARNING: &str = "not converted to the Output destin
 pub(super) const UNCONVERTED_VECTORS_WARNING: &str =
     "placed PDF and SVG content isn't converted to the Output destination, so it keeps its own colours";
 
-/// A conversion's identity: the bytes converted and the placed width (as `f64` bits) Compression
-/// sized it for, so an image downsampled for a small placement is never reused for a larger one.
-pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>);
+/// A conversion's identity: the bytes converted, the placed width (as `f64` bits) Compression
+/// sized it for, so an image downsampled for a small placement is never reused for a larger one,
+/// and its Image Color Settings ([`ImageColour::key`], 0 for the file as stored).
+pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>, u64);
 
 #[cfg(not(test))]
 pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage>;
@@ -805,6 +806,217 @@ fn has_transparency(img: &image::DynamicImage) -> bool {
         D::ImageLumaA8(b) => b.pixels().any(|p| p[1] < 255),
         i if i.color().has_alpha() => i.to_rgba16().pixels().any(|p| p[3] < u16::MAX),
         _ => false,
+    }
+}
+
+/// The profile a placed raster is written and converted with, from its Image Color Settings.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum OwnProfile {
+    /// As the file stores it (its embedded profile, or none): the export's usual path.
+    Stored,
+    /// The pixels as they are, described by this ICC profile in place of the file's: a named
+    /// profile, the document RGB profile for the document default, or the file's own profile
+    /// when the image has an intent of its own.
+    Icc(Arc<Vec<u8>>),
+    /// The pixels as they are without the file's profile: the document default where it adds no
+    /// profile (sRGB, working CMYK, grey), and embedded profiles with colour management off.
+    Untagged,
+}
+
+/// How a placed raster goes into the PDF: its profile and its own rendering intent.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ImageColour {
+    pub(super) own: OwnProfile,
+    pub(super) intent: Option<designcraft_color::cms::Intent>,
+}
+
+/// The warning for images written unconverted with an intent of their own: vendored krilla
+/// writes no `/Intent` on image XObjects.
+pub(super) fn own_intent_warning(n: usize) -> String {
+    if n == 1 {
+        "1 image has its own rendering intent; it is used when colours are converted, and isn't recorded in the PDF".into()
+    } else {
+        format!("{n} images have their own rendering intent; it is used when colours are converted, and isn't recorded in the PDF")
+    }
+}
+
+/// The count in an [`own_intent_warning`], `None` for other warnings.
+pub(super) fn own_intent_count(w: &str) -> Option<usize> {
+    (w == own_intent_warning(1)).then_some(1).or_else(|| {
+        let (n, _) = w.split_once(' ')?;
+        let n = n.parse().ok()?;
+        (w == own_intent_warning(n)).then_some(n)
+    })
+}
+
+impl ImageColour {
+    pub(super) const STORED: ImageColour = ImageColour { own: OwnProfile::Stored, intent: None };
+
+    /// The colour of a placed raster `data` with Image Color Settings `color` in a document whose
+    /// colour context is `cms`. PDF, EPS and SVG, and indexed and bitmap images, go in as stored;
+    /// grey, indexed and bitmap images take no intent of their own.
+    pub(super) fn of(data: &[u8], color: Option<&designcraft_doc::ImageColor>, cms: &designcraft_color::cms::Cms) -> Self {
+        use designcraft_doc::ImageProfile;
+        use designcraft_images::colour::ImageKind;
+        let Some(kind) = designcraft_images::colour::image_kind(data).filter(|k| !matches!(k, ImageKind::Indexed | ImageKind::Bitmap)) else {
+            return Self::STORED;
+        };
+        let intent = color.and_then(|c| c.intent).filter(|_| kind.takes_intent());
+        let usable = || designcraft_images::colour::usable_embedded_icc(data, kind);
+        let space = match kind {
+            ImageKind::Cmyk => craft_cms::ColorSpace::Cmyk,
+            ImageKind::Gray => craft_cms::ColorSpace::Gray,
+            _ => craft_cms::ColorSpace::Rgb,
+        };
+        // The document's profile for the pixels' model.
+        let default = || {
+            let doc_rgb = (kind == ImageKind::Rgb && !cms.rgb_is_srgb()).then(|| designcraft_color::cms::profile_icc(&cms.settings().rgb)).flatten();
+            match doc_rgb {
+                Some(p) => OwnProfile::Icc(Arc::new(p.to_bytes().to_vec())),
+                None if embedded_icc(data).is_some() => OwnProfile::Untagged,
+                None => OwnProfile::Stored,
+            }
+        };
+        let embedded = || if !cms.settings().enabled { default() } else if usable().is_some() { OwnProfile::Stored } else { default() };
+        let own = match color.map(|c| &c.profile) {
+            None | Some(ImageProfile::Embedded) => embedded(),
+            Some(ImageProfile::DocumentDefault) => default(),
+            Some(ImageProfile::Named(name)) => match designcraft_color::cms::profile_icc(name).filter(|p| p.color_space == space) {
+                Some(p) => OwnProfile::Icc(Arc::new(p.to_bytes().to_vec())),
+                None => {
+                    log::warn!("image profile `{name}` isn't available for this image; written with the document default");
+                    default()
+                }
+            },
+        };
+        // An intent of its own applies when the pixels are converted, which the stored path does
+        // with the settings' intent: such an image takes the path below, with its own profile.
+        let own = match own {
+            OwnProfile::Stored if intent.is_some() => usable().map_or(OwnProfile::Untagged, |icc| OwnProfile::Icc(Arc::new(icc))),
+            own => own,
+        };
+        Self { own, intent }
+    }
+
+    /// Part of the content cache key: 0 for the file as stored.
+    pub(super) fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if *self == Self::STORED {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut h);
+        h.finish().max(1)
+    }
+}
+
+/// An RGB raster tagged with an ICC profile other than sRGB (Image Color Settings).
+#[derive(Clone, Hash)]
+pub(super) struct TaggedRgbImage {
+    rgb: Arc<Vec<u8>>,
+    alpha: Option<Arc<Vec<u8>>>,
+    size: (u32, u32),
+    icc: Arc<Vec<u8>>,
+}
+
+impl krilla::image::CustomImage for TaggedRgbImage {
+    fn color_channel(&self) -> &[u8] {
+        &self.rgb
+    }
+    fn alpha_channel(&self) -> Option<&[u8]> {
+        self.alpha.as_deref().map(Vec::as_slice)
+    }
+    fn bits_per_component(&self) -> krilla::image::BitsPerComponent {
+        krilla::image::BitsPerComponent::Eight
+    }
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+    fn icc_profile(&self) -> Option<&[u8]> {
+        Some(&self.icc)
+    }
+    fn color_space(&self) -> krilla::image::ImageColorspace {
+        krilla::image::ImageColorspace::Rgb
+    }
+}
+
+/// A placed raster whose Image Color Settings replace the file's profile ([`OwnProfile::Icc`],
+/// [`OwnProfile::Untagged`]): its pixels as they are, described by that profile (or none), or
+/// converted from it into the Output destination with the image's intent. Returns the image and
+/// whether it was converted. The pixels go in lossless as custom images: krilla tells JPEGs
+/// apart by their bytes alone, so two placements of one JPEG with different profiles would
+/// share one image. `None` when the image can't be decoded.
+pub(super) fn with_own_profile(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression, colour: &ImageColour) -> (Option<OrientedImage>, bool) {
+    use designcraft_images::colour::{ImageKind, ReadAs, SourceChoice};
+    let icc = match &colour.own {
+        OwnProfile::Stored => return (None, false),
+        OwnProfile::Icc(b) => Some(b.clone()),
+        OwnProfile::Untagged => None,
+    };
+    if designcraft_images::too_large_to_decode(data) {
+        return (None, false);
+    }
+    let intent = colour.intent.map(craft_cms::Intent::from);
+    let is_jpeg = craft_image_codecs::detect(data) == Some(craft_image_codecs::Format::Jpeg);
+    match designcraft_images::colour::image_kind(data) {
+        Some(ImageKind::Cmyk) if !c.rgb_only => {
+            let r = if designcraft_images::is_cmyk_jpeg(data) {
+                designcraft_images::decode_cmyk_jpeg(data)
+            } else if designcraft_images::is_cmyk_psd(data) {
+                designcraft_images::decode_cmyk_psd(data)
+            } else {
+                designcraft_images::decode_cmyk_tiff(data)
+            };
+            let Some(r) = r else { return (None, false) };
+            let plan = c.plan(Class::Color, (r.width, r.height), is_jpeg);
+            let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform_as(icc.as_deref().map(Vec::as_slice), colour.intent));
+            let converted = conv.is_some();
+            let keep = if converted { None } else { icc.map(|b| b.to_vec()) };
+            (cmyk_image(r, keep, Some(&plan), None, conv.as_deref(), mode).map(OrientedImage::upright), converted)
+        }
+        Some(ImageKind::Gray) => {
+            // Only the document default reaches here: the grey values without the file's profile.
+            let img = GreyImage::new(data).and_then(|g| Image::from_custom(g, mode.interpolate).ok());
+            (img.map(OrientedImage::upright), false)
+        }
+        _ => {
+            // RGB (and CMYK into PDF/A, which takes RGB only): the pixels read with the chosen
+            // profile, into display sRGB with the image's intent when they are converted.
+            let source = match icc.as_deref().and_then(|b| craft_cms::Profile::parse(b).ok()) {
+                Some(p) => SourceChoice::Profile(Arc::new(p)),
+                None => SourceChoice::Default,
+            };
+            let shown = || designcraft_images::decode_rgba_as(data, &ReadAs { choice: source.clone(), intent });
+            let resampled = |rgba: image::RgbaImage| {
+                let plan = c.plan(Class::Color, rgba.dimensions(), is_jpeg);
+                plan.resample(image::DynamicImage::ImageRgba8(rgba)).map(|i| i.into_rgba8())
+            };
+            if let Some(conv) = c.to_cmyk.as_deref() {
+                let Some(rgba) = shown().and_then(resampled) else { return (None, false) };
+                let img = conv.rgb_raster_as(&rgba, colour.intent).and_then(|r| cmyk_image(r, None, None, None, None, mode));
+                return (img.map(OrientedImage::upright), true);
+            }
+            // As stored: read through sRGB itself, which leaves the values as they are.
+            let srgb = SourceChoice::Profile(Arc::new(craft_cms::Builtin::Srgb.profile().clone()));
+            let raw = || designcraft_images::decode_rgba_as(data, &ReadAs { choice: srgb.clone(), intent: None });
+            let img = match icc {
+                // PDF/X-4 (PDF 1.6) drops a profile newer than ICC 4.1: sRGB pixels instead.
+                Some(icc) if mode.tag_rgb && !pdf16_accepts_rgb_icc(&icc) => {
+                    shown().and_then(resampled).and_then(SrgbImage::new).and_then(|i| Image::from_custom(i, mode.interpolate).ok())
+                }
+                Some(icc) => raw()
+                    .and_then(resampled)
+                    .and_then(SrgbImage::new)
+                    .map(|s| TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc })
+                    .and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
+                None if mode.tag_rgb => raw().and_then(resampled).and_then(SrgbImage::new).and_then(|i| Image::from_custom(i, mode.interpolate).ok()),
+                None => raw().and_then(resampled).map(|rgba| {
+                    let (w, h) = rgba.dimensions();
+                    Image::from_rgba8(rgba.into_raw(), w, h)
+                }),
+            };
+            (img.map(OrientedImage::upright), false)
+        }
     }
 }
 
