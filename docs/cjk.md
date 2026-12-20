@@ -297,7 +297,7 @@ Each follows what an InDesign user expects.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-21 | trivial | Frame grids: an inline object larger than its text is measured by its own box (rows, leading); a line larger than a cell takes the fewest rows that put it where its leading reaches (InDesign, observed) |
+| 2026-12-21 | trivial | Frame grids: an inline object that reaches higher above its baseline than its text is measured by its own box, from its top to the baseline and no taller than leading given in points (rows, leading); a line larger than a cell takes the fewest rows that put it where its leading reaches (InDesign, observed) |
 | 2026-12-18 | trivial | Frame grids: Bottom and Justify end on the last row, descenders below the frame (InDesign, observed) |
 | 2026-12-18 | trivial | Frame grids: split sub-columns start after the rows above them; an empty last line of a paragraph-gyoudori block measures from its mark; the first-baseline minimum, Justify and type on a path noted; differences from InDesign for a first-baseline minimum recorded (observed) |
 | 2026-11-29 | trivial | Mojikumi spaces a tate-chu-yoko group as one ideograph, from InDesign observed black-box (#2104) |

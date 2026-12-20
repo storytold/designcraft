@@ -5928,16 +5928,25 @@ fn em_box_top(face: &designcraft_fonts::FontFace, size: f64) -> f64 {
 /// (880 and -120), and a line aligned by them sat 0.08 em too high. A font without one is placed
 /// by its ascender and descender proportions.
 ///
-/// An inline object larger than the text it is in has its own box, from its top to its bottom: it
-/// is measured as a character that large is (InDesign, observed black-box). A smaller one is
-/// measured as a character of the text.
+/// An inline object that reaches further above its baseline than the text it is in is high has
+/// its own box ([`inline_object_box`]). One that does not is measured as a character of the text.
 fn cjk_em_box(g: &Glyph) -> (f64, f64) {
-    inline_object_box(g).unwrap_or_else(|| em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent))
+    inline_object_box(g).unwrap_or_else(|| font_em_box(g))
 }
-/// The box of an inline anchored object larger than its text, relative to its line's baseline
-/// (y down), for the glyph that stands for one ([`shape`] gives it the object's width and extents).
+/// [`cjk_em_box`] of the glyph's font alone, whatever the glyph stands for: character alignment
+/// lines up font boxes, and an inline object is no larger a character for it.
+fn font_em_box(g: &Glyph) -> (f64, f64) {
+    em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
+}
+/// The box of an inline anchored object taller than its text, relative to its line's baseline
+/// (y down), for the glyph that stands for one ([`shape`] gives it the object's width and extents):
+/// from the object's top to the baseline. A raised object's box includes the gap below it and a
+/// lowered one's leaves out what is below the baseline. Leading given in points caps the box, at
+/// the text's size at least, and the object reaches above it: the line is set as one of a
+/// character that high (InDesign, observed black-box).
 fn inline_object_box(g: &Glyph) -> Option<(f64, f64)> {
-    (g.ch == designcraft_doc::OBJECT_MARK && g.adv > 0.0 && g.ascent + g.descent > g.size).then_some((-g.ascent, g.descent))
+    let tall = g.ch == designcraft_doc::OBJECT_MARK && g.adv > 0.0 && g.ascent > g.size;
+    tall.then(|| (-g.ascent.min(g.leading.max(g.size)), 0.0))
 }
 /// What says which of a line's glyphs is its largest: a character's size, an inline object's height.
 fn line_measure(g: &Glyph) -> f64 {
@@ -5951,9 +5960,9 @@ fn em_box(face: &designcraft_fonts::FontFace, height: f64, ascent: f64, descent:
     (top, top + height)
 }
 /// The ideographic character face (ICF) box relative to the baseline: the em box of
-/// [`cjk_em_box`] inset by the font's own ICF insets (`BASE` `icft`/`icfb`, else 5% of the em).
+/// [`font_em_box`] inset by the font's own ICF insets (`BASE` `icft`/`icfb`, else 5% of the em).
 fn cjk_icf_box(g: &Glyph) -> (f64, f64) {
-    let (top, bottom) = cjk_em_box(g);
+    let (top, bottom) = font_em_box(g);
     let (inset_top, inset_bottom) = icf_insets(&g.face);
     let height = bottom - top;
     (top + inset_top * height, bottom - inset_bottom * height)

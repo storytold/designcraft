@@ -35,7 +35,7 @@ fn anchor(r: Reference) -> Anchor {
 
 /// The line's grid reference point below its baseline (negative = above), from the em box of its
 /// largest character or inline object ([`crate::cjk_em_box`], as the leading model measures it) or
-/// its ICF box ([`crate::cjk_icf_box`]).
+/// a character's ICF box ([`crate::cjk_icf_box`]).
 pub(crate) fn reference_offset(line: &[Glyph], r: Reference) -> f64 {
     if r == Reference::Baseline {
         return 0.0;
@@ -44,7 +44,8 @@ pub(crate) fn reference_offset(line: &[Glyph], r: Reference) -> f64 {
         return 0.0;
     };
     let (top, bottom) = crate::cjk_em_box(g);
-    let (icf_top, icf_bottom) = crate::cjk_icf_box(g);
+    // An inline object has no character face: its box is its ICF box too.
+    let (icf_top, icf_bottom) = crate::inline_object_box(g).unwrap_or_else(|| crate::cjk_icf_box(g));
     match r {
         Reference::Baseline => 0.0,
         Reference::EmTop => top,

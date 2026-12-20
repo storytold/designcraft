@@ -262,13 +262,31 @@ fn object_line(h: f64) -> ((f64, f64), Vec<Line>, FrameRows) {
 
 /// [`object_line`] with the object's text wrap `wrap`.
 fn object_line_with(h: f64, wrap: WrapMode) -> ((f64, f64), Vec<Line>, FrameRows) {
-    let (mut d, sid, fid) = doc_with("AB\n\nCD", Rect::new(0.0, 0.0, 300.0, 400.0), aligned(R::EmCenter));
+    object_in("AB\n\nCD", 3, (h, 0.0), wrap, |_, _| {})
+}
+
+/// [`object_line`] with the object raised `y` pt above its baseline (lowered when negative).
+fn object_line_raised(h: f64, y: f64) -> ((f64, f64), Vec<Line>, FrameRows) {
+    object_in("AB\n\nCD", 3, (h, y), WrapMode::None, |_, _| {})
+}
+
+/// An inline object `h` pt high, `y` pt above its baseline, at byte `at` of `text` in a frame grid
+/// story, after `edit`: its top and bottom, the lines, and the rows.
+fn object_in(
+    text: &str,
+    at: usize,
+    (h, y): (f64, f64),
+    wrap: WrapMode,
+    edit: impl FnOnce(&mut Document, StoryId),
+) -> ((f64, f64), Vec<Line>, FrameRows) {
+    let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 400.0), aligned(R::EmCenter));
     d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
     if let Some(tf) = d.item_mut(fid).and_then(|i| i.text_frame_mut()) {
         tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
         tf.options.first_baseline_min = 0.0;
     }
     in_grid_format(&mut d, sid);
+    edit(&mut d, sid);
     let mut item = designcraft_doc::Item::new(
         ItemId(d.alloc()),
         d.default_layer(),
@@ -276,12 +294,78 @@ fn object_line_with(h: f64, wrap: WrapMode) -> ((f64, f64), Vec<Line>, FrameRows
         designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, h)),
     );
     item.wrap.mode = wrap;
-    let inline = designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 };
-    d.story_mut(sid).unwrap().insert_object(3, designcraft_doc::AnchoredObject::new(item, inline));
+    let inline = designcraft_doc::AnchorPosition::Inline { y_offset: y };
+    d.story_mut(sid).unwrap().insert_object(at, designcraft_doc::AnchoredObject::new(item, inline));
     let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let o = &cs.frames[0].objects[0];
     ((o.origin.y, o.origin.y + o.size.1), all_lines(&cs).into_iter().cloned().collect(), rows)
+}
+
+#[test]
+fn a_raised_or_lowered_inline_object_is_as_tall_as_it_reaches_above_its_baseline() {
+    // InDesign: the line is set as one of a character from the object's top to the baseline. A
+    // lowered object was measured by its whole height, which put its line too high.
+    let at = |h: f64, y: f64| object_line_raised(h, y).1;
+    for (h, y) in [(55.0, -10.0), (55.0, -30.0), (30.0, -10.0), (9.0, 20.0), (30.0, 10.0)] {
+        let (moved, plain) = (at(h, y), at(h + y, 0.0));
+        assert_eq!(moved.len(), 3, "{h} {y}");
+        assert!(close(moved[1].baseline, plain[1].baseline), "{h} {y}: {} {}", moved[1].baseline, plain[1].baseline);
+        // The next line: the same after a raised object. A lowered one's auto leading is still its
+        // whole height, so the next line is no higher.
+        let (next, same) = (moved[2].baseline, plain[2].baseline);
+        assert!(if y > 0.0 { close(next, same) } else { next >= same - EPS }, "{h} {y}: the next line {next} {same}");
+    }
+    // One that reaches no higher than the text is in a line of that text, however tall it is.
+    let (low, small) = (at(30.0, -20.0), at(9.0, 0.0));
+    assert!(close(low[1].baseline, small[1].baseline), "{} {}", low[1].baseline, small[1].baseline);
+}
+
+#[test]
+fn leading_in_points_caps_an_inline_objects_box() {
+    // InDesign: with 21 pt leading an object taller than that is set as a 21 pt character, and
+    // reaches above its box; a 55 pt one sits where a 30 pt one does. Each was measured by its
+    // whole height.
+    let at = |h: f64, leading: f64| {
+        object_in("AB\n\nCD", 3, (h, 0.0), WrapMode::None, |d, sid| {
+            let st = d.story_mut(sid).unwrap();
+            let n = st.text.len();
+            st.format_chars(0..n, |f| f.over.leading = Some(designcraft_doc::Leading::Points(leading)));
+        })
+    };
+    let ((top, bottom), tall, _) = at(55.0, 21.0);
+    let (_, short, _) = at(30.0, 21.0);
+    assert!(close(tall[1].baseline, short[1].baseline) && close(bottom, tall[1].baseline), "{} {}", tall[1].baseline, short[1].baseline);
+    assert!(top < tall[0].baseline, "the object reaches above its box, over the line above: {top}");
+    // Leading larger than one object and smaller than the other: only the taller is capped.
+    let (wide_tall, wide_short) = (at(55.0, 40.0).1, at(30.0, 40.0).1);
+    assert!(wide_tall[1].baseline > wide_short[1].baseline + EPS, "{} {}", wide_tall[1].baseline, wide_short[1].baseline);
+}
+
+#[test]
+fn an_inline_object_does_not_move_the_text_that_character_alignment_lines_up() {
+    // Character alignment lines up font boxes: text of one font and size has nothing to align,
+    // with a large inline object on its line too. ICF Top and ICF Bottom took the object's box for
+    // the largest character's and shifted the text by the difference.
+    for (text, at) in [("AB\nCD\nEF", 5), ("AB\nCD\nEF", 3)] {
+        let with = |alignment: R| {
+            object_in(text, at, (100.0, 0.0), WrapMode::None, |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                let n = st.text.len();
+                st.format_chars(0..n, |f| f.over.character_alignment = Some(alignment));
+            })
+        };
+        let (_, baseline, _) = with(R::Baseline);
+        for alignment in [R::IcfTop, R::IcfBottom] {
+            let (object, lines, _) = with(alignment);
+            assert_eq!(lines.len(), baseline.len(), "{alignment:?} at {at}");
+            for (l, b) in lines.iter().zip(&baseline) {
+                assert!(close(l.baseline, b.baseline), "{alignment:?} at {at}: {} {}", l.baseline, b.baseline);
+                assert!(l.glyphs.iter().zip(&b.glyphs).all(|(g, h)| close(g.y, h.y)), "{alignment:?} at {at}: a glyph is shifted");
+            }
+            assert!(close(object.1, lines[1].baseline), "{alignment:?} at {at}: the object {object:?} sits on its baseline {}", lines[1].baseline);
+        }
+    }
 }
 
 #[test]
