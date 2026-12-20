@@ -149,15 +149,16 @@ fn case_sensitive(p: &Value) -> bool {
     bool_or(p, "caseSensitive", bool_or(p, "grep", false))
 }
 
-/// The search pattern: GREP (in the documents' dialect, see `designcraft_compose::grep`) or
-/// literal text with metacharacters.
-fn build(p: &Value) -> Result<Grep> {
+/// The search pattern in `doc`: GREP (in the documents' dialect, see `designcraft_compose::grep`)
+/// or Text-tab text with `^` codes. Variable codes find `doc`'s variables.
+fn build(p: &Value, doc: &Document) -> Result<Grep> {
     let f = str_param(p, "find").ok_or_else(|| bad("find", "missing `find`"))?;
     if f.is_empty() {
         return Err(bad("find", "empty search"));
     }
     let opts = GrepOptions { case_insensitive: !case_sensitive(p), multi_line: true, whole_word: bool_or(p, "wholeWord", false) };
-    let re = if bool_or(p, "grep", false) { Grep::new(f, opts) } else { Grep::literal(&metachars(f), opts) };
+    let env = designcraft_compose::grep::GrepEnv::for_document(doc);
+    let re = if bool_or(p, "grep", false) { Grep::with_env(f, opts, &env) } else { Grep::text(f, opts, &env) };
     re.map_err(|e| bad("find", e))
 }
 
@@ -275,13 +276,13 @@ struct Search {
     format: Option<FindFormat>,
 }
 
-/// The search of a Find/Change request: an empty `find` needs a Find Format.
-fn search(p: &Value) -> Result<Search> {
+/// The search of a Find/Change request in `doc`: an empty `find` needs a Find Format.
+fn search(p: &Value, doc: &Document) -> Result<Search> {
     let format = FindFormat::from_params(p)?;
     if format.is_some() && str_param(p, "find") == Some("") {
         return Ok(Search { re: None, format });
     }
-    Ok(Search { re: Some(build(p)?), format })
+    Ok(Search { re: Some(build(p, doc)?), format })
 }
 
 impl Search {
@@ -658,7 +659,7 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
 const MAX_MATCHES: usize = 10_000;
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
-    let re = search(p)?;
+    let re = search(p, &s.doc()?.doc)?;
     re.check(&s.doc()?.doc.styles)?;
     let context = scope(s, p)?;
     let st = s.doc()?;
@@ -714,7 +715,7 @@ fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
 }
 
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
-    let re = search(p)?;
+    let re = search(p, &s.doc()?.doc)?;
     re.check(&s.doc()?.doc.styles)?;
     // With no pattern (a Find Format alone), there are no regex captures, so Change stays literal.
     let grep = bool_or(p, "grep", false) && re.re.is_some();
@@ -869,7 +870,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
-    let re = search(p)?;
+    let re = search(p, &s.doc()?.doc)?;
     re.check(&s.doc()?.doc.styles)?;
     let mut context = scope(s, p)?;
     let st = s.doc()?;
