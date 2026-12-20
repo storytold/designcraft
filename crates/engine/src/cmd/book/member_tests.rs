@@ -140,3 +140,19 @@ fn an_idml_document_is_added_only_as_a_converted_copy() {
     assert_eq!(s.active().map(|d| d.uid), Some(active), "the document active before the conversion is active again");
     s.execute("book.paginate", &json!({})).unwrap();
 }
+
+/// A relative path given to `book.add` names a file in the working folder; the book keeps naming that file, not one
+/// beside the book.
+#[test]
+fn a_relative_path_names_the_file_in_the_working_folder() {
+    let cwd = std::env::current_dir().unwrap();
+    let here = tempfile::tempdir_in(&cwd).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    write_document(&mut s, &here.path().join("a.designcraft"), 2).unwrap();
+    let relative = here.path().strip_prefix(&cwd).unwrap().join("a.designcraft");
+    s.execute("book.new", &json!({"path": elsewhere.path().join("book.dcbook")})).unwrap();
+    s.execute("book.add", &json!({"path": relative})).unwrap();
+    let list = s.execute("book.list", &json!({})).unwrap();
+    assert_eq!(list["documents"][0]["status"], "available", "{list}");
+}

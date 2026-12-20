@@ -1034,11 +1034,35 @@ fn moved_path(old: &Book, stored: &str, folder: Option<&std::path::Path>) -> Str
     let Ok(resolved) = chapter(old, stored) else {
         return stored.to_string();
     };
-    match folder.and_then(|f| real_location(std::path::Path::new(&resolved)).strip_prefix(f).ok().map(std::path::Path::to_path_buf)) {
-        // `/` resolves on every platform, so the book still opens where it is copied.
-        Some(inside) => inside.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"),
-        None => resolved,
+    inside_folder(folder, std::path::Path::new(&resolved)).unwrap_or(resolved)
+}
+
+/// `file` relative to `folder` (links resolved) when it is inside it, joined with `/`, which resolves on every
+/// platform, so the book still opens where it is copied.
+#[cfg(not(target_arch = "wasm32"))]
+fn inside_folder(folder: Option<&std::path::Path>, file: &std::path::Path) -> Option<String> {
+    let inside = real_location(file).strip_prefix(folder?).ok()?.to_path_buf();
+    Some(inside.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+}
+
+/// The book's folder, links resolved, as `outside_indices` finds it.
+#[cfg(not(target_arch = "wasm32"))]
+fn book_folder(b: &Book) -> Option<std::path::PathBuf> {
+    chapter(b, "-").ok().and_then(|f| std::path::Path::new(&f).parent().map(real_location))
+}
+
+/// How the book stores `path`, a document path as a command got it, where a relative path names a file in the
+/// working folder: an absolute path as given; a relative one relative to the book's folder when the file is inside
+/// it, else absolute. The book then names the file that was checked.
+#[cfg(not(target_arch = "wasm32"))]
+fn stored_member(b: &Book, path: &str) -> String {
+    if std::path::Path::new(path).is_absolute() {
+        return path.to_string();
     }
+    let Ok(absolute) = std::path::absolute(path) else {
+        return path.to_string();
+    };
+    inside_folder(book_folder(b).as_deref(), &absolute).unwrap_or_else(|| absolute.to_string_lossy().into_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1060,7 +1084,7 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut b = Book { path, ..old.clone() };
     // The new book's folder as `outside_indices` finds it, so both use one rule for what is inside.
-    let folder = chapter(&b, "-").ok().and_then(|f| std::path::Path::new(&f).parent().map(real_location));
+    let folder = book_folder(&b);
     b.documents = old.documents.iter().map(|stored| moved_path(old, stored, folder.as_deref())).collect();
     // The TOC checkpoint names chapters by their stored names, so it follows them to keep naming the same files.
     let renamed: HashMap<&str, &str> =
@@ -1392,7 +1416,7 @@ fn member_file(s: &mut Session, command: &str, path: &str, convert_to: Option<&s
     let interchange = craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) || super::interchange::is_indd(path, &bytes);
     if !interchange {
         from_loaded(path, &bytes, 0)?;
-        return Ok((path.to_string(), false));
+        return Ok((stored_member(s.book.as_ref().ok_or_else(no_book)?, path), false));
     }
     drop(bytes);
     let Some(convert_to) = convert_to else {
@@ -1433,7 +1457,7 @@ fn member_file(s: &mut Session, command: &str, path: &str, convert_to: Option<&s
     closed?;
     let written = saved.get("path").and_then(Value::as_str).map_or(target, str::to_string);
     forget_members(s);
-    Ok((written, true))
+    Ok((stored_member(s.book.as_ref().ok_or_else(no_book)?, &written), true))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
