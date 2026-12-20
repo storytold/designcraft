@@ -5,10 +5,10 @@ use super::{CellAddr, CellRange, Result, Selection, Session, StoryId, TableSel, 
 
 pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.select")?;
-    let (nr, nc, h, f) = {
+    let (nr, nc, h, f, hc) = {
         let st = s.doc()?;
         let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad("table.select", "no table"))?;
-        (t.nrows(), t.ncols(), t.header_rows(), t.footer_rows())
+        (t.nrows(), t.ncols(), t.header_rows(), t.footer_rows(), t.header_col_block())
     };
     let mut r = g.range;
     match str_param(p, "what") {
@@ -19,6 +19,12 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("table.select", format!("the table has no {section} rows")));
             }
             r = CellRange { r0: first, c0: 0, r1: first + count - 1, c1: nc - 1 };
+        }
+        Some("headerColumns") => {
+            if hc.0 == hc.1 {
+                return Err(bad("table.select", "the table has no header columns"));
+            }
+            r = CellRange { r0: 0, c0: hc.0, r1: nr - 1, c1: hc.1 - 1 };
         }
         Some("row") => {
             r.c0 = 0;
@@ -84,6 +90,16 @@ pub(super) fn has_section_rows(s: &Session, section: &str) -> std::result::Resul
         Some((_, n)) if n > 0 => Ok(()),
         _ => Err(format!("the table has no {section} rows")),
     }
+}
+
+/// `enabled` of Table › Select › Header Columns: a table is targeted and has header columns.
+pub(super) fn has_header_columns(s: &Session) -> std::result::Result<(), String> {
+    super::target::in_table(s)?;
+    let st = s.active().ok_or("no document open")?;
+    let g = target(s, &Value::Null, "table.select").map_err(|e| e.to_string())?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or("no table")?;
+    let (b0, b1) = t.header_col_block();
+    if b0 == b1 { Err("the table has no header columns".into()) } else { Ok(()) }
 }
 
 /// Table › Go to Row…: select row `row` (from 1) of the header, body or footer rows.

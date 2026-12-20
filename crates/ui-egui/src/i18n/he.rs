@@ -287,6 +287,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Go To", "מעבר אל"),
     ("Go to Page", "מעבר לעמוד"),
     ("Gutter", "מרווח בין טורים"),
+    ("Header Columns", "עמודות כותרת"),
     ("Header Rows", "שורות כותרת עליונה"),
     ("Height", "גובה"),
     ("Height:", "גובה:"),

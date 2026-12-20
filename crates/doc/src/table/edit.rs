@@ -221,7 +221,7 @@ impl Table {
     /// The header columns as a logical column range `b0..b1` (empty when there are none). They sit
     /// at the physical left or right edge, which in a right-to-left table is the logical end or
     /// start.
-    fn header_col_block(&self) -> (usize, usize) {
+    pub fn header_col_block(&self) -> (usize, usize) {
         let nc = self.ncols();
         let h = usize::try_from(self.options.header_cols).unwrap_or(usize::MAX).min(nc.saturating_sub(1));
         let rtl = self.options.direction == crate::TextDirection::RightToLeft;

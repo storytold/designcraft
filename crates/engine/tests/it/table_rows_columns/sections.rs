@@ -33,3 +33,24 @@ fn section_selections_split_the_rows_without_gap_or_overlap() {
     assert!(s.execute("table.select", &json!({"what": "footer"})).is_err(), "no footer rows to select");
     assert_eq!(selected(&s), before, "the refused selection leaves the old one");
 }
+
+#[test]
+fn select_header_columns_covers_every_row_of_those_columns_only() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+    s.execute("text.select", &json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 4, "headerRows": 1, "headerColumns": 2, "headerColumnsSide": "right"})).unwrap();
+    let enabled = |s: &Session| s.commands().into_iter().find(|c| c.id == "table.selectHeaderColumns").is_some_and(|c| c.enabled);
+    assert!(enabled(&s), "a table with header columns enables the item");
+
+    s.execute("table.selectHeaderColumns", &json!({})).unwrap();
+    let r = selected(&s);
+    let nr = s.execute("table.get", &json!({"cells": false})).unwrap()["rows"].as_array().unwrap().len();
+    assert_eq!((r.r0, r.r1 + 1), (0, nr), "every row, header rows included: {r:?}");
+    assert_eq!((r.c0, r.c1), (2, 3), "the two header columns at the right edge: {r:?}");
+
+    s.execute("table.options", &json!({"headerColumns": 0})).unwrap();
+    assert!(!enabled(&s), "no header columns: the item is greyed out");
+    assert!(s.execute("table.selectHeaderColumns", &json!({})).is_err());
+}

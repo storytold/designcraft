@@ -500,6 +500,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:table.selectHeaderRows",
             "cmd:table.selectBodyRows",
             "cmd:table.selectFooterRows",
+            "cmd:table.selectHeaderColumns",
             "<",
             "-",
             "cmd:table.merge",

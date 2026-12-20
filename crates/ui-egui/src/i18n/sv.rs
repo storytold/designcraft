@@ -168,6 +168,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Cell Options", "Cellalternativ"),
     ("Header Rows", "Rubrikrader"),
     ("Footer Rows", "Fotrader"),
+    ("Header Columns", "Rubrikkolumner"),
     ("Zoom In", "Zooma in"),
     ("Zoom Out", "Zooma ut"),
     ("Fit Page in Window", "Anpassa sidan till fönstret"),
