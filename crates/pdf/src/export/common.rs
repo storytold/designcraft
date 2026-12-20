@@ -1,8 +1,11 @@
 use super::*;
 
+/// A structure entry registered while drawing, keyed so `tag_tree` can emit it at its place in
+/// the document structure.
 pub(super) enum TagEntry {
     Story(designcraft_doc::StoryId),
-    Figure(TagGroup),
+    /// A top-level item's Figure group.
+    Figure(designcraft_doc::ItemId, TagGroup),
 }
 
 pub(crate) fn tf(a: Affine) -> Transform {

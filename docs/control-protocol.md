@@ -88,6 +88,10 @@ for kinds with ids, `target` the anchor a cross-reference points to). `spans: [{
 the stretches of text with conditions or a tracked change. `from` and `to` limit both lists to the characters that
 start inside them; `story` defaults to the story of the text selection.
 
+Document structure runs through `engine.execute` too: `xml.tags`, `xml.tag`, `xml.addUntagged`, `xml.newElement`,
+`xml.moveElement`, `xml.deleteElement`, `xml.setAttribute`, and `xml.structure` to read the tree back
+([agents.md](agents.md#structure-and-tags)).
+
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 
 The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and other agents.

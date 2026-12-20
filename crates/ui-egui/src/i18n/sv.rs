@@ -3198,6 +3198,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Paste Before", "Klistra in före"),
     ("Paste After", "Klistra in efter"),
     ("Sort…", "Sortera…"),
+    ("New Element", "Nytt element"),
+    ("Move Element", "Flytta element"),
+    ("Delete Element", "Radera element"),
+    ("Set Attribute", "Ange attribut"),
+    ("Add Untagged Items", "Lägg till otaggade objekt"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

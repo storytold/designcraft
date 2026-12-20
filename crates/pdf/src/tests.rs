@@ -948,6 +948,103 @@ fn anchored_text_frames_are_read_at_their_anchors() {
     assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
 }
 
+/// A page with text frames, one per `(top, text)`, drawn in that order; returns each frame and its story.
+fn text_frames(frames: &[(f64, &str)]) -> (Document, Vec<(ItemId, designcraft_doc::StoryId)>) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let ids = frames
+        .iter()
+        .map(|&(top, text)| d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, top, 576.0, top + 60.0), lid, text, ParaFormat::default()).unwrap())
+        .collect();
+    (d, ids)
+}
+
+fn struct_element(tag: &str, parent: u64, content: designcraft_doc::XmlContent, children: Vec<u64>) -> designcraft_doc::XmlElement {
+    designcraft_doc::XmlElement { tag: tag.into(), parent, content, children, ..Default::default() }
+}
+
+fn tagged_structure(d: &Document) -> String {
+    let bytes = export_pdf(d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    structure(&bytes)
+}
+
+/// The tagged PDF reads stories in the stored structure order, not the page order, and an Article
+/// element wraps what it holds.
+#[test]
+fn tagged_pdf_follows_the_stored_structure_order() {
+    use designcraft_doc::XmlContent;
+    let (mut d, ids) = text_frames(&[(36.0, "Upper words"), (300.0, "Lower words")]);
+    for &(fid, _) in &ids {
+        d.item_mut(fid).unwrap().xml_tag = "Body".into();
+    }
+    let (upper, lower) = (ids[0].1, ids[1].1);
+    d.xml.elements.insert(1, struct_element("Article", 0, XmlContent::None, vec![2, 3]));
+    d.xml.elements.insert(2, struct_element("Body", 1, XmlContent::Story { story: lower }, Vec::new()));
+    d.xml.elements.insert(3, struct_element("Body", 1, XmlContent::Story { story: upper }, Vec::new()));
+    d.xml.root_children = vec![1];
+    let tree = tagged_structure(&d);
+    let art = tree.find("Art(").expect("an Art element");
+    let (lower_at, upper_at) = (tree.find("Lower").expect("lower story"), tree.find("Upper").expect("upper story"));
+    assert!(art < lower_at && lower_at < upper_at, "{tree}");
+}
+
+/// An Artifact-tagged graphic is decoration, not a figure; a Story-tagged frame is a section; a
+/// Figure-tagged group is a figure; a shape with a user tag is not.
+#[test]
+fn artifact_and_story_tags_in_tagged_pdf() {
+    let (mut d, ids) = text_frames(&[(36.0, "Story words")]);
+    place(&mut d, blank_png(8), (8, 8));
+    assert!(tagged_structure(&d).contains("Figure("), "an untagged graphic is a figure");
+    let graphic = d.spreads[0].items.iter().find(|i| matches!(i.content, designcraft_doc::Content::Graphic(_))).unwrap().id;
+    d.item_mut(graphic).unwrap().xml_tag = "Artifact".into();
+    d.item_mut(ids[0].0).unwrap().xml_tag = "Story".into();
+    let tree = tagged_structure(&d);
+    assert!(!tree.contains("Figure("), "{tree}");
+    let sect = tree.find("Sect(").expect("a Sect element");
+    assert!(tree.find("Story").is_some_and(|at| at > sect), "{tree}");
+    // A group of plain shapes tagged Figure (as Add Untagged Items tags groups) is a figure.
+    use designcraft_doc::{Content, Shape};
+    let lid = d.default_layer();
+    let shape = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+    let (a, b) = (shape(&mut d, Rect::new(100.0, 400.0, 200.0, 460.0)), shape(&mut d, Rect::new(300.0, 400.0, 400.0, 460.0)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b)] };
+    group.xml_tag = "Figure".into();
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let tree = tagged_structure(&d);
+    assert!(tree.contains("Figure("), "a tagged group is a figure: {tree}");
+    // A plain shape with a user tag stays decoration.
+    let figures = tree.matches("Figure(").count();
+    let mut note = shape(&mut d, Rect::new(100.0, 500.0, 200.0, 560.0));
+    note.xml_tag = "Note".into();
+    d.insert_item(SpreadRef::Doc(0), note, None).unwrap();
+    let tree = tagged_structure(&d);
+    assert_eq!(tree.matches("Figure(").count(), figures, "a user-tagged shape adds no figure: {tree}");
+}
+
+/// A paragraph style mapped to the preset `H2` gives an `H2`; an untagged story is still in the
+/// tree, after the structured content, though it is drawn first.
+#[test]
+fn preset_heading_map_and_untagged_stories_in_tagged_pdf() {
+    let (mut d, ids) = text_frames(&[(300.0, "Loose words"), (36.0, "Heading words")]);
+    let (heading_frame, heading_story) = ids[1];
+    d.item_mut(heading_frame).unwrap().xml_tag = "Body".into();
+    d.styles_mut().paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Title".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.story_mut(heading_story).unwrap().paras[0].style = "Title".into();
+    d.xml.style_map.push(("Title".into(), "H2".into()));
+    let tree = tagged_structure(&d);
+    let h2 = tree.find("H2(").expect("an H2 element");
+    let (heading_at, loose_at) = (tree.find("Heading").expect("heading story"), tree.find("Loose").expect("untagged story"));
+    assert!(h2 < heading_at && heading_at < loose_at, "{tree}");
+}
+
 /// `/ListNumbering` values of every `/L` structure element in reading order.
 fn list_numberings(bytes: &[u8]) -> Vec<String> {
     use hayro_interpret::hayro_syntax::Pdf;

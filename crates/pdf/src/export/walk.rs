@@ -2,6 +2,7 @@ use super::common::{TagEntry, blend, norm, rects_overlap, solid_fill, tf, to_pat
 use super::graphics::draw_coverage;
 use super::pipeline::{drawn_children, item_exported, layer_exported, shown_parent_items};
 use super::*;
+use designcraft_doc::{ItemId, ParaRole, StoryId, StructNode, StructRole, XmlContent, pdf_para_role};
 
 impl Exporter<'_> {
     /// Story `sid` composed for `page` ([`Cache::get`]), asked of the cache once per export.
@@ -49,8 +50,12 @@ impl Exporter<'_> {
             return self.item(s, it, parent, page);
         }
         let story = it.text_frame().map(|t| t.story);
-        let figure = !it.alt_text.is_empty() || matches!(it.content, Content::Graphic(_)) || it.has_nested_items();
-        if on_parent || it.export_options.artifact || (story.is_none() && !figure) {
+        // A group or shape tagged Figure is a Figure too.
+        let figure = !it.alt_text.is_empty()
+            || matches!(it.content, Content::Graphic(_))
+            || it.has_nested_items()
+            || designcraft_doc::struct_role(&it.xml_tag) == designcraft_doc::StructRole::Figure;
+        if on_parent || it.is_artifact() || (story.is_none() && !figure) {
             // Page furniture and decoration.
             let kind = if on_parent { ArtifactType::Page } else { ArtifactType::Other };
             s.start_tagged(ContentTag::Artifact(Artifact::new(kind, None)));
@@ -75,30 +80,40 @@ impl Exporter<'_> {
         let alt = (!it.alt_text.is_empty()).then(|| it.alt_text.clone());
         let mut g = TagGroup::new(Tag::Figure(alt));
         g.push(id);
-        self.tags.push(TagEntry::Figure(g));
+        self.tags.push(TagEntry::Figure(it.id, g));
     }
 
-    /// The structure tree: stories (paragraphs and grouped lists, its frames in thread order of
-    /// appearance) and figures, in the order they first appear. The story of an anchored text frame
-    /// is read where it is anchored, inside the paragraph that holds its anchor. `links` are the
-    /// link annotations of each paragraph.
-    pub(super) fn tag_tree(&mut self, mut links: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>) -> TagTree {
+    /// The structure tree. The document structure (`Document::structure`) comes first, in its
+    /// order: Article elements become `Art`, Story-role wrappers `Sect`, other wrappers `Div`
+    /// (empty ones left out); a story gives its paragraphs (and grouped lists), inside `Sect` when
+    /// tagged Story and `Figure` when tagged Figure; an item gives its Figure group. Then every
+    /// story and figure the structure doesn't reach, in the order they first appear. The story of
+    /// an anchored text frame is read where it is anchored, inside the paragraph that holds its
+    /// anchor. `links` are the link annotations of each paragraph.
+    pub(super) fn tag_tree(&mut self, mut links: HashMap<(StoryId, usize), Vec<Identifier>>) -> TagTree {
+        let structure = self.doc.structure();
+        let mut pending = Pending::new(std::mem::take(&mut self.tags), &structure);
         let mut tree = TagTree::new();
-        for e in std::mem::take(&mut self.tags) {
+        let mut out = Vec::new();
+        self.structure_elements(&structure, 0, &mut pending, &mut links, &mut out);
+        for g in out {
+            tree.push(g);
+        }
+        for e in std::mem::take(&mut pending.entries).into_iter().flatten() {
             match e {
                 TagEntry::Story(sid) => {
-                    for g in self.story_elements(sid, 0, &mut links) {
+                    for g in self.story_elements(sid, 0, &mut links, &pending.roles) {
                         tree.push(g);
                     }
                 }
-                TagEntry::Figure(g) => tree.push(g),
+                TagEntry::Figure(_, g) => tree.push(g),
             }
         }
         // Anchored stories nested too deeply (or anchored in a story that isn't read): at the
         // end, so that all marked content has a parent.
         while let Some((_, nested)) = self.anchored_tags.pop_first() {
             for (_, sid) in nested {
-                for g in self.story_elements(sid, 0, &mut links) {
+                for g in self.story_elements(sid, 0, &mut links, &pending.roles) {
                     tree.push(g);
                 }
             }
@@ -106,21 +121,92 @@ impl Exporter<'_> {
         tree
     }
 
-    /// One structure element per paragraph of story `sid` (headings and quotes from the paragraph
-    /// style's Export Tagging, consecutive bulleted, numbered or `li` list paragraphs grouped into
-    /// `L`/`LI`/`Lbl`/`LBody` with nested levels inside the parent `LBody`, else `P`), holding its
-    /// marked content and, at their anchors, the stories of the text frames anchored in it
-    /// (`depth`: how deeply this story is anchored).
+    /// The structure elements of `nodes` (`depth`: how deeply they are nested), taking the entries
+    /// they emit out of `pending`.
+    fn structure_elements(
+        &mut self,
+        nodes: &[StructNode],
+        depth: usize,
+        pending: &mut Pending,
+        links: &mut HashMap<(StoryId, usize), Vec<Identifier>>,
+        out: &mut Vec<TagGroup>,
+    ) {
+        // Deeper wrappers are left out; what they hold stays in its place. The doc resolver
+        // bounds how deep this recurses.
+        const NESTING: usize = 64;
+        let wrap = depth < NESTING;
+        for node in nodes {
+            match node.content {
+                XmlContent::None | XmlContent::Unknown => {
+                    let mut inner = Vec::new();
+                    self.structure_elements(&node.children, depth + 1, pending, links, &mut inner);
+                    if inner.is_empty() {
+                        continue;
+                    }
+                    let kind: Option<krilla::tagging::TagKind> = match (node.content, node.role) {
+                        _ if !wrap => None,
+                        // A kind from a newer version: its content is read, the element is not written.
+                        (XmlContent::Unknown, _) => None,
+                        (_, StructRole::Article) => Some(Tag::Article.into()),
+                        (_, StructRole::Story) => Some(Tag::Section.into()),
+                        _ => Some(Tag::Div.into()),
+                    };
+                    match kind {
+                        Some(kind) => out.push(TagGroup::with_children(kind, inner.into_iter().map(Into::into).collect())),
+                        None => out.extend(inner),
+                    }
+                }
+                XmlContent::Story { story } => {
+                    let Some(TagEntry::Story(sid)) = pending.stories.get(&story).and_then(|&i| pending.entries[i].take()) else {
+                        continue;
+                    };
+                    let groups = self.story_elements(sid, 0, links, &pending.roles);
+                    if groups.is_empty() {
+                        continue;
+                    }
+                    let kind: Option<krilla::tagging::TagKind> = match node.role {
+                        _ if !wrap => None,
+                        StructRole::Story => Some(Tag::Section.into()),
+                        StructRole::Figure => {
+                            let alt = node.frame.and_then(|f| self.doc.item(f)).map(|it| it.alt_text.clone()).filter(|a| !a.is_empty());
+                            Some(Tag::Figure(alt).into())
+                        }
+                        _ => None,
+                    };
+                    match kind {
+                        Some(kind) => out.push(TagGroup::with_children(kind, groups.into_iter().map(Into::into).collect())),
+                        None => out.extend(groups),
+                    }
+                }
+                XmlContent::Item { item } => {
+                    // Artifact-tagged items registered no entry: they are marked as artifacts.
+                    for i in pending.items.get(&item).cloned().unwrap_or_default() {
+                        if let Some(TagEntry::Figure(_, g)) = pending.entries[i].take() {
+                            out.push(g);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// One structure element per paragraph of story `sid` (consecutive bulleted, numbered or `li`
+    /// list paragraphs grouped into `L`/`LI`/`Lbl`/`LBody` with nested levels inside the parent
+    /// `LBody`; other paragraphs a heading, quote or `P` by `pdf_para_role`, with the story's role
+    /// from `roles`), holding its marked content and, at their anchors, the stories of the text
+    /// frames anchored in it (`depth`: how deeply this story is anchored).
     fn story_elements(
         &mut self,
-        sid: designcraft_doc::StoryId,
+        sid: StoryId,
         depth: usize,
-        links: &mut HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+        links: &mut HashMap<(StoryId, usize), Vec<Identifier>>,
+        roles: &HashMap<StoryId, StructRole>,
     ) -> Vec<TagGroup> {
         // As deep as drawing nests items.
         const NESTING: usize = 64;
         let doc = self.doc;
         let story = doc.story(sid);
+        let role = roles.get(&sid).copied().unwrap_or(StructRole::Custom);
         let para = |at: usize| story.map_or(0, |st| st.para_at(at.min(st.len())));
         let mut anchored = if depth < NESTING { self.anchored_tags.remove(&sid).unwrap_or_default() } else { Vec::new() };
         anchored.sort_by_key(|&(at, _)| at);
@@ -168,17 +254,17 @@ impl Exporter<'_> {
             let kind: krilla::tagging::TagKind = if list_spec.is_some() {
                 Tag::LBody.into()
             } else {
-                match tag {
-                    h if h.len() == 2 && h.starts_with('h') => {
+                match pf.map_or(ParaRole::P, |p| pdf_para_role(doc, &p.style, role)) {
+                    ParaRole::Heading(n) => {
                         let title = story.and_then(|st| {
                             let ranges = para_ranges.get_or_insert_with(|| st.para_ranges());
                             ranges.get(pi).and_then(|r| st.text.get(r.clone())).map(|s| s.trim().to_string())
                         });
-                        let n = h.get(1..).and_then(|d| d.parse::<u16>().ok()).unwrap_or(1).clamp(1, 6);
+                        let n = u16::from(n.clamp(1, 6));
                         Tag::Hn(std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN), title).into()
                     }
-                    "blockquote" => Tag::BlockQuote.into(),
-                    _ => Tag::P.into(),
+                    ParaRole::BlockQuote => Tag::BlockQuote.into(),
+                    ParaRole::P => Tag::P.into(),
                 }
             };
             let mut g = TagGroup::new(kind);
@@ -192,14 +278,14 @@ impl Exporter<'_> {
             let mut here = anchored.iter().filter(|&&(at, _)| para(at) == pi).peekable();
             for r in body_runs {
                 while let Some(&(_, nested)) = here.next_if(|&&(at, _)| at < r.first) {
-                    for c in self.story_elements(nested, depth + 1, links) {
+                    for c in self.story_elements(nested, depth + 1, links, roles) {
                         g.push(c);
                     }
                 }
                 g.push(r.id);
             }
             for &(_, nested) in here {
-                for c in self.story_elements(nested, depth + 1, links) {
+                for c in self.story_elements(nested, depth + 1, links, roles) {
                     g.push(c);
                 }
             }
@@ -782,5 +868,40 @@ fn close_top_list(stack: &mut Vec<OpenList>, out: &mut Vec<TagGroup>) {
 fn flush_lists(stack: &mut Vec<OpenList>, out: &mut Vec<TagGroup>) {
     while !stack.is_empty() {
         close_top_list(stack, out);
+    }
+}
+
+/// The entries registered while drawing, not yet placed in the structure tree.
+struct Pending {
+    entries: Vec<Option<TagEntry>>,
+    /// Index of each story's entry.
+    stories: HashMap<StoryId, usize>,
+    /// Indices of each item's Figure entries.
+    items: HashMap<ItemId, Vec<usize>>,
+    /// The role of each story in the document structure (its tag's meaning).
+    roles: HashMap<StoryId, StructRole>,
+}
+
+impl Pending {
+    fn new(entries: Vec<TagEntry>, structure: &[StructNode]) -> Self {
+        let mut stories = HashMap::new();
+        let mut items: HashMap<ItemId, Vec<usize>> = HashMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            match e {
+                TagEntry::Story(sid) => {
+                    stories.entry(*sid).or_insert(i);
+                }
+                TagEntry::Figure(id, _) => items.entry(*id).or_default().push(i),
+            }
+        }
+        let mut roles = HashMap::new();
+        let mut stack: Vec<&StructNode> = structure.iter().collect();
+        while let Some(node) = stack.pop() {
+            if let XmlContent::Story { story } = node.content {
+                roles.entry(story).or_insert(node.role);
+            }
+            stack.extend(&node.children);
+        }
+        Self { entries: entries.into_iter().map(Some).collect(), stories, items, roles }
     }
 }

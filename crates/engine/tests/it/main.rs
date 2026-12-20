@@ -54,6 +54,7 @@ mod table_style_clear;
 mod table_style_levels;
 mod table_style_load;
 mod table_styles;
+mod structure;
 mod text_decorations;
 mod text_frame_options_enabled;
 mod text_insert_memory;

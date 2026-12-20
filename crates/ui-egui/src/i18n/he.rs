@@ -3339,6 +3339,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Paste Before", "הדבקה לפני"),
     ("Paste After", "הדבקה אחרי"),
     ("Sort…", "מיון…"),
+    ("New Element", "רכיב חדש"),
+    ("Move Element", "העברת רכיב"),
+    ("Delete Element", "מחיקת רכיב"),
+    ("Set Attribute", "הגדרת מאפיין"),
+    ("Add Untagged Items", "הוספת פריטים לא מתויגים"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

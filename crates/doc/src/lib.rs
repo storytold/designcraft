@@ -43,6 +43,7 @@ pub mod selection;
 mod slice;
 pub mod stories;
 pub mod story;
+pub mod structure;
 pub mod styles;
 mod swatch_refs;
 pub mod table;
@@ -82,6 +83,9 @@ pub use page::*;
 pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
+pub use structure::{
+    MAX_STRUCTURE_DEPTH, PRESET_TAGS, ParaRole, PresetTag, StructNode, StructRole, XmlContent, XmlElement, pdf_para_role, preset, struct_role,
+};
 pub use styles::*;
 pub use swatch_refs::AdoptedStyles;
 pub use table::*;
@@ -349,11 +353,17 @@ pub struct XmlSettings {
     /// The loaded Document Type Definition (its text), for validation.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dtd: String,
+    /// Structure elements by id (ids start at 1; 0 means the root).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub elements: BTreeMap<u64, XmlElement>,
+    /// The root element's children, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub root_children: Vec<u64>,
 }
 
 impl XmlSettings {
     pub fn is_empty(&self) -> bool {
-        self.tags.is_empty() && self.style_map.is_empty() && self.root.is_empty() && self.dtd.is_empty()
+        self.tags.is_empty() && self.style_map.is_empty() && self.root.is_empty() && self.dtd.is_empty() && self.elements.is_empty()
     }
 }
 

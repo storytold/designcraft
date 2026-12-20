@@ -134,6 +134,30 @@ appended pages to the template, is an error). It uses the linked source, or inli
 echo 'data.merge {"path": "people.csv", "records": "range", "range": "1-20"}' | designcraft-cli script - --in template.designcraft --save merged.designcraft
 ```
 
+## Structure and tags
+
+Tags name what page items are: the preset tags `Story`, `Figure`, `Artifact`, `Article`, `Cell`,
+`P`, `H` and `H1`–`H6` have a meaning in tagged PDF; any other valid XML name is a custom tag.
+`xml.tags` lists the document's tags and the presets (`presets: [{name, color, role, used}]`).
+
+- `xml.tag {tag, ids?}` tags frames (`tag: null` untags). A text frame's tag goes to every frame
+  of its story. With `element` instead of `ids`, it retags a structure element that holds others.
+- `xml.addUntagged` tags untagged text frames `Story` and graphics, groups and objects with alt
+  text `Figure`, in layout order, after the existing structure → `{stories, figures}`.
+- `xml.newElement {tag?, parent?, index?, wrap?}` adds a structural element (default `Article`).
+  With `wrap: [{item: 12}, {element: 3}]` it takes the place of the first wrapped node and holds
+  them all.
+- `xml.moveElement {node, parent?, index}` reorders the structure; `parent: null` is the root.
+- `xml.deleteElement {node}` removes a structural element (its children take its place) or
+  untags a story or frame.
+- `xml.setAttribute {node, name, value}` sets an attribute (`value: null` removes it).
+
+A `node` is `{"element": id}` or `{"item": id}` (a frame, or for a text frame its story).
+`xml.structure` reads the result back: `tree` lists every node in pre-order with its `element`,
+`tag`, `role`, `depth`, `kind` (`story`, `item`, `element`, or `text` for paragraphs and inline
+runs that come from the tags in the text), `frame` and `attrs`. `file.exportXml` and tagged PDF
+follow the same order.
+
 ## The running app
 
 ```sh
