@@ -171,8 +171,7 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
         }
     });
     if let Some(status) = status {
-        d.fields.insert("status".into(), json!(status));
-        d.announce_status = true;
+        super::find_forms::set_status(d, status, false);
     }
     let status = d.s("status");
     if !status.is_empty() {

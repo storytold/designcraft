@@ -162,8 +162,7 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
     });
     if let Some(status) = status {
-        d.fields.insert("status".into(), json!(status));
-        d.announce_status = true;
+        set_status(d, status, false);
     }
     let status = d.s("status");
     if !status.is_empty() {
@@ -302,9 +301,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
     });
     if let Some(status) = status {
-        d.fields.insert("status".into(), json!(status));
-        d.fields.insert(OBJECTS_LEFT_OUT.into(), json!(note));
-        d.announce_status = true;
+        set_status(d, status, note);
     }
     let status = d.s("status");
     if !status.is_empty() {
@@ -313,6 +310,14 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     if d.b(OBJECTS_LEFT_OUT) {
         message(ui, &tr("Objects in the clipboard were left out"));
     }
+}
+
+/// Stores a new Find/Change status, with whether the Change that made it left the clipboard's objects out, and
+/// announces it.
+pub(super) fn set_status(d: &mut Dialog, status: String, objects_left_out: bool) {
+    d.fields.insert("status".into(), json!(status));
+    d.fields.insert(OBJECTS_LEFT_OUT.into(), json!(objects_left_out));
+    d.announce_status = true;
 }
 
 /// The draft field that says the last Change left the clipboard's objects out.
@@ -1170,6 +1175,11 @@ mod tests {
         assert!(!kit::shows(&h, note));
         kit::click(&mut h, BUTTON, "Change All", 0);
         assert!(kit::shows(&h, note), "status: {}", kit::draft(&h).s("status"));
+        // A status from another page replaces the note with it.
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("mode".into(), json!("object"));
+        h.run();
+        kit::click(&mut h, BUTTON, "Find All", 0);
+        assert!(!kit::draft(&h).b("statusObjectsLeftOut"), "status: {}", kit::draft(&h).s("status"));
     }
 
     /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token

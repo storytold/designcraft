@@ -225,6 +225,32 @@ fn has_path(v: &Value, segs: &[String]) -> bool {
     }
 }
 
+/// The value at the path `segs` of `v`.
+fn value_at<'a>(v: &'a Value, segs: &[String]) -> Option<&'a Value> {
+    segs.iter().try_fold(v, |v, seg| match v {
+        Value::Object(m) => m.get(seg),
+        Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get(i)),
+        _ => None,
+    })
+}
+
+/// `segs` with each index past the end of an array of the probe `v` as its first element, so a
+/// path into a list (a dash pattern's third length) is checked against the list's element type;
+/// whether the index exists is checked on each object.
+fn element_path(v: &Value, segs: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(segs.len());
+    let mut at = Some(v);
+    for seg in segs {
+        let seg = match (at, seg.parse::<usize>()) {
+            (Some(Value::Array(a)), Ok(i)) if i >= a.len() => "0".to_string(),
+            _ => seg.clone(),
+        };
+        at = at.and_then(|v| value_at(v, std::slice::from_ref(&seg)));
+        out.push(seg);
+    }
+    out
+}
+
 /// Adds the keys along `segs` that `v` lacks from `template` (see [`Root::template`]), so a patch
 /// below a sub-object the serializer left out finds that sub-object's lists and fields.
 fn fill_missing(v: &mut Value, template: &Value, segs: &[String]) {
@@ -307,15 +333,13 @@ impl Attr {
     /// Sets this value's path in `v`, the field as serialized.
     fn set(&self, v: &mut Value) -> bool {
         fill_missing(v, &self.root.template(), &self.path);
-        // A field of a tagged type (a dashed stroke's pattern) belongs only to the kinds that have it.
-        if let Some((last, parent)) = self.path.split_last()
-            && last != "kind"
-            && !parent.is_empty()
-            && v.pointer(&format!("/{}", parent.join("/"))).is_some_and(|p| p.get("kind").is_some() && p.get(last).is_none())
-        {
-            return false;
-        }
-        set_path(v, &self.path, &self.value)
+        // A field of a tagged type (a dashed stroke's pattern) belongs only to the kinds that have it,
+        // wherever it lies along the path.
+        let foreign = (0..self.path.len()).any(|i| {
+            let seg = &self.path[i];
+            seg != "kind" && value_at(v, &self.path[..i]).is_some_and(|p| p.get("kind").is_some() && p.get(seg).is_none())
+        });
+        !foreign && set_path(v, &self.path, &self.value)
     }
 
     /// Sets this value on `it`.
@@ -343,7 +367,15 @@ fn parse_attrs(v: Option<&Value>, cmd: &str, what: &str) -> Result<Vec<Attr>> {
             return Err(bad(cmd, format!("{what} `{key}`: `{head}` isn't an object attribute; paths start with {roots}")));
         };
         let path: Vec<String> = segs.collect();
-        let probes: Vec<Value> = root.probes().into_iter().filter(|p| has_path(p, &path)).collect();
+        let probes: Vec<(Value, Vec<String>)> = root
+            .probes()
+            .into_iter()
+            .map(|p| {
+                let at = element_path(&p, &path);
+                (p, at)
+            })
+            .filter(|(p, at)| has_path(p, at))
+            .collect();
         if path.iter().any(String::is_empty) || probes.is_empty() {
             return Err(bad(cmd, format!("{what} `{key}`: the object's {head} has no such field")));
         }
@@ -355,7 +387,11 @@ fn parse_attrs(v: Option<&Value>, cmd: &str, what: &str) -> Result<Vec<Attr>> {
             // The value fits if one of the field's shapes that has the path takes it.
             probes
                 .into_iter()
-                .map(|mut patched| if set_path(&mut patched, &path, value) { root.normalize(patched).map(drop) } else { Err("no such field".into()) })
+                .map(
+                    |(mut patched, ep)| {
+                        if set_path(&mut patched, &ep, value) { root.normalize(patched).map(drop) } else { Err("no such field".into()) }
+                    },
+                )
                 .reduce(|a, b| a.or(b))
                 .unwrap_or_else(|| Err("no such field".into()))
         };
