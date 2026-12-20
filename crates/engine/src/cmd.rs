@@ -10,6 +10,7 @@ pub(crate) mod captions;
 pub(crate) mod changes;
 mod color_theme;
 mod colorsettings;
+pub(crate) mod imagecolor;
 mod conditions;
 mod datamerge;
 mod edit;
@@ -236,6 +237,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(buttons::specs());
         v.extend(captions::specs());
         v.extend(colorsettings::specs());
+        v.extend(imagecolor::specs());
         v.extend(color_theme::specs());
         v.extend(changes::specs());
         v.extend(conditions::specs());
