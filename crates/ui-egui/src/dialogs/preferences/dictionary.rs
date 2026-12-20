@@ -100,8 +100,8 @@ impl State {
     fn marks(self) -> Option<(IconSpec<'static>, &'static str, &'static str)> {
         match self {
             State::Ok => None,
-            State::Missing => Some((IconSpec::glyph("?"), "Missing", "missing")),
-            State::Unreadable => Some((IconSpec::glyph("!"), "Can't be read", "can't be read")),
+            State::Missing => Some((IconSpec::svg(crate::icons::id("link-broken")), "Missing", "missing")),
+            State::Unreadable => Some((IconSpec::svg(crate::icons::id("info")), "Can't be read", "can't be read")),
             State::ReadOnly => Some((IconSpec::svg(crate::icons::id("lock")), "Read-only", "read-only")),
             State::Locked => Some((IconSpec::svg(crate::icons::id("lock")), "Locked", "locked")),
         }

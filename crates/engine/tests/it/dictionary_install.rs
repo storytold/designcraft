@@ -83,7 +83,7 @@ fn an_archive_stays_inside_the_dictionaries_folder_and_its_caps() {
     assert!(install(&mut s, &crowded).is_err(), "an archive of more than 64 entries is refused");
 
     assert_eq!(files_under(&settings), before, "a refused archive leaves the folder as it was");
-    designcraft_engine::cmd::spelling::use_settings_dictionaries(None);
+    let _ = designcraft_engine::cmd::spelling::use_settings_dictionaries(None);
 }
 
 /// Whether `spelling.status` reports text in `tag` checked.
@@ -115,5 +115,5 @@ fn an_installed_pair_checks_its_language_until_it_is_removed() {
 
     s.execute("dictionary.uninstall", &json!({"file": "qaa.dic"})).unwrap();
     assert!(!checked(&mut s, tag), "removed, it is no longer used");
-    designcraft_engine::cmd::spelling::use_settings_dictionaries(None);
+    let _ = designcraft_engine::cmd::spelling::use_settings_dictionaries(None);
 }

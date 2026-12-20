@@ -1046,7 +1046,7 @@ mod tests {
         let mut h = open(app);
         let clients = h
             .query_all_by_role(Role::ListItem)
-            .find(|n| n.label().is_some_and(|l| l.starts_with("Clients")))
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Clients")))
             .expect("Clients is listed")
             .rect()
             .center();
