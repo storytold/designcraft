@@ -2545,6 +2545,18 @@ fn caption_paragraphs_follow_count_and_position() {
 }
 
 #[test]
+fn an_empty_after_caption_keeps_its_flag_when_shortened() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let caption = |s: &mut Session, c: Value| s.execute("table.options", &json!({"story": sid, "table": tid, "caption": c})).unwrap();
+    caption(&mut s, json!({"paragraphs": 2, "position": "after"}));
+    caption(&mut s, json!({"paragraphs": 1}));
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    assert_eq!(st.caption_paras(tid).len(), 1, "{:?}", st.paras.iter().map(|p| p.caption_of).collect::<Vec<_>>());
+    check(&s);
+}
+
+#[test]
 fn a_moved_table_leaves_no_stale_caption_link() {
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();

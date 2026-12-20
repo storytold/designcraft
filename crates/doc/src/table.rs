@@ -264,6 +264,22 @@ mod tests {
     }
 
     #[test]
+    fn columns_added_before_end_header_columns_are_formatted_like_body_columns() {
+        let mut t = Table::new(1, 2, 3, 0, 0, 300.0);
+        t.options.header_cols = 1;
+        t.options.header_cols_side = HeaderSide::Right;
+        for r in 0..2 {
+            t.cell_mut(r, 2).unwrap().fill = "Header".into();
+        }
+        t.set_column_count(5);
+        t.check().unwrap();
+        assert_eq!(t.header_col_block(), (4, 5), "the header column stays at the end");
+        for c in 2..4 {
+            assert_ne!(t.cell(0, c).unwrap().fill, "Header", "column {c} is a body column");
+        }
+    }
+
+    #[test]
     fn rows_columns_and_merges() {
         let mut t = Table::new(1, 3, 3, 1, 0, 300.0);
         t.cell_mut(1, 1).unwrap().text.insert(0, "a");
