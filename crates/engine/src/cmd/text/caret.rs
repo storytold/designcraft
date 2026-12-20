@@ -273,7 +273,7 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(t) = s.doc()?.selection.text else { return ok() };
     let Some((sid, b, cell)) = hit_byte(s, frame, pt) else { return ok() };
     let r = t.range();
-    if sid != t.story || cell != t.cell || (r.contains(&b) && !copy) {
+    if sid != t.story || cell != t.cell || ((r.start..=r.end).contains(&b) && !copy) {
         return ok();
     }
     s.edit(|d, sel| {
