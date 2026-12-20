@@ -22,8 +22,8 @@ pub(crate) fn color_with_opacity(color: designcraft_color::Color, opacity: f32) 
 }
 
 /// Objects PowerPoint can't show as editable objects, which a caller should rasterise before
-/// exporting: placed PDF and EPS graphics, type on a path, and effects without a DrawingML
-/// counterpart.
+/// exporting: placed PDF and EPS graphics, type on a path, effects without a DrawingML
+/// counterpart, and transparency on the fill, stroke, text or graphic level.
 pub fn needs_raster(doc: &Document, it: &Item) -> bool {
     let fx = &it.effects;
     let effects = fx.inner_glow.on || fx.bevel.on || fx.satin.on || fx.directional_feather.on || fx.gradient_feather.on;
@@ -34,7 +34,8 @@ pub fn needs_raster(doc: &Document, it: &Item) -> bool {
         })
     };
     let on_path = it.text_frame().is_some_and(|t| t.options.path.is_some());
-    effects || on_path || it.graphic().is_some_and(placed) || it.children().iter().any(|c| needs_raster(doc, c))
+    let levels = !it.levels.is_default() || it.graphic().is_some_and(|g| !g.transparency.is_default());
+    effects || on_path || levels || it.graphic().is_some_and(placed) || it.children().iter().any(|c| needs_raster(doc, c))
 }
 
 /// A transform box in slide coordinates, expressed in points.
