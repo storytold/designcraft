@@ -2015,7 +2015,8 @@ fn type_tool_drags_a_table_column_border() {
             ("table.resizeBorder", &serde_json::json!("column"), &serde_json::json!(0), &serde_json::json!(id.0))
         );
         assert!((p["delta"].as_f64().unwrap() - 20.0).abs() < 1e-6, "{p}");
-        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y)), vec![Action::Commit]);
+        let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y));
+        assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeBorder"), "{up:?}");
         // Esc cancels a drag in progress.
         t.pointer(&cx, &PointerEvent::new(PointerKind::Down, on_border.x, on_border.y));
         t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
