@@ -136,7 +136,13 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
 /// (`None`: the display's image intent). With colour management off (`display` ignores embedded
 /// profiles), [`SourceChoice::Embedded`] reads as [`SourceChoice::Default`]. `None` only when a
 /// CMYK raster's buffers don't match its size or the output can't be allocated.
-pub fn to_display_rgba_as(px: Pixels, embedded_icc: Option<&[u8]>, choice: &SourceChoice, display: &DisplayColour, intent: Option<Intent>) -> Option<RgbaImage> {
+pub fn to_display_rgba_as(
+    px: Pixels,
+    embedded_icc: Option<&[u8]>,
+    choice: &SourceChoice,
+    display: &DisplayColour,
+    intent: Option<Intent>,
+) -> Option<RgbaImage> {
     let options = TransformOptions { intent: intent.unwrap_or(display.options.intent), ..display.options };
     // The transform from the chosen profile for pixels in `space`; `None`: read them as the
     // document default.

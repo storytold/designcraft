@@ -190,11 +190,7 @@ fn color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     let (rgb, cmyk) = (named("rgb"), named("cmyk"));
     let intents: Vec<(String, String)> = Intent::ALL.iter().map(|i| (i.id().to_owned(), tr(i.label()))).collect();
     let policies = |rgb: bool| -> Vec<(String, String)> {
-        Policy::ALL
-            .iter()
-            .filter(|p| !rgb || **p != Policy::PreserveNumbers)
-            .map(|p| (p.id().to_owned(), tr(p.label())))
-            .collect()
+        Policy::ALL.iter().filter(|p| !rgb || **p != Policy::PreserveNumbers).map(|p| (p.id().to_owned(), tr(p.label()))).collect()
     };
     let (rgb_policies, cmyk_policies) = (policies(true), policies(false));
     let off_line = tr("Colours use uncalibrated formulas; profiles are ignored.");

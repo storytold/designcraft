@@ -309,7 +309,7 @@ enum TagCase {
 /// applying a policy, and a `warnings` line for each change. A model asked about is left as
 /// stored; `profiles` overrides both the policy and the question. Changes are part of the open:
 /// no undo step, and the document is modified only when a tag or colour changed.
-fn open_profiles(s: &mut Session, p: &Value, command: &str, mut r: Value) -> Result<Value> {
+pub(crate) fn open_profiles(s: &mut Session, p: &Value, command: &str, mut r: Value) -> Result<Value> {
     let choices = profile_choices(p, command, true)?;
     let ask = crate::cmd::bool_or(p, "askProfiles", false);
     let working = cms::working();

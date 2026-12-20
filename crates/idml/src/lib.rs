@@ -97,11 +97,8 @@ impl Unwritten {
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
 /// hyphenation exceptions and colour profiles belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    let all = Unwritten {
-        hyphenation_exceptions: d.hyphenation_exceptions.len(),
-        color_profiles: !d.color_profiles.is_empty(),
-        ..Unwritten::default()
-    };
+    let all =
+        Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), color_profiles: !d.color_profiles.is_empty(), ..Unwritten::default() };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),

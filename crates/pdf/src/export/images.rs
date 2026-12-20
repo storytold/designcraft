@@ -877,7 +877,15 @@ impl ImageColour {
                 None => OwnProfile::Stored,
             }
         };
-        let embedded = || if !cms.settings().enabled { default() } else if usable().is_some() { OwnProfile::Stored } else { default() };
+        let embedded = || {
+            if !cms.settings().enabled {
+                default()
+            } else if usable().is_some() {
+                OwnProfile::Stored
+            } else {
+                default()
+            }
+        };
         let own = match color.map(|c| &c.profile) {
             None | Some(ImageProfile::Embedded) => embedded(),
             Some(ImageProfile::DocumentDefault) => default(),

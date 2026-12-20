@@ -10,6 +10,8 @@ mod close_retention;
 #[cfg(not(target_arch = "wasm32"))]
 mod collection_state_atomicity;
 #[cfg(not(target_arch = "wasm32"))]
+mod color_policies;
+#[cfg(not(target_arch = "wasm32"))]
 mod color_profiles;
 mod combined_close_glyph;
 #[cfg(not(target_arch = "wasm32"))]

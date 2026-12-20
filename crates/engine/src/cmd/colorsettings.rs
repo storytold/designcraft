@@ -130,7 +130,7 @@ fn intent_param(v: &Value) -> Result<Option<Intent>> {
 
 /// The ICC bytes to keep with the document for tag `name`: a loaded profile's, unless over
 /// `MAX_ICC_BYTES` (the name alone is kept then). Built-in profiles need none.
-fn icc_to_embed(name: &str) -> Option<Arc<Vec<u8>>> {
+pub(crate) fn icc_to_embed(name: &str) -> Option<Arc<Vec<u8>>> {
     let loaded = cms::profiles().into_iter().any(|i| i.name == name && !i.builtin);
     let bytes = cms::profile_icc(name).filter(|_| loaded)?.to_bytes();
     (bytes.len() <= designcraft_images::colour::MAX_ICC_BYTES).then_some(bytes)

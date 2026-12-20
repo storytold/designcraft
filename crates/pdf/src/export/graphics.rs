@@ -1,8 +1,8 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, DOWNSAMPLE_SKIPPED_WARNING, ImageColour, OrientedImage,
-    RasterMode, UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, own_intent_count, own_intent_warning, raster,
-    upright_placement, with_own_profile,
+    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, DOWNSAMPLE_SKIPPED_WARNING, ImageColour,
+    OrientedImage, RasterMode, UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, own_intent_count, own_intent_warning,
+    raster, upright_placement, with_own_profile,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;

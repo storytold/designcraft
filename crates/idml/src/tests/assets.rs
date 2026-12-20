@@ -619,9 +619,11 @@ fn image_colour_settings_survive_a_round_trip() {
     let bytes = vec![42u8; 300];
     let reader = |p: &str| p.ends_with("couple.jpg").then(|| bytes.clone());
     let set = |n: usize, intent: &str, profile: &str| {
-        image(n, PHOTO, None)
-            .replacen(&format!(r#"Self="im{n}""#), &format!(r#"Self="im{n}" ImageRenderingIntent="{intent}""#), 1)
-            .replacen("<Properties>", &format!(r#"<Properties><Profile type="string">{profile}</Profile>"#), 1)
+        image(n, PHOTO, None).replacen(&format!(r#"Self="im{n}""#), &format!(r#"Self="im{n}" ImageRenderingIntent="{intent}""#), 1).replacen(
+            "<Properties>",
+            &format!(r#"<Properties><Profile type="string">{profile}</Profile>"#),
+            1,
+        )
     };
     let frames = vec![
         frame(1, 0.0, 0.0, &set(1, "Perceptual", FOGRA)),
@@ -630,11 +632,8 @@ fn image_colour_settings_survive_a_round_trip() {
         frame(4, 300.0, 0.0, &image(4, PHOTO, None)),
     ];
     let colors = |d: &Document| {
-        let mut v: Vec<(f64, Option<ImageColor>)> = d.spreads[0]
-            .items
-            .iter()
-            .filter_map(|i| i.graphic().map(|g| (i.xf.translation().x, g.color.clone())))
-            .collect();
+        let mut v: Vec<(f64, Option<ImageColor>)> =
+            d.spreads[0].items.iter().filter_map(|i| i.graphic().map(|g| (i.xf.translation().x, g.color.clone()))).collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.into_iter().map(|(_, c)| c).collect::<Vec<_>>()
     };

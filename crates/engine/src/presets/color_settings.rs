@@ -31,12 +31,7 @@ impl PresetKind for ColorSettings {
             ..general.clone()
         };
         let off = ColorSettings { enabled: false, ..general.clone() };
-        vec![
-            ("General Purpose".to_owned(), general),
-            ("Prepress".to_owned(), prepress),
-            ("Screen".to_owned(), screen),
-            ("Off".to_owned(), off),
-        ]
+        vec![("General Purpose".to_owned(), general), ("Prepress".to_owned(), prepress), ("Screen".to_owned(), screen), ("Off".to_owned(), off)]
     }
 
     /// The document intents (`image_intent`, `blend_intent`) belong to a document's context, not
