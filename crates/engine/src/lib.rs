@@ -801,6 +801,10 @@ pub struct Session {
     /// The user dictionaries and ignored words every open document uses
     /// ([`Document::dictionaries`]); see [`Session::set_user_dictionaries`].
     user_dictionaries: Arc<designcraft_doc::UserDictionaries>,
+    /// The user dictionary files this session's user dictionaries come from
+    /// ([`dictionaries::DictionaryStore`]); none without a settings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    dictionary_store: Option<dictionaries::SharedStore>,
 }
 
 impl Default for Session {
@@ -860,7 +864,11 @@ impl Session {
             pending_book_toc: None,
             untitled: 0,
             new_document_preview: None,
-            user_dictionaries: Arc::default(),
+            // The settings folder's store (`use_settings_dictionaries`), so Book workers and
+            // other helper sessions compose with the same user dictionaries.
+            user_dictionaries: dictionaries::default_snapshot(),
+            #[cfg(not(target_arch = "wasm32"))]
+            dictionary_store: dictionaries::default_store(),
         }
     }
 
@@ -1055,7 +1063,10 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        // Merge User Dictionary into Document runs before Save and Package.
+        let merged = self.dictionaries_before(id);
         let r = self.execute_command(id, params);
+        self.dictionaries_after(id, merged, r.is_ok());
         // A document the command opened, built or brought back (Revert, Undo) uses the session's
         // user dictionaries too.
         self.sync_user_dictionaries();
