@@ -201,6 +201,10 @@ fn doc_signature(doc: &Document) -> u64 {
     let g = &doc.settings.baseline_grid;
     (doc.font_scope, g.relative_to == designcraft_doc::GridRelative::TopMargin, g.start.to_bits(), g.increment.to_bits()).hash(&mut h);
     outlines_hash(doc).hash(&mut h);
+    // Hyphenation moves text between lines and pages: the document's exceptions and the lists
+    // Compose Using adds.
+    doc.hyphenation_exceptions.hash(&mut h);
+    hyphenation_word_lists(doc).hash(&mut h);
     h.finish()
 }
 

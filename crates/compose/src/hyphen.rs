@@ -251,6 +251,32 @@ pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) ->
     Some(j)
 }
 
+/// Where the letters from the word that ends at item `j` end when one or more `~` join them to
+/// the words after it (`alpha~bet`, `alpha~~bet`), for the hyphenation exceptions that name such a
+/// word. It stops at `limit`, the longest such word, so a long `a~a~a…` costs nothing past it,
+/// and a joined run longer than that is no candidate. `None` when no `~` with a letter after it
+/// follows.
+pub fn tilde_joined_end(j: usize, limit: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let tilde = |k: usize| item(k).is_some_and(|(c, continues, no_break)| c == '~' && !continues && !no_break);
+    let mut end = j;
+    while end < limit && tilde(end) {
+        let mut after = end;
+        while tilde(after) {
+            after = after.saturating_add(1);
+        }
+        let Some(next) = word_end(after, &item) else { break };
+        if next > limit {
+            // Longer than any exception word: no exception names it, and a prefix isn't the word.
+            return None;
+        }
+        end = next;
+    }
+    if end >= limit && tilde(end) {
+        return None;
+    }
+    (end > j).then_some(end)
+}
+
 /// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
 /// automatic hyphenation.
 pub fn discretionary(i: usize, j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> bool {

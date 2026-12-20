@@ -7754,13 +7754,23 @@ struct HyphenExceptions<'d> {
     /// The one map every language uses, when no user dictionary exception is in play.
     uniform: Option<Arc<designcraft_doc::ExceptionMap>>,
     by_key: Mutex<HashMap<String, Arc<designcraft_doc::ExceptionMap>>>,
+    /// The length in characters of the longest exception word with a literal `~` in it, 0 when
+    /// there is none: words joined by `~` are looked up only that far.
+    tilde_word_chars: usize,
 }
 
 impl<'d> HyphenExceptions<'d> {
     fn new(doc: &'d Document) -> Self {
         let uniform = (doc.settings.compose_using == designcraft_doc::ComposeUsing::Document || !doc.dictionaries.has_exceptions())
             .then(|| Arc::new(doc.hyphenation_exceptions_for("*")));
-        HyphenExceptions { doc, uniform, by_key: Mutex::new(HashMap::new()) }
+        let entries = doc.hyphenation_exceptions.iter().chain(doc.dictionaries.dictionaries.iter().flat_map(|d| d.exceptions.iter()));
+        let tilde_word_chars = entries
+            .map(|e| designcraft_doc::parse_hyphenation_exception(e, true).0)
+            .filter(|w| w.contains('~'))
+            .map(|w| w.chars().count())
+            .max()
+            .unwrap_or(0);
+        HyphenExceptions { doc, uniform, by_key: Mutex::new(HashMap::new()), tilde_word_chars }
     }
 
     /// Whether the exceptions differ by language, so each run's key matters.
@@ -7897,10 +7907,24 @@ fn hyphenation_points(
     let mut i = 0;
     while i < glyphs.len() {
         let item = |k: usize| glyphs.get(k).map(|g| (g.ch, g.len == 0, g.no_break));
-        let Some(j) = hyphen::word_end(i, item) else {
+        let Some(mut j) = hyphen::word_end(i, item) else {
             i += 1;
             continue;
         };
+        // An exception can name a word with a literal tilde in it (`alpha\~be~tabet`): letters
+        // joined by `~` are one word when the run's exceptions list it, else separate words.
+        // Glyphs per character vary (ligatures, marks): twice the word's length bounds the scan.
+        let joined = (exceptions.tilde_word_chars > 0)
+            .then(|| hyphen::tilde_joined_end(j, i.saturating_add(exceptions.tilde_word_chars.saturating_mul(2)), item))
+            .flatten();
+        if let Some(joined) = joined {
+            let a = glyphs[i].byte;
+            let b = glyphs[i..joined].iter().map(|g| g.byte + g.len).max().unwrap_or(a);
+            let key = foreign.iter().find(|(r, _, _)| r.contains(&a)).map_or("*", |(_, _, k)| k.as_str());
+            if text.get(a..b).is_some_and(|w| exceptions.for_key(key).contains_key(&w.to_lowercase())) {
+                j = joined;
+            }
+        }
         let discretionary = hyphen::discretionary(i, j, item);
         let (a, b) = (glyphs[i].byte, glyphs[i..j].iter().map(|g| g.byte + g.len).max().unwrap_or(glyphs[i].byte));
         if !discretionary && b > a && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b) {
@@ -7942,7 +7966,22 @@ fn hyphenation_points(
                     Some(v) => {
                         let chars: Vec<char> = word.chars().collect();
                         let allowed = hyphen::within_limits(&chars, &lim, limits_lang);
-                        (Arc::from([]), v.iter().copied().filter(|&(p, _)| allowed(p)).collect())
+                        // Exception positions count chars of the lower-cased word: map them to
+                        // the word's own chars (`İ` lower-cases to two). A position inside one
+                        // char's lower-case form is no break.
+                        let mut lower_starts = Vec::with_capacity(chars.len() + 1);
+                        let mut lower = 0;
+                        for c in &chars {
+                            lower_starts.push(lower);
+                            lower += c.to_lowercase().count();
+                        }
+                        lower_starts.push(lower);
+                        let ranked: Vec<(usize, u8)> = v
+                            .iter()
+                            .filter_map(|&(p, rank)| lower_starts.binary_search(&p).ok().map(|k| (k, rank)))
+                            .filter(|&(p, _)| allowed(p))
+                            .collect();
+                        (Arc::from([]), ranked)
                     }
                     // Then installed hyphenation, then the bundled patterns or dictionary.
                     None => match installed.and_then(|l| cached_installed_points(&lim, l, limits_lang, word)) {

@@ -105,11 +105,21 @@ pub fn specs() -> Vec<CommandSpec> {
             "User Dictionary",
             [],
             None,
-            "{words: [word], list?: \"added\"|\"removed\" = \"added\"} — replace one of the document's word lists; its words leave the other list. Removed words are misspelled even when a dictionary knows them",
+            "{words: [word], list?: \"added\"|\"removed\" = \"added\"} — replace one of the document's word lists; its words leave the other list. A new word must be a single word of at most 64 letters; an entry already in the list is kept as stored. Removed words are misspelled even when a dictionary knows them",
             has_doc,
             |s, p| {
                 let command = "spelling.setWords";
                 let list = word_list(command, p)?;
+                // Older documents can hold entries that aren't single words: one already in the
+                // list stays as stored, and only new words must be single words.
+                let stored: HashSet<String> = {
+                    let d = &s.doc()?.doc;
+                    let current = match list {
+                        Listed::Added => &d.user_words,
+                        Listed::Removed => &d.removed_words,
+                    };
+                    current.iter().cloned().collect()
+                };
                 let mut words = p
                     .get("words")
                     .and_then(Value::as_array)
@@ -117,7 +127,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     .iter()
                     .filter_map(Value::as_str)
                     .filter(|w| !w.trim().is_empty())
-                    .map(|w| list_word(command, w))
+                    .map(|w| match stored.get(w).or_else(|| stored.get(w.trim())) {
+                        Some(kept) => Ok(kept.clone()),
+                        None => list_word(command, w),
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 words.sort();
                 words.dedup();
@@ -317,9 +330,10 @@ fn language_spans(
     language_spans_with(doc, story, paragraphs, proof_language)
 }
 
-/// A word as the word lists compare it: lowercase, whatever the script, with either apostrophe.
+/// A word as the word lists compare it: lower-case and composed (NFC) as a list stores it,
+/// whatever the script, with either apostrophe.
 fn fold(word: &str) -> String {
-    word.to_lowercase().replace('’', "'")
+    craft_proof::custom_word(word).unwrap_or_else(|| word.to_lowercase()).replace('’', "'")
 }
 
 /// `word` trimmed and lower-cased as a word list stores it, or the error for a word that isn't one.
@@ -505,55 +519,55 @@ pub struct MergeCounts {
 }
 
 /// Merge User Dictionary into Document: every user dictionary's added words, removed words and
-/// exceptions, for all keys, are copied into the document's lists. A word the document already
-/// lists keeps its entry (the document wins), and so does a word an earlier dictionary brought:
-/// `*` goes first, then the keys in alphabetical order, each key's in list order. Adds no undo
-/// step: `dictionary.mergeIntoDocument` wraps it in one, and a save runs it inside its own.
+/// exceptions, for all keys, are copied into the document's lists. Priority goes to the document,
+/// then the dictionaries: `*` first, then the keys in alphabetical order, each key's in list
+/// order. A word the document or an earlier dictionary decides, in any list, keeps that decision.
+/// Within one dictionary its removed words come first, then its added words and plain (no-tilde)
+/// exception entries, then its exceptions with breaks. Adds no undo step:
+/// `dictionary.mergeIntoDocument` wraps it in one, and a save runs it inside its own.
 pub fn merge_user_dictionaries(doc: &mut Document, user: &UserDictionaries) -> MergeCounts {
     let mut counts = MergeCounts::default();
     let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
     dictionaries.sort_by(|a, b| (a.language != "*", &a.language).cmp(&(b.language != "*", &b.language)));
-    // The words of the document's exceptions, and the words its lists already decide (an
-    // exception's word counts as added), folded.
-    let mut excepted: HashSet<String> = doc.hyphenation_exceptions.iter().map(|e| fold(&exception_word(e))).collect();
-    let mut removed: HashSet<String> = doc.removed_words.iter().map(|w| fold(w)).collect();
-    let mut listed: HashSet<String> = doc.user_words.iter().map(|w| fold(w)).chain(removed.iter().cloned()).chain(excepted.iter().cloned()).collect();
+    // The words the document and the dictionaries merged so far decide, folded; an exception's
+    // word, plain or with breaks, counts.
+    let mut decided: HashSet<String> = doc
+        .user_words
+        .iter()
+        .chain(&doc.removed_words)
+        .map(|w| fold(w))
+        .chain(doc.hyphenation_exceptions.iter().map(|e| fold(&exception_word(e))))
+        .collect();
     for d in dictionaries {
-        for entry in &d.exceptions {
-            let word = fold(&exception_word(entry));
-            // The document's removed words win: a word is never in both lists.
-            if word.is_empty() || removed.contains(&word) || !excepted.insert(word.clone()) {
+        let (mut removed, mut added, mut excepted) = (HashSet::new(), HashSet::new(), HashSet::new());
+        for w in &d.removed {
+            let word = fold(w.trim());
+            if word.is_empty() || decided.contains(&word) || !removed.insert(word.clone()) {
                 continue;
             }
-            listed.insert(word.clone());
-            if designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some() {
-                doc.hyphenation_exceptions.push(entry.trim().to_owned());
-                counts.exceptions += 1;
-            } else {
-                // No `~`: a plain added word, not a never-hyphenate entry.
-                excepted.remove(&word);
-                if !doc.user_words.iter().any(|w| fold(w) == word) {
-                    doc.user_words.push(word);
-                    counts.added += 1;
-                }
-            }
+            doc.removed_words.push(word);
+            counts.removed += 1;
         }
-        for (words, list, count) in [(&d.added, Listed::Added, &mut counts.added), (&d.removed, Listed::Removed, &mut counts.removed)] {
-            for w in words {
-                let word = fold(w.trim());
-                if word.is_empty() || !listed.insert(word.clone()) {
-                    continue;
-                }
-                match list {
-                    Listed::Added => doc.user_words.push(word),
-                    Listed::Removed => {
-                        removed.insert(word.clone());
-                        doc.removed_words.push(word);
-                    }
-                }
-                *count += 1;
+        let has_breaks = |entry: &str| designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some();
+        // A plain exception entry is an added word that hyphenates by the usual rules.
+        let plain = d.exceptions.iter().filter(|e| !has_breaks(e)).map(|e| fold(&exception_word(e)));
+        for word in d.added.iter().map(|w| fold(w.trim())).chain(plain) {
+            if word.is_empty() || decided.contains(&word) || removed.contains(&word) || !added.insert(word.clone()) {
+                continue;
             }
+            doc.user_words.push(word);
+            counts.added += 1;
         }
+        for entry in d.exceptions.iter().filter(|e| has_breaks(e)) {
+            let word = fold(&exception_word(entry));
+            // A word is never in both lists: this dictionary's removed words win too.
+            if word.is_empty() || decided.contains(&word) || removed.contains(&word) || !excepted.insert(word) {
+                continue;
+            }
+            doc.hyphenation_exceptions.push(entry.trim().to_owned());
+            counts.exceptions += 1;
+        }
+        decided.extend(removed.into_iter().chain(added).chain(excepted));
     }
     counts
 }

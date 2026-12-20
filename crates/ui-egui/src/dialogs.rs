@@ -4901,14 +4901,27 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
                 return Err(refusal.to_owned());
             }
-            // A user word that isn't one is refused here too, before any preference applies.
+            // A new user word that isn't one is refused here too, before any preference applies.
+            // Lines already in the stored list pass: older documents can hold entries such as `new york`.
+            let stored: Vec<String> = app
+                .session
+                .execute("spelling.words", &json!({}))
+                .ok()
+                .and_then(|words| words.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()))
+                .unwrap_or_default();
             if d.fields.contains_key("userWords")
-                && let Some(bad) =
-                    d.s("userWords").lines().map(str::trim).find(|w| !w.is_empty() && !designcraft_engine::cmd::spelling::is_list_word(w))
+                && let Some(bad) = d.s("userWords").lines().find(|line| {
+                    let w = line.trim();
+                    !w.is_empty()
+                        && !stored.iter().any(|s| s.as_str() == *line || s.as_str() == w)
+                        && !designcraft_engine::cmd::spelling::is_list_word(w)
+                })
             {
-                let refusal =
-                    crate::i18n::tr(&app.ui.language, "A user dictionary word is a single word of at most 64 letters:").to_string() + " " + bad;
+                let refusal = crate::i18n::tr(&app.ui.language, "A user dictionary word is a single word of at most 64 letters:").to_string()
+                    + " "
+                    + bad.trim();
                 d.fields.insert("status".into(), json!(refusal));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(refusal);
             }

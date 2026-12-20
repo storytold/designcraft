@@ -147,7 +147,7 @@ fn file_name(path: &str) -> String {
 }
 
 /// Whether the store is there: a settings folder exists (not the web build, not `DESIGNCRAFT_NO_PREFS`).
-fn available(d: &Dialog) -> bool {
+pub(super) fn available(d: &Dialog) -> bool {
     d.fields.get(LIST).and_then(|l| l.get("available")).and_then(Value::as_bool).unwrap_or(false)
 }
 
