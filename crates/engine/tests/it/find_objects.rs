@@ -71,6 +71,10 @@ fn bad_object_criteria_and_changes_are_refused_without_a_change() {
     assert!(feather.contains("feather width"), "{feather}");
     let kind = s.execute("find.changeObjects", &json!({"kind": "bogus", "change": {"opacity": 0.5}})).unwrap_err().to_string();
     assert!(kind.contains("bogus") && kind.contains("graphic"), "{kind}");
+    for key in ["fill", "stroke"] {
+        let typo = s.execute("find.changeObjects", &json!({"change": {key: "Typo"}})).unwrap_err().to_string();
+        assert!(typo.contains("Typo"), "{typo}");
+    }
 
     assert_eq!(*s.doc().unwrap().doc, before, "nothing changed");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step");

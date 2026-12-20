@@ -553,6 +553,11 @@ impl Change {
         }
         let attrs = parse_attrs(ch.get("attrs"), cmd, "change.attrs")?;
         let effects_on = parse_effects_on(ch.get("effectsOn"), cmd, "change.effectsOn")?;
+        for key in ["fill", "stroke"] {
+            if let Some(name) = str_param(ch, key) {
+                known_swatch(d, name, cmd, &format!("change.{key}"))?;
+            }
+        }
         for a in &attrs {
             let mut names = Vec::new();
             swatch_names(a.path.last().map(String::as_str), &a.value, &mut names);
