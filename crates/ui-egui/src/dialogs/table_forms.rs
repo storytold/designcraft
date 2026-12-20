@@ -48,7 +48,8 @@ fn table_styles(app: &DesignApp) -> Vec<String> {
 
 /// Opens Insert Table or Convert Text to Table (`id`) with the fields `params` gives, as [`default_style_dialog`] makes it.
 pub(crate) fn open_with_default_style(app: &mut DesignApp, id: &str, params: &Value) {
-    app.ui.dialog = Some(default_style_dialog(app, id, params));
+    let d = default_style_dialog(app, id, params);
+    super::replace_dialog(app, d);
 }
 
 /// Insert Table or Convert Text to Table (`id`) with the fields `params` gives. The Table Style starts on the
@@ -232,7 +233,7 @@ pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value,
     }
     let mut d = default_style_dialog(app, "insertTable", p);
     d.fields.insert("create".into(), json!(true));
-    app.ui.dialog = Some(d);
+    super::replace_dialog(app, d);
     Ok(Value::Null)
 }
 
