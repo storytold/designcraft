@@ -373,7 +373,7 @@ fn edges_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool, (key, sa
     if shown.is_empty() {
         return;
     }
-    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, &edge_salt, &Value::Object(shown), true, None) {
+    if let Some((attribute, value)) = stroke::table_stroke_fields(app, ui, &edge_salt, &Value::Object(shown), true) {
         let mut edits = d.fields.get(key).and_then(|e| e.get(EDGES[i].0)).and_then(Value::as_object).cloned().unwrap_or_default();
         edits.insert(attribute.into(), value);
         put_edge(d, key, i, Value::Object(edits));
@@ -727,7 +727,7 @@ fn pattern_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, p: &Pattern, own: 
         if p.strokes {
             let key = format!("{run}Stroke");
             let sub = pattern.get(&key).cloned().unwrap_or_else(|| json!({}));
-            if let Some((attribute, value)) = stroke::stroke_fields(app, ui, &salt, &sub, true, None) {
+            if let Some((attribute, value)) = stroke::table_stroke_fields(app, ui, &salt, &sub, true) {
                 let mut sub = sub.as_object().cloned().unwrap_or_default();
                 sub.insert(attribute.into(), value);
                 pattern.insert(key, Value::Object(sub));
