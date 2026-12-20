@@ -26,7 +26,11 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let copy = s.copied_tracks.clone().ok_or_else(|| bad(id, "copy whole rows or columns first"))?;
     let g = target(s, p, id)?;
     let (nr, nc) = {
-        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(id, "no table"))?;
+        let st = s.doc()?.doc.story(g.story);
+        let t = st.and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(id, "no table"))?;
+        if !st.is_some_and(|x| x.cells_nest_within_limit(g.table, &copy.table)) {
+            return Err(bad(id, "tables nest at most 8 deep"));
+        }
         (t.nrows(), t.ncols())
     };
     let r = g.range;

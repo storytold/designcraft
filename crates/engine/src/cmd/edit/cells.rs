@@ -223,6 +223,8 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     paste_over(s, &target, rows, cols, |cell, i, j| write_text(cell, field(i, j))).map(Some)
 }
 
+const TOO_DEEP: &str = "tables nest at most 8 deep";
+
 /// P1: the table in `slice` (copied from `source`) pasted over the selected cells, each copied
 /// cell replacing the owner cell it lands on (P4-4). A copied cell range's slice holds its cut-out
 /// table (see `cells_copy`), a whole-table copy's slice that table. With no cells selected, `None`
@@ -237,6 +239,9 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         return Ok(None);
     };
     let Some(copy) = super::lone_table(slice) else { return Ok(None) };
+    if !s.doc()?.doc.story(target.story).is_none_or(|st| st.cells_nest_within_limit(target.table, &copy)) {
+        return Err(refuse(TOO_DEEP));
+    }
     let (rows, cols) = (copy.nrows(), copy.ncols());
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;

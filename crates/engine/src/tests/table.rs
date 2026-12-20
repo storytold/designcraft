@@ -3208,3 +3208,26 @@ fn frame_relative_jumps_work_in_a_nested_table() {
     let first = s.execute("table.moveToCell", &json!({"to": "firstRowInFrame"})).unwrap();
     assert_eq!(first["row"].as_u64(), Some(0));
 }
+
+#[test]
+fn rows_and_cells_holding_a_table_do_not_paste_past_the_nesting_limit() {
+    let (mut s, sid, _) = session_with_frame();
+    // Each table goes into the first cell of the one before it, the caret's cell.
+    let chain: Vec<u64> =
+        (0..doc::MAX_TABLE_NESTING).map(|_| s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    let (holder, deepest) = (chain[chain.len() - 2], chain[chain.len() - 1]);
+    let depth = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth();
+    assert_eq!(depth(&s), doc::MAX_TABLE_NESTING);
+
+    s.execute("table.selectRow", &json!({"table": holder, "row": 0})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.selectRow", &json!({"table": deepest, "row": 0})).unwrap();
+    assert!(s.execute("table.pasteAfter", &json!({})).is_err(), "a row holding a table is refused in the deepest table");
+
+    s.execute("table.select", &json!({"table": holder, "row": 0, "col": 0, "what": "cell"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.select", &json!({"table": deepest, "row": 1, "col": 1, "what": "cell"})).unwrap();
+    assert!(s.execute("edit.paste", &json!({})).is_err(), "a cell holding a table is refused in the deepest table");
+    check(&s);
+    assert_eq!(depth(&s), doc::MAX_TABLE_NESTING, "nothing was pasted");
+}

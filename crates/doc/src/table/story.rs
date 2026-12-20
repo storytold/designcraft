@@ -348,6 +348,14 @@ impl Story {
         walk(self, 1)
     }
 
+    /// Whether the tables nested in `copy`'s cells stay within [`super::MAX_TABLE_NESTING`] when
+    /// those cells go into table `table` of this story's tree (pasted over its cells or as new
+    /// tracks); `copy` itself is not inserted, so it adds no level.
+    pub fn cells_nest_within_limit(&self, table: u64, copy: &Table) -> bool {
+        let deep = copy.cells.iter().map(|c| c.text.table_tree_depth()).max().unwrap_or(0);
+        deep == 0 || self.table_depth(table).is_none_or(|d| d + deep <= super::MAX_TABLE_NESTING)
+    }
+
     /// Give every table in this story's tree a new id from `alloc`, rewriting the paragraphs that
     /// anchor them (a pasted copy must not share ids with the tables it was copied from).
     pub fn fresh_table_ids(&mut self, alloc: &mut impl FnMut() -> u64) {
