@@ -2310,6 +2310,62 @@ fn design_host_order_close_waits_for_input_and_keeps_the_request() {
     assert_eq!(dialog_uid(&app), Some(app.session.active().unwrap().uid), "the close request survives the deferred frame");
 }
 
+/// Run host frames until the queued control input is spent; each frame's pointer x and held Alt.
+#[cfg(not(target_arch = "wasm32"))]
+fn drain_control_input(app: &mut DesignApp, ctx: &egui::Context) -> Vec<(f32, bool)> {
+    let mut frames = Vec::new();
+    for _ in 0..200 {
+        if app.control_synthetic.is_empty() && !app.synthetic_injected {
+            break;
+        }
+        run_host_frame(app, ctx, visible_raw());
+        frames.push((ctx.input(|i| i.pointer.latest_pos().map_or(f32::NAN, |p| p.x)), ctx.input(|i| i.modifiers.alt)));
+    }
+    frames
+}
+
+/// A drag's `modsAt` changes the modifiers egui reports mid-gesture, and they are released after it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn control_drag_changes_modifiers_at_a_step() {
+    let (mut app, ctx, _writes) = screenshot_app();
+    let drag = |app: &mut DesignApp, params: Value| {
+        let (request, _reply) = ControlRequest::new("ui.drag", params);
+        match crate::control::handle(app, &ctx, &request) {
+            crate::control::Outcome::Done(v) => v,
+            _ => panic!("ui.drag answers at once"),
+        }
+    };
+    let reply = drag(&mut app, json!({"x": 100, "y": 100, "toX": 180, "toY": 100, "steps": 4, "modsAt": [{"step": 2, "mods": {"alt": true}}]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let frames = drain_control_input(&mut app, &ctx);
+    let before: Vec<_> = frames.iter().filter(|(x, _)| *x < 140.0).collect();
+    let after: Vec<_> = frames.iter().filter(|(x, _)| *x >= 140.0).collect();
+    assert!(!before.is_empty() && !after.is_empty(), "frames on both sides of the step: {frames:?}");
+    assert!(before.iter().all(|(_, alt)| !alt), "Alt is off before step 2: {frames:?}");
+    assert!(after.iter().any(|(_, alt)| *alt), "Alt is on from step 2: {frames:?}");
+    assert!(!frames.last().unwrap().1, "Alt is released after the gesture: {frames:?}");
+
+    // Alt held by something else (a real key) is released by a gesture that names its modifiers.
+    app.control_synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers { alt: true, ..Default::default() }));
+    assert!(drain_control_input(&mut app, &ctx).last().is_some_and(|(_, alt)| *alt), "Alt is held before the gesture");
+    let reply = drag(&mut app, json!({"x": 100, "y": 100, "toX": 180, "toY": 100, "steps": 4, "mods": {}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let frames = drain_control_input(&mut app, &ctx);
+    assert!(frames.len() > 2 && frames.iter().all(|(_, alt)| !alt), "Alt is off throughout: {frames:?}");
+
+    // An invalid shape is refused and queues nothing.
+    for bad in [
+        json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "steps": 4, "modsAt": [{"step": 5, "mods": {"alt": true}}]}),
+        json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "steps": 4, "modsAt": [{"step": 2, "mods": {}}, {"step": 2, "mods": {}}]}),
+        json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "mods": {"option": true}}),
+    ] {
+        let reply = drag(&mut app, bad);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(app.control_synthetic.is_empty());
+    }
+}
+
 /// A later control command cannot overtake queued input and eventually completes.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

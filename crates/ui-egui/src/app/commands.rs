@@ -11,14 +11,9 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let (mut params, dropped) = if system_clipboard {
-            match self.with_system_clipboard(id, params) {
-                super::clipboard::Pasted::Params { params, dropped } => (params, dropped),
-                super::clipboard::Pasted::Image(image) => return self.paste_clipboard_image(image),
-                super::clipboard::Pasted::Nothing => return self.nothing_to_paste(),
-            }
-        } else {
-            (params, Vec::new())
+        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
+            Ok(input) => input,
+            Err(done) => return done,
         };
         // Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
         // system clipboard: with no insertion point it pastes as editable paths where text would go.
@@ -79,6 +74,8 @@ impl DesignApp {
             Err(e) => self.status(e.clone()),
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
+            // Under control it goes to the control clipboard, never the user's.
+            Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
