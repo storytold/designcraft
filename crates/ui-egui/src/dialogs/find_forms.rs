@@ -769,7 +769,7 @@ mod tests {
         }
         kit::steps(&mut h, 3);
         kit::click(&mut h, &[Role::MenuItem], "Load Glyph In Find", 0);
-        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("findChange"));
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("findChange"), "status: {:?}", h.state().ui.status);
         kit::click(&mut h, BUTTON, "Find Next", 0);
         let selected = h.state().session.active().and_then(|st| st.selection.text).expect("Find Next selects text");
         assert_eq!((selected.story, selected.range()), (sid, at..at + 'w'.len_utf8()), "{}", kit::draft(&h).s("status"));

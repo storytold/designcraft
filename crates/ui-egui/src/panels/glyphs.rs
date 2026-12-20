@@ -562,8 +562,12 @@ pub(crate) mod glyph_grid {
             }
         }
 
-        fn finish(self, cx: Cx<'_, Self>) -> GlyphGridOutput {
+        fn finish(mut self, cx: Cx<'_, Self>) -> GlyphGridOutput {
             let hovered = cx.ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.cell_at(cx.rect, p));
+            // A secondary click that reaches the grid rather than a cell asks for the hovered cell's menu.
+            if self.context_menu && self.context.is_none() && cx.context_requested() {
+                self.context = hovered;
+            }
             GlyphGridOutput { response: cx.response.clone(), picked: self.picked, context: self.context, hovered }
         }
     }
