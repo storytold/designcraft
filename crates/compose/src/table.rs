@@ -716,6 +716,12 @@ fn footer_shows(
         })
 }
 
+/// The depth of the last footer rows `footer` below rows ending at `end`: theirs when `end` ends
+/// the body, else none.
+fn closing(end: usize, body_end: usize, footer: f64) -> f64 {
+    if end == body_end { footer } else { 0.0 }
+}
+
 /// The height of a table set whole in one fragment, which shows no header rows with Skip First
 /// and no footer rows with Skip Last.
 fn whole_shown_height(heights: &[f64], header: usize, body_end: usize, o: &designcraft_doc::TableOptions) -> f64 {
@@ -956,9 +962,12 @@ pub(crate) fn place_table(
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
     // The footer rows of a fragment that ends before body row `next` (else the column's own
     // prediction, `here`). The next fragment holds at least row `next`'s group, below the header
-    // rows where they repeat there. (No `if` or `match` here: `place_table` is at its complexity
-    // limit.)
-    let need = |next: usize| (sum(0, header), sum(next, group_end[next].min(body_end)));
+    // rows where they repeat there, and above the last footer rows when the group ends the body.
+    // (No `if` or `match` here: `place_table` is at its complexity limit.)
+    let need = |next: usize| {
+        let end = group_end[next].min(body_end);
+        (sum(0, header), sum(next, end) + closing(end, body_end, last_footer_h))
+    };
     let footer_before = |cur: &Cursor, next: usize, here: bool| {
         table.rows.get(next).filter(|_| next < body_end).map_or(here, |row| {
             let to = (row.start != StartParagraph::Anywhere).then_some((row.start, doc));
