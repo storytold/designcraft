@@ -713,8 +713,8 @@ fn cell_param(v: &Value) -> Result<CellAddr> {
     Ok(CellAddr { table, row: index("row")?, col: index("col")? })
 }
 
-/// Refuses a cell that is not an owning cell of a table in story `sid`'s tree: a covered cell's text is never shown or
-/// composed.
+/// Refuses a cell that is not an owning cell of a table in story `sid`'s tree (a covered cell's text is never shown or
+/// composed) and a graphic cell, which holds no text.
 fn check_cell(d: &designcraft_doc::Document, sid: StoryId, c: CellAddr) -> Result<()> {
     const CMD: &str = "story.replaceRange";
     let st = d.story(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -726,6 +726,9 @@ fn check_cell(d: &designcraft_doc::Document, sid: StoryId, c: CellAddr) -> Resul
     let (r, k) = t.owner(c.row, c.col);
     if (r, k) != (c.row, c.col) {
         return Err(bad(CMD, format!("cell {},{} is covered by the merged cell at {r},{k}", c.row, c.col)));
+    }
+    if super::table::is_graphic_cell(d, sid, Some(c)) {
+        return Err(bad(CMD, super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
     }
     Ok(())
 }

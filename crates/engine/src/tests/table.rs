@@ -3366,3 +3366,21 @@ fn an_unchanged_caption_edit_on_a_nested_table_adds_no_undo_step() {
     s.execute("table.options", &caption).unwrap();
     assert_eq!(s.doc().unwrap().history.undo.len(), undo);
 }
+
+#[test]
+fn replace_range_refuses_a_graphic_cell_and_leaves_it_unchanged() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let cell = json!({"table": tid, "row": 0, "col": 0});
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell, "start": 0, "end": 0, "text": "kept"})).unwrap();
+    let png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }.to_png();
+    let image = crate::cmd::base64_encode(&png);
+    s.execute("table.placeGraphic", &json!({"row": 0, "col": 0, "base64": image, "name": "cell.png"})).unwrap();
+    assert!(table_for(&s, sid, tid).cell(0, 0).unwrap().graphic.is_some());
+    let before = table_for(&s, sid, tid).clone();
+    let revision = s.doc().unwrap().revision;
+    let err = s.execute("story.replaceRange", &json!({"story": sid, "cell": cell, "start": 0, "end": 0, "text": "x"})).unwrap_err();
+    assert!(err.to_string().contains("graphic cell"), "{err}");
+    assert_eq!(s.doc().unwrap().revision, revision);
+    assert!(table_for(&s, sid, tid) == &before);
+}
