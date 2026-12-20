@@ -647,7 +647,7 @@ impl DesignApp {
     /// alert or warnings. A document open asks the profile questions Color Settings turn on
     /// (`askProfiles`); the alert shows before the warnings.
     pub fn open_named_file(&mut self, cmd: &str, mut params: Value, file: String) -> Result<Value, String> {
-        if matches!(cmd, "file.open" | "file.openBytes" | "file.openRecent")
+        if matches!(cmd, "file.open" | "file.openBytes" | "file.openRecent" | "file.openPackage")
             && let Some(o) = params.as_object_mut()
         {
             o.entry("askProfiles").or_insert(json!(true));
