@@ -456,7 +456,8 @@ impl Session {
         if let Some(st) = self.active_mut()
             && let Some(i) = st.interaction.as_mut()
         {
-            i.preview = Some((cmd.to_string(), params));
+            // A failed preview shows the snapshot, so it leaves nothing for Commit to journal.
+            i.preview = r.is_ok().then(|| (cmd.to_string(), params));
             // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
             // held: the undo step is named for what it commits.
             match (cmd, i.label.as_str()) {

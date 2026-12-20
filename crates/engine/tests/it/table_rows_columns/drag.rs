@@ -113,6 +113,17 @@ fn a_release_whose_last_preview_fails_ends_the_gesture() {
     assert!(s.doc().unwrap().interaction.is_none(), "the gesture ended");
 }
 
+/// A release whose last preview fails commits nothing, so the journal holds no command that fails on replay.
+#[test]
+fn a_failed_release_preview_is_not_journaled() {
+    use designcraft_engine::tools::Action;
+    let (mut s, at) = table_fixture(json!({"rows": 2, "cols": 3}));
+    s.run_actions(vec![Action::Begin("Resize Column".into()), border_preview(&at, "table.resizeBorder", 0, 10.0)]).unwrap();
+    let journal = s.journal.len();
+    let _ = s.run_actions(vec![border_preview(&at, "table.dragTracks", 99, 40.0), Action::Commit]);
+    assert!(s.journal[journal..].is_empty(), "the refused preview is not journaled: {:?}", &s.journal[journal..]);
+}
+
 /// Alt released at the end of an Alt-drag: the release resizes, and the canvas announces no added column.
 #[test]
 fn the_announced_table_gesture_is_the_one_the_release_commits() {
