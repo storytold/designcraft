@@ -3151,3 +3151,16 @@ fn table_layout_places_a_nested_table_inside_its_container_cell() {
         );
     }
 }
+
+#[test]
+fn a_gradient_on_nested_cells_fills_those_cells() {
+    let (mut s, sid, outer, inner) = nested_tables((2, 2), (2, 2));
+    let outer_fill = nested_table(&s, sid, outer).cell(0, 0).unwrap().fill.clone();
+    s.execute("table.select", &json!({"table": inner, "rows": [0, 1], "cols": [0, 0]})).unwrap();
+    s.execute("object.gradient", &json!({"cells": true, "angle": 90})).unwrap();
+    check(&s);
+    let swatches = s.doc().unwrap().doc.swatches.clone();
+    let fill = nested_table(&s, sid, inner).cell(1, 0).unwrap().fill.clone();
+    assert!(designcraft_color::swatch::resolve_gradient(&swatches, &fill).is_some(), "the nested cell took a gradient: {fill}");
+    assert_eq!(nested_table(&s, sid, outer).cell(0, 0).unwrap().fill, outer_fill, "the container cell did not");
+}

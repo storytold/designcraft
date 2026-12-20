@@ -1,18 +1,9 @@
 //! Text placed with the insertion point in a table cell: what a cell can hold of an import.
 
-use designcraft_doc::{Document, Story, TABLE_ANCHOR, Table, TextSel};
+use designcraft_doc::{Story, TABLE_ANCHOR, Table};
 
-/// The refusal for a caret in a cell that holds a graphic (as `text.insert` gives it).
-pub(super) const GRAPHIC_CELL: &str = "a graphic cell holds no text; use Table › Convert Cell to Text Cell first";
 /// Why a spreadsheet or a file with tables placed into a table cell arrives as tabbed text.
 pub(super) const TABBED: &str = "tables were placed as tabbed text: a table cell can't hold a table";
-
-/// Does the text selection sit in a table cell that holds a graphic?
-pub(super) fn in_graphic_cell(d: &Document, t: &TextSel) -> bool {
-    t.cell.filter(|c| c.footnote_id().is_none()).is_some_and(|c| {
-        d.story(t.story).and_then(|s| s.tables.get(&c.table)).and_then(|tb| tb.cell(c.row, c.col)).is_some_and(|x| x.graphic.is_some())
-    })
-}
 
 /// Marks of objects and anchors kept in a story's side lists; plain text inserted without its
 /// list entry must not carry them.

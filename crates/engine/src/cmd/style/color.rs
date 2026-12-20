@@ -162,13 +162,13 @@ fn gradient_cells(s: &mut Session, edit: &GradientEdit, angle: Option<f64>) -> R
     const ID: &str = "object.gradient";
     let sel = s.doc()?.selection.cells.ok_or_else(|| bad(ID, "select table cells"))?;
     s.edit(|d, _| {
-        let t = d.story(sel.story).and_then(|x| x.tables.get(&sel.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let t = d.story(sel.story).and_then(|x| x.find_table(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
         let owners = t.selected_owners(sel.range);
         let cur_name = owners.first().and_then(|&(r, c)| t.cell(r, c)).map(|c| c.fill.clone()).ok_or_else(|| bad(ID, "select table cells"))?;
         let cur = designcraft_color::swatch::resolve_gradient(&d.swatches, &cur_name).cloned();
         let g = edit.apply(cur.as_ref());
         let name = gradient_swatch(d, cur_name, cur.as_ref(), &g);
-        let t = d.story_mut(sel.story).and_then(|x| x.table_mut(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let t = d.story_mut(sel.story).and_then(|x| x.find_table_mut(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
         for (r, c) in owners {
             let Some(cell) = t.cell_mut(r, c) else { continue };
             cell.fill = name.clone();

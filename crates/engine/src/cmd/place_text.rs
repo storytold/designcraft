@@ -585,8 +585,8 @@ fn sheet_options(s: &Session, p: &Value, spreadsheet: bool) -> Result<(designcra
     let mut options = if spreadsheet { sheet::param(p, "file.place")? } else { designcraft_doc::SheetImport::default() };
     let mut forced = None;
     if let Some(t) = s.doc()?.selection.text.filter(|t| t.cell.is_some()) {
-        if cell::in_graphic_cell(&s.doc()?.doc, &t) {
-            return Err(bad("file.place", cell::GRAPHIC_CELL));
+        if super::table::is_graphic_cell(&s.doc()?.doc, t.story, t.cell) {
+            return Err(bad("file.place", super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
         }
         if spreadsheet && options.table != designcraft_doc::SheetTable::TabbedText {
             forced = Some(cell::TABBED);
