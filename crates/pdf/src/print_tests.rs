@@ -652,9 +652,13 @@ fn a_turned_cells_text_is_clipped_to_the_cell() {
         d.story_mut(sid).unwrap().insert_table(0, t);
         let glyphs = glyphs_in_clips(&exported(&d));
         assert!(glyphs.len() >= 6, "{rotation}: {glyphs:?}");
-        // The text fits its cell, so the cell's clip holds every glyph.
+        // The text fits its 100 pt wide cell, so a clip no wider than the cell holds every glyph (the page and
+        // bleed clips around it hold them too).
         for (p, clips) in &glyphs {
-            assert!(!clips.is_empty(), "{rotation}: the cell text is clipped");
+            assert!(
+                clips.iter().any(|c| c.width() <= 100.5 && c.inflate(0.5, 0.5).contains(*p)),
+                "{rotation}: glyph at {p:?} not in a cell-sized clip: {clips:?}"
+            );
             assert!(clips.iter().all(|c| c.inflate(0.5, 0.5).contains(*p)), "{rotation}: glyph at {p:?} outside its clips {clips:?}");
         }
     }

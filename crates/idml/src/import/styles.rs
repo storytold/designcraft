@@ -145,6 +145,10 @@ impl<'r> Importer<'r> {
             cs.first_baseline = values.first_baseline.as_deref().map(names::first_baseline_in);
             cs.first_baseline_min = values.first_baseline_min;
             cs.strokes = values.edge_strokes.map(|stroke| self.map_stroke_values(stroke));
+            let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+            for (attrs, side) in cs.strokes.iter_mut().zip(["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"]) {
+                read_stroke_overprints(attrs, &raw, side);
+            }
             if let Some(stroke) = uniform_cell_stroke(&cs.strokes) {
                 cs.stroke = Some(stroke);
                 cs.strokes = Default::default();
@@ -174,6 +178,10 @@ impl<'r> Importer<'r> {
             ts.left_column_same_as_body = values.left_column_same_as_body;
             ts.right_column_same_as_body = values.right_column_same_as_body;
             ts.borders = values.border_strokes.map(|stroke| self.map_stroke_values(stroke));
+            let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+            for (attrs, side) in ts.borders.iter_mut().zip(["TopBorder", "LeftBorder", "BottomBorder", "RightBorder"]) {
+                read_stroke_overprints(attrs, &raw, side);
+            }
             if let Some(border) = uniform_cell_stroke(&ts.borders) {
                 ts.border = Some(border);
                 ts.borders = Default::default();
@@ -182,6 +190,10 @@ impl<'r> Importer<'r> {
             ts.column_fills = self.map_alt_fill_values(values.column_fills);
             ts.row_strokes = self.map_alt_stroke_values(values.row_strokes);
             ts.column_strokes = self.map_alt_stroke_values(values.column_strokes);
+            for (strokes, kind) in [(&mut ts.row_strokes, "Row"), (&mut ts.column_strokes, "Column")] {
+                read_stroke_overprints(&mut strokes.first_stroke, &raw, &format!("Start{kind}"));
+                read_stroke_overprints(&mut strokes.next_stroke, &raw, &format!("End{kind}"));
+            }
             ts.space_before = values.space_before;
             ts.space_after = values.space_after;
             match self.styles.table.iter_mut().find(|c| c.name == name) {
@@ -542,4 +554,11 @@ fn based_on_levels<'e>(e: &'e El, objects_by_self: &HashMap<&str, &'e El>) -> Ve
         next = s.prop("BasedOn").map(id);
     }
     levels
+}
+
+/// `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint` of a style element, into `attrs`; an attribute left out
+/// keeps the value the style inherits.
+fn read_stroke_overprints(attrs: &mut designcraft_doc::CellStrokeAttrs, raw: &craft_idml::model::Values, prefix: &str) {
+    attrs.overprint = raw.boolean(&format!("{prefix}StrokeOverprint"));
+    attrs.gap_overprint = raw.boolean(&format!("{prefix}StrokeGapOverprint"));
 }
