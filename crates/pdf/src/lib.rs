@@ -58,6 +58,7 @@ mod color_out;
 mod export;
 mod gradient_inks;
 pub mod inks;
+pub mod inspect;
 mod links;
 mod marks;
 mod text;
