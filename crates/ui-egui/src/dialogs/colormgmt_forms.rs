@@ -517,11 +517,16 @@ fn open_answer_params(d: &Dialog) -> Map<String, Value> {
     p
 }
 
-/// The dialog an open queued behind the alert (Import Warnings, Find Font), shown once the alert closes.
+/// The dialog an open queued behind the alert (Import Warnings, Find Font), shown once the alert closes. It is about
+/// the document that asked, which comes forward for it; nothing shows once that document was closed.
 pub(super) fn show_after_profile_alert(app: &mut DesignApp, d: &Dialog) {
-    if let Some(after) = d.fields.get("after")
-        && let Some(id) = after["id"].as_str()
-    {
+    let Some(after) = d.fields.get("after") else { return };
+    let Some(id) = after["id"].as_str() else { return };
+    let active = match bound_index(app, d) {
+        Some(i) => app.session.active_index() == Some(i) || app.run("file.activate", json!({"index": i})).is_ok(),
+        None => false,
+    };
+    if active {
         app.ui.dialog = Some(Dialog::new(id, after["fields"].clone()));
     }
 }
@@ -620,6 +625,22 @@ mod tests {
         assert_eq!(cmyk(&app, 1), tagged, "b.designcraft waits for its own answer");
         app.show_queued_open_dialog();
         assert_eq!(file(&app).as_deref(), Some("b.designcraft"), "then b.designcraft asks");
+        assert_eq!(app.session.active_index(), Some(1), "b.designcraft comes forward for its question");
+    }
+
+    /// Regression: the dialog an open queued behind its alert (Import Warnings, Find Font with that document's fonts)
+    /// shows in the document that asked, also when the alert's defaults change nothing and another document became
+    /// active meanwhile.
+    #[test]
+    fn profile_alert_follow_up_shows_in_the_document_that_asked() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = asked();
+        let asking = app.session.active_index();
+        app.run("file.new", json!({})).unwrap();
+        assert_ne!(app.session.active_index(), asking);
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("alert"), "Import Warnings follow");
+        assert_eq!(app.session.active_index(), asking, "in the document they are about");
     }
 
     /// Regression: Assign Profiles opened on one document refuses its OK once another document is active, and leaves

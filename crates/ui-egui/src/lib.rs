@@ -260,8 +260,9 @@ pub struct DesignApp {
     /// The persisted colour settings have been applied this session.
     pub color_applied: bool,
     /// Dialogs of opens that finished while an open's profile alert waited for its answer, shown in turn once no
-    /// dialog is open: a later open never replaces or answers an earlier one's question.
-    pub(crate) queued_open_dialogs: std::collections::VecDeque<dialogs::Dialog>,
+    /// dialog is open: a later open never replaces or answers an earlier one's question. Each holds the document
+    /// `(uid, identity_epoch)` it is about, if any.
+    pub(crate) queued_open_dialogs: std::collections::VecDeque<(Option<(u64, u64)>, dialogs::Dialog)>,
     /// What a Paste that asked its profile question took from the clipboard (and what that copy loses), so its answer
     /// pastes those objects even when the clipboard holds another copy by then.
     pub(crate) asked_paste: Option<(designcraft_engine::clipboard::ClipSnapshot, Vec<String>)>,

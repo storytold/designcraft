@@ -658,7 +658,9 @@ impl DesignApp {
         let r = self.show_open_result(cmd, params, file);
         if queue {
             if let Some(shown) = self.ui.dialog.take() {
-                self.queued_open_dialogs.push_back(shown);
+                // What a finished open shows is about the document it opened (or placed into), which is active now.
+                let doc = r.as_ref().ok().and(self.session.active()).map(|st| (st.uid, st.identity_epoch));
+                self.queued_open_dialogs.push_back((doc, shown));
             }
             self.ui.dialog = held;
         }
@@ -671,13 +673,23 @@ impl DesignApp {
         self.ui.dialog.as_ref().is_some_and(|d| d.id == "profileAlert") || !self.queued_open_dialogs.is_empty()
     }
 
-    /// The next dialog an open queued behind a profile alert, once no dialog is open.
+    /// The next dialog an open queued behind a profile alert, once no dialog is open. The document it is about comes
+    /// forward for it; a dialog whose document was closed since is dropped.
     pub(crate) fn show_queued_open_dialog(&mut self) {
-        if self.ui.dialog.is_none()
-            && let Some(d) = self.queued_open_dialogs.pop_front()
+        while self.ui.dialog.is_none()
+            && let Some((doc, d)) = self.queued_open_dialogs.pop_front()
         {
-            self.ui.dialog = Some(d);
+            if doc.is_none_or(|doc| self.activate_document(doc)) {
+                self.ui.dialog = Some(d);
+            }
         }
+    }
+
+    /// Brings the open document `doc` (`uid`, `identity_epoch`) forward → whether it is active; false once it was
+    /// closed or replaced.
+    fn activate_document(&mut self, doc: (u64, u64)) -> bool {
+        let Some(i) = self.session.documents().iter().position(|st| (st.uid, st.identity_epoch) == doc) else { return false };
+        self.session.active_index() == Some(i) || self.run("file.activate", json!({"index": i})).is_ok()
     }
 
     /// [`Self::open_named_file`]'s run and the dialogs it shows: an alert for a failure, else the warnings and the
