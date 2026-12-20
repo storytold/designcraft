@@ -91,15 +91,6 @@ mod coverage_tests {
     }
 }
 
-/// What [`FontDb::reload_fonts`] did: the faces cataloged by the rescan, and the installed font
-/// files that changed or were removed since they were read (their faces are read again, from the
-/// new file, the next time they are looked up).
-#[derive(Debug, Default, PartialEq)]
-pub struct ReloadedFonts {
-    pub cataloged: usize,
-    pub changed: Vec<std::path::PathBuf>,
-}
-
 /// What [`FontDb::reload_fonts`] did: the installed faces cataloged by the rescan, and the
 /// installed font files that changed or were removed since they were read (their faces are read
 /// again, from the new file, the next time they are looked up).
