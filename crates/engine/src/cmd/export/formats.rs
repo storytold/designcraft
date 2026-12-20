@@ -309,8 +309,9 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         generic_families: generic_families(&st.doc),
     };
     let paged = with_xref_pages(&st.doc, &st.doc, &s.cache);
-    let (doc, warnings) = eps_previews(&paged);
+    let (doc, mut warnings) = eps_previews(&paged);
     let text = designcraft_epub::export_html(&doc, &opts);
+    warnings.extend(crate::cmd::buttons::export_warnings(&st.doc, designcraft_doc::ExportTarget::Html));
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -500,7 +501,8 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let ropts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
-    let mut warnings: Vec<String> = Vec::new();
+    // Neither EPUB carries button actions yet: both warn as the fixed-layout target.
+    let mut warnings: Vec<String> = crate::cmd::buttons::export_warnings(&st.doc, designcraft_doc::ExportTarget::EpubFixed);
     // A cover image file (PNG or JPEG), else the first page rendered when `cover` asks for it.
     let cover = match p.get("coverImage").and_then(Value::as_str).filter(|_| !fixed) {
         Some(path) => {
@@ -550,9 +552,9 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
         return match p.get("path").and_then(Value::as_str) {
             Some(path) => {
                 write_file(path, &bytes)?;
-                Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "pages": pages.len()}))
+                Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings}))
             }
-            None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len()})),
+            None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings})),
         };
     }
     let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);
