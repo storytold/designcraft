@@ -550,7 +550,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
     }
     let paragraph: Vec<String> = used.paragraph.into_iter().collect();
     let character: Vec<String> = used.character.into_iter().collect();
-    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, COPY)?;
+    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], COPY)?;
     d.adopt_style_swatches(src, &mine);
     // The conditions of the text, and of the paragraph and character styles that came with it.
     let mut conditions = used.conditions;
