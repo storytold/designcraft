@@ -3164,3 +3164,14 @@ fn a_gradient_on_nested_cells_fills_those_cells() {
     assert!(designcraft_color::swatch::resolve_gradient(&swatches, &fill).is_some(), "the nested cell took a gradient: {fill}");
     assert_eq!(nested_table(&s, sid, outer).cell(0, 0).unwrap().fill, outer_fill, "the container cell did not");
 }
+
+#[test]
+fn frame_relative_jumps_work_in_a_nested_table() {
+    let (mut s, _, _, inner) = nested_tables((1, 1), (3, 2));
+    // The caret is in the nested table's first cell.
+    let last = s.execute("table.moveToCell", &json!({"to": "lastRowInFrame"})).unwrap();
+    assert_eq!(last["row"].as_u64(), Some(2), "the nested table's last row: {last}");
+    assert_eq!(s.doc().unwrap().selection.text.and_then(|t| t.cell).map(|c| c.table), Some(inner), "the caret stays in the nested table");
+    let first = s.execute("table.moveToCell", &json!({"to": "firstRowInFrame"})).unwrap();
+    assert_eq!(first["row"].as_u64(), Some(0));
+}

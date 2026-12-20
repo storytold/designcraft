@@ -108,7 +108,7 @@ fn shown(s: &Session, story: StoryId, table: u64, rows: &RangeInclusive<usize>, 
     let st = s.doc().ok()?;
     let cs = s.cache.get(&st.doc, story, None);
     let has = |list: &[(usize, f64, f64)]| list.iter().any(|(r, ..)| rows.contains(r));
-    let frags = || cs.frames.iter().flat_map(|ft| ft.tables.iter().filter(|f| f.table == table).map(move |f| (ft.frame, f)));
+    let frags = || cs.frames.iter().flat_map(|ft| super::compose::placed_table_frags(ft, table).into_iter().map(move |(f, ..)| (ft.frame, f)));
     let (frame, frag) =
         frags().find(|(fid, f)| Some(*fid) == prefer && (has(&f.rows) || has(&f.repeated_rows))).or_else(|| frags().find(|(_, f)| has(&f.rows)))?;
     Some((frame, frag.rows.iter().map(|r| r.0).collect()))

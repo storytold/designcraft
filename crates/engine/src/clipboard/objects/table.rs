@@ -161,9 +161,8 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
 fn spread_cells(cs: &designcraft_compose::ComposedStory, table: &Table) -> std::collections::HashSet<(usize, usize)> {
     cs.frames
         .iter()
-        .flat_map(|f| &f.tables)
-        .filter(|f| f.table == table.id)
-        .flat_map(|f| &f.cells)
+        .flat_map(|ft| designcraft_compose::placed_table_frags(ft, table.id))
+        .flat_map(|(f, ..)| &f.cells)
         .filter(|c| c.text.frames.first().is_some_and(|f| f.lines.len() >= 2))
         .map(|c| (c.row, c.col))
         .collect()

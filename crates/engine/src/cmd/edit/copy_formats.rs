@@ -128,10 +128,10 @@ impl CopiedTable {
     /// the table of its id). `None` when none of it lays out there.
     fn cut_out_in_place(&self, cache: &Cache) -> Option<Arc<Document>> {
         let mut doc = (*self.doc).clone();
-        let story = doc.story_mut(self.story)?;
-        story.tables.insert(self.table.id, self.table.clone());
-        story.rev = story.rev.wrapping_add(1);
-        let laid_out = cache.get(&doc, self.story, None).frames.iter().any(|f| f.tables.iter().any(|t| t.table == self.table.id));
+        // A nested table's host is its container cell's text.
+        let host = doc.story_mut(self.story)?.table_host_mut(self.table.id)?;
+        host.tables.insert(self.table.id, self.table.clone());
+        let laid_out = cache.get(&doc, self.story, None).frames.iter().any(|f| !designcraft_compose::placed_table_frags(f, self.table.id).is_empty());
         laid_out.then(|| Arc::new(doc))
     }
 }

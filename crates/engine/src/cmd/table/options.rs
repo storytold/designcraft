@@ -474,14 +474,13 @@ fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, 
 }
 
 /// The owner cells, sorted and deduplicated, that any composed fragment of `t` marks overset
-/// (repeated header and footer copies included).
+/// (repeated header and footer copies, and fragments nested in cells, included).
 pub(crate) fn overset_owners(cs: &compose::ComposedStory, t: &Table) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = cs
         .frames
         .iter()
-        .flat_map(|f| &f.tables)
-        .filter(|f| f.table == t.id)
-        .flat_map(|f| &f.cells)
+        .flat_map(|ft| compose::placed_table_frags(ft, t.id))
+        .flat_map(|(f, ..)| &f.cells)
         .filter(|c| c.overset)
         .map(|c| (c.row, c.col))
         .collect();
