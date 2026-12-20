@@ -460,6 +460,61 @@ fn a_long_shadowed_strip_is_an_image_the_renderer_draws_whole() {
     assert_eq!(Some((img.width(), img.height())), asset.pixels, "the image is the size its frame says");
 }
 
+/// An object with a blend mode keeps it as an effects image, so the image blends with what's
+/// behind it as the object did.
+#[test]
+fn a_blended_object_keeps_its_blend_mode_as_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "C=0 M=100 Y=0 K=0"})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "levels": {"object": {"blend": "multiply"}, "fill": {"effects": {"feather": 6}}}})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let blend = d.item(designcraft_doc::ItemId(f)).unwrap().blend;
+    assert_ne!(blend, designcraft_color::BlendMode::Normal);
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the feathered object is an image");
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    assert_eq!(it.blend, blend, "the image has the object's blend mode");
+}
+
+/// A fill level's blend mode blends with the objects behind the object, so the image PowerPoint
+/// export makes of it keeps the blended colour where they overlap.
+#[test]
+fn a_level_blend_rasterised_for_powerpoint_keeps_its_overlap_colour() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 200, "height": 200, "pages": 1})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [20, 20, 120, 120]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [b], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+    // Half opaque, so drawing it a second time inside the image's area would darken it.
+    s.execute("object.opacity", &json!({"ids": [b], "opacity": 0.5})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [80, 80, 180, 180]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "C=0 M=0 Y=100 K=0"})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "levels": {"fill": {"blend": "multiply"}}})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let (copy, n) = super::flatten::rasterize_where(d, &s.cache, 72.0, false, |it| designcraft_pptx::needs_raster(d, it));
+    assert_eq!(n, 1, "only the blended object is an image");
+    let copy = copy.unwrap();
+    let page = d.spreads[0].pages[0].bounds();
+    let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
+    let mut rr = designcraft_render::Renderer::new();
+    let mut colour = |doc: &designcraft_doc::Document, x: f64, y: f64| {
+        let img = rr.render_page(doc, &s.cache, 0, 1.0, false, &opts).unwrap();
+        let i = (((y - page.y0) as usize) * img.width as usize + (x - page.x0) as usize) * 4;
+        [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]]
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 12);
+    let (overlap, alone, behind) = (colour(d, 100.0, 100.0), colour(d, 150.0, 150.0), colour(d, 79.0, 100.0));
+    assert!(!near(overlap, alone), "the overlap is blended: {overlap:?} {alone:?}");
+    assert!(near(colour(&copy, 100.0, 100.0), overlap), "the image keeps the blended overlap");
+    assert!(near(colour(&copy, 150.0, 150.0), alone), "and the object's own colour");
+    // Inside the image's margin round the object, over the object behind.
+    assert!(near(colour(&copy, 79.0, 100.0), behind), "the object behind is drawn once");
+}
+
 /// A picture too large to decode, in an object drawn as an effects image, is reported as the PDF
 /// reports it elsewhere, not dropped in silence.
 #[test]
