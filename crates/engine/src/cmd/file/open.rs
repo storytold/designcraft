@@ -808,7 +808,11 @@ mod read_install_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("photo.png");
-        std::fs::write(&image, designcraft_render::Rendered { width: 40, height: 20, pixels: [200, 90, 30, 255].repeat(800) }.to_png()).unwrap();
+        std::fs::write(
+            &image,
+            crate::tests::past_auto_embed(&designcraft_render::Rendered { width: 40, height: 20, pixels: [200, 90, 30, 255].repeat(800) }.to_png()),
+        )
+        .unwrap();
         let path = dir.join("Brochure.designcraft").to_string_lossy().to_string();
         let mut writer = Session::new();
         writer.execute("file.new", &json!({})).unwrap();

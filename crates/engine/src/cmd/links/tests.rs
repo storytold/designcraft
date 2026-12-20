@@ -1064,7 +1064,7 @@ fn a_file_placed_from_a_path_links_to_it_and_embed_true_embeds_it() {
     use designcraft_doc::Storage;
     let dir = TempDir::new("place");
     let path = dir.0.join("art.png");
-    let (bytes, _) = same_size_pngs();
+    let bytes = crate::tests::past_auto_embed(&same_size_pngs().0);
     std::fs::write(&path, &bytes).unwrap();
     set_age(&path, 60);
     let mut s = Session::new();
@@ -1102,7 +1102,7 @@ fn placing_leaves_the_proxy_and_hash_to_the_background() {
     use designcraft_doc::Storage;
     let dir = TempDir::new("deferred");
     let path = dir.0.join("big.png");
-    let bytes = png(1600, 1200);
+    let bytes = crate::tests::past_auto_embed(&png(1600, 1200));
     std::fs::write(&path, &bytes).unwrap();
     set_age(&path, 60);
     let mut s = Session::new();
@@ -1143,6 +1143,7 @@ fn immediate_save_preserves_a_link_without_a_trustworthy_timestamp() {
     let dir = TempDir::new("save-unverified");
     let path = dir.0.join("art.png");
     let (placed_bytes, later_bytes) = same_size_pngs();
+    let (placed_bytes, later_bytes) = (crate::tests::past_auto_embed(&placed_bytes), crate::tests::past_auto_embed(&later_bytes));
     let write_art = |bytes: &[u8]| {
         std::fs::write(&path, bytes).unwrap();
         // A timestamp of zero never vouches for bytes, even on a slow test runner.
@@ -1210,6 +1211,7 @@ fn a_modified_link_is_updated_undoably() {
     let dir = TempDir::new("update");
     let path = dir.0.join("art.png");
     let (first, second) = same_size_pngs();
+    let (first, second) = (crate::tests::past_auto_embed(&first), crate::tests::past_auto_embed(&second));
     std::fs::write(&path, &first).unwrap();
     set_age(&path, 60);
     let mut s = Session::new();
@@ -1354,6 +1356,7 @@ fn embed_refuses_a_missing_link_and_unembed_links_to_the_original_or_into_a_fold
     let dir = TempDir::new("embed");
     let path = dir.0.join("art.png");
     let (first, second) = same_size_pngs();
+    let (first, second) = (crate::tests::past_auto_embed(&first), crate::tests::past_auto_embed(&second));
     std::fs::write(&path, &first).unwrap();
     set_age(&path, 60);
     let mut s = Session::new();
@@ -1403,7 +1406,7 @@ fn every_image_the_place_cursor_loads_is_linked() {
     let files: Vec<_> = (0..3u32)
         .map(|i| {
             let path = dir.0.join(format!("{i}.png"));
-            std::fs::write(&path, png(10 + i, 10)).unwrap();
+            std::fs::write(&path, crate::tests::past_auto_embed(&png(10 + i, 10))).unwrap();
             json!({"path": path.to_string_lossy()})
         })
         .collect();
@@ -1425,7 +1428,7 @@ fn every_image_the_place_cursor_loads_is_linked() {
 fn update_right_after_opening_reads_a_changed_file() {
     let dir = TempDir::new("update-while-checking");
     let path = dir.0.join("art.png");
-    let (placed_bytes, later_bytes) = (png(10, 10), png(20, 10));
+    let (placed_bytes, later_bytes) = (crate::tests::past_auto_embed(&png(10, 10)), crate::tests::past_auto_embed(&png(20, 10)));
     std::fs::write(&path, &placed_bytes).unwrap();
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
