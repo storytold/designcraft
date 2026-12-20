@@ -76,7 +76,7 @@ fn typed_glyph(text: &str) -> Option<char> {
 /// only when the document changes.
 fn document_fonts(app: &mut DesignApp, ui: &Ui) -> Vec<(String, String)> {
     let Some(key) = app.session.active().map(|st| (st.uid, st.revision)) else { return Vec::new() };
-    let id = egui::Id::new(("find_glyph_fonts", key));
+    let id = egui::Id::unique(("find_glyph_fonts", key));
     if let Some(fonts) = ui.data(|d| d.get_temp::<Vec<(String, String)>>(id)) {
         return fonts;
     }

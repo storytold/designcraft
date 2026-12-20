@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 fn shadowed() -> (Session, Vec<Value>, Value) {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
-    let mut frame = |x: f64| s.execute("frame.create", &json!({"rect": [x, 36, x + 60, 96], "content": "unassigned"})).unwrap()["id"].clone();
+    let mut frame = |x: f64| s.execute("frame.create", &json!({"rect": [x, 36.0, x + 60.0, 96.0], "content": "unassigned"})).unwrap()["id"].clone();
     let shadows = vec![frame(36.0), frame(120.0), frame(204.0)];
     let plain = frame(288.0);
     for (id, d) in shadows.iter().zip([2, 4, 6]) {

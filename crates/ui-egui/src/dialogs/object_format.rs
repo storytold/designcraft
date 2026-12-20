@@ -87,7 +87,7 @@ enum Kind {
     Angle,
     /// One of (value, caption).
     Pick(&'static [(&'static str, &'static str)]),
-    StrokeKind,
+    StrokeType,
     CornerShape,
     Blend,
     /// Gradient Feather's type: linear (false) or radial (true).
@@ -119,7 +119,7 @@ const FIELDS: &[(&str, &str, &str, Kind)] = &[
     ("stroke", "stroke.swatch", "Swatch:", Kind::Swatch),
     ("stroke", "stroke.tint", "Tint:", Kind::Fraction),
     ("stroke", "stroke.weight", "Weight:", Kind::Length),
-    ("strokeOptions", "stroke.kind", "Type:", Kind::StrokeKind),
+    ("strokeOptions", "stroke.kind", "Type:", Kind::StrokeType),
     ("strokeOptions", "stroke.align", "Align Stroke:", Kind::Pick(&ALIGNS)),
     ("strokeOptions", "stroke.cap", "Cap:", Kind::Pick(&CAPS)),
     ("strokeOptions", "stroke.join", "Join:", Kind::Pick(&JOINS)),
@@ -214,7 +214,7 @@ fn options(lang: &str, kind: Kind, swatches: &[String]) -> Vec<(Value, String)> 
     match kind {
         Kind::Swatch => swatches.iter().map(|name| (json!(name), name.clone())).collect(),
         Kind::Pick(table) => table.iter().map(|(v, caption)| (json!(v), tr(lang, caption))).collect(),
-        Kind::StrokeKind => STROKE_KINDS
+        Kind::StrokeType => STROKE_KINDS
             .iter()
             .map(|k| {
                 let label = serde_json::from_value::<designcraft_doc::StrokeType>(json!({"kind": k})).map_or("", |t| t.label());

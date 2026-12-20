@@ -103,7 +103,7 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let any = || (String::new(), tr("(any)"));
     let kinds: Vec<(String, String)> =
-        std::iter::once(any()).chain(["text", "graphic", "shape", "line", "group"].iter().map(|kind| ((*kind).to_owned(), tr(*kind)))).collect();
+        std::iter::once(any()).chain(["text", "graphic", "shape", "line", "group"].iter().map(|kind| ((*kind).to_owned(), tr(kind)))).collect();
     let layers: Vec<(String, String)> = std::iter::once(any())
         .chain(app.session.active().into_iter().flat_map(|st| st.doc.layers.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>()))
         .collect();
@@ -758,7 +758,7 @@ mod tests {
         let at = app.session.active().unwrap().doc.story(sid).unwrap().text.find('w').unwrap();
         let mut h = kit::panel_harness(app, egui::vec2(1000.0, 900.0), glyphs_and_dialogs);
         let cell = h
-            .query_all_by(|n| n.accesskit_node().role() == Role::GridCell && n.accesskit_node().label().is_some_and(|l| l.ends_with("U+0077")))
+            .query_all_by(|n| n.role() == Role::GridCell && n.label().is_some_and(|l| l.ends_with("U+0077")))
             .next()
             .expect("the panel's grid names the cell of w")
             .rect()
