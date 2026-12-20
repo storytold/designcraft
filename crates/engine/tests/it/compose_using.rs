@@ -9,8 +9,10 @@ use serde_json::json;
 /// 30 letters: too long for the frame, while either part fits a line after either break.
 const WORD: &str = "quillfeatherbrookmeadowlarkfen";
 
+/// The user dictionary breaks inside "br", where hyphenation patterns don't, so its break also
+/// differs from the one composition finds with no exceptions.
 fn user_dictionary() -> UserDictionaries {
-    let words = DictionaryWords { language: "*".into(), exceptions: vec!["quillfeatherbrook~meadowlarkfen".into()], ..Default::default() };
+    let words = DictionaryWords { language: "*".into(), exceptions: vec!["quillfeatherbr~ookmeadowlarkfen".into()], ..Default::default() };
     UserDictionaries { dictionaries: vec![words], ..Default::default() }
 }
 
