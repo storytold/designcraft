@@ -457,7 +457,7 @@ impl ProofScope {
     pub(super) fn new(document: u64, doc: &Document) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (&doc.user_words, &doc.removed_words, &doc.hyphenation_exceptions).hash(&mut hasher);
+        (&doc.user_words, &doc.removed_words, &doc.hyphenation_exceptions, doc.dictionaries.generation).hash(&mut hasher);
         ProofScope { document, word_lists: hasher.finish() }
     }
 }

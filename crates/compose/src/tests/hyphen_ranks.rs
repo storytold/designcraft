@@ -12,11 +12,7 @@ fn cuts(text: &str, width: f64, para: ParaAttrs, exceptions: &[&str]) -> Vec<(us
     d.hyphenation_exceptions = exceptions.iter().map(|e| (*e).to_owned()).collect();
     let ws = text.find(WORD).unwrap_or_default();
     let cs = compose_story(&d, sid, &ComposeOptions::default());
-    all_lines(&cs)
-        .iter()
-        .filter(|l| l.range.end > ws && l.range.end < ws + WORD.len())
-        .map(|l| (l.range.end - ws, l.hyphenated))
-        .collect()
+    all_lines(&cs).iter().filter(|l| l.range.end > ws && l.range.end < ws + WORD.len()).map(|l| (l.range.end - ws, l.hyphenated)).collect()
 }
 
 /// With a rank-1 and a rank-3 point that both fit, the Paragraph Composer takes the rank-1 one,

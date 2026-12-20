@@ -3983,15 +3983,14 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let bidi_text = paragraph_bidi(&mut glyphs, &story.text, pp);
     apply_desired_spacing(&mut glyphs, pp);
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
-    let mut hyph_after =
-        hyphenation_points(
-            &story.text,
-            &glyphs,
-            pp,
-            hyph_exceptions,
-            &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english, hyph_exceptions.per_language()),
-            korean,
-        );
+    let mut hyph_after = hyphenation_points(
+        &story.text,
+        &glyphs,
+        pp,
+        hyph_exceptions,
+        &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english, hyph_exceptions.per_language()),
+        korean,
+    );
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
     let base_size = base_chars.size;
     let spacing = spacing_for(pp, base_size, story, cjk);
@@ -7859,7 +7858,8 @@ fn hyphenation_points(
             }
             // Do not hyphenate the paragraph's last word unless allowed.
             let is_last_word = !pp.hyph_last_word && glyphs[j..].iter().all(|g| !g.is_letter());
-            let (lang, key) = foreign.iter().find(|(r, _, _)| r.contains(&a)).map_or((Some(hyphen::Lang::English), "*"), |(_, l, k)| (*l, k.as_str()));
+            let (lang, key) =
+                foreign.iter().find(|(r, _, _)| r.contains(&a)).map_or((Some(hyphen::Lang::English), "*"), |(_, l, k)| (*l, k.as_str()));
             if !is_last_word && let Some(lang) = lang {
                 // The exceptions for the run's language (Compose Using decides which lists).
                 let exceptions = exceptions.for_key(key);

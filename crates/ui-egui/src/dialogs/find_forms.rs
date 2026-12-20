@@ -928,7 +928,8 @@ fn user_dictionary(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
             match app.run("dictionary.hyphenate", json!({"word": word.trim()})) {
                 Ok(found) => {
                     let marked = found["word"].as_str().unwrap_or(word.trim()).to_owned();
-                    let status = if found["source"] == "none" { "This word has no hyphenation points." } else { "Word shows the hyphenation points." };
+                    let status =
+                        if found["source"] == "none" { "This word has no hyphenation points." } else { "Word shows the hyphenation points." };
                     d.fields.insert("word".into(), json!(marked));
                     // The field changes while the button has the focus: say so.
                     d.fields.insert("status".into(), json!(status));

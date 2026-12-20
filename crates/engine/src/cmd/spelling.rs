@@ -9,8 +9,8 @@ use std::ops::Range;
 /// marks can be dropped.
 pub use craft_proof::dictionary_generation;
 use craft_proof::{IssueKind, ProofLang};
-pub use designcraft_doc::{key_chain, language_key};
 use designcraft_doc::{Document, StoryId, UserDictionaries};
+pub use designcraft_doc::{key_chain, language_key};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
@@ -49,7 +49,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let entry = str_param(p, "word").map(str::trim).unwrap_or("");
                 let plain = list_word(command, &exception_word(entry))?;
                 // A leading `~` means never hyphenate for every reader of the list, a word without one only here.
-                let entry = if designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some() { entry.to_owned() } else { format!("~{entry}") };
+                let entry =
+                    if designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some() { entry.to_owned() } else { format!("~{entry}") };
                 s.edit(|d, _| {
                     d.hyphenation_exceptions.retain(|e| fold(&exception_word(e)) != fold(&plain));
                     d.hyphenation_exceptions.push(entry.clone());
@@ -108,16 +109,24 @@ pub fn specs() -> Vec<CommandSpec> {
             };
             Ok(json!(words))
         }),
-        cmd!("spelling.addWord", "Add to Dictionary", ["Edit", "Spelling"], None, "{word} — add to the document's words (and out of its removed words)", has_doc, |s, p| {
-            let w = list_word("spelling.addWord", str_param(p, "word").unwrap_or(""))?;
-            s.edit(|d, _| {
-                d.removed_words.retain(|r| *r != w);
-                if !d.user_words.contains(&w) {
-                    d.user_words.push(w.clone());
-                }
-                Ok(Value::Null)
-            })
-        }),
+        cmd!(
+            "spelling.addWord",
+            "Add to Dictionary",
+            ["Edit", "Spelling"],
+            None,
+            "{word} — add to the document's words (and out of its removed words)",
+            has_doc,
+            |s, p| {
+                let w = list_word("spelling.addWord", str_param(p, "word").unwrap_or(""))?;
+                s.edit(|d, _| {
+                    d.removed_words.retain(|r| *r != w);
+                    if !d.user_words.contains(&w) {
+                        d.user_words.push(w.clone());
+                    }
+                    Ok(Value::Null)
+                })
+            }
+        ),
         cmd!(
             "dictionary.mergeIntoDocument",
             "Merge User Dictionary",
@@ -540,18 +549,26 @@ fn paragraph_issues(
     for (stretch, lang) in language_stretches(&local, text.len()) {
         let Some(part) = text.get(stretch.clone()) else { continue };
         let offset = stretch.start;
-        let mut issues: Vec<craft_proof::Issue> = craft_proof::check_text_with(part, &[(0..part.len(), lang)], &craft_proof::Options::default(), false, false)
-            .into_iter()
-            .filter(|issue| issue.kind == IssueKind::Spelling)
-            .map(|issue| craft_proof::Issue { start: offset + issue.start, end: offset + issue.end, ..issue })
-            .collect();
+        let mut issues: Vec<craft_proof::Issue> =
+            craft_proof::check_text_with(part, &[(0..part.len(), lang)], &craft_proof::Options::default(), false, false)
+                .into_iter()
+                .filter(|issue| issue.kind == IssueKind::Spelling)
+                .map(|issue| craft_proof::Issue { start: offset + issue.start, end: offset + issue.end, ..issue })
+                .collect();
         // Removed words the dictionary knows, in a language that checks spelling at all.
         if flag_removed && let Some(message) = spelling_message(lang) {
             for (a, b) in craft_proof::words(part) {
                 let (start, end) = (offset + a, offset + b);
                 let removed = text.get(start..end).is_some_and(|word| lists.decide(word, chain_of(start)) == Some(Listed::Removed));
                 if removed && !issues.iter().any(|issue| issue.start == start && issue.end == end) {
-                    issues.push(craft_proof::Issue { start, end, kind: IssueKind::Spelling, message: message.clone(), suggestions: Vec::new(), lang });
+                    issues.push(craft_proof::Issue {
+                        start,
+                        end,
+                        kind: IssueKind::Spelling,
+                        message: message.clone(),
+                        suggestions: Vec::new(),
+                        lang,
+                    });
                 }
             }
         }
@@ -568,7 +585,10 @@ fn paragraph_issues(
             }
             let language = issue.lang.tag().into_owned();
             let suggestions = if suggestions {
-                let found = cache.entry((word.to_owned(), language.clone())).or_insert_with(|| craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang)).clone();
+                let found = cache
+                    .entry((word.to_owned(), language.clone()))
+                    .or_insert_with(|| craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang))
+                    .clone();
                 lists.without_removed(found, chain)
             } else {
                 Vec::new()
@@ -777,7 +797,9 @@ fn hyphenate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let language = match str_param(p, "language").map(str::trim).filter(|l| !l.is_empty() && *l != "*") {
         Some(language) => language.to_owned(),
-        None => s.doc().map_or_else(|_| "English: USA".to_owned(), |st| st.doc.styles.resolve_para(&designcraft_doc::ParaFormat::default()).1.language),
+        None => {
+            s.doc().map_or_else(|_| "English: USA".to_owned(), |st| st.doc.styles.resolve_para(&designcraft_doc::ParaFormat::default()).1.language)
+        }
     };
     let (breaks, source) = Lang::for_language(&language).map_or((Vec::new(), Source::None), |lang| word_breaks_in(&word, lang));
     let source = match source {
