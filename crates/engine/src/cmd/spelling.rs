@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Changes whenever Ignore All or the session's dictionaries change what is misspelled, so cached
 /// marks can be dropped.
@@ -17,24 +18,55 @@ use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
 use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut specs = vec![
         cmd!(query "spelling.check", "Check Spelling…", ["Edit", "Spelling"], Some("Cmd+I"),
             "{story?, suggestions?: true} → [{story, start, end, word, suggestions, kind, message, language, tag}]: `language` is the proofing language's code (`en`, `fr`: no dialect); `tag` is the run's BCP-47 tag, as `spelling.at` and `spelling.status` give it (null for English with no tag)", has_doc, check),
         cmd!(query "spelling.at", "Spelling at Caret", [], None,
             "{story, at} → {language, tag, checked, issue}: the language of the word at byte offset `at` (else of the character at `at`, else before it), whether it has a dictionary, and the misspelling around `at` with its suggestions, or null; null for generated text", has_doc, issue_at),
         cmd!(query "spelling.status", "Spelling Dictionaries", [], None,
-            "{} → {languages: [{language, tag, checked}]} for the languages the document's text uses; text in an unchecked language has no marks, which doesn't mean it is correct", has_doc, status),
+            "{} → {languages: [{language, tag, checked, userDictionaries}]} for the languages the document's text uses; text in an unchecked language has no marks, which doesn't mean it is correct. `userDictionaries`: how many user dictionaries of the language's own key are used (dictionary.list)", has_doc, status),
         cmd!(
             noundo "spelling.ignoreWord",
             "Ignore All",
             [],
             None,
-            "{word} — ignore the word everywhere until the app closes (not saved in the document)",
-            has_doc,
-            |_, p| {
-                let word = str_param(p, "word").map(str::trim).filter(|w| !w.is_empty()).ok_or_else(|| bad("spelling.ignoreWord", "missing word"))?;
-                craft_proof::ignore_word(word);
+            "{word, language?: key or language name = \"*\"} — accept the word in text of that language (`fr` covers `fr-ca`; `*` every language) until the app closes, when no word list decides it; not saved anywhere",
+            always,
+            |s, p| {
+                let command = "spelling.ignoreWord";
+                let word = list_word(command, str_param(p, "word").unwrap_or(""))?;
+                let key = crate::dictionaries::key_param(command, p, Some("*"))?.unwrap_or_else(|| "*".to_owned());
+                crate::dictionaries::ignore_word(&key, &word);
+                s.ignored_words_changed();
                 Ok(Value::Null)
+            }
+        ),
+        cmd!(query "spelling.ignoredWords", "Ignored Words", [], None,
+            "{language?} → [word] ignored for that key (`*` for every language), or {key: [word]} for every key when `language` is omitted",
+            always,
+            |_, p| {
+                Ok(match crate::dictionaries::key_param("spelling.ignoredWords", p, None)? {
+                    Some(key) => json!(craft_proof::ignored_words(&key)),
+                    None => json!(crate::dictionaries::ignored_lists()),
+                })
+            }
+        ),
+        cmd!(
+            noundo "spelling.unignoreWord",
+            "Stop Ignoring",
+            [],
+            None,
+            "{word, language? = \"*\"} — stop ignoring the word for that key → {unignored: whether it was ignored there}",
+            always,
+            |s, p| {
+                let command = "spelling.unignoreWord";
+                let word = list_word(command, str_param(p, "word").unwrap_or(""))?;
+                let key = crate::dictionaries::key_param(command, p, Some("*"))?.unwrap_or_else(|| "*".to_owned());
+                let unignored = craft_proof::unignore_word(&key, &word);
+                if unignored {
+                    s.ignored_words_changed();
+                }
+                Ok(json!({"unignored": unignored}))
             }
         ),
         cmd!(
@@ -149,7 +181,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(query "dictionary.hyphenate", "Hyphenate", [], None,
-            "{word, language?} → {word, source: \"patterns\"|\"dictionary\"|\"heuristic\"|\"none\"}: `word` with ~ at each break composition would use without hyphenation exceptions or paragraph limits (a literal ~ as \\~), and where the breaks came from; `none` and no ~ for a word that isn't hyphenated. `language`: a language name or key (`fr-ca`); default the document's default language, else English",
+            "{word, language?} → {word, source: \"installed\"|\"patterns\"|\"dictionary\"|\"heuristic\"|\"none\"}: `word` with ~ at each break composition would use without hyphenation exceptions or paragraph limits (a literal ~ as \\~), and where the breaks came from; `none` and no ~ for a word that isn't hyphenated. `language`: a language name or key (`fr-ca`); default the document's default language, else English",
             always, hyphenate),
         cmd!(
             "spelling.change",
@@ -201,7 +233,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-    ]
+    ];
+    specs.extend(crate::dictionaries::specs());
+    specs
 }
 
 /// A misspelled word; `range` addresses the story's own UTF-8 bytes.
@@ -374,14 +408,51 @@ impl WordSource {
 
 /// The word lists that decide a word's spelling before craft-proof does, in decision order: the
 /// first list that applies to the run's language and lists the word as added or removed decides;
-/// when none does, craft-proof decides (its session-wide ignored words included).
+/// when none does, craft-proof's dictionary decides. Checks leave craft-proof's own user word
+/// lists and ignored words out ([`craft_proof::without_user_words`]): they reach the decision
+/// through [`Document::dictionaries`], in this order.
 ///
 /// The document comes first. Lists of more specific keys go before less specific ones (`fr-ca`,
 /// then `fr`, then `*`), so for every run they are met in its [`key_chain`] order. A list of ignored
 /// words is a source with only added words.
 #[derive(Clone, Debug, Default)]
 pub struct WordLists {
-    pub sources: Vec<WordSource>,
+    /// The document's own list.
+    pub document: WordSource,
+    /// The user dictionaries' lists, then the ignored words', in decision order: built once per
+    /// [`UserDictionaries::generation`] and shared by every check.
+    pub user: Arc<[WordSource]>,
+}
+
+/// The user lists last built, by generation: a dictionary of 100,000 words isn't folded again for
+/// every check.
+static USER_SOURCES: Mutex<Option<(u64, Arc<[WordSource]>)>> = Mutex::new(None);
+
+/// The decision lists of `user` (see [`WordLists`]).
+fn user_sources(user: &UserDictionaries) -> Arc<[WordSource]> {
+    let cached = USER_SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, sources)) = cached.as_ref().filter(|(g, _)| *g == user.generation && user.generation != 0) {
+        return sources.clone();
+    }
+    drop(cached);
+    let mut sources = Vec::new();
+    let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
+    dictionaries.sort_by_key(|d| key_rank(&d.language));
+    for d in dictionaries {
+        let exceptions: Vec<String> = d.exceptions.iter().map(|e| exception_word(e)).collect();
+        let added = d.added.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
+        sources.push(WordSource::new(&d.language, added, d.removed.iter().map(String::as_str)));
+    }
+    let mut ignored: Vec<_> = user.ignored.iter().collect();
+    ignored.sort_by_key(|(key, _)| key_rank(key));
+    for (key, words) in ignored {
+        sources.push(WordSource::new(key, words.iter().map(String::as_str), []));
+    }
+    let sources: Arc<[WordSource]> = sources.into();
+    if user.generation != 0 {
+        *USER_SOURCES.lock().unwrap_or_else(PoisonError::into_inner) = Some((user.generation, sources.clone()));
+    }
+    sources
 }
 
 impl WordLists {
@@ -392,32 +463,24 @@ impl WordLists {
     pub fn for_document(doc: &Document) -> Self {
         let exceptions: Vec<String> = doc.hyphenation_exceptions.iter().map(|e| exception_word(e)).collect();
         let added = doc.user_words.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
-        let mut sources = vec![WordSource::new("*", added, doc.removed_words.iter().map(String::as_str))];
-        let user = &doc.dictionaries;
-        let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
-        dictionaries.sort_by_key(|d| key_rank(&d.language));
-        for d in dictionaries {
-            let exceptions: Vec<String> = d.exceptions.iter().map(|e| exception_word(e)).collect();
-            let added = d.added.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
-            sources.push(WordSource::new(&d.language, added, d.removed.iter().map(String::as_str)));
-        }
-        let mut ignored: Vec<_> = user.ignored.iter().collect();
-        ignored.sort_by_key(|(key, _)| key_rank(key));
-        for (key, words) in ignored {
-            sources.push(WordSource::new(key, words.iter().map(String::as_str), []));
-        }
-        WordLists { sources }
+        let document = WordSource::new("*", added, doc.removed_words.iter().map(String::as_str));
+        WordLists { document, user: user_sources(&doc.dictionaries) }
+    }
+
+    /// Every list, in decision order.
+    fn sources(&self) -> impl Iterator<Item = &WordSource> {
+        std::iter::once(&self.document).chain(self.user.iter())
     }
 
     /// What the lists decide for `word` in a run whose key chain is `chain`; None leaves it to
     /// craft-proof.
     pub fn decide(&self, word: &str, chain: &[String]) -> Option<Listed> {
         let folded = fold(word);
-        self.sources.iter().filter(|source| source.key == "*" || chain.contains(&source.key)).find_map(|source| source.listed(&folded))
+        self.sources().filter(|source| source.key == "*" || chain.contains(&source.key)).find_map(|source| source.listed(&folded))
     }
 
     fn any_removed(&self) -> bool {
-        self.sources.iter().any(|source| !source.removed.is_empty())
+        self.sources().any(|source| !source.removed.is_empty())
     }
 
     /// `suggestions` without the words the lists remove.
@@ -688,6 +751,11 @@ const MAX_SUGGESTIONS: usize = 6;
 /// A story's misspellings, paragraph by paragraph, as `lists` and the dictionaries decide. Pass
 /// false for `suggestions` for marks only, which skips the edit-distance search.
 pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, lists: &WordLists, suggestions: bool) -> Vec<ProofIssue> {
+    // `lists` holds the user words and ignored words in decision order; craft-proof's copies stay out.
+    craft_proof::without_user_words(|| story_issues(doc, story, lists, suggestions))
+}
+
+fn story_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, lists: &WordLists, suggestions: bool) -> Vec<ProofIssue> {
     let paragraphs = story.para_ranges();
     let spans = language_spans(doc, story, paragraphs.iter().cloned().enumerate());
     let chains = language_spans_with(doc, story, paragraphs.iter().cloned().enumerate(), language_chain);
@@ -759,14 +827,17 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
     let spans = language_spans(doc, story, std::iter::once((pi, paragraph.clone())));
     let chains = language_spans_with(doc, story, std::iter::once((pi, paragraph.clone())), language_chain);
     let lists = WordLists::for_document(doc);
-    // Suggestions for the word at `at` only.
-    let mut issues = paragraph_issues(story, &lists, false, &mut SuggestionCache::new(), paragraph.clone(), &spans, &chains);
-    let tags = language_spans_with(doc, story, std::iter::once((pi, paragraph)), designcraft_doc::language_tag);
-    tag_issues(&mut issues, &tags);
-    let issue = issues.into_iter().find(|i| i.range.contains(&at) || i.range.end == at).and_then(|mut issue| {
-        let found = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
-        issue.suggestions = lists.without_removed(found, chain_at(&chains, issue.range.start));
-        issue_value(sid, &story.text, issue)
+    // As in `proof_issues`: the word lists decide, not craft-proof's copies of them.
+    let issue = craft_proof::without_user_words(|| {
+        // Suggestions for the word at `at` only.
+        let mut issues = paragraph_issues(story, &lists, false, &mut SuggestionCache::new(), paragraph.clone(), &spans, &chains);
+        let tags = language_spans_with(doc, story, std::iter::once((pi, paragraph)), designcraft_doc::language_tag);
+        tag_issues(&mut issues, &tags);
+        issues.into_iter().find(|i| i.range.contains(&at) || i.range.end == at).and_then(|mut issue| {
+            let found = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
+            issue.suggestions = lists.without_removed(found, chain_at(&chains, issue.range.start));
+            issue_value(sid, &story.text, issue)
+        })
     });
     Ok(json!({
         "language": language,
@@ -796,21 +867,37 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
             }
         }
     }
-    let languages: Vec<Value> =
-        names.iter().map(|name| json!({"language": name, "tag": designcraft_doc::language_tag(name), "checked": language_checked(name)})).collect();
+    let languages: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let dictionaries = language_key(name).map_or(0, |key| s.user_dictionary_count(&key));
+            json!({"language": name, "tag": designcraft_doc::language_tag(name), "checked": language_checked(name), "userDictionaries": dictionaries})
+        })
+        .collect();
     Ok(json!({"languages": languages}))
 }
 
 /// Hunspell dictionaries in the `dictionaries` folder of `settings` (the caller's settings folder)
-/// are read before the system's. The folder isn't created; the user adds it. Nothing on the web,
-/// or with `DESIGNCRAFT_NO_PREFS` set (the settings folder is not read then).
-pub fn use_settings_dictionaries(settings: Option<std::path::PathBuf>) {
+/// are read before the system's, and the user dictionaries listed there
+/// ([`crate::dictionaries`]) apply to every session made from now on. The folder isn't created
+/// until a user dictionary list is saved. Nothing on the web, or with `DESIGNCRAFT_NO_PREFS` set
+/// (the settings folder is not read then).
+///
+/// Keep the returned guard until the app ends: dropping it removes this session's locks on the
+/// user dictionary files.
+#[must_use = "dropping the guard removes the user dictionary locks at once"]
+pub fn use_settings_dictionaries(settings: Option<std::path::PathBuf>) -> crate::dictionaries::DictionaryLocks {
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("DESIGNCRAFT_NO_PREFS").is_none() {
-        craft_proof::set_dictionaries_folder(settings.map(|dir| dir.join("dictionaries")));
+        super::dictionary_install::use_settings_folder(settings.clone());
+        craft_proof::set_dictionaries_folder(settings.as_ref().map(|dir| dir.join("dictionaries")));
+        if let Some(dir) = &settings {
+            crate::dictionaries::open_default(dir);
+        }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = settings;
+    crate::dictionaries::DictionaryLocks::new()
 }
 
 /// `dictionary.hyphenate`: the breaks composition finds in a word on its own, without hyphenation
