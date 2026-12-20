@@ -150,8 +150,9 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
 /// what was copied here (or `formatted` is forced), else plain text in the insertion format.
 /// With `formatted`, objects copied last paste as anchored objects when `text` is absent (the
 /// system clipboard still holds their copy); other text was copied in another app since. Objects
-/// pasted into a table cell paste as their stories' text. Anchored objects follow the colour
-/// policy as on the page (`p`: the `edit.paste` params, see [`clip_in_profiles`]).
+/// pasted into a table cell paste as their stories' text. Anchored objects and formatted text
+/// follow the colour policy as on the page (`p`: the `edit.paste` params, see
+/// [`clip_in_profiles`]).
 fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     let clip = s.text_clipboard.clone();
@@ -194,7 +195,11 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
     let use_clip = formatted && clip.as_ref().is_some_and(|(_, p, _)| text.as_ref().is_none_or(|x| x.replace("\r\n", "\n") == *p));
     // Footnotes, endnotes, editorial notes, cross-references and tables cannot be pasted into cells or footnotes.
     if use_clip && let Some((slice, _, source)) = clip {
-        let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
+        let slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
+        let (mut slice, source) = match text_clip_in_profiles(s, p, slice, &source)? {
+            Ok(clip) => clip,
+            Err(question) => return Ok(question),
+        };
         return s.edit(|d, sel| {
             adopt_text(d, &mut slice, &source);
             let (end, r, slice_len) = {
@@ -218,6 +223,31 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
     let text = outside_text(&text)?;
     s.execute("text.insert", &json!({"text": text, "raw": true}))
+}
+
+/// Copied text `slice` and its [`text_source`] as Paste puts them into the active document: the
+/// source's colours follow the colour policy as an object copy's do ([`clip_in_profiles`]), and
+/// `Err` holds the question when Paste asks first. The slice goes through the conversion as a
+/// story of the source, so a converted unnamed swatch's new name reaches the text that uses it.
+fn text_clip_in_profiles(
+    s: &mut Session,
+    p: &Value,
+    slice: designcraft_doc::Story,
+    source: &Arc<designcraft_doc::Document>,
+) -> Result<std::result::Result<(designcraft_doc::Story, Arc<designcraft_doc::Document>), Value>> {
+    let mut doc = (**source).clone();
+    let sid = designcraft_doc::StoryId(doc.alloc());
+    doc.stories.insert(sid, Arc::new(slice.clone()));
+    let doc = Arc::new(doc);
+    Ok(match clip_in_profiles(s, p, doc.clone(), "edit.paste")? {
+        Err(question) => Err(question),
+        Ok(out) if Arc::ptr_eq(&out, &doc) => Ok((slice, source.clone())),
+        Ok(out) => {
+            let mut out = Arc::unwrap_or_clone(out);
+            let slice = out.stories.remove(&sid).map_or(slice, Arc::unwrap_or_clone);
+            Ok((slice, Arc::new(out)))
+        }
+    })
 }
 
 /// `slice` made ready to paste at a caret in a paragraph formatted `caret`. The paste merges the
@@ -258,10 +288,22 @@ fn outside_text(text: &str) -> Result<String> {
 /// of the page's margin area and as tall as the text (at most the margin area's height), centred
 /// on `at` (spread coordinates) or else on the margin area. The frame ends up selected. With
 /// `slice` (the text copied here, with its [`text_source`]), the frame's story is that formatted
-/// copy.
-fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&designcraft_doc::Story, &designcraft_doc::Document)>) -> Result<Value> {
+/// copy, its colours following the colour policy ([`text_clip_in_profiles`]).
+fn paste_text_frame(
+    s: &mut Session,
+    p: &Value,
+    text: &str,
+    slice: Option<(&designcraft_doc::Story, &Arc<designcraft_doc::Document>)>,
+) -> Result<Value> {
     use designcraft_geom::{Point, Rect, shapes};
     const LIMIT: f64 = 1.0e5;
+    let slice = match slice {
+        Some((sl, source)) => match text_clip_in_profiles(s, p, sl.clone(), source)? {
+            Ok(clip) => Some(clip),
+            Err(question) => return Ok(question),
+        },
+        None => None,
+    };
     let sr = super::spread_param(p, "edit.paste")?;
     let at = super::point_param(p, "at")
         .filter(|a| a.x.is_finite() && a.y.is_finite())
@@ -279,14 +321,13 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
         let max_h = margins.height().max(12.0);
         let c = at.unwrap_or(Point::new(column.center().x, margins.center().y));
         let rect = |h: f64| Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
-        let para = match slice.and_then(|(sl, _)| sl.paras.first()) {
+        let para = match slice.as_ref().and_then(|(sl, _)| sl.paras.first()) {
             Some(pf) => designcraft_doc::ParaFormat { table: None, ..pf.clone() },
             None => designcraft_doc::ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() },
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
-        if let Some((sl, source)) = slice {
-            let mut sl = sl.clone();
-            adopt_text(d, &mut sl, source);
+        if let Some((mut sl, source)) = slice {
+            adopt_text(d, &mut sl, &source);
             d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?.insert_story(0, &sl);
         }
         // Shrink to the composed text unless it already fills the frame.
@@ -550,7 +591,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — copied objects whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -562,7 +603,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(text) = text {
                     // What our own text copy put on the clipboard keeps its formatting.
                     let clip = s.text_clipboard.clone().filter(|(_, plain, _)| text.replace("\r\n", "\n") == *plain);
-                    return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, &**source)));
+                    return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, source)));
                 }
                 let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from }) = s.clipboard.clone() else {
                     return Err(super::bad("edit.paste", "clipboard is empty"));
