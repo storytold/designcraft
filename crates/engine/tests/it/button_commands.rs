@@ -139,6 +139,35 @@ fn issues_list_what_a_target_cannot_carry_and_what_is_gone() {
     assert_eq!(issues(&mut s, "preview"), ["broken"], "with its object deleted the action is broken");
 }
 
+/// A destination in another file that a document holds (read from a file, not made by a command) is checked as a
+/// command checks it: a network share is a missing target the export leaves out, and its anchors are never read.
+#[test]
+fn a_stored_destination_on_a_network_share_is_broken_and_never_read() {
+    use designcraft_doc::{ActionEntry, ButtonAction, ButtonEvent, Zoom};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let b = frame(&mut s, 72.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "document": "other.designcraft", "anchorName": "Intro"})).unwrap();
+    let issues = |s: &mut Session| -> Vec<String> {
+        let r = s.execute("button.issues", &json!({})).unwrap();
+        r.as_array().unwrap().iter().filter(|i| i["id"] == b).map(|i| i["reason"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(issues(&mut s).is_empty(), "a relative path is a destination the PDF carries");
+    let share = "//attacker/share/a.designcraft";
+    let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    doc.update_placed_items(
+        |it| it.id.0 == b,
+        |it| {
+            let action = ButtonAction::GoToDestination { anchor: 0, document: share.into(), anchor_name: "Intro".into(), zoom: Zoom::Inherit };
+            if let Some(button) = it.button.as_mut() {
+                button.set_actions(ButtonEvent::ReleaseOrTap, vec![ActionEntry::new(action)]);
+            }
+        },
+    );
+    assert_eq!(issues(&mut s), ["broken"], "the export leaves the share out and says so");
+    assert!(s.execute("anchor.list", &json!({"path": share})).is_err(), "the share's anchors are not read");
+}
+
 #[test]
 fn hostile_action_params_are_errors_that_leave_the_document_alone() {
     let mut s = Session::new();

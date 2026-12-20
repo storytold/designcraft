@@ -377,11 +377,15 @@ pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
             continue;
         }
         // Resource-only OCGs without a catalog configuration are visible by default.
-        let hidden = if dict.contains_key(MARKER) { dict.get::<bool>(MARKER).ok_or_else(invalid)? } else { false };
+        let placed = dict.contains_key(MARKER);
+        let hidden = if placed { dict.get::<bool>(MARKER).ok_or_else(invalid)? } else { false };
         let id = dict.obj_id().ok_or_else(invalid)?;
-        let own = dict
-            .get::<craft_pdf::syntax::object::String<'_>>(b"Name")
-            .is_some_and(|name| name.as_bytes().starts_with(crate::forms::actions::SHOW_GROUP_PREFIX.as_bytes()));
+        // A placed file's group carries the marker, whatever its name: one named like a Show/Hide group
+        // (a placed interactive PDF of ours) still follows the choice made for it.
+        let own = !placed
+            && dict
+                .get::<craft_pdf::syntax::object::String<'_>>(b"Name")
+                .is_some_and(|name| name.as_bytes().starts_with(crate::forms::actions::SHOW_GROUP_PREFIX.as_bytes()));
         groups.push((id, hidden || (own && off.contains(&id))));
         changes.push((id, edited(&dict, &[(MARKER, b"")])?));
     }

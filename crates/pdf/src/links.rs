@@ -288,16 +288,10 @@ pub(crate) fn annotations(
             }
         }
     }
-    // Buttons: their bounds act on release, with the first page or URL action.
-    let here = doc.spreads.get(sh.spread).and_then(|sp| {
-        let first = doc.spreads[..sh.spread].iter().map(|s| s.pages.len()).sum::<usize>();
-        sp.pages.iter().position(|p| p.bounds().intersect(sh.trim).area() > 0.0).map(|i| first + i)
-    });
+    // Buttons: their bounds act on release, with the first page or URL action that resolves.
     for (xf, it) in crate::export::exported_items(doc, sh.spread) {
-        let Some(action) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()).and_then(crate::forms::actions::link_action)
-        else {
-            continue;
-        };
+        let Some(b) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()) else { continue };
+        let Some((action, page)) = crate::forms::actions::link_action(doc, sheets, idx, b) else { continue };
         let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,
@@ -306,26 +300,11 @@ pub(crate) fn annotations(
             (r.y1 - sh.media.y0) as f32,
         );
         let Some(rect) = rect.filter(|_| r.width() > 0.0 && r.height() > 0.0) else { continue };
-        use designcraft_doc::ButtonAction as B;
-        let total = doc.page_count();
-        let page = match action {
-            B::GoToUrl { url } => {
-                let Some(url) = allowed_link(url) else { continue };
-                out.push(Annotation::new_link(
-                    LinkAnnotation::new(rect, Target::Action(Action::Link(LinkAction::new(url.to_string())))),
-                    Some(it.name.clone()),
-                ));
-                continue;
-            }
-            B::GoToPage { page, .. } => Some(*page),
-            B::GoToFirstPage { .. } => Some(0),
-            B::GoToLastPage { .. } => total.checked_sub(1),
-            B::GoToNextPage { .. } => here.map(|h| h + 1).filter(|p| *p < total),
-            B::GoToPreviousPage { .. } => here.and_then(|h| h.checked_sub(1)),
-            _ => None,
+        let target = match (action, page) {
+            (designcraft_doc::ButtonAction::GoToUrl { url }, _) => Target::Action(Action::Link(LinkAction::new(url.to_string()))),
+            (_, Some(i)) => Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into()),
+            (_, None) => continue,
         };
-        let Some(i) = page.and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
-        let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
         out.push(Annotation::new_link(LinkAnnotation::new(rect, target), Some(it.name.clone())));
     }
     // Cross-references link to their destination's page.

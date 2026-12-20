@@ -197,6 +197,7 @@ fn state_object<'a>(cx: &ParseCtx<'a>, p: &Value) -> Result<&'a Item> {
     match p.get("object") {
         None | Some(Value::Null) => match cx.doc.placed_items().into_iter().filter(|it| !it.states.is_empty()).collect::<Vec<_>>()[..] {
             [only] => Ok(only),
+            [] => Err(bad(cx.cmd, "the document has no multi-state object")),
             _ => Err(bad(cx.cmd, "`object` is required: the document has several multi-state objects")),
         },
         Some(v) => {
@@ -310,28 +311,42 @@ fn parse_action(cx: &ParseCtx, p: &Value) -> Result<ButtonAction> {
     parse(cx, p, None)?.ok_or_else(|| bad(cx.cmd, "`action` required"))
 }
 
-/// The `id`, `event` and `index` params of a command that names one action, checked against the
-/// document: the button and its list.
-fn named_action(cmd: &'static str, s: &Session, p: &Value, index_key: &str) -> Result<(ItemId, ButtonEvent, usize, Vec<ActionEntry>)> {
-    let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(cmd, "`id` required"))?;
+/// The `id` (or `ids`), `event` and `index` params of a command that names one action, checked
+/// against the document: the buttons, which all hold the same list for the event (as the panel
+/// edits a selection of buttons that do), and that list.
+fn named_action(cmd: &'static str, s: &Session, p: &Value, index_key: &str) -> Result<(Vec<ItemId>, ButtonEvent, usize, Vec<ActionEntry>)> {
+    let ids = match super::ids_param(p, "ids") {
+        Some(ids) if !ids.is_empty() => ids,
+        Some(_) => return Err(bad(cmd, "`ids` lists no button")),
+        None => vec![super::id_param(p, "id").ok_or_else(|| bad(cmd, "`id` required"))?],
+    };
     let event = event_param(cmd, p)?;
     let index = usize_param(cmd, p, index_key)?.ok_or_else(|| bad(cmd, format!("`{index_key}` required")))?;
-    let b = find_item(&s.doc()?.doc, id).and_then(|it| it.button.as_ref()).ok_or_else(|| bad(cmd, "no such button"))?;
-    let list = b.actions(event).to_vec();
+    let d = &s.doc()?.doc;
+    let mut lists = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let b = find_item(d, *id).and_then(|it| it.button.as_ref()).ok_or_else(|| bad(cmd, "no such button"))?;
+        lists.push(b.actions(event));
+    }
+    let list = lists.first().map(|l| l.to_vec()).unwrap_or_default();
+    if lists.iter().any(|l| *l != list.as_slice()) {
+        return Err(bad(cmd, format!("the buttons hold different `{}` lists", event.id())));
+    }
     if index >= list.len() {
         return Err(bad(cmd, format!("`{}` has no action {index}", event.id())));
     }
-    Ok((id, event, index, list))
+    Ok((ids, event, index, list))
 }
 
-/// Replace the list of `event` on `id` with `list` (an empty list removes the event).
-fn store_list(s: &mut Session, id: ItemId, event: ButtonEvent, list: Vec<ActionEntry>) -> Result<()> {
+/// Replace the list of `event` on each of `ids` with `list(id)` (an empty list removes the event).
+fn store_list(s: &mut Session, ids: &[ItemId], event: ButtonEvent, list: impl Fn(ItemId) -> Vec<ActionEntry>) -> Result<()> {
+    let wanted: HashSet<ItemId> = ids.iter().copied().collect();
     s.edit(|d, _| {
-        d.update_items(
-            |it| it.id == id,
+        d.update_placed_items(
+            |it| wanted.contains(&it.id),
             |it| {
                 if let Some(b) = it.button.as_mut() {
-                    b.set_actions(event, list.clone());
+                    b.set_actions(event, list(it.id));
                 }
             },
         );
@@ -347,7 +362,7 @@ fn set_button(s: &mut Session, p: &Value) -> Result<Value> {
     let wanted: HashSet<ItemId> = ids.iter().copied().collect();
     s.edit(|d, _| {
         let mut numbers = button_numbers(d);
-        d.update_items(
+        d.update_placed_items(
             |it| wanted.contains(&it.id),
             |it| match &action {
                 // The action replaces that event's list; the other events stay.
@@ -374,7 +389,7 @@ fn add_action(s: &mut Session, p: &Value) -> Result<Value> {
     let wanted: HashSet<ItemId> = ids.iter().copied().collect();
     s.edit(|d, _| {
         let mut numbers = button_numbers(d);
-        let n = d.update_items(
+        let n = d.update_placed_items(
             |it| wanted.contains(&it.id),
             |it| {
                 if it.button.is_none() && it.form_field.is_none() && it.name.is_empty() {
@@ -393,7 +408,8 @@ fn add_action(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "button.editAction";
-    let (id, event, index, mut list) = named_action(ID, s, p, "index")?;
+    let (ids, event, index, mut list) = named_action(ID, s, p, "index")?;
+    let id = ids.first().copied().ok_or_else(|| bad(ID, "`id` required"))?;
     let enabled = match p.get("enabled") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_bool().ok_or_else(|| bad(ID, "`enabled` is true or false"))?),
@@ -423,30 +439,37 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
                 merged.insert((*key).to_string(), v.clone());
             }
         }
-        entry.action = for_item(&parse_action(&ParseCtx::of(ID, s.doc()?), &Value::Object(merged))?, id);
+        entry.action = parse_action(&ParseCtx::of(ID, s.doc()?), &Value::Object(merged))?;
     }
     if let Some(on) = enabled {
         entry.enabled = on;
     }
-    let out = json!({"action": entry.action});
-    store_list(s, id, event, list)?;
+    let out = json!({"action": for_item(&entry.action, id)});
+    // An object is never its own Show/Hide target, so each button's copy leaves itself out.
+    store_list(s, &ids, event, |own| {
+        let mut list = list.clone();
+        if let Some(entry) = list.get_mut(index) {
+            entry.action = for_item(&entry.action, own);
+        }
+        list
+    })?;
     Ok(out)
 }
 
 fn remove_action(s: &mut Session, p: &Value) -> Result<Value> {
-    let (id, event, index, mut list) = named_action("button.removeAction", s, p, "index")?;
+    let (ids, event, index, mut list) = named_action("button.removeAction", s, p, "index")?;
     list.remove(index);
-    store_list(s, id, event, list)?;
+    store_list(s, &ids, event, |_| list.clone())?;
     Ok(Value::Null)
 }
 
 fn move_action(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "button.moveAction";
-    let (id, event, from, mut list) = named_action(ID, s, p, "from")?;
+    let (ids, event, from, mut list) = named_action(ID, s, p, "from")?;
     let to = usize_param(ID, p, "to")?.ok_or_else(|| bad(ID, "`to` required"))?;
     let entry = list.remove(from);
     list.insert(to.min(list.len()), entry);
-    store_list(s, id, event, list)?;
+    store_list(s, &ids, event, |_| list.clone())?;
     Ok(Value::Null)
 }
 
@@ -460,7 +483,7 @@ fn hidden_until_triggered(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let wanted: HashSet<ItemId> = ids.into_iter().collect();
     s.edit(|d, _| {
-        let n = d.update_items(|it| wanted.contains(&it.id), |it| it.hidden_until_triggered = hidden);
+        let n = d.update_placed_items(|it| wanted.contains(&it.id), |it| it.hidden_until_triggered = hidden);
         Ok(json!({"items": n}))
     })
 }
@@ -590,7 +613,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Button Action",
             [],
             None,
-            "{id, event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set and laid over the action's current values (stored Show/Hide targets that are gone drop out)} → {action}; with nothing to change, no edit",
+            "{id | ids: buttons that hold the same list for `event` (as a selection of them does), event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set and laid over the action's current values (stored Show/Hide targets that are gone drop out)} → {action}; with nothing to change, no edit",
             super::has_doc,
             edit_action
         ),
@@ -599,7 +622,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Button Action",
             [],
             None,
-            "{id, event?: default releaseOrTap, index} — an event whose list empties is removed",
+            "{id | ids: as button.editAction, event?: default releaseOrTap, index} — an event whose list empties is removed",
             super::has_doc,
             remove_action
         ),
@@ -608,7 +631,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Button Action",
             [],
             None,
-            "{id, event?: default releaseOrTap, from: index, to: index (past the end: last)}",
+            "{id | ids: as button.editAction, event?: default releaseOrTap, from: index, to: index (past the end: last)}",
             super::has_doc,
             move_action
         ),

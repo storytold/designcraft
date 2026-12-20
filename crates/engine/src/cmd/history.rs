@@ -75,6 +75,9 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
             pasteboard_bounds: st.pasteboard_bounds.clone(),
         });
         st.doc = doc;
+        if let Some(rt) = st.button_runtime.as_mut() {
+            rt.forget_missing(&st.doc);
+        }
         st.record_removed_pages(&prev_doc);
         st.selection = e.selection.clone();
         st.remap_pasteboards(&prev_doc);
@@ -113,6 +116,9 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
             pasteboard_bounds: st.pasteboard_bounds.clone(),
         });
         st.doc = doc;
+        if let Some(rt) = st.button_runtime.as_mut() {
+            rt.forget_missing(&st.doc);
+        }
         st.record_removed_pages(&prev_doc);
         st.selection = e.selection.clone();
         st.remap_pasteboards(&prev_doc);

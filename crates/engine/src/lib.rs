@@ -1082,8 +1082,9 @@ impl Session {
         cmd::history::requested_state(self, id, params)?;
         // Preview is temporary. Save, merge, and every other edit restore the template first.
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
-        // itself is the one command that fills the live document.
-        if id != "data.preview" && (spec.undoable || spec.journal) {
+        // itself is the one command that fills the live document. The button preview runs on
+        // session state beside the document, so it leaves a record preview showing.
+        if !matches!(id, "data.preview" | "button.press" | "button.resetPreview") && (spec.undoable || spec.journal) {
             self.stop_data_preview();
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.

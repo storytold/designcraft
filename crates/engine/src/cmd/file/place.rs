@@ -901,6 +901,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     };
     // Button actions of the placed objects keep only targets placed with them.
     let source = crate::cmd::object::CopySource::other(&src, str_param(p, "path"), s.doc()?.path.as_deref());
+    let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
     let placed = s.edit(|d, sel| {
         for sw in &src.swatches {
             if d.swatch(&sw.name).is_none() {
@@ -915,7 +916,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             st.character.extend(missing_c);
         }
         let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-        let (new, story_map) = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, source)?;
+        let (new, story_map) = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?;
         if format == Some(craft_file_formats::Format::DesignCraft) {
             // Reconnect stories imported together without changing their copied revisions.
             for new_story in story_map.values() {
@@ -932,9 +933,9 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     })?;
     if placed.len() > 1 {
         let g = s.execute("object.group", &json!({"ids": placed.iter().map(|i| i.0).collect::<Vec<_>>()}))?;
-        return Ok(json!({"id": g["id"], "items": placed.len()}));
+        return Ok(crate::cmd::object::with_dropped_actions(json!({"id": g["id"], "items": placed.len()}), &op));
     }
-    Ok(json!({"id": placed[0].0, "items": 1}))
+    Ok(crate::cmd::object::with_dropped_actions(json!({"id": placed[0].0, "items": 1}), &op))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -437,7 +437,8 @@ pub enum IssueReason {
     /// Its event or kind is not carried by the target.
     Unsupported,
     /// Its target is gone: a Show/Hide object, a state object (or no longer multi-state, or the
-    /// state index past its count) or a text anchor.
+    /// state index past its count), a text anchor, or another document named by a path that is
+    /// not a relative or local one ([`crate::is_safe_file_path`]).
     Broken,
 }
 
@@ -489,7 +490,8 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
             if document.is_empty() {
                 !anchors.contains(anchor)
             } else {
-                anchor_name.is_empty()
+                // A path the export won't write (a network share or URL) is left out of it.
+                anchor_name.is_empty() || !crate::is_safe_file_path(document)
             }
         }
         ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.contains_key(&t.id)),
@@ -537,7 +539,7 @@ impl Document {
     /// Turns each legacy `button` value read from a file into an On Release or Tap action. A
     /// file that also has `buttonEvents` keeps those.
     pub fn migrate_legacy_buttons(&mut self) {
-        self.update_items(
+        self.update_placed_items(
             |it| it.legacy_button.is_some(),
             |it| {
                 if let Some(old) = it.legacy_button.take()
@@ -552,7 +554,7 @@ impl Document {
     /// Sets the legacy `button` field on every button that fits it, so older readers keep its
     /// action. Only for the copy that is written.
     pub fn write_legacy_buttons(&mut self) {
-        self.update_items(
+        self.update_placed_items(
             |it| it.button.is_some(),
             |it| {
                 it.legacy_button = it.button.as_ref().and_then(Button::to_legacy).map(Box::new);

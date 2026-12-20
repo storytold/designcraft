@@ -93,6 +93,13 @@ impl ButtonRuntime {
         Some(self.states.get(&it.id).copied().unwrap_or(it.active_state).min(last))
     }
 
+    /// Drop the overrides of objects `doc` no longer holds. Undo can remove an object and then
+    /// give its id to a new one, which must not inherit the old object's preview state.
+    pub fn forget_missing(&mut self, doc: &Document) {
+        self.shown.retain(|id, _| find(doc, *id).is_some());
+        self.states.retain(|id, _| find(doc, *id).is_some());
+    }
+
     /// Run the enabled actions of `id`'s `event` list in order.
     pub fn press(&mut self, doc: &Document, cache: &Cache, id: ItemId, event: ButtonEvent) -> Vec<Effect> {
         let Some(list) = find(doc, id).and_then(|it| it.button.as_ref()).and_then(|b| b.events.iter().find(|e| e.event == event)) else {
@@ -147,8 +154,8 @@ impl ButtonRuntime {
                 },
                 ButtonAction::GoToNextState { object, wrap, .. } => self.step_state(doc, *object, true, *wrap),
                 ButtonAction::GoToPreviousState { object, wrap, .. } => self.step_state(doc, *object, false, *wrap),
-                ButtonAction::GoToPreviousView => self.view(self.cursor.checked_sub(1)).ok_or(SkipReason::NoView),
-                ButtonAction::GoToNextView => self.view(self.cursor.checked_add(1)).ok_or(SkipReason::NoView),
+                ButtonAction::GoToPreviousView => self.view(self.cursor.checked_sub(1), pages).ok_or(SkipReason::NoView),
+                ButtonAction::GoToNextView => self.view(self.cursor.checked_add(1), pages).ok_or(SkipReason::NoView),
                 ButtonAction::ViewZoom { view, .. } => Ok(Some(Effect::Zoom { view: *view })),
                 // `supported(Preview)` is false for Open File, so this arm only keeps the match whole.
                 ButtonAction::OpenFile { .. } => Err(SkipReason::Unsupported),
@@ -175,9 +182,10 @@ impl ButtonRuntime {
         Some(Some(Effect::GoToPage { page, zoom }))
     }
 
-    /// Move to the visit at `cursor` without recording a new one.
-    fn view(&mut self, cursor: Option<usize>) -> Option<Option<Effect>> {
-        let cursor = cursor.filter(|c| *c < self.history.len())?;
+    /// Move to the visit at `cursor` without recording a new one. A visit to a page deleted since
+    /// (one of `pages` no longer) is not a view to go to.
+    fn view(&mut self, cursor: Option<usize>, pages: usize) -> Option<Option<Effect>> {
+        let cursor = cursor.filter(|c| self.history.get(*c).is_some_and(|p| *p < pages))?;
         self.cursor = cursor;
         self.page = self.history[cursor];
         Some(Some(Effect::GoToPage { page: self.page, zoom: Zoom::Inherit }))
@@ -222,7 +230,8 @@ impl ButtonRuntime {
             }
         }
         json!({
-            "page": self.page,
+            // The current page may have been deleted since it was turned to.
+            "page": self.page.min(doc.page_count().saturating_sub(1)),
             "shown": shown,
             "states": states,
             "canGoBack": self.cursor > 0,
@@ -234,9 +243,9 @@ impl ButtonRuntime {
     /// its preview state. The document itself when the preview changes nothing.
     pub fn apply(&self, doc: &Arc<Document>) -> Arc<Document> {
         let differs = |it: &Item| (!self.is_shown(it) && !it.hidden) || self.state_of(it).is_some_and(|s| s != it.active_state);
-        // A document clone shares its spreads and stories; `update_items` copies only what it changes.
+        // A document clone shares its spreads and stories; `update_placed_items` copies only what it changes.
         let mut d = (**doc).clone();
-        let changed = d.update_items(differs, |it| {
+        let changed = d.update_placed_items(differs, |it| {
             if !self.is_shown(it) {
                 it.hidden = true;
             }

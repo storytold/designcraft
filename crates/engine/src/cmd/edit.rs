@@ -161,6 +161,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
         if !list.is_empty() {
+            let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &items));
             return s.edit(|d, sel| {
                 let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
@@ -169,8 +170,9 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 d.adjust_text_ranges(t.story, del, 0);
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
+                let mut ids = std::collections::HashMap::new();
                 let mut fresh = list.clone();
-                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories) {
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
                 for item in &mut fresh {
@@ -181,9 +183,12 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
                 d.adopt_item_styles_and_swatches(&items, &mut fresh);
+                let copies = fresh.clone();
                 let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
+                // Once anchored, the copies can take their retargeted button actions.
+                super::object::retarget_pasted_buttons(d, &items, &copies, &ids, &stories, &mut copy);
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
-                Ok(json!({"pos": end, "anchored": list.len()}))
+                Ok(super::object::with_dropped_actions(json!({"pos": end, "anchored": list.len()}), &copy))
             });
         }
     }
@@ -572,7 +577,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
                     let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off), &mut copy)?;
                     *sel = Selection::items(new.clone());
-                    Ok(with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
+                    Ok(super::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
                 })
             }
         ),
@@ -806,16 +811,8 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         let it = d.item_mut(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         it.content = designcraft_doc::Content::Group { items: kids };
         *sel = Selection::items(vec![target]);
-        Ok(with_dropped_actions(json!({"id": target.0, "items": new.len()}), &copy))
+        Ok(super::object::with_dropped_actions(json!({"id": target.0, "items": new.len()}), &copy))
     })
-}
-
-/// `result` with `droppedActions` when the pasted copies lost button actions.
-fn with_dropped_actions(mut result: Value, copy: &super::object::CopiedFieldNames) -> Value {
-    if let Some(fields) = result.as_object_mut().filter(|_| copy.dropped_actions() > 0) {
-        fields.insert("droppedActions".into(), json!(copy.dropped_actions()));
-    }
-    result
 }
 
 #[cfg(test)]

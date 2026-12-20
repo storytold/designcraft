@@ -269,6 +269,19 @@ fn anchor_rows(list: &Value) -> Vec<(u64, String)> {
     list.as_array().into_iter().flatten().filter_map(|a| Some((a["id"].as_u64()?, a["name"].as_str().unwrap_or("").to_owned()))).collect()
 }
 
+/// The text anchors of the document file at `path`, none when it can't be read. They are read once per version of
+/// the file (its modification time), not on every pass, so a save there or the file appearing reads them again.
+fn other_document_anchors(app: &mut DesignApp, ui: &Ui, path: &str) -> Vec<(u64, String)> {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let cache = ui.make_persistent_id(("interactive-button-anchors", path, modified));
+    if let Some(list) = ui.data(|d| d.get_temp::<Vec<(u64, String)>>(cache)) {
+        return list;
+    }
+    let list = app.session.execute("anchor.list", &json!({"path": path})).map(|v| anchor_rows(&v)).unwrap_or_default();
+    ui.data_mut(|d| d.insert_temp(cache, list.clone()));
+    list
+}
+
 /// Where focus goes on the pass after an add, a move or a delete.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PendingFocus {
@@ -324,6 +337,9 @@ struct ActionIds {
 /// What the Buttons section shows for the first selected object.
 struct ActionsView {
     item: ItemId,
+    /// `item` and the other selected buttons whose list for `event` is the one shown: a list edit
+    /// changes them together, as Add puts its action on every selected object.
+    peers: Vec<ItemId>,
     uid: u64,
     doc: Arc<designcraft_doc::Document>,
     doc_path: Option<String>,
@@ -474,6 +490,9 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
         *count = button.actions(e).len();
     }
     let rows = button.actions(event).to_vec();
+    let others = app.session.active().map(|d| d.selection.items.clone()).unwrap_or_default();
+    let same_list = |i: &ItemId| *i != id && doc.item(*i).and_then(|it| it.button.as_ref()).is_some_and(|b| b.actions(event) == rows.as_slice());
+    let peers: Vec<ItemId> = std::iter::once(id).chain(others.into_iter().filter(same_list)).collect();
     let selected = ui.data(|d| d.get_temp::<usize>(ids.row_state)).filter(|i| *i < rows.len()).or((!rows.is_empty()).then_some(0));
     let hidden = (item.button.is_some() || item.form_field.is_some()).then_some(item.hidden_until_triggered);
     let focus = ui.data(|d| d.get_temp::<PendingFocus>(ids.focus_state));
@@ -497,25 +516,14 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
     }
     let anchors = app.session.execute("anchor.list", &json!({})).map(|v| anchor_rows(&v)).unwrap_or_default();
     let documents: Vec<String> = app.session.documents().iter().filter(|d| d.uid != uid).filter_map(|d| d.path.clone()).collect();
-    // Another document's anchors are read from its file once per path, not on every pass.
+    // A path the export won't write (a network share or URL) is not read either: the row shows a missing target.
     let other = selected.and_then(|i| match &rows.get(i)?.action {
-        ButtonAction::GoToDestination { document, .. } if !document.is_empty() => Some(resolve_path(doc_path.as_deref(), document)),
+        ButtonAction::GoToDestination { document, .. } if !document.is_empty() && designcraft_doc::is_safe_file_path(document) => {
+            Some(resolve_path(doc_path.as_deref(), document))
+        }
         _ => None,
     });
-    let other_anchors = match other {
-        Some(path) => {
-            let cache = ui.make_persistent_id(("interactive-button-anchors", &path));
-            match ui.data(|d| d.get_temp::<Vec<(u64, String)>>(cache)) {
-                Some(list) => list,
-                None => {
-                    let list = app.session.execute("anchor.list", &json!({"path": path})).map(|v| anchor_rows(&v)).unwrap_or_default();
-                    ui.data_mut(|d| d.insert_temp(cache, list.clone()));
-                    list
-                }
-            }
-        }
-        None => Vec::new(),
-    };
+    let other_anchors = other.map(|path| other_document_anchors(app, ui, &path)).unwrap_or_default();
 
     let editable = InteractiveFields::editable(ui);
     // A change made elsewhere (a script, Undo) while focus is away from the list is said through the live region.
@@ -544,6 +552,7 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
     let settings = InteractiveFields::new(app, ui, ("button-action", id.0, event.id(), selected, kind));
     let mut v = ActionsView {
         item: id,
+        peers,
         uid,
         doc: doc.clone(),
         doc_path,
@@ -1023,12 +1032,22 @@ fn add_params(v: &ActionsView, kind: &str) -> Value {
     Value::Object(p)
 }
 
-/// `params` with the row it edits: the item, the event and the row's index.
+/// `params` with the buttons a list edit changes: `id` for the shown object alone, else `ids` for it and the
+/// selected buttons that hold the same list ([`ActionsView::peers`]).
+fn with_buttons(peers: &[ItemId], mut params: serde_json::Map<String, Value>) -> Value {
+    let (key, ids) = match peers {
+        [one] => ("id", json!(one.0)),
+        _ => ("ids", json!(peers.iter().map(|i| i.0).collect::<Vec<_>>())),
+    };
+    params.insert(key.into(), ids);
+    Value::Object(params)
+}
+
+/// `params` with the row it edits: the buttons, the event and the row's index.
 fn row_params(v: &ActionsView, index: usize, mut params: serde_json::Map<String, Value>) -> Value {
-    params.insert("id".into(), json!(v.item.0));
     params.insert("event".into(), json!(v.event.id()));
     params.insert("index".into(), json!(index));
-    Value::Object(params)
+    with_buttons(&v.peers, params)
 }
 
 /// Runs the edits the Buttons section asked for, then sets where focus and the selected row go next.
@@ -1055,7 +1074,7 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                 }
                 Err(e) => app.status_error("Buttons", e),
             },
-            ActionEdit::Remove(i) => match app.run("button.removeAction", json!({"id": v.item.0, "event": v.event.id(), "index": i})) {
+            ActionEdit::Remove(i) => match app.run("button.removeAction", row_params(v, i, serde_json::Map::new())) {
                 Ok(_) if i + 1 < n => {
                     row = Some(Some(i));
                     focus = Some(PendingFocus::Row(i));
@@ -1067,7 +1086,11 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                 Err(e) => app.status_error("Buttons", e),
             },
             ActionEdit::Move(from, to) => {
-                match app.run("button.moveAction", json!({"id": v.item.0, "event": v.event.id(), "from": from, "to": to})) {
+                let mut params = serde_json::Map::new();
+                params.insert("event".into(), json!(v.event.id()));
+                params.insert("from".into(), json!(from));
+                params.insert("to".into(), json!(to));
+                match app.run("button.moveAction", with_buttons(&v.peers, params)) {
                     Ok(_) => {
                         let to = to.min(n.saturating_sub(1));
                         row = Some(Some(to));
@@ -1077,8 +1100,9 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                 }
             }
             ActionEdit::Toggle(i, on) => {
-                let params = json!({"id": v.item.0, "event": v.event.id(), "index": i, "enabled": on});
-                if let Err(e) = app.run("button.editAction", params) {
+                let mut params = serde_json::Map::new();
+                params.insert("enabled".into(), json!(on));
+                if let Err(e) = app.run("button.editAction", row_params(v, i, params)) {
                     app.status_error("Buttons", e);
                 }
             }
@@ -1088,7 +1112,7 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                 }
             }
             ActionEdit::Document(i, path, zoom) => {
-                let (item, event, doc_path) = (v.item.0, v.event.id(), v.doc_path.clone());
+                let (peers, event, doc_path) = (v.peers.clone(), v.event.id(), v.doc_path.clone());
                 // The first anchor of the other document is the default; the Anchor menu then lists them all.
                 let set = move |app: &mut DesignApp, path: String| {
                     let anchors =
@@ -1096,10 +1120,9 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                     let name = anchors.ok().and_then(|a| a.into_iter().next()).map(|(_, n)| n).unwrap_or_default();
                     let action = ButtonAction::GoToDestination { anchor: 0, document: path, anchor_name: name, zoom };
                     let mut params = action_params(&action);
-                    params.insert("id".into(), json!(item));
                     params.insert("event".into(), json!(event));
                     params.insert("index".into(), json!(i));
-                    if let Err(e) = app.run("button.editAction", Value::Object(params)) {
+                    if let Err(e) = app.run("button.editAction", with_buttons(&peers, params)) {
                         app.status_error("Buttons", e);
                     }
                 };
@@ -1117,11 +1140,39 @@ fn apply_actions(app: &mut DesignApp, ui: &Ui, v: &ActionsView, edits: Vec<Actio
                 }
             }
             ActionEdit::ChooseFile(index) => {
-                let (item, event) = (v.item.0, v.event.id());
+                let (peers, event) = (v.peers.clone(), v.event.id());
+                let (item, shown_event, row_state, focus_state) = (v.item, v.event, v.ids.row_state, v.ids.focus_state);
+                // A new action goes on the objects selected now, not on what is selected when the dialog closes.
+                let selection: Vec<u64> = app.session.active().map(|d| d.selection.items.iter().map(|i| i.0).collect()).unwrap_or_default();
                 let asked = app.ask_open("openFile", crate::app::file_dialogs::Bound::Document, move |app, path| {
                     let r = match index {
-                        Some(i) => app.run("button.editAction", json!({"id": item, "event": event, "index": i, "action": "openFile", "path": path})),
-                        None => app.run("button.addAction", json!({"event": event, "action": "openFile", "path": path})),
+                        Some(i) => {
+                            let mut params = serde_json::Map::new();
+                            params.insert("event".into(), json!(event));
+                            params.insert("index".into(), json!(i));
+                            params.insert("action".into(), json!("openFile"));
+                            params.insert("path".into(), json!(path));
+                            app.run("button.editAction", with_buttons(&peers, params))
+                        }
+                        None => {
+                            let r = app.run("button.addAction", json!({"ids": selection, "event": event, "action": "openFile", "path": path}));
+                            // The new action, last in the list, is selected and takes focus, as after "+".
+                            let count = app
+                                .session
+                                .active()
+                                .and_then(|d| d.doc.item(item))
+                                .and_then(|it| it.button.as_ref())
+                                .map_or(0, |b| b.actions(shown_event).len());
+                            if r.is_ok()
+                                && let (Some(ctx), Some(last)) = (app.egui_ctx.clone(), count.checked_sub(1))
+                            {
+                                ctx.data_mut(|d| {
+                                    d.insert_temp(row_state, last);
+                                    d.insert_temp(focus_state, PendingFocus::Row(last));
+                                });
+                            }
+                            r
+                        }
                     };
                     if let Err(e) = r {
                         app.status_error("Buttons", e);

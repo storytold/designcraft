@@ -199,6 +199,8 @@ fn add_form_fields(
     let fields = crate::forms::collect(doc, sheets);
     let media = if opts.media { crate::forms::collect_media(doc, sheets) } else { Vec::new() };
     let buttons = interactive && crate::forms::actions::any(doc, sheets);
+    // The button pass also hides the widgets of form fields that start hidden.
+    let actions = buttons || (interactive && crate::forms::actions::any_hidden_field(doc, sheets));
     if fields.is_empty() && media.is_empty() && !buttons {
         return true;
     }
@@ -209,7 +211,7 @@ fn add_form_fields(
     match crate::forms::add_fields(&*bytes, &fields, &media) {
         Some((b, widgets)) => {
             *bytes = b;
-            if buttons {
+            if actions {
                 let placed: Vec<_> = crate::forms::field_ids(doc, sheets)
                     .into_iter()
                     .zip(&fields)
@@ -218,7 +220,9 @@ fn add_form_fields(
                     .collect();
                 match crate::forms::actions::add(bytes, doc, cache, sheets, &placed) {
                     Some(b) => *bytes = b,
-                    None => warnings.push("button actions couldn't be added to this PDF".into()),
+                    // The pages drew buttons with no link and their targets behind optional content:
+                    // the export is redone with links, and that pass warns.
+                    None => return false,
                 }
             }
             true

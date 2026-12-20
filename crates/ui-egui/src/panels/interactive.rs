@@ -1786,16 +1786,22 @@ mod ui223_object_states_forms_tests {
         key_mod(&mut h, Key::A, Modifiers::COMMAND);
         event(&mut h, Event::Text("3".to_owned()));
         key(&mut h, Key::Enter);
-        last(&h, "button.editAction", json!({"id": a.0, "event": "releaseOrTap", "index": 4, "action": "page", "page": 2, "zoom": "inherit"}));
+        last(
+            &h,
+            "button.editAction",
+            json!({"ids": [a.0, b.0], "event": "releaseOrTap", "index": 4, "action": "page", "page": 2, "zoom": "inherit"}),
+        );
         assert_eq!(actions_of(&h, a).last(), Some(&ButtonAction::GoToPage { page: 2, zoom: Zoom::Inherit }));
+        assert_eq!(actions_of(&h, a), actions_of(&h, b), "an edit changes every selected object that holds the list");
         choose(&mut h, "Add Action", "Go To URL");
         last(&h, "button.addAction", json!({"event": "releaseOrTap", "action": "url", "url": "https://"}));
         assert_eq!(actions_of(&h, b).last(), Some(&ButtonAction::GoToUrl { url: "https://".to_owned() }));
         let before = undo(&h);
         click(&mut h, "Delete Selected Action");
-        last(&h, "button.removeAction", json!({"id": a.0, "event": "releaseOrTap", "index": 5}));
+        last(&h, "button.removeAction", json!({"ids": [a.0, b.0], "event": "releaseOrTap", "index": 5}));
         assert_eq!(undo(&h), before + 1);
         assert_eq!(actions_of(&h, a).len(), 5);
+        assert_eq!(actions_of(&h, a), actions_of(&h, b), "a delete changes every selected object that holds the list");
         no_replay(&mut h);
     }
 

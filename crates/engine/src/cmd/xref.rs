@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Anchors",
             [],
             None,
-            "{path?: a .designcraft file whose anchors to list (read without opening it; default the active document)} → [{id, name, story, pos, page}]",
+            "{path?: a .designcraft file whose anchors to list (read without opening it; a relative or local absolute path, no network share or URL; default the active document)} → [{id, name, story, pos, page}]",
             super::always,
             list_anchors
         ),
@@ -162,6 +162,11 @@ fn list_anchors(s: &mut Session, p: &Value) -> Result<Value> {
         // Another file (a Go To Destination in another document): read through the automation read roots, and
         // laid out on a cache of its own, so the session's caches stay this session's documents'.
         Some(path) => {
+            // A stored Go To Destination path comes from the document: one naming a network share would make
+            // the app contact that host.
+            if !designcraft_doc::is_safe_file_path(path) {
+                return Err(bad("anchor.list", "`path` must be a relative path or a local absolute path"));
+            }
             let bytes = crate::io::read_file(path).map_err(crate::EngineError::Other)?;
             let d = std::sync::Arc::new(super::from_bytes(&bytes)?);
             let index = designcraft_compose::Cache::new().xref_index(&d);

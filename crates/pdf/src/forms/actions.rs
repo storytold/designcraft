@@ -1,5 +1,6 @@
 //! Interactive PDF buttons: each button becomes a push-button field whose widgets carry the
-//! button's actions in event dictionaries (`/AA`), and form-field widgets get the same. krilla
+//! button's release actions as their `/A` and the other events' in event dictionaries (`/AA`), and
+//! form-field widgets get the same. krilla
 //! writes neither widgets nor these action kinds, so they go into an incremental update written
 //! through craft-pdf's object layer.
 
@@ -22,6 +23,8 @@ const HIDDEN: i64 = 2;
 const MAX_PAGE_DEPTH: usize = 64;
 
 /// Each widget event key with the events whose actions it runs, in order. Tap has no PDF event.
+/// The release chain (`U`) is written as the widget's `/A`, the action every viewer runs for a
+/// push button; some run `/AA` entries only when they are scripts.
 const EVENT_KEYS: [(&str, &[ButtonEvent]); 6] = [
     ("U", &[ButtonEvent::ReleaseOrTap, ButtonEvent::Release]),
     ("D", &[ButtonEvent::Click]),
@@ -54,32 +57,38 @@ fn exported_actions(button: &Button) -> impl Iterator<Item = (ButtonEvent, &Butt
         .flat_map(|e| e.actions.iter().filter(|a| a.enabled && a.action.supported(ExportTarget::Pdf)).map(move |a| (e.event, &a.action)))
 }
 
-/// The action a non-interactive PDF keeps as a link annotation: the first enabled page or URL
-/// action on release.
-pub(crate) fn link_action(button: &Button) -> Option<&ButtonAction> {
+/// The action a non-interactive PDF keeps as a link annotation for `button` drawn on sheet
+/// `sheet`: the first enabled release page or URL action that resolves there (a skipped one lets
+/// the next run), with the sheet a page action goes to (`None` for a URL).
+pub(crate) fn link_action<'b>(doc: &Document, sheets: &[Sheet], sheet: usize, button: &'b Button) -> Option<(&'b ButtonAction, Option<usize>)> {
     use ButtonAction as A;
-    button.release_actions().find(|a| {
-        matches!(
-            a,
-            A::GoToPage { .. }
-                | A::GoToFirstPage { .. }
-                | A::GoToLastPage { .. }
-                | A::GoToNextPage { .. }
-                | A::GoToPreviousPage { .. }
-                | A::GoToUrl { .. }
-        )
+    let total = doc.page_count();
+    let here = sheets.get(sheet).and_then(|sh| sheet_page(doc, sh));
+    button.release_actions().find_map(|a| {
+        let page = match a {
+            A::GoToUrl { url } => return designcraft_doc::is_safe_link_url(url).then_some((a, None)),
+            A::GoToPage { page, .. } => Some(*page),
+            A::GoToFirstPage { .. } => Some(0),
+            A::GoToLastPage { .. } => total.checked_sub(1),
+            A::GoToNextPage { .. } => here.map(|h| h + 1).filter(|p| *p < total),
+            A::GoToPreviousPage { .. } => here.and_then(|h| h.checked_sub(1)),
+            _ => return None,
+        };
+        let target = page.and_then(|p| crate::links::sheet_of_page(doc, sheets, p))?;
+        Some((a, Some(target)))
     })
 }
 
 /// The enabled button actions of the exported pages a non-interactive PDF leaves out: all but
-/// the one each button keeps as a link. Those [`designcraft_doc::button_issues`] lists for PDF
-/// (unsupported or broken) are not counted: the export reports each of them on its own.
+/// the one each button keeps as a link (where it is first drawn). Those
+/// [`designcraft_doc::button_issues`] lists for PDF (unsupported or broken) are not counted: the
+/// export reports each of them on its own.
 pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
     let issues: HashSet<(ItemId, ButtonEvent, usize)> =
         designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect();
     let mut seen = HashSet::new();
     let mut n = 0usize;
-    visit(doc, sheets, |_, _, it| {
+    visit(doc, sheets, |sheet, _, it| {
         let Some(b) = &it.button else { return };
         if !seen.insert(it.id) {
             return;
@@ -90,7 +99,7 @@ pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
             .flat_map(|e| e.actions.iter().enumerate().map(move |(i, a)| (e.event, i, a)))
             .filter(|(event, i, a)| a.enabled && !issues.contains(&(it.id, *event, *i)))
             .count();
-        let linked = usize::from(it.form_field.is_none() && link_action(b).is_some());
+        let linked = usize::from(it.form_field.is_none() && link_action(doc, sheets, sheet, b).is_some());
         n += enabled.saturating_sub(linked);
     });
     n
@@ -100,6 +109,14 @@ pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
 pub(crate) fn any(doc: &Document, sheets: &[Sheet]) -> bool {
     let mut found = false;
     visit(doc, sheets, |_, _, it| found |= it.button.is_some());
+    found
+}
+
+/// Whether the exported pages hold a form field that is hidden until triggered, whose widget the
+/// button pass hides.
+pub(crate) fn any_hidden_field(doc: &Document, sheets: &[Sheet]) -> bool {
+    let mut found = false;
+    visit(doc, sheets, |_, _, it| found |= it.form_field.is_some() && it.hidden_until_triggered);
     found
 }
 
@@ -276,7 +293,8 @@ impl Targets<'_> {
             A::GoToDestination { anchor, document, zoom, .. } if document.is_empty() => {
                 page(self.cache.xref_index(self.doc).page_index(*anchor), zoom)
             }
-            A::GoToDestination { document, anchor_name, .. } => {
+            // A network share or URL could make the reader's viewer contact an attacker, as for Open File.
+            A::GoToDestination { document, anchor_name, .. } if designcraft_doc::is_safe_file_path(document) => {
                 // A named destination of the other document's PDF; its first page without a name.
                 let dest = if anchor_name.is_empty() {
                     Object::Array(vec![Object::Int(0), Object::name("XYZ"), Object::Null, Object::Null, Object::Null])
@@ -285,6 +303,7 @@ impl Targets<'_> {
                 };
                 vec![action("GoToR", [("F", Object::String(PdfString::literal(exported_pdf_path(document).as_bytes()))), ("D", dest)])]
             }
+            A::GoToDestination { .. } => Vec::new(),
             A::ShowHide { targets } => targets
                 .iter()
                 .filter(|t| t.id != own)
@@ -327,9 +346,12 @@ impl Targets<'_> {
         }
     }
 
-    /// The event dictionary of a widget of item `own` on sheet `sheet`: per event key, the first
-    /// action written, with the rest following it in `/Next`. Empty when nothing is written.
-    fn events(&self, button: &Button, own: ItemId, sheet: usize) -> Dict {
+    /// The release action and the event dictionary of a widget of item `own` on sheet `sheet`:
+    /// per event key, the first action written, with the rest following it in `/Next`. The release
+    /// chain is the first value (see [`EVENT_KEYS`]); nothing written leaves it `None` and the
+    /// dictionary empty.
+    fn events(&self, button: &Button, own: ItemId, sheet: usize) -> (Option<Dict>, Dict) {
+        let mut release = None;
         let mut aa = Dict::new();
         for (key, events) in EVENT_KEYS {
             let mut chain: Vec<Dict> = Vec::new();
@@ -345,9 +367,13 @@ impl Targets<'_> {
             if !chain.is_empty() {
                 first.set("Next", Object::Array(chain.into_iter().map(Object::Dict).collect()));
             }
-            aa.set(key, Object::Dict(first));
+            if key == "U" {
+                release = Some(first);
+            } else {
+                aa.set(key, Object::Dict(first));
+            }
         }
-        aa
+        (release, aa)
     }
 }
 
@@ -376,7 +402,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
             None => buttons.push((it, vec![(pi, r)])),
         }
     });
-    let field_actions = fields.iter().any(|(id, _, _)| items.get(id).is_some_and(|it| it.button.is_some()));
+    let field_actions = fields.iter().any(|(id, _, _)| items.get(id).is_some_and(|it| it.button.is_some() || it.hidden_until_triggered));
     if buttons.is_empty() && !field_actions {
         return Some(pdf.to_vec());
     }
@@ -387,7 +413,8 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
     let pages = page_refs(&file, &catalog)?;
 
     // Field names: form fields keep theirs; a button takes its own name, made unique among the
-    // fields and the other buttons.
+    // fields and the other buttons. A period in `/T` separates the levels of the field hierarchy,
+    // so a viewer would look for a Hide target named "a.b" as field "b" under "a": it becomes "_".
     let mut names: HashMap<ItemId, String> = HashMap::new();
     let mut taken: HashSet<String> = HashSet::new();
     for (id, _, _) in fields {
@@ -397,7 +424,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
         }
     }
     for (it, _) in &buttons {
-        let base = if it.name.trim().is_empty() { "Button".to_string() } else { it.name.clone() };
+        let base = if it.name.trim().is_empty() { "Button".to_string() } else { it.name.replace('.', "_") };
         let mut name = base.clone();
         let mut n = 2;
         while taken.contains(&name) {
@@ -453,7 +480,10 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
             let mut ap = Dict::new();
             ap.set("N", Object::Ref(appearance));
             w.set("AP", Object::Dict(ap));
-            let aa = targets.events(button, it.id, *sheet);
+            let (release, aa) = targets.events(button, it.id, *sheet);
+            if let Some(release) = release {
+                w.set("A", Object::Dict(release));
+            }
             if !aa.is_empty() {
                 w.set("AA", Object::Dict(aa));
             }
@@ -473,12 +503,15 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
     // Form-field widgets get their events, and start hidden when hidden until triggered.
     for (id, sheet, widget) in fields {
         let Some(it) = items.get(id) else { continue };
-        let aa = it.button.as_ref().map(|b| targets.events(b, *id, *sheet)).unwrap_or_default();
-        if aa.is_empty() && !it.hidden_until_triggered {
+        let (release, aa) = it.button.as_ref().map(|b| targets.events(b, *id, *sheet)).unwrap_or_default();
+        if release.is_none() && aa.is_empty() && !it.hidden_until_triggered {
             continue;
         }
         let hidden = it.hidden_until_triggered;
         file.update_dict(ObjRef::new(*widget, 0), |w| {
+            if let Some(release) = release {
+                w.set("A", Object::Dict(release));
+            }
             if !aa.is_empty() {
                 w.set("AA", Object::Dict(aa));
             }
