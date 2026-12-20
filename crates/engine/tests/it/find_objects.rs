@@ -87,4 +87,9 @@ fn stroke_type_fields_are_found_and_changed() {
         s.execute("find.changeObjects", &json!({"attrs": {"stroke.kind": "dashed"}, "change": {"attrs": {"stroke.type.pattern": [4, 1]}}})).unwrap();
     assert_eq!(r["changed"], 1);
     assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern": [4, 1]}})), vec![frames[0].clone()]);
+    // A path to one length goes past the sample pattern's end, and matches only strokes that have that length.
+    s.execute("selection.set", &json!({"ids": [frames[0]]})).unwrap();
+    s.execute("object.stroke", &json!({"type": {"kind": "dashed", "pattern": [4, 1, 5, 2]}})).unwrap();
+    assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern.2": 5}})), vec![frames[0].clone()]);
+    assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern.0": 4}})), vec![frames[0].clone()], "solid strokes have no pattern");
 }
