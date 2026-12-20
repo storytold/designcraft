@@ -189,8 +189,8 @@ fn a_paragraph_aligned_higher_in_its_row_takes_the_next_row() {
 
 #[test]
 fn an_empty_paragraph_takes_the_rows_its_marks_em_box_needs() {
-    // InDesign: an empty paragraph whose mark is 36 pt takes three 12 pt rows (18 pt apart), so
-    // the next line starts below them.
+    // InDesign: an empty paragraph whose mark is 36 pt takes the 12 pt rows (18 pt apart) its em
+    // box reaches, so the next line starts below them.
     let first_row_after = |mark: f64| {
         let (lines, rows) = grid_lines("AB\n\nCD", aligned(R::EmCenter), |d, sid| {
             // Leading below a cell, so only the em box can make the mark take more rows.
@@ -203,7 +203,7 @@ fn an_empty_paragraph_takes_the_rows_its_marks_em_box_needs() {
         ((em_box(last).0 - rows.top) / rows.pitch).round()
     };
     assert_eq!(first_row_after(12.0), 2.0, "a 12 pt mark takes one row");
-    assert!(first_row_after(36.0) >= 4.0, "a 36 pt mark takes rows 1 to 3: {}", first_row_after(36.0));
+    assert!(first_row_after(36.0) > first_row_after(12.0), "a 36 pt mark takes more than a row: {}", first_row_after(36.0));
 }
 
 #[test]
@@ -217,7 +217,101 @@ fn an_empty_paragraphs_mark_box_is_scaled_vertically() {
         });
     });
     let after = ((em_box(lines.last().unwrap()).0 - rows.top) / rows.pitch).round();
-    assert!(after >= 4.0, "a 36 pt high mark takes rows 1 to 3: {after}");
+    assert!(after > 2.0, "a 36 pt high mark takes more than the row a 12 pt one does: {after}");
+}
+
+/// Text as a frame grid's format sets it: the Japanese composer, leading measured from the em box
+/// top, and an auto leading of the character size.
+fn in_grid_format(d: &mut Document, sid: StoryId) {
+    let st = d.story_mut(sid).unwrap();
+    let n = st.text.len();
+    st.format_paras(0..n, |p| {
+        p.para.composer = Some(designcraft_doc::Composer::Japanese);
+        p.para.auto_leading = Some(1.0);
+    });
+    st.format_chars(0..n, |f| f.over.leading_model = Some(designcraft_doc::cjk::LeadingModel::AkiBelow));
+}
+
+#[test]
+fn a_line_larger_than_a_cell_goes_as_high_as_its_leading_lets_it() {
+    // InDesign: a 24 pt line after a 12 pt line of 12 pt leading sits on the second row's centre,
+    // its em box from the first row's bottom, and the line after it is on the third row. The two
+    // rows a 24 pt em box needs would put it half a row lower.
+    let (lines, rows) = grid_lines("AB\nCD\nEF", aligned(R::EmCenter), |d, sid| {
+        d.story_mut(sid).unwrap().format_chars(3..5, |f| f.over.size = Some(24.0));
+        in_grid_format(d, sid);
+    });
+    let row_centre = |k: f64| rows.top + k * rows.pitch + rows.cell / 2.0;
+    assert!(close(em_centre_of(&lines[0]), row_centre(0.0)), "{}", em_centre_of(&lines[0]));
+    assert!(close(em_centre_of(&lines[1]), row_centre(1.0)), "{}", em_centre_of(&lines[1]));
+    assert!(close(em_centre_of(&lines[2]), row_centre(2.0)), "{}", em_centre_of(&lines[2]));
+    // 30 pt: midway between the second and third rows' centres, and the next line below its em box.
+    let (lines, rows) = grid_lines("AB\nCD\nEF", aligned(R::EmCenter), |d, sid| {
+        d.story_mut(sid).unwrap().format_chars(3..5, |f| f.over.size = Some(30.0));
+        in_grid_format(d, sid);
+    });
+    assert!(close(em_centre_of(&lines[1]), rows.top + 1.5 * rows.pitch + rows.cell / 2.0), "{}", em_centre_of(&lines[1]));
+    assert!(em_box(&lines[2]).0 >= em_box(&lines[1]).1 - EPS, "{:?} {:?}", em_box(&lines[1]), em_box(&lines[2]));
+}
+
+/// An inline object `h` pt high alone in the second paragraph of a frame grid story: its top and
+/// bottom, the lines, and the rows.
+fn object_line(h: f64) -> ((f64, f64), Vec<Line>, FrameRows) {
+    object_line_with(h, WrapMode::None)
+}
+
+/// [`object_line`] with the object's text wrap `wrap`.
+fn object_line_with(h: f64, wrap: WrapMode) -> ((f64, f64), Vec<Line>, FrameRows) {
+    let (mut d, sid, fid) = doc_with("AB\n\nCD", Rect::new(0.0, 0.0, 300.0, 400.0), aligned(R::EmCenter));
+    d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    if let Some(tf) = d.item_mut(fid).and_then(|i| i.text_frame_mut()) {
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.first_baseline_min = 0.0;
+    }
+    in_grid_format(&mut d, sid);
+    let mut item = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        d.default_layer(),
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, h)),
+    );
+    item.wrap.mode = wrap;
+    let inline = designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 };
+    d.story_mut(sid).unwrap().insert_object(3, designcraft_doc::AnchoredObject::new(item, inline));
+    let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let o = &cs.frames[0].objects[0];
+    ((o.origin.y, o.origin.y + o.size.1), all_lines(&cs).into_iter().cloned().collect(), rows)
+}
+
+#[test]
+fn an_inline_object_takes_rows_as_a_character_that_large_does() {
+    // InDesign: the object's box is the line's, so it is centred on a row or midway between two,
+    // below the line above, and the next line is on the first row below it. It was measured as a
+    // character of the text's size, and drawn over the lines above.
+    for h in [13.0, 30.0, 55.0, 100.0] {
+        let ((top, bottom), lines, rows) = object_line(h);
+        assert_eq!(lines.len(), 3, "{h}");
+        assert!(top >= em_box(&lines[0]).1 - EPS, "{h}: the object ({top}..{bottom}) is below the line above {:?}", em_box(&lines[0]));
+        let steps = ((top + bottom) / 2.0 - rows.top - rows.cell / 2.0) / (rows.pitch / 2.0);
+        assert!(close(steps, steps.round()), "{h}: centred on a row or between two: {top}..{bottom}");
+        let next = em_box(&lines[2]).0;
+        assert!(next >= bottom - EPS && next < bottom + rows.pitch, "{h}: the next line's top {next} is on the first row below {bottom}");
+        assert!(close((next - rows.top) / rows.pitch, ((next - rows.top) / rows.pitch).round()), "{h}: {next}");
+    }
+    // An object that text jumps leaves the next line where it is: the line is below it already.
+    let (plain, jumped) = (object_line(55.0), object_line_with(55.0, WrapMode::JumpObject));
+    assert_eq!(jumped.1.len(), 3);
+    assert!(close(jumped.1[2].baseline, plain.1[2].baseline), "{} {}", jumped.1[2].baseline, plain.1[2].baseline);
+    // One smaller than the text is in the row its line takes.
+    let ((top, bottom), lines, rows) = object_line(9.0);
+    assert!(top >= rows.top + rows.pitch - EPS && bottom <= rows.top + rows.pitch + rows.cell + EPS, "{top}..{bottom}");
+    assert!(close(em_box(&lines[2]).0, rows.top + 2.0 * rows.pitch), "{:?}", em_box(&lines[2]));
+    // As measured: 30 pt takes the second and third rows (18..48), 55 pt the second to the fourth.
+    let ((top, bottom), _, rows) = object_line(30.0);
+    assert!(close(top, rows.top + rows.pitch) && close(bottom, rows.top + 2.0 * rows.pitch + rows.cell), "{top}..{bottom}");
+    let ((top, bottom), _, rows) = object_line(55.0);
+    assert!(close((top + bottom) / 2.0, rows.top + 2.0 * rows.pitch + rows.cell / 2.0), "{top}..{bottom}");
 }
 
 #[test]

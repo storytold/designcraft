@@ -2781,8 +2781,17 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         span,
                         at_reference: f.frame_grid.is_some(),
                     };
-                    let (y, end) = grid::place((g_start, inc), pp.grid_reference, band);
+                    let auto = f.frame_grid.filter(|_| n == 0 && !block);
+                    let place = if auto.is_some() { grid::place_auto } else { grid::place };
+                    let (y, end) = place((g_start, inc), pp.grid_reference, band);
                     let end = end - row_shift;
+                    // A band of fewer rows than the em box needs still keeps the next line below
+                    // that box: the first row at or below its bottom.
+                    let end = auto.map_or(end, |rows| {
+                        let bottom = y - r + reference_offset(designcraft_doc::cjk::CharacterAlignment::EmBottom);
+                        let below = rows.top + ((bottom - rows.top) / inc - 1e-6).ceil() * inc;
+                        if below.is_finite() { end.max(below) } else { end }
+                    });
                     baseline = y - r;
                     grid_end = Some(end);
                     if block {
@@ -2795,7 +2804,14 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         natural = baseline;
         let snap = |y: f64| grid.map_or(y, |(_, inc)| on_grid + ((y - on_grid) / inc - 1e-6).ceil().max(0.0) * inc);
         if !f.exclusions.is_empty() || f.outline.is_some() {
-            let jump = cur.jump(f, advance, asc, tops);
+            // The line's own leading: under "aki below" the advance is the leading of the line
+            // above, and a line after a taller one (an inline object, with its wrap) is no taller
+            // for it.
+            let own_lead = match cur.aki_below {
+                Some(aki) if cur.last_baseline.is_some() => advance - aki + ordinary_lead,
+                _ => advance,
+            };
+            let jump = cur.jump(f, own_lead, asc, tops);
             let line_start = glyphs.get(s).map_or(range_start, |g| g.byte);
             // How wide a segment of a shaped frame must be to hold the rest of the paragraph (see
             // `free_slots`). A drop cap's indent is the breaker's to add, so its lines keep the
@@ -5911,8 +5927,21 @@ fn em_box_top(face: &designcraft_fonts::FontFace, size: f64) -> f64 {
 /// (`hhea` 1160 and -288 in Noto CJK and Shippori Mincho) have other proportions than its em box
 /// (880 and -120), and a line aligned by them sat 0.08 em too high. A font without one is placed
 /// by its ascender and descender proportions.
+///
+/// An inline object larger than the text it is in has its own box, from its top to its bottom: it
+/// is measured as a character that large is (InDesign, observed black-box). A smaller one is
+/// measured as a character of the text.
 fn cjk_em_box(g: &Glyph) -> (f64, f64) {
-    em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
+    inline_object_box(g).unwrap_or_else(|| em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent))
+}
+/// The box of an inline anchored object larger than its text, relative to its line's baseline
+/// (y down), for the glyph that stands for one ([`shape`] gives it the object's width and extents).
+fn inline_object_box(g: &Glyph) -> Option<(f64, f64)> {
+    (g.ch == designcraft_doc::OBJECT_MARK && g.adv > 0.0 && g.ascent + g.descent > g.size).then_some((-g.ascent, g.descent))
+}
+/// What says which of a line's glyphs is its largest: a character's size, an inline object's height.
+fn line_measure(g: &Glyph) -> f64 {
+    inline_object_box(g).map_or(g.size, |(top, bottom)| bottom - top)
 }
 /// An em box `height` tall relative to the baseline: where `face` declares its ideographic em
 /// box, else placed by the `ascent` and `descent` proportions (see [`cjk_em_box`]).
@@ -5967,7 +5996,7 @@ fn cjk_alignment_shift(g: &Glyph, reference: &Glyph) -> f64 {
 /// larger label must not set a different reference and move the next line by the difference.
 fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingModel) {
     use designcraft_doc::cjk::LeadingModel as L;
-    let text = line.iter().filter(|g| !g.list_label).max_by(|a, b| a.size.total_cmp(&b.size));
+    let text = line.iter().filter(|g| !g.list_label).max_by(|a, b| line_measure(a).total_cmp(&line_measure(b)));
     let Some(g) = text.or_else(|| line.iter().max_by(|a, b| a.size.total_cmp(&b.size))) else { return (0.0, L::Roman) };
     (leading_reference(g.leading_model, cjk_em_box(g)), g.leading_model)
 }

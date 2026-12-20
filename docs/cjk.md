@@ -1,6 +1,6 @@
 # CJK typesetting plan
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-18 · **Change:** minor (frame grid rows for grid alignment) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-21 · **Change:** trivial (frame grid rows of an inline object) · **Target:** Adobe InDesign 2026
 
 Goal: the Chinese, Japanese and Korean typesetting that InDesign offers with its East Asian
 feature set (the "Japanese/CJK" feature set, `Feature Set Locale Setting` 257), so that a
@@ -297,6 +297,7 @@ Each follows what an InDesign user expects.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-21 | trivial | Frame grids: an inline object larger than its text is measured by its own box (rows, leading); a line larger than a cell takes the fewest rows that put it where its leading reaches (InDesign, observed) |
 | 2026-12-18 | trivial | Frame grids: Bottom and Justify end on the last row, descenders below the frame (InDesign, observed) |
 | 2026-12-18 | trivial | Frame grids: split sub-columns start after the rows above them; an empty last line of a paragraph-gyoudori block measures from its mark; the first-baseline minimum, Justify and type on a path noted; differences from InDesign for a first-baseline minimum recorded (observed) |
 | 2026-11-29 | trivial | Mojikumi spaces a tate-chu-yoko group as one ideograph, from InDesign observed black-box (#2104) |
