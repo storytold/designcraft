@@ -101,6 +101,15 @@ pub fn specs() -> Vec<CommandSpec> {
             unlink::unlink
         ),
         cmd!(query "links.summary", "Link Summary", [], None, "{} → {missing: [{asset, name}], modified: [{asset, name} | {story, name}], checking: n} — by the statuses of links.list; an auto-embedded graphic whose file is missing isn't listed", has_doc, unlink::summary),
+        cmd!(
+            on_document_change(|_, _| None) "links.findMissing",
+            "Find Missing Links",
+            ["Window", "Links"],
+            None,
+            "{dirs?: [folder] (default: the document's folder, then the folders of its OK links, at most 8; none for an unsaved document), found?: [{asset, path}] (a background search's hits: skips the search; each graphic must still be missing and each file readable), preserveDimensions?: bool (as in links.relink)} → {relinked: [{asset, name, path}], notFound: [names], failed: [{name, error}], truncated} — looks for each missing graphic by its file name in the folder trees (20 000 files each); a file counts when it is a regular file this session may read with the recorded size and bytes (a link that recorded neither is found by name); every hit is relinked in one undo step with the size and layer-options rules of links.relink; nothing found leaves the document untouched. A folder outside the automation read roots is refused. Not on the web",
+            has_doc,
+            search::find_missing
+        ),
         cmd!(noundo "links.goTo", "Go To Link", ["Window", "Links"], None, "{exactly one of asset: id | item: id | story: id} — selects all frames showing an asset, one placed graphic, or the linked text", has_doc, |s, p| {
             let selector = link_selector(p, "links.goTo")?;
             let st = s.doc_mut()?;
@@ -2036,8 +2045,11 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 mod others;
+mod search;
 mod size;
 mod unlink;
+
+pub use search::{MissingLink, MissingSearch, default_search_roots, search_missing};
 #[cfg(test)]
 mod tests;
 

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use designcraft_engine::FindMissingLinks;
 #[cfg(not(target_arch = "wasm32"))]
-use designcraft_engine::links::{MissingLink, MissingSearch, default_search_roots, search_missing};
+use designcraft_engine::cmd::{MissingLink, MissingSearch, default_search_roots, search_missing};
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
