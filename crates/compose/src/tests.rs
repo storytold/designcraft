@@ -6236,6 +6236,15 @@ fn path_text_on_closed_path_wraps_span_and_maps_across_the_seam() {
     assert!((on_tail - Point::new(120.0, 29.0)).hypot() < 1e-3, "wrapped tail lands on right edge: {on_tail:?}");
     let back = map.to_line(on_tail);
     assert!((back.x - 123.0).abs() < 0.05, "hit-testing unwraps across the seam: {back:?}");
+
+    // Closed-path start past the perimeter normalizes modulo the perimeter so hit-testing matches placement.
+    let unnorm = PathTextMap::on_path(
+        &it.path.to_bezpath(),
+        &designcraft_doc::PathType { start: 5000.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline },
+        ft,
+    );
+    let p = unnorm.to_path(Point::new(10.0, ft.lines[0].baseline));
+    assert!((unnorm.to_line(p).x - 10.0).abs() < 0.05, "normalized closed-path start round-trips");
 }
 
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {

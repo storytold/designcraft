@@ -8922,8 +8922,9 @@ impl PathTextMap {
     pub fn on_path(path: &designcraft_geom::BezPath, pt: &designcraft_doc::PathType, ft: &FrameText) -> Self {
         let warp = designcraft_geom::warp::PathWarp::new(path, pt.flip);
         let len = warp.length();
-        let wrap_split = if warp.is_closed() && len.is_finite() && len > 0.0 && pt.start.is_finite() {
-            let start = pt.start.max(0.0).min(len);
+        let closed_finite = warp.is_closed() && len.is_finite() && len > 0.0 && pt.start.is_finite();
+        let start = if closed_finite { pt.start.rem_euclid(len) } else { pt.start };
+        let wrap_split = if closed_finite {
             pt.end.filter(|e| e.is_finite()).map(|e| e.max(0.0).min(len)).filter(|&e| e < start).map(|e| (e + start) / 2.0)
         } else {
             None
@@ -8940,7 +8941,7 @@ impl PathTextMap {
             ),
             None => (0.0, 0.0),
         };
-        PathTextMap { warp, start: pt.start, wrap_split, on, baseline }
+        PathTextMap { warp, start, wrap_split, on, baseline }
     }
 
     /// The transform that carries the composed line around line x `x` onto the path: x along the

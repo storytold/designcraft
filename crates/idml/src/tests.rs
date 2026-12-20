@@ -5618,6 +5618,40 @@ fn flipped_text_on_path_converts_brackets_and_round_trips() {
     }
 }
 
+/// Document-originated flipped closed-path seam intervals keep their span across IDML export and
+/// re-import: full loop (`0..None`), explicit empty seam (`0..Some(0)`), tiny seam interval
+/// (`0..Some(0.005)`), and terminal empty (`len..None`).
+#[test]
+fn flipped_closed_path_seam_spans_round_trip() {
+    use designcraft_geom::{PathData, Point, SubPath};
+    let rect =
+        PathData::single(SubPath::polyline(&[Point::new(100.0, 20.0), Point::new(0.0, 20.0), Point::new(0.0, 0.0), Point::new(100.0, 0.0)], true));
+    let bp = rect.to_bezpath();
+    let warp = designcraft_geom::warp::PathWarp::new(&bp, true);
+    let len = warp.length();
+
+    for (start, end, expected_span) in [(0.0, None, len), (0.0, Some(0.0), 0.0), (0.0, Some(0.005), 0.005), (len, None, 0.0)] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let id = designcraft_doc::ItemId(d.alloc());
+        let mut it = designcraft_doc::Item::new(id, lid, Shape::Polygon, rect.clone());
+        let sid = designcraft_doc::StoryId(d.alloc());
+        let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+        tf.options.path = Some(designcraft_doc::PathType { start, end, flip: true, align: designcraft_doc::PathAlign::Baseline });
+        it.content = designcraft_doc::Content::Text(tf);
+        let mut story = designcraft_doc::Story::with_text(sid, "Seam", Default::default());
+        story.frames = vec![id];
+        d.stories.insert(sid, std::sync::Arc::new(story));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+        let back = import_idml(&export_idml(&d)).unwrap();
+        let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+        assert!(pt.flip);
+        let got_span = warp.span(pt.start, pt.end);
+        assert!((got_span - expected_span).abs() < 1e-3, "start={start}, end={end:?}: expected span {expected_span}, got {got_span} ({pt:?})");
+    }
+}
+
 /// A `.indd` whose text-on-path the converter writes as a `TextFrame` item (its own
 /// `ParentStory` an empty story) with the real text in a nested `TextPath` child: the text
 /// must survive import, not be dropped with the empty `ParentStory` (#3522).

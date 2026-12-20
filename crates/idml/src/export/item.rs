@@ -3,10 +3,17 @@ use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, P
 
 /// Convert `PathType` brackets into IDML's forward arc-length coordinates (`0` = first anchor).
 fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, f64) {
-    let len = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false).length();
+    let warp = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false);
+    let len = warp.length();
     let u_start = if pt.start.is_finite() { pt.start.max(0.0).min(len) } else { 0.0 };
     let u_end = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
-    if pt.flip && len.is_finite() && len > 0.0 { ((len - u_start).max(0.0), (len - u_end).max(0.0)) } else { (u_start, u_end) }
+    if pt.flip && len.is_finite() && len > 0.0 {
+        // On a closed path `0, 0` is IDML's full-loop seam marker, so encode a terminal empty
+        // span (`u_start ≈ len, u_end ≈ len`) as `len, len` to keep its zero span on re-import.
+        if warp.is_closed() && u_start >= len - 0.01 && u_end >= len - 0.01 { (len, len) } else { ((len - u_start).max(0.0), (len - u_end).max(0.0)) }
+    } else {
+        (u_start, u_end)
+    }
 }
 
 impl<'a> Ex<'a> {
