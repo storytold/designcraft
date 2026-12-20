@@ -236,9 +236,10 @@ pub fn frame_marks(text: &str, ft: &FrameText) -> Vec<HiddenMark> {
         for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
             if let Some(cf) = c.text.frames.first() {
                 // Through the cell's text transform, so turned text keeps its marks; the mark glyphs stay upright.
+                // The advance stays horizontal, so it is centred on where the turned advance's middle lands.
                 out.extend(frame_marks(&c.source, cf).into_iter().map(|m| {
-                    let p = c.text_xf() * designcraft_geom::Point::new(m.x, m.baseline);
-                    HiddenMark { x: p.x, baseline: p.y, ..m }
+                    let p = c.text_xf() * designcraft_geom::Point::new(m.x + m.adv / 2.0, m.baseline);
+                    HiddenMark { x: p.x - m.adv / 2.0, baseline: p.y, ..m }
                 }));
             }
         }
