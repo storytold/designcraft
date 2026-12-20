@@ -480,8 +480,9 @@ fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Every spelling of a missing style gets the same closest face.
 #[test]
-fn repeated_missing_styles_do_not_queue_behind_another_cache_reader() {
+fn spellings_of_a_missing_style_get_the_same_closest_face() {
     let db = FontDb::with_font_dirs(Vec::new());
     db.load_system_fonts();
     let closest = db.face(FALLBACK_FAMILY, "Light");
