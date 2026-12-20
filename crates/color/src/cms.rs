@@ -472,6 +472,17 @@ pub fn same_profile(kind: ProfileKind, a: &str, b: &str) -> Option<bool> {
     }
 }
 
+/// The ICC profile named `name` (built in or loaded), for embedding or converting with it.
+/// `None` for an unknown name, Device CMYK (it has no profile) and grey.
+pub fn profile_icc(name: &str) -> Option<Arc<craft_cms::Profile>> {
+    match rgb_space(name) {
+        Ok(RgbSpace::Srgb) => return Some(Arc::new(craft_cms::Profile::clone(craft_cms::Builtin::Srgb.profile()))),
+        Ok(RgbSpace::Icc(p)) => return Some(p.profile().clone()),
+        Err(_) => {}
+    }
+    Cms::new(&ColorSettings { cmyk: name.into(), ..Default::default() }).ok()?.cmyk_icc_profile()
+}
+
 /// Every profile available (built-in first, then user-loaded).
 pub fn profiles() -> Vec<ProfileInfo> {
     let mut v: Vec<ProfileInfo> = [SRGB, ADOBE_RGB, DISPLAY_P3, PROPHOTO_RGB]
