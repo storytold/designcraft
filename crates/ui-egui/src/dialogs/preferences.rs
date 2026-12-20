@@ -1370,9 +1370,38 @@ mod tests {
     fn the_section_list_shows_the_chosen_sections_options() {
         let mut h = open(with_preferences("general"));
         assert!(shows(&h, "Interface Language"), "General comes first");
-        for label in SECTIONS.iter().filter(|section| section.id != "agents").map(|section| section.label) {
-            assert_eq!(h.query_all_by_role_and_label(Role::ListItem, label).count(), 1, "{label} is listed once");
+        // The page list scrolls: pages below its fold are drawn once it is scrolled to the end.
+        let labels: Vec<&str> = SECTIONS.iter().filter(|section| section.id != "agents").map(|section| section.label).collect();
+        let at_top: Vec<usize> = labels.iter().map(|label| h.query_all_by_role_and_label(Role::ListItem, label).count()).collect();
+        let first = h.get_by_role_and_label(Role::ListItem, labels[0]).rect().center();
+        event(&mut h, Event::PointerMoved(first));
+        event(
+            &mut h,
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -10000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        );
+        steps(&mut h, 4);
+        for (label, top) in labels.iter().zip(at_top) {
+            let listed = if top > 0 { top } else { h.query_all_by_role_and_label(Role::ListItem, label).count() };
+            assert_eq!(listed, 1, "{label} is listed once");
         }
+        event(&mut h, Event::PointerMoved(first));
+        event(
+            &mut h,
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 10000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        );
+        steps(&mut h, 4);
         click(&mut h, Role::ListItem, "Units & Increments");
         assert_eq!(dialog(&h).s("section"), "units");
         assert!(shows(&h, "Ruler Units") && shows(&h, "Keyboard Increments"));
