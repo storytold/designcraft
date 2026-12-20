@@ -199,6 +199,8 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 d.adopt_item_styles_and_swatches(&items, &mut fresh);
                 let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
+                // A caret, as after a text paste: Delete must not clear a cell selected before.
+                sel.cells = None;
                 Ok(json!({"pos": end, "anchored": list.len()}))
             });
         }
