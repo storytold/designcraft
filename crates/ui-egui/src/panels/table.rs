@@ -561,7 +561,6 @@ mod installed_action_tests {
         assert!(element(&h, "Button", "Col →").facts.as_ref().unwrap().disabled);
     }
 
-    /// Rows past the table's limit add nothing: the final size is checked before the first step of 1000.
     #[test]
     fn growing_past_the_row_limit_adds_no_rows() {
         let mut app = text_app();
@@ -580,7 +579,6 @@ mod installed_action_tests {
         assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
     }
 
-    /// A table nested in a cell gets the same up-front check: the panel names it by its root story.
     #[test]
     fn growing_a_nested_table_past_the_row_limit_adds_no_rows() {
         let mut app = text_app();
@@ -603,7 +601,6 @@ mod installed_action_tests {
         assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
     }
 
-    /// A Rows count past one command's old step of 1000 is one Undo, like any other count.
     #[test]
     fn growing_rows_by_more_than_a_thousand_is_one_undo() {
         let mut app = text_app();

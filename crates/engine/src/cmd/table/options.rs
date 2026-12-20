@@ -238,6 +238,17 @@ fn count_param(p: &Value, key: &str, lo: u64, hi: u64) -> Result<Option<usize>> 
     }
 }
 
+/// A table size parameter: a non-negative number, rounded down, refused outside `lo..=hi`.
+fn size_param(p: &Value, key: &str, lo: u64, hi: u64) -> Result<Option<usize>> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => match v.as_f64().filter(|n| n.is_finite()).map(f64::floor) {
+            Some(n) if n >= lo as f64 && n <= hi as f64 => Ok(Some(usize::try_from(n as u64).unwrap_or(usize::MAX))),
+            _ => Err(bad(CMD, format!("`{key}` must be a whole number from {lo} to {hi}"))),
+        },
+    }
+}
+
 /// The `caption` parameter of `table.options`, checked before anything is edited.
 pub(super) struct CaptionEdit {
     /// The number of caption paragraphs wanted (0–20).
@@ -289,40 +300,57 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         border: border.is_some() && !keep_border,
     };
     let release = (what.row_fills || what.column_fills || what.row_strokes || what.column_strokes || what.border).then_some(what);
-    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
+    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?;
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let stroke_order: Option<StrokeOrder> = enum_param(p, "strokeOrder", "bestJoins, rowsInFront, columnsInFront or legacy")?;
     let header_side: Option<HeaderSide> = enum_param(p, "headerColumnsSide", "left or right")?;
     let header_cols = count_param(p, "headerColumns", 0, MAX_COLUMNS)?;
-    let body_rows = count_param(p, "bodyRows", 1, MAX_BODY_ROWS)?;
-    let columns = count_param(p, "columns", 1, MAX_COLUMNS)?;
+    // A table imported or grown past the caps keeps its size: counts up to it are allowed.
+    let as_u64 = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    let body_rows = size_param(p, "bodyRows", 1, MAX_BODY_ROWS.max(as_u64(current.body_rows().len())))?;
+    let columns = size_param(p, "columns", 1, MAX_COLUMNS.max(as_u64(current.ncols())))?;
     let header_rows = count_param(p, "headerRows", 0, MAX_HEADER_FOOTER_ROWS)?;
     let footer_rows = count_param(p, "footerRows", 0, MAX_HEADER_FOOTER_ROWS)?;
     let caption = parse_caption(s, p)?;
     let apply = |t: &mut Table, moves: &mut Moves| -> Result<Value> {
-        // Header and footer counts first: lowering one turns rows into body rows, which the body
-        // count then settles.
-        if header_rows.is_some() || footer_rows.is_some() {
-            let h = t.header_rows();
-            let header = header_rows.unwrap_or(h);
-            t.set_header_footer_counts(header, footer_rows.unwrap_or(t.footer_rows())).map_err(|e| bad(CMD, e))?;
+        let set_columns = |t: &mut Table, moves: &mut Moves, n: usize| -> Result<()> {
+            let before = t.ncols();
+            let at = t.set_column_count(n).map_err(|e| bad(CMD, e))?;
+            moves.cols.push(Shift::of(before, t.ncols(), at, at));
+            Ok(())
+        };
+        let set_body = |t: &mut Table, moves: &mut Moves, n: usize| -> Result<()> {
+            let (body, before) = (t.body_rows(), t.nrows());
+            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
+            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+            Ok(())
+        };
+        // Every shrink before any growth, so the cell limit each growth checks sees the final
+        // size: columns that go, then header and footer counts that drop (their rows turn into
+        // body rows), then body rows that go; then header and footer rows that come, body rows
+        // that come, and columns that come.
+        let shrink = columns.filter(|&n| n < t.ncols());
+        if let Some(n) = shrink {
+            set_columns(t, moves, n)?;
+        }
+        let (h, f) = (t.header_rows(), t.footer_rows());
+        let (header, footer) = (header_rows.unwrap_or(h), footer_rows.unwrap_or(f));
+        if header < h || footer < f {
+            t.set_header_footer_counts(header.min(h), footer.min(f)).map_err(|e| bad(CMD, e))?;
+        }
+        if let Some(n) = body_rows.filter(|&n| n < t.body_rows().len()) {
+            set_body(t, moves, n)?;
+        }
+        if header > h || footer > f {
+            t.set_header_footer_counts(header, footer).map_err(|e| bad(CMD, e))?;
             moves.rows.push(Shift::Insert(0, header.saturating_sub(h)));
         }
-        // Columns first when they shrink, so the row count's cell limit sees the final width. The
-        // two counts shift different axes, so their order changes nothing else.
-        let columns_first = columns.is_some_and(|n| n < t.ncols());
-        for step in if columns_first { [false, true] } else { [true, false] } {
-            if let (true, Some(n)) = (step, body_rows) {
-                let (body, before) = (t.body_rows(), t.nrows());
-                t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
-                moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
-            }
-            if let (false, Some(n)) = (step, columns) {
-                let before = t.ncols();
-                let at = t.set_column_count(n).map_err(|e| bad(CMD, e))?;
-                moves.cols.push(Shift::of(before, t.ncols(), at, at));
-            }
+        if let Some(n) = body_rows.filter(|&n| n > t.body_rows().len()) {
+            set_body(t, moves, n)?;
+        }
+        if let Some(n) = columns.filter(|_| shrink.is_none()) {
+            set_columns(t, moves, n)?;
         }
         let ncols = t.ncols();
         let o = &mut t.options;
@@ -383,11 +411,13 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"options": t.options}))
     };
+    // The edit runs once, on a copy, which then replaces the table: a large table is copied once.
     // A call that changes nothing (a repeat) leaves the table, and the undo history, alone.
-    let mut trial = current.clone();
-    let mut out = apply(&mut trial, &mut Moves::default())?;
-    if trial != current {
-        out = edit_table_following(s, &g, apply)?;
+    let mut table = current.clone();
+    let mut moves = Moves::default();
+    let mut out = apply(&mut table, &mut moves)?;
+    if table != *current {
+        replace_table_following(s, &g, table, &moves)?;
     }
     if let Some(c) = &caption {
         super::caption::apply(s, &g, c)?;
@@ -464,17 +494,18 @@ impl Moves {
     }
 }
 
-/// `edit_table` for an edit that may insert or delete rows and columns: the selection follows
-/// the cells it was in, and only a selection in removed cells moves to a neighbour.
-fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, &mut Moves) -> Result<T>) -> Result<T> {
+/// Replace the target table with `table`, an edited copy, in one edit that may have inserted or
+/// deleted rows and columns (`moves`): the selection follows the cells it was in, and only a
+/// selection in removed cells moves to a neighbour.
+fn replace_table_following(s: &mut Session, g: &Tgt, table: Table, moves: &Moves) -> Result<()> {
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
-        let t = st.find_table_mut(g.table).ok_or_else(|| bad(CMD, "no table"))?;
-        let mut moves = Moves::default();
-        let r = f(t, &mut moves)?;
+        // The slot itself, not `find_table_mut`, which would copy the table only to overwrite it.
+        let slot = st.table_host_mut(g.table).and_then(|host| host.tables.get_mut(&g.table)).ok_or_else(|| bad(CMD, "no table"))?;
+        *slot = std::sync::Arc::new(table);
         moves.follow(sel, g.story, g.table);
         clamp_selection(d, sel);
-        Ok(r)
+        Ok(())
     })
 }
 

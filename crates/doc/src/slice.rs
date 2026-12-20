@@ -175,16 +175,23 @@ impl Story {
 
     /// [`Story::insert_story`] for text moved inside this story: `src` was extracted from it and
     /// its range deleted. Its text anchors keep their ids, so cross-references and hyperlinks to
-    /// them still resolve.
+    /// them still resolve; its footnotes, endnotes and editorial notes keep theirs where no other
+    /// note holds them, so a selection in a note still finds it.
     pub fn insert_moved(&mut self, pos: usize, src: &Story) -> usize {
         let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        let before = self.text[..pos].matches(ANCHOR_MARK).count();
+        let first = |m: char| self.text[..pos].matches(m).count();
+        let (before, nf, ne, nn) = (first(ANCHOR_MARK), first(FOOTNOTE_REF), first(ENDNOTE_REF), first(NOTE_MARK));
         let end = self.insert_story(pos, src);
         for (k, a) in src.anchors.iter().take(src.text.matches(ANCHOR_MARK).count()).enumerate() {
             if let Some(slot) = self.anchors.get_mut(before + k) {
                 *slot = a.clone();
             }
         }
+        let moved = |list: &[Arc<crate::notes::Footnote>], m: char| list.iter().take(src.text.matches(m).count()).map(|n| n.id).collect::<Vec<_>>();
+        keep_ids(&mut self.notes, nf, &moved(&src.notes, FOOTNOTE_REF), |n| n.id, |n, id| n.id = id);
+        keep_ids(&mut self.endnotes, ne, &moved(&src.endnotes, ENDNOTE_REF), |n| n.id, |n, id| n.id = id);
+        let editorial: Vec<u64> = src.editorial.iter().take(src.text.matches(NOTE_MARK).count()).map(|n| n.id).collect();
+        keep_ids(&mut self.editorial, nn, &editorial, |n| n.id, |n, id| n.id = id);
         end
     }
 
@@ -251,6 +258,34 @@ impl Story {
         self.index_refs.extend(other.index_refs);
         self.objects.extend(other.objects);
         self.rev = self.rev.saturating_add(1);
+    }
+}
+
+/// Give entries `at..` of `list` the ids `ids`, in order, each where no entry outside them holds
+/// it. The moved entries settle their ids together, so the id one of them took while it moved
+/// never stops another from getting its old id back; one that can't keep its id gets a free one.
+fn keep_ids<T: Clone>(list: &mut [Arc<T>], at: usize, ids: &[u64], id: impl Fn(&T) -> u64, set: impl Fn(&mut T, u64)) {
+    let end = at.saturating_add(ids.len()).min(list.len());
+    if at >= end {
+        return;
+    }
+    let mut taken: std::collections::HashSet<u64> = list[..at].iter().chain(&list[end..]).map(|n| id(n)).collect();
+    let kept: Vec<bool> = ids[..end - at].iter().map(|&old| taken.insert(old)).collect();
+    for (k, &old) in ids[..end - at].iter().enumerate() {
+        let entry = &mut list[at + k];
+        let now = id(entry);
+        let new = if kept[k] {
+            old
+        } else if taken.insert(now) {
+            now
+        } else {
+            let free = crate::ids::next_local_id(taken.iter().copied());
+            taken.insert(free);
+            free
+        };
+        if new != now {
+            set(Arc::make_mut(entry), new);
+        }
     }
 }
 

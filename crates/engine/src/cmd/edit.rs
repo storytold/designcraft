@@ -243,12 +243,17 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
         }
     }
     designcraft_doc::remap_story_assets(slice, &map);
+    // The cell styles its tables' cells name, and those of the tables in its anchored text
+    // frames' stories, read in `src` before those stories take ids of this document.
+    let mut cell = std::collections::BTreeSet::new();
+    cell_style_names(slice, 0, &mut cell);
+    for st in src.anchored_stories(slice).values() {
+        cell_style_names(st, 0, &mut cell);
+    }
     d.adopt_anchored_from(slice, src);
     let adopted = d.adopt_text_styles_and_swatches(src, slice);
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
-    // The cell styles its tables' cells name, with what those name.
-    let mut cell = std::collections::BTreeSet::new();
-    cell_style_names(slice, 0, &mut cell);
+    // Those cell styles come with what they name.
     if !cell.is_empty() {
         let cell: Vec<String> = cell.into_iter().collect();
         // The one refusal is a style based on itself in `src`: the cells then keep their style
@@ -611,15 +616,26 @@ fn paste_text_frame(s: &mut Session, p: &Value, text: &str, slice: Option<(&desi
         let max_h = margins.height().max(12.0);
         let c = at.unwrap_or(Point::new(column.center().x, margins.center().y));
         let rect = |h: f64| Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
+        // The first paragraph's caption link names a table of the copied story; it is set below.
         let para = match slice.and_then(|(sl, _)| sl.paras.first()) {
-            Some(pf) => designcraft_doc::ParaFormat { table: None, ..pf.clone() },
+            Some(pf) => designcraft_doc::ParaFormat { table: None, caption_of: None, ..pf.clone() },
             None => designcraft_doc::ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() },
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((sl, source)) = slice {
             let mut sl = sl.clone();
             adopt_text(d, &mut sl, source);
-            d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?.insert_story(0, &sl);
+            let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+            st.insert_story(0, &sl);
+            // A first paragraph that captions a pasted table follows that table to its new id. Into
+            // an empty story the pasted paragraphs keep their indices.
+            let pasted = sl.paras.first().and_then(|p| p.caption_of).and_then(|old| {
+                let k = sl.paras.iter().position(|p| p.table == Some(old))?;
+                st.paras.get(k)?.table
+            });
+            if let (Some(new), Some(p)) = (pasted, st.paras.first_mut()) {
+                p.caption_of = Some(new);
+            }
         }
         // Shrink to the composed text unless it already fills the frame.
         let composed = cache.get(d, sid, None);

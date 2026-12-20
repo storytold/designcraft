@@ -132,6 +132,9 @@ pub(crate) struct StoryWriter<'a, 'f> {
     targets: XrefTargets<'a>,
     /// Where the named lists of the table cell written next start (its host story's counters).
     cell_lists: Option<Arc<ListCounters>>,
+    /// Whether the markup written next inherits a right-to-left direction (it is inside a
+    /// right-to-left table), so left-to-right content must say so.
+    rtl_context: bool,
 }
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
@@ -156,6 +159,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             generated_bytes: MAX_GENERATED_BYTES,
             targets: XrefTargets::new(doc),
             cell_lists: None,
+            rtl_context: false,
         }
     }
 
@@ -272,7 +276,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         }
                         next_value = n.saturating_add(1);
                     }
-                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}{value}>", xml_attr(&class), if rtl { " dir=\"rtl\"" } else { "" });
+                    // A caption is inside its table's element and inherits its direction.
+                    let inherited = match cap_table {
+                        Some(tid) => st.tables.get(&tid).is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft),
+                        None => self.rtl_context,
+                    };
+                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}{value}>", xml_attr(&class), dir_attr(rtl, inherited));
                 }
                 out.push_str(lead);
                 if let Some(l) = as_text {
@@ -306,7 +315,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if last_after.contains_key(&t.id) {
                     waiting = Some((t, rows));
                 } else {
-                    write_table(t, &std::mem::take(&mut caption), rows.as_deref(), out);
+                    write_table(t, &std::mem::take(&mut caption), rows.as_deref(), self.rtl_context, out);
                 }
             }
             if waiting.as_ref().is_some_and(|(t, _)| cap_table == Some(t.id) && last_after.get(&t.id) == Some(&pi))
@@ -314,12 +323,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             {
                 close_blocks(&mut list, &mut pre, &mut caption);
                 in_caption = false;
-                write_table(t, &std::mem::take(&mut caption), rows.as_deref(), out);
+                write_table(t, &std::mem::take(&mut caption), rows.as_deref(), self.rtl_context, out);
             }
         }
         close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
         if let Some((t, rows)) = waiting {
-            write_table(t, &std::mem::take(&mut caption), rows.as_deref(), out);
+            write_table(t, &std::mem::take(&mut caption), rows.as_deref(), self.rtl_context, out);
         }
     }
 
@@ -569,6 +578,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         // physical left holds the last logical columns.
         let header_cols = (t.options.header_cols as usize).min(nc);
         let rtl = t.options.direction == designcraft_doc::TextDirection::RightToLeft;
+        // The cells inherit the table element's direction.
+        let outer = std::mem::replace(&mut self.rtl_context, rtl);
         let at_start = (t.options.header_cols_side == designcraft_doc::HeaderSide::Left) != rtl;
         let row_header = |c: usize| if at_start { c < header_cols } else { c >= nc - header_cols };
         for (rows, group, head) in [(0..h, "thead", true), (h..body_end, "tbody", false), (body_end..nr, "tfoot", false)] {
@@ -608,16 +619,18 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             }
             let _ = writeln!(out, "</{group}>");
         }
+        self.rtl_context = outer;
         Some(std::mem::take(out))
     }
 }
 
 /// Table `t` with its `rows` ([`StoryWriter::table_rows`]; nothing for `None`) and `caption` (its
 /// caption paragraphs' markup), on the side its options name. A right-to-left table says so, so
-/// its first logical column is drawn on the right, where its header columns expect it.
-fn write_table(t: &Table, caption: &str, rows: Option<&str>, out: &mut String) {
+/// its first logical column is drawn on the right, where its header columns expect it; so does a
+/// left-to-right one inside a right-to-left table (`rtl_context`), which would inherit that.
+fn write_table(t: &Table, caption: &str, rows: Option<&str>, rtl_context: bool, out: &mut String) {
     let Some(rows) = rows else { return };
-    let dir = if t.options.direction == designcraft_doc::TextDirection::RightToLeft { " dir=\"rtl\"" } else { "" };
+    let dir = dir_attr(t.options.direction == designcraft_doc::TextDirection::RightToLeft, rtl_context);
     let _ = writeln!(out, "<table{dir}>");
     if !caption.is_empty() {
         let side = if t.options.caption_position == designcraft_doc::CaptionPosition::After { " style=\"caption-side:bottom\"" } else { "" };
@@ -625,6 +638,17 @@ fn write_table(t: &Table, caption: &str, rows: Option<&str>, out: &mut String) {
     }
     out.push_str(rows);
     out.push_str("</table>\n");
+}
+
+/// The `dir` attribute of an element whose direction is right to left (`rtl`) or not, inside one
+/// that is (`inherited`) or not. Right to left is always written, so markup moved out of its
+/// context (an endnote written at the end) keeps it.
+fn dir_attr(rtl: bool, inherited: bool) -> &'static str {
+    match (rtl, inherited) {
+        (true, _) => " dir=\"rtl\"",
+        (false, true) => " dir=\"ltr\"",
+        (false, false) => "",
+    }
 }
 
 /// Run text with variables replaced by their values; `left` is what the export may still write

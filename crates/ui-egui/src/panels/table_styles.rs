@@ -335,9 +335,9 @@ struct Panel<'a> {
 fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    let (current, found) = match current(app, kind) {
-        Some((c, target)) => (Some(c), overrides(app, ui.ctx(), target)),
-        None => (None, Overrides::default()),
+    let (current, found, target_now) = match current(app, kind) {
+        Some((c, target)) => (Some(c), overrides(app, ui.ctx(), target), Some(target)),
+        None => (None, Overrides::default(), None),
     };
     let over = !found.of(kind).is_empty();
     let over_text = overrides_text(&lang, found.of(kind));
@@ -485,8 +485,19 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                     steps.push(Step::ClearOverrides);
                 }
                 let new = glyph_button(ui, "table_styles_new", "style-new", &tr("Create New Style"), has_doc, false);
-                if new.clicked() {
+                // The target a pointer press began on: automation can change the selection while the button is held,
+                // and the release then creates nothing rather than capture another range.
+                let pressed_on = ui.make_persistent_id(("table_styles_new_press", kind));
+                let held: Option<Option<Target>> = ui.data(|d| d.get_temp(pressed_on));
+                let down = new.response.is_pointer_button_down_on();
+                if down && held.is_none() {
+                    ui.data_mut(|d| d.insert_temp(pressed_on, target_now));
+                }
+                if new.clicked() && held.is_none_or(|at| at == target_now) {
                     create = Some(new.mods.alt);
+                }
+                if !down {
+                    ui.data_mut(|d| d.remove::<Option<Target>>(pressed_on));
                 }
                 if glyph_button(ui, "table_styles_delete", "trash", &tr("Delete Style"), deletable.is_some(), false).clicked()
                     && let Some(n) = &deletable

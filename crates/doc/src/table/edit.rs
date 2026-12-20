@@ -153,19 +153,14 @@ impl Table {
                 }
             })
             .collect();
+        // The existing cells move into the new grid: a copy of each would double a large table.
+        let templates: Vec<Cell> = (0..self.nrows()).map(|r| new_track_cell(&self.cells[r * nc + src])).collect();
         let mut cells = Vec::with_capacity(self.nrows() * (nc + n));
-        for r in 0..self.nrows() {
-            for c in 0..nc {
-                if c == at {
-                    let t = new_track_cell(&self.cells[r * nc + src]);
-                    cells.extend(std::iter::repeat_n(t, n));
-                }
-                cells.push(self.cells[r * nc + c].clone());
-            }
-            if at == nc {
-                let t = new_track_cell(&self.cells[r * nc + src]);
-                cells.extend(std::iter::repeat_n(t, n));
-            }
+        let mut old = std::mem::take(&mut self.cells).into_iter();
+        for t in templates {
+            cells.extend(old.by_ref().take(at));
+            cells.extend(std::iter::repeat_n(t, n));
+            cells.extend(old.by_ref().take(nc - at));
         }
         self.cells = cells;
         for k in 0..n {
@@ -204,14 +199,10 @@ impl Table {
                 regions.push((r, c - n, rs, cs));
             }
         }
+        // The kept cells move: a copy of each would double a large table.
         let mut cells = Vec::with_capacity(self.nrows() * (nc - n));
-        for r in 0..self.nrows() {
-            for c in 0..nc {
-                if c < at || c >= end {
-                    cells.push(self.cells[r * nc + c].clone());
-                }
-            }
-        }
+        let old = std::mem::take(&mut self.cells).into_iter().take(self.nrows() * nc).enumerate();
+        cells.extend(old.filter(|(i, _)| !(at..end).contains(&(i % nc))).map(|(_, cell)| cell));
         self.cells = cells;
         self.columns.drain(at..end);
         self.set_regions(&regions);

@@ -194,8 +194,13 @@ fn import_within(bytes: &[u8], opts: &SheetImport, caps: Caps) -> Result<Importe
     let mut package = open(bytes)?;
     let workbook = package.workbook().map_err(corrupt)?;
     let sheets: Vec<SheetRef> = workbook.sheets.iter().map(|s| SheetRef { name: &s.name, worksheet: is_worksheet(s) }).collect();
-    let names: Vec<NameRef> =
-        workbook.defined_names.iter().map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula }).collect();
+    // Hidden names are not listed for picking, so none stands in for a listed one.
+    let names: Vec<NameRef> = workbook
+        .defined_names
+        .iter()
+        .filter(|n| !n.hidden)
+        .map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula })
+        .collect();
     let (at, window) = sheet::resolve(opts, &sheets, &names)?;
     let entry = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
     let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window, caps)?;
@@ -361,18 +366,31 @@ fn read_sheet(
                 origins.remove(at);
             }
             if !origins.is_empty() {
-                package
-                    .sheet(entry, |row| {
-                        for cell in row.cells.into_iter().filter(|c| origins.contains(&c.at)) {
-                            let has_picture = picture_at(&cell).is_some();
-                            let (text, kind) = shown(cell.value, cell.style, has_picture);
-                            if kind != Kind::Empty || formatted {
-                                kept.push((cell.at, text, kind, cell.style));
+                // The second read keeps to the place caps too: the cells it adds are cut below
+                // anyway, and a file can repeat one long string in every origin.
+                let mut bytes = kept.iter().fold(text_bytes, |n, (_, text, ..)| n.saturating_add(text.len()));
+                let mut full = false;
+                let reread = package.sheet(entry, |row| {
+                    for cell in row.cells.into_iter().filter(|c| origins.contains(&c.at)) {
+                        let has_picture = picture_at(&cell).is_some();
+                        let (text, kind) = shown(cell.value, cell.style, has_picture);
+                        if kind != Kind::Empty || formatted {
+                            bytes = bytes.saturating_add(text.len());
+                            if data.cells.len() + kept.len() >= caps.cells || bytes > MAX_PLACE_TEXT_BYTES {
+                                full = true;
+                                return Err(craft_xlsx::Error::TooLarge("worksheet text or cell limit reached".into()));
                             }
+                            kept.push((cell.at, text, kind, cell.style));
                         }
-                        Ok(())
-                    })
-                    .map_err(corrupt)?;
+                    }
+                    Ok(())
+                });
+                match reread {
+                    Err(_) if full => data.cut = true,
+                    other => {
+                        other.map_err(corrupt)?;
+                    }
+                }
             }
         }
         for (at, text, kind, style) in kept {
@@ -599,6 +617,10 @@ mod tests {
     }
 
     fn workbook_with(sheet: &str) -> Vec<u8> {
+        workbook_with_strings(sheet, r#"<sst><si><t>Item</t></si><si><t>Price</t></si><si><r><t>Te</t></r><r><t>a</t></r></si></sst>"#)
+    }
+
+    fn workbook_with_strings(sheet: &str, strings: &str) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());
         {
             let mut z = zip::ZipWriter::new(&mut buf);
@@ -612,7 +634,7 @@ mod tests {
                     "xl/_rels/workbook.xml.rels",
                     r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="x" Target="worksheets/sheet1.xml"/></Relationships>"#,
                 ),
-                ("xl/sharedStrings.xml", r#"<sst><si><t>Item</t></si><si><t>Price</t></si><si><r><t>Te</t></r><r><t>a</t></r></si></sst>"#),
+                ("xl/sharedStrings.xml", strings),
                 ("xl/worksheets/sheet1.xml", sheet),
             ] {
                 z.start_file(name, o).unwrap();
@@ -730,6 +752,26 @@ mod tests {
         let tight = import_within(&wb, &opts, Caps { cells: 1, ..Caps::PLACE }).unwrap();
         assert!(!(text(&tight).contains("Heading") && text(&tight).contains("after")), "one cell fits: {:?}", text(&tight));
         assert!(tight.warnings.iter().any(|w| w.contains("not read")), "and the cut is reported: {:?}", tight.warnings);
+    }
+
+    /// Hostile input: tens of thousands of merges reach into the range from cells that all show
+    /// one long shared string, past the outside list. The origins it missed are read again only
+    /// up to the place caps: each copy of the string costs its full length.
+    #[test]
+    fn many_long_merge_origins_outside_the_range_are_read_within_the_caps() {
+        const ORIGINS: u32 = 40_000;
+        let long = "x".repeat(1_000);
+        let rows: String = (1..=ORIGINS).map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#)).collect();
+        let merges: String = (1..=ORIGINS).map(|r| format!(r#"<mergeCell ref="A{r}:B{r}"/>"#)).collect();
+        let wb = workbook_with_strings(
+            &format!(r#"<worksheet><sheetData>{rows}</sheetData><mergeCells count="{ORIGINS}">{merges}</mergeCells></worksheet>"#),
+            &format!("<sst><si><t>{long}</t></si></sst>"),
+        );
+        let opts = SheetImport { range: Some("B:B".into()), ..SheetImport::default() };
+        let imp = import_within(&wb, &opts, Caps { cells: 2_000, outside: 100 }).unwrap();
+        let t = imp.story.tables.values().next().expect("a table");
+        assert!(t.plain_text().matches(long.as_str()).count() <= 2_000, "the table keeps to the cell cap");
+        assert!(imp.warnings.iter().any(|w| w.contains("not read")), "and the cut is reported: {:?}", imp.warnings);
     }
 
     fn sheets(parts: &[(&str, &str)]) -> Vec<u8> {

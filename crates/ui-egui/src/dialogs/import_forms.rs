@@ -529,6 +529,36 @@ mod tests {
         assert!(h.state().ui.dialog.is_none(), "Escape cancels");
     }
 
+    /// OK places the workbook into the document the dialog opened on: after a switch to another document it is
+    /// refused, the dialog stays, and switching back lets it place.
+    #[test]
+    fn spreadsheet_import_options_place_only_into_their_own_document() {
+        use std::io::Write;
+        let content = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell office:value-type="string"><text:p>a</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("mimetype", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        z.write_all(b"application/vnd.oasis.opendocument.spreadsheet").unwrap();
+        z.start_file("content.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(content.as_bytes()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.ods");
+        std::fs::write(&path, z.finish().unwrap().into_inner()).unwrap();
+
+        let mut app = kit::app(1, false);
+        crate::menus::run_ui(&mut app, "app.placeWithOptions", &json!({"path": path.to_string_lossy()})).unwrap().unwrap();
+        let stories = |app: &DesignApp, i: usize| app.session.documents()[i].doc.stories.len();
+        let before = (stories(&app, 0), {
+            app.run("file.new", json!({})).unwrap();
+            stories(&app, 1)
+        });
+        let other = crate::dialogs::confirm(&mut app);
+        assert!(other.is_err() && stories(&app, 1) == before.1, "nothing lands in the other document: {other:?}");
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("spreadsheetImportOptions"), "the dialog stays");
+        app.run("file.activate", json!({"index": 0})).unwrap();
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert!(stories(&app, 0) > before.0, "back on its document, OK places");
+    }
+
     /// A picked range name whose cells equal the sheet's used range keeps its bounds; the used range the dialog filled
     /// in leaves the range to the engine, which takes in the pictures past the cells.
     #[test]
