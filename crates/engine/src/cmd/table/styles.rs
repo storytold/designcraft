@@ -1012,7 +1012,7 @@ fn strip_cell_styles(chain: &[designcraft_doc::CellStyle], cell: &mut designcraf
 
 /// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
 /// not override go back to a new table's values, cells still holding a region style `style`
-/// names lose it and the other region styles their place gives them, as in
+/// names, or no style name, lose it and the other region styles their place gives them, as in
 /// [`strip_cell_styles`], and the table loses the style name.
 fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
     let overridden = style.differs(t);
@@ -1028,10 +1028,18 @@ fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_d
     let nc = t.columns.len();
     for r in 0..t.rows.len() {
         for c in 0..nc {
-            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()).filter(|h| names.contains(&h)) else { continue };
-            // The cell holds the highest-precedence style it got, applied over the lower ones.
-            let mut chain: Vec<_> = style.region_styles(t, r, c).into_iter().filter(|n| *n != held).collect();
-            chain.push(held);
+            let Some(held) = t.cells.get(r * nc + c).map(|cell| cell.style.clone()) else { continue };
+            let mut chain = style.region_styles(t, r, c);
+            if names.contains(&&held) {
+                // The cell holds the highest-precedence style it got, applied over the lower ones.
+                chain.retain(|n| *n != held);
+                chain.push(held);
+            } else if !held.is_empty() {
+                // A cell style applied to the cell itself stays.
+                continue;
+            }
+            // A cell without a style name (as IDML import leaves a cell the file gives no cell
+            // style) holds the region styles its place gives it.
             let chain: Vec<_> = chain.iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
             if let Some(cell) = t.cells.get_mut(r * nc + c) {
                 strip_cell_styles(&chain, cell);
