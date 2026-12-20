@@ -32,6 +32,18 @@ pub(super) static BUNDLED: &[&[u8]] = &[
 pub(super) enum FontBytes {
     Static(&'static [u8]),
     Owned(Arc<Vec<u8>>),
+    /// Bytes the font catalog loaded, shared with it while any face of the file is held.
+    Shared(Arc<[u8]>),
+}
+
+impl FontBytes {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        match self {
+            FontBytes::Static(b) => b,
+            FontBytes::Owned(v) => v.as_slice(),
+            FontBytes::Shared(b) => b,
+        }
+    }
 }
 
 /// Where a face's font came from.
@@ -133,10 +145,7 @@ pub struct FaceRef(pub(crate) &'static FontFace);
 
 impl FontFace {
     pub fn data(&self) -> &[u8] {
-        match &self.bytes {
-            FontBytes::Static(b) => b,
-            FontBytes::Owned(v) => v.as_slice(),
-        }
+        self.bytes.as_slice()
     }
 
     pub fn skrifa(&self) -> Option<skrifa::FontRef<'_>> {
@@ -437,10 +446,7 @@ pub(super) fn make_face(
     style: String,
     coords: Vec<([u8; 4], f32)>,
 ) -> Option<FontFace> {
-    let data: &[u8] = match &bytes {
-        FontBytes::Static(b) => b,
-        FontBytes::Owned(v) => v.as_slice(),
-    };
+    let data: &[u8] = bytes.as_slice();
     let f = skrifa::FontRef::from_index(data, index).ok()?;
     let settings: Vec<(skrifa::Tag, f32)> = coords.iter().map(|(t, v)| (skrifa::Tag::new(t), *v)).collect();
     let location = if coords.is_empty() { Location::default() } else { f.axes().location(settings.iter().copied()) };

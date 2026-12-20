@@ -843,14 +843,14 @@ mod framework_actions_tests {
         let history = undo_len(&h);
         let start = h.state().app.session.journal.len();
         let family_name = label(&h, "Font Family");
-        // The framework family field is a button that opens the Font menu popover; it reports itself as a combo box
-        // named "Font Family" with the current family as its value.
+        // The family field is the font picker: a combo box named "Font Family" with the current family as its value,
+        // whose list is a tree of family rows.
         let pos = h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(family_name.as_str())).rect().center();
         click_at(&mut h, pos);
-        // The family menu naturally puts typing in its real search field.
+        // Typing in the open field searches the families.
         event(&mut h, Event::Text("Source Sans 3".to_owned()));
         steps(&mut h, 2);
-        let pos = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Source Sans 3")).rect().center();
+        let pos = h.get_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().as_deref() == Some("Source Sans 3")).rect().center();
         click_at(&mut h, pos);
         let st = panel_state(&h);
         assert_eq!(st.family, "Source Sans 3");

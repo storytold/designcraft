@@ -5,6 +5,8 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
+use craft_font_catalog::{Limits, ScopeId, Source};
+
 use super::FontDb;
 use super::db::NEXT_SCOPE;
 use super::face::{
@@ -20,6 +22,12 @@ pub fn is_document_font_name(name: &str) -> bool {
 }
 
 impl FontDb {
+    /// The limits on what the catalog reads of one document's fonts, for its list of them: those
+    /// of a `Document Fonts` folder.
+    pub(super) fn document_limits() -> Limits {
+        Limits { max_file_bytes: MAX_DOCUMENT_FONT_BYTES, max_faces_per_file: 1024, max_added_faces: usize::MAX }
+    }
+
     /// [`FontDb::load_document_fonts`] for fonts given as (file name, contents) instead of a folder
     /// to read: the files whose names [`is_document_font_name`] accepts load under a new scope,
     /// for one document alone, with the folder's limits ([`MAX_DOCUMENT_FONT_FILES`] in name
@@ -33,6 +41,8 @@ impl FontDb {
         let count = files.len();
         let mut total = 0u64;
         let mut own: Vec<Arc<FontFace>> = Vec::new();
+        // The catalog scope that lists the document's fonts, made with the first file that gives faces.
+        let mut listed: Option<ScopeId> = None;
         for (n, (name, data)) in files.into_iter().enumerate() {
             if n == MAX_DOCUMENT_FONT_FILES {
                 out.skipped.push(format!("{} more font files not loaded (at most {MAX_DOCUMENT_FONT_FILES} are)", count - n));
@@ -47,11 +57,11 @@ impl FontDb {
                 out.skipped.push(format!("{name}: over the {} MB the folder's fonts may take in all", MAX_DOCUMENT_FONTS_TOTAL >> 20));
                 continue;
             }
-            let data = Arc::new(data);
+            let data: Arc<[u8]> = Arc::from(data);
             let source = FontSource::DocumentContents(name.clone());
             let faces: Vec<Arc<FontFace>> = enumerate_faces(&data)
                 .into_iter()
-                .filter_map(|(i, family, style, coords)| make_face(FontBytes::Owned(data.clone()), source.clone(), i, family, style, coords))
+                .filter_map(|(i, family, style, coords)| make_face(FontBytes::Shared(data.clone()), source.clone(), i, family, style, coords))
                 .map(Arc::new)
                 .collect();
             if faces.is_empty() {
@@ -59,6 +69,11 @@ impl FontDb {
                 continue;
             }
             total = total.saturating_add(len);
+            // The catalog's list only shows the fonts; lookups use the faces loaded here.
+            let scope = *listed.get_or_insert_with(|| self.catalog.new_scope());
+            if let Err(e) = self.catalog.add_scoped_bytes(scope, data.to_vec(), Source::Document, &Self::document_limits()) {
+                log::warn!("{name}: not listed in the font menus: {e}");
+            }
             // A family and style the folder already gave stays with its first file.
             for f in faces {
                 if !own.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
@@ -70,6 +85,9 @@ impl FontDb {
             out.scope = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
             out.faces = own.len();
             self.scopes.write().unwrap_or_else(PoisonError::into_inner).insert(out.scope, own.into());
+            if let Some(listed) = listed {
+                self.catalog_scopes.write().unwrap_or_else(PoisonError::into_inner).insert(out.scope, listed);
+            }
         }
         out
     }

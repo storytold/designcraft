@@ -2,7 +2,9 @@
 use super::face::{BUNDLED, FontSource, enumerate_faces};
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
-use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight};
+use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight, wws_of};
+#[cfg(not(target_arch = "wasm32"))]
+use super::names::{catalog_aliases, catalog_wws};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 
 /// One document's view of the [`FontDb`] ([`FontDb::scoped`]): the fonts of its `Document Fonts`
@@ -10,6 +12,8 @@ use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 #[derive(Clone)]
 pub struct ScopedFonts<'a> {
     pub(super) db: &'a FontDb,
+    /// The document's font scope (0 without fonts of its own).
+    pub(super) scope: u32,
     /// The document's own faces, in the folder's file order (none without a scope).
     pub(super) own: Option<Arc<[Arc<FontFace>]>>,
 }
@@ -17,6 +21,16 @@ pub struct ScopedFonts<'a> {
 impl ScopedFonts<'_> {
     pub(super) fn own(&self) -> &[Arc<FontFace>] {
         self.own.as_deref().unwrap_or(&[])
+    }
+
+    /// The catalog as this document sees it, its own fonts first, for a font picker. `None` for a
+    /// document without fonts of its own (scope 0) or a closed scope: the whole catalog applies.
+    pub fn catalog_view(&self) -> Option<craft_font_catalog::CatalogView> {
+        if self.scope == 0 {
+            return None;
+        }
+        let listed = *self.db.catalog_scopes.read().unwrap_or_else(PoisonError::into_inner).get(&self.scope)?;
+        Some(self.db.catalog.view(listed))
     }
 
     /// Resolve localized and legacy family names without confusing replacement fonts with
@@ -46,10 +60,10 @@ impl ScopedFonts<'_> {
             if let Some(c) = catalog.iter().find(|c| is(&c.family)) {
                 return Some(c.family.clone());
             }
-            if let Some(w) = catalog.iter().find_map(|c| c.wws.as_ref().filter(|w| is(&w.0))) {
-                return Some(w.0.clone());
+            if let Some(w) = catalog.iter().find_map(|c| c.wws_family.as_ref().filter(|w| is(w))) {
+                return Some(w.clone());
             }
-            if let Some(c) = catalog.iter().find(|c| c.aliases.iter().any(|alias| is(alias))) {
+            if let Some(c) = catalog.iter().find(|c| catalog_aliases(c).any(is)) {
                 return Some(c.family.clone());
             }
         }
@@ -187,7 +201,8 @@ impl ScopedFonts<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         for c in self.db.read_catalog().iter() {
             if seen.insert(c.family.to_lowercase()) {
-                out.push(FamilyInfo { family: c.family.clone(), group: c.group, native: c.native.clone() });
+                let (group, native) = self.db.catalog_group(c);
+                out.push(FamilyInfo { family: c.family.clone(), group, native });
             }
         }
         out
@@ -263,13 +278,15 @@ impl ScopedFonts<'_> {
             .iter()
             .chain(self.db.read_faces().iter())
             .filter(|f| !f.style.contains('{'))
-            .filter_map(|f| known_as(&f.family, &f.style, f.wws.as_ref(), by_wws).map(|n| (f, n)))
+            .filter_map(|f| known_as(&f.family, &f.style, wws_of(f), by_wws).map(|n| (f, n)))
             .filter(|(_, (fam, _))| fam.eq_ignore_ascii_case(family))
             .map(|(f, (_, style))| (f.italic, f.weight, style.to_string()))
             .collect();
+        // A variable font that isn't loaded is listed under its default style: its named instances join the styles
+        // once it loads, which a style menu does when it opens.
         #[cfg(not(target_arch = "wasm32"))]
-        for c in self.db.read_catalog().iter() {
-            if let Some((fam, style)) = known_as(&c.family, &c.style, c.wws.as_ref(), by_wws)
+        for c in self.db.read_catalog().iter().filter(|c| c.variations.is_empty()) {
+            if let Some((fam, style)) = known_as(&c.family, &c.style, catalog_wws(c), by_wws)
                 && fam.eq_ignore_ascii_case(family)
                 && !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(style))
             {
@@ -355,7 +372,7 @@ impl ScopedFonts<'_> {
             return Some((f.family.clone(), f.style.clone()));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(c) = self.db.read_catalog().iter().find(|c| named(c.postscript.as_deref())) {
+        if let Some(c) = self.db.read_catalog().iter().find(|c| named(c.postscript_name.as_deref())) {
             return Some((c.family.clone(), c.style.clone()));
         }
         None

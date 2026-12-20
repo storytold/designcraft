@@ -5,15 +5,12 @@ use super::names::has_face;
 #[cfg(not(target_arch = "wasm32"))]
 use super::names::has_wws_family;
 use super::outline::font_outline;
-#[cfg(target_os = "macos")]
-use super::platform_font_files;
 use super::scoped::ScopedFonts;
-#[cfg(not(target_arch = "wasm32"))]
-use super::system::CatalogEntry;
-#[cfg(not(target_os = "macos"))]
-use super::system::platform_font_files;
 use super::system::system_font_dirs;
-use super::{Arc, AtomicU32, BezPath, FontDb, HashMap, Mutex, PoisonError, RwLock};
+#[cfg(not(target_arch = "wasm32"))]
+use super::system::{app_font_dirs, staging_dirs};
+use super::{Arc, AtomicU32, BezPath, Catalog, FontDb, HashMap, Mutex, PoisonError, RwLock};
+use craft_font_catalog::{FontEnv, Os, Source};
 
 pub(super) static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -26,9 +23,29 @@ const OUTLINE_CACHE_MAX: usize = 50_000;
 impl FontDb {
     /// A database holding the bundled fonts, then the craft-fonts Japanese faces (Mincho first),
     /// followed by Noto Sans Hebrew Regular and Noto Sans Devanagari Regular for document text.
-    /// The optional craft-fonts faces are absent without `CRAFT_FONTS_DIR`; system font scans
-    /// read `font_dirs`. Japanese fallback and UI ordering remain independent of these additions.
+    /// The optional craft-fonts faces are absent without `CRAFT_FONTS_DIR`. Its installed fonts
+    /// are those in `font_dirs` (and their subfolders) alone, in a catalog of its own: no platform
+    /// font folder, font service or font store. Japanese fallback and UI ordering remain
+    /// independent of these additions.
     pub fn with_font_dirs(font_dirs: Vec<std::path::PathBuf>) -> Self {
+        let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+        catalog.set_app_dirs(font_dirs.clone());
+        Self::over(Arc::new(catalog), font_dirs)
+    }
+
+    /// A database whose installed fonts are `catalog`'s (tests pass an isolated
+    /// `Catalog::new(FontEnv { os: Os::None, .. })`), holding the faces [`FontDb::with_font_dirs`]
+    /// describes. Those faces are added to `catalog` too, so a font picker over it lists them:
+    /// give each catalog to one database.
+    pub fn with_catalog(catalog: Arc<Catalog>) -> Self {
+        let env = catalog.env();
+        let mut roots = craft_font_catalog::font_dirs(env);
+        roots.extend(craft_font_catalog::font_store_dir(env));
+        Self::over(catalog, roots)
+    }
+
+    /// [`FontDb::with_catalog`], with the store's `.staging` folders looked for under `roots`.
+    fn over(catalog: Arc<Catalog>, roots: Vec<std::path::PathBuf>) -> Self {
         let mut faces = Vec::new();
         let craft = crate::japanese_document_fonts()
             .into_iter()
@@ -44,24 +61,32 @@ impl FontDb {
                     faces.push(Arc::new(f));
                 }
             }
+            // The catalog reads the faces when it is first asked, not here.
+            if let Err(e) = catalog.add_static(data, Source::Bundled) {
+                log::warn!("a bundled font isn't listed: {e}");
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        drop(roots);
         Self {
             faces: RwLock::new(faces),
             scopes: RwLock::new(HashMap::new()),
+            catalog_scopes: RwLock::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
             document_files: Mutex::new(HashMap::new()),
             instances: RwLock::new(HashMap::new()),
             outlines: Mutex::new(HashMap::new()),
+            catalog,
             #[cfg(not(target_arch = "wasm32"))]
-            catalog: RwLock::new(Vec::new()),
+            staging: staging_dirs(&roots),
             #[cfg(not(target_arch = "wasm32"))]
             installed_files: Mutex::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
             styles_tried: RwLock::new(HashMap::new()),
-            font_dirs,
-            font_files: Vec::new,
             #[cfg(not(target_arch = "wasm32"))]
-            cataloged: std::sync::OnceLock::new(),
+            groups: Mutex::new(HashMap::new()),
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            initial: RwLock::new(()),
             #[cfg(not(target_arch = "wasm32"))]
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(all(test, target_os = "linux"))]
@@ -80,31 +105,39 @@ impl FontDb {
         let _ = on;
     }
 
-    /// Process-wide database: the bundled fonts, then the installed system fonts (the font
-    /// folders' and the platform's other font files, see [`platform_font_files`]), cataloged the
-    /// first time a lookup by family name needs them (or ahead of time by
-    /// [`FontDb::scan_in_background`]).
+    /// Process-wide database: the bundled fonts, then the installed system fonts of the process's
+    /// catalog (`Catalog::global`: the platform's font folders and font service, the suite's font
+    /// store, and [`app_font_dirs`]), scanned the first time a lookup by family name needs them
+    /// (or ahead of time by [`FontDb::scan_in_background`]) and again only by
+    /// [`FontDb::reload_fonts`]. Nothing follows font changes on its own.
     pub fn global() -> &'static FontDb {
         static DB: std::sync::OnceLock<FontDb> = std::sync::OnceLock::new();
-        DB.get_or_init(|| FontDb { font_files: platform_font_files, ..FontDb::with_font_dirs(system_font_dirs()) })
+        DB.get_or_init(|| {
+            use craft_font_catalog::app::{self, AppFonts};
+            #[cfg(not(target_arch = "wasm32"))]
+            let dirs = app_font_dirs();
+            #[cfg(target_arch = "wasm32")]
+            let dirs = Vec::new();
+            let catalog = app::configure(AppFonts { dirs, full_rescan_every: std::time::Duration::MAX, store_poll: None, on_change: None });
+            FontDb::over(Arc::clone(catalog), system_font_dirs())
+        })
+    }
+
+    /// The catalog this database reads its installed fonts from, which also lists its bundled
+    /// faces and, in each document's view ([`ScopedFonts::catalog_view`]), that document's fonts.
+    pub fn catalog(&self) -> &Arc<Catalog> {
+        &self.catalog
     }
 
     pub(super) fn read_faces(&self) -> std::sync::RwLockReadGuard<'_, Vec<Arc<FontFace>>> {
         self.faces.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The system font catalog, scanned first if it hasn't been yet.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn read_catalog(&self) -> std::sync::RwLockReadGuard<'_, Vec<CatalogEntry>> {
-        self.ensure_catalog();
-        self.catalog.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// What the document with font scope `scope` sees: its own fonts ahead of the shared ones.
     /// Scope 0 (a document without fonts of its own) or a closed scope sees the shared fonts.
     pub fn scoped(&self, scope: u32) -> ScopedFonts<'_> {
         let own = if scope == 0 { None } else { self.scopes.read().unwrap_or_else(PoisonError::into_inner).get(&scope).cloned() };
-        ScopedFonts { db: self, own }
+        ScopedFonts { db: self, scope, own }
     }
 
     /// The shared fonts' family names (see [`ScopedFonts::families`]).
@@ -128,9 +161,16 @@ impl FontDb {
     }
 
     /// Add a user font (TTF/OTF/TTC bytes). Returns the number of faces added (0 if unparseable or
-    /// every face was already present).
+    /// every face was already present). The faces added are listed in the catalog too, so the font
+    /// pickers offer them.
     pub fn add_font(&self, bytes: Vec<u8>) -> usize {
-        self.add_faces(bytes, FontSource::Memory)
+        let added = self.add_faces(bytes.clone(), FontSource::Memory);
+        if added > 0
+            && let Err(e) = self.catalog.add_bytes(bytes, Source::User, &craft_font_catalog::Limits::default())
+        {
+            log::warn!("an added font isn't listed in the font menus: {e}");
+        }
+        added
     }
 
     /// Add the faces of a font file from `source` to the shared fonts, skipping the family and
@@ -142,11 +182,15 @@ impl FontDb {
 
     /// The faces of a font file from `source` whose family and style aren't loaded yet.
     pub(crate) fn new_faces(&self, bytes: Vec<u8>, source: FontSource) -> Vec<FontFace> {
-        let data = Arc::new(bytes);
-        enumerate_faces(&data)
+        self.new_faces_in(FontBytes::Owned(Arc::new(bytes)), source)
+    }
+
+    /// [`FontDb::new_faces`] of font file bytes held as `bytes`.
+    pub(super) fn new_faces_in(&self, bytes: FontBytes, source: FontSource) -> Vec<FontFace> {
+        enumerate_faces(bytes.as_slice())
             .into_iter()
             .filter(|(_, family, style, _)| !has_face(&self.read_faces(), family, style))
-            .filter_map(|(i, family, style, coords)| make_face(FontBytes::Owned(data.clone()), source.clone(), i, family, style, coords))
+            .filter_map(|(i, family, style, coords)| make_face(bytes.clone(), source.clone(), i, family, style, coords))
             .collect()
     }
 
@@ -165,10 +209,13 @@ impl FontDb {
         added
     }
 
-    /// Close a document's font scope: its fonts are no longer found (in it or anywhere). Their
-    /// files stay read, for the document opening again.
+    /// Close a document's font scope: its fonts are no longer found (in it or anywhere), and the
+    /// catalog lists them no more. Their files stay read, for the document opening again.
     pub fn close_scope(&self, scope: u32) {
         self.scopes.write().unwrap_or_else(PoisonError::into_inner).remove(&scope);
+        if let Some(listed) = self.catalog_scopes.write().unwrap_or_else(PoisonError::into_inner).remove(&scope) {
+            self.catalog.remove_scope(listed);
+        }
     }
 
     /// The shared fonts' face for `family` + `style` (see [`ScopedFonts::face`]).

@@ -142,6 +142,8 @@ impl DesignApp {
     /// The end of a settled `run_ui` pass: pacing, recovery and screenshot settlement. Recovery
     /// uses the monotonic clock, so a wall-clock/NTP jump cannot postpone or advance it.
     pub(super) fn ui_frame_end(&mut self, ctx: &egui::Context) {
+        // Stars, recents and sample choices made in a dialog's font field, which has no `&mut` app.
+        crate::panels::flush_font_settings(self, ctx);
         let now = now_ms() / 1000.0;
         // Crash recovery: unsaved documents are written to the recovery folder every 30 s, on a
         // background thread — writing a catalogue with gigabytes of placed files took minutes, and

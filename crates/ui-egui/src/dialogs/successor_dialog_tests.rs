@@ -1251,9 +1251,10 @@ fn character_style_options_form_clears_font_family_auto_leading_and_numeric_fiel
     kit::steps(&mut h, 3);
     // Typing in the search box narrows the list while keeping "— (Clear)" visible and clickable.
     kit::type_text(&mut h, "zzz_no_font");
-    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_some(), "— (Clear) stays visible while searching Font Family");
-    kit::click(&mut h, &[Role::ListBoxOption], "— (Clear)", 0);
-    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_none(), "clicking — (Clear) closes the Font Family popup");
+    // The font list is a tree of rows, the field's own rows first.
+    assert!(h.query_by_role_and_label(Role::TreeItem, "— (Clear)").is_some(), "— (Clear) stays visible while searching Font Family");
+    kit::click(&mut h, &[Role::TreeItem], "— (Clear)", 0);
+    assert!(h.query_by_role_and_label(Role::TreeItem, "— (Clear)").is_none(), "clicking — (Clear) closes the Font Family popup");
     assert_eq!(kit::draft(&h).fields.get("c.fontFamily"), Some(&Value::Null));
 
     // 2) Clear Leading ("Auto") via its presets list's "— (Clear)" item.

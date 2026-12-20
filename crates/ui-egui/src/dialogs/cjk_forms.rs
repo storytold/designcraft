@@ -7,6 +7,8 @@ use crate::DesignApp;
 use crate::dialogs::style_cjk::{RUBY_SECTIONS, kinsoku_sets, mojikumi_built_in, mojikumi_sets, mojikumi_value, pick_kenten};
 use crate::dialogs::text_forms::{self, Spec, Swatches, field, heading, line, message, number_edit, pick, swatch_value, toggle};
 use crate::dialogs::{CharFields, Dialog};
+use crate::panels::DialogFontPick;
+use craft_font_manager::picker::HostFontRow;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::Divider;
@@ -119,30 +121,42 @@ fn overprint(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, label: &st
 /// A font family and style pair of attributes; an empty family is the parent text's font.
 fn font_fields(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields, keys: (&str, &str), enabled: bool) {
     let fonts = crate::panels::fonts(app);
-    let menu = crate::panels::font_menu(app);
     let (fam_key, style_key) = keys;
     let raw = cf.get(d, fam_key);
     let fam = raw.as_str().unwrap_or("").to_owned();
-    let mut families: Vec<(String, String)> = Vec::new();
+    // The field's own rows above the families: unset (a style only), then the parent text's font.
+    let mut rows: Vec<HostFontRow> = Vec::new();
     if cf.sparse {
-        families.push((UNSET.to_owned(), "\u{2014}".to_owned()));
+        rows.push(HostFontRow::face(UNSET, "\u{2014}", None));
     }
-    families.push((String::new(), tr(app, "Parent's Font")));
-    families.extend(menu.iter().map(|f| (f.family.clone(), f.family.clone())));
-    let shown = if raw.is_null() && cf.sparse { UNSET.to_owned() } else { fam.clone() };
+    rows.push(HostFontRow::face(String::new(), tr(app, "Parent's Font"), None));
+    let current_row = if raw.is_null() && cf.sparse {
+        Some(UNSET)
+    } else if fam.is_empty() {
+        Some("")
+    } else {
+        None
+    };
     let styles: Vec<(String, String)> = fonts.styles(&fam).into_iter().map(|s| (s.clone(), s)).collect();
     let (family_label, style_label) = (tr(app, "Font Family:"), tr(app, "Font Style:"));
     field(ui, &family_label, fam_key, |ui| {
-        if let Some(next) = pick(ui, &format!("cjkfam.{fam_key}"), &family_label, &shown, &families, enabled) {
-            if next == UNSET {
+        let salt = format!("cjkfam.{fam_key}");
+        match crate::panels::dialog_font_field(app, ui, &salt, &family_label, &fam, (&rows, current_row), enabled) {
+            Some(DialogFontPick::Row(key)) if key == UNSET => {
                 cf.set(d, fam_key, Value::Null);
                 cf.set(d, style_key, Value::Null);
-            } else if next.is_empty() {
+            }
+            Some(DialogFontPick::Row(_)) => {
                 cf.set(d, fam_key, json!(""));
                 cf.set(d, style_key, json!(""));
-            } else {
-                cf.set(d, fam_key, json!(next));
             }
+            Some(DialogFontPick::Family(pick)) => {
+                cf.set(d, fam_key, json!(pick.family));
+                if let Some(style) = pick.style {
+                    cf.set(d, style_key, json!(style));
+                }
+            }
+            None => {}
         }
     });
     field(ui, &style_label, style_key, |ui| {
