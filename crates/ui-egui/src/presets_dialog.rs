@@ -595,7 +595,10 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
         _ => tr("Delete {n} presets? This can't be undone. Export them first to keep a copy.").replace("{n}", &names.len().to_string()),
     };
     let shown = egui::Area::new(egui::Id::unique("designcraft_presets_delete").with(opening)).order(egui::Order::Foreground).show(ctx, |ui| {
+        // The question is shown only while it asks: bound open, so a closed earlier question of this opening doesn't
+        // keep a later one shut.
         FrameworkDialog::new(tr("Delete Presets"))
+            .opened(Bind::given(true))
             .buttons([FooterButton::new(tr("Delete"), DialogRole::Destructive), FooterButton::new(tr("Cancel"), DialogRole::Accept)])
             .show(ui, |ui, _| {
                 Text::new(question.clone()).show(ui);
@@ -832,5 +835,21 @@ mod tests {
         kit::steps(&mut h, 3);
         assert!(!kit::shows(&h, "Delete Presets"), "the confirmation is closed");
         assert!(row(&h, "A").is_focused(), "the row has the focus again");
+    }
+
+    /// Backspace asks as Delete does, also after a cancelled question.
+    #[test]
+    fn backspace_opens_the_delete_confirmation_after_a_cancelled_one() {
+        let mut h = manager("A");
+        row(&h, "A").focus();
+        kit::steps(&mut h, 2);
+        kit::key(&mut h, Key::Delete, Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        kit::key(&mut h, Key::Escape, Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(row(&h, "A").is_focused(), "the row has the focus again");
+        kit::key(&mut h, Key::Backspace, Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(kit::shows(&h, "Delete Presets"), "Backspace opens the confirmation");
     }
 }
