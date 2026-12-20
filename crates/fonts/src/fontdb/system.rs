@@ -215,9 +215,7 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
 /// fonts folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn app_font_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = host_store_in(&craft_font_catalog::FontEnv::from_process(), host_data_home());
-    dirs.extend(office_dirs());
-    dirs
+    host_store_in(&craft_font_catalog::FontEnv::from_process(), host_data_home()).into_iter().chain(office_dirs()).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
