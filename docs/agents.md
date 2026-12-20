@@ -165,8 +165,10 @@ same letters after `~` in a regular expression. Codes marked "find" are refused 
 | `^s` `^S` `^(` | nonbreaking space, fixed-width nonbreaking space, ideographic space |
 | `"` `'` | any double or single quote; `^"` `^'` (GREP `~"` `~'`, `\"`) only the straight one |
 | `^9` `^$` `^?` `^w` | find, Text tab: a digit, a letter, any character but a paragraph end, one space or tab |
-| `^K` `^5` | find: any kanji; Japanese bullet |
-| `^F` `^I` `^a` `^#` | find: footnote reference, index marker, anchored object, any page number |
+| `^5` | Japanese bullet |
+| `^#` | any page number; change: a current page number marker |
+| `^K` | find: any kanji |
+| `^F` `^I` `^a` | find: footnote reference, index marker, anchored object |
 | `^v` | find: any text variable; `^Y` `^Z` `^u` `^T` `^H` `^l` `^O` `^o` `^D` one kind |
 | `^c` `^C` | change: the clipboard with or without its formatting (`clipboard` passes the system clipboard's text) |
 | `\u` `\l` `\U` `\L` `\E` | change, GREP: uppercase or lowercase the next character, or the text up to `\E` |

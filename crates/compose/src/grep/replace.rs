@@ -170,6 +170,9 @@ impl Replacement {
 
     /// A code of the shared table: the character it inserts, or the clipboard.
     fn push_code(&mut self, lead: char, k: &codes::Code) -> Result<(), GrepError> {
+        if let Meaning::Refused(msg) = k.meaning {
+            return Err(err(msg));
+        }
         if k.find_only {
             return Err(find_only(lead, k.letter));
         }
@@ -201,6 +204,8 @@ impl Replacement {
 
     /// The replacement for one match with captures `caps` (None: no found text, so groups insert
     /// nothing), refused before it passes `room` bytes, formatted clipboard copies included.
+    /// Case modifiers leave a formatted clipboard copy as it is: a pending `\u` or `\l` ends
+    /// there, and `\U` / `\L` go on with the text after it.
     pub fn expand(&self, caps: Option<&fancy_regex::Captures<'_, str>>, clip: ClipText<'_>, room: usize) -> Result<Expanded, GrepError> {
         let mut w = Writer { out: Expanded::default(), room, clip_bytes: 0, mode: None, next: None };
         for p in &self.pieces {
@@ -219,7 +224,10 @@ impl Replacement {
                     CaseOp::End => w.mode = None,
                 },
                 Piece::Clipboard { formatted } => match clip.formatted_len.filter(|_| *formatted) {
-                    Some(len) => w.push_clip(len)?,
+                    Some(len) => {
+                        w.next = None;
+                        w.push_clip(len)?;
+                    }
                     None => w.push(clip.plain)?,
                 },
             }

@@ -98,3 +98,19 @@ fn glyph_search_finds_and_changes_the_character_in_one_font_only() {
     assert_eq!(family_at(&mut s, 0), "Source Sans 3", "the change glyph's font");
     assert_eq!(family_at(&mut s, 4), "Source Serif 4", "the other occurrences keep theirs");
 }
+
+#[test]
+fn all_documents_change_all_refuses_before_changing_any_document() {
+    let mut s = Session::new();
+    let a = open_with(&mut s, "one cat");
+    s.execute("style.character.create", &json!({"name": "Loud", "chars": {"underline": true}})).unwrap();
+    let b = open_with(&mut s, "two cat");
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    let before = undo_steps(&s);
+
+    let r = s.execute("find.change", &json!({"find": "cat", "change": "dog", "charStyle": "Loud", "scope": "allDocuments"}));
+    assert!(r.is_err(), "the second document has no `Loud`: {r:?}");
+    assert_eq!(story_text(&s, 0, a), "one cat", "the document that has the style is left as it was");
+    assert_eq!(story_text(&s, 1, b), "two cat");
+    assert_eq!(undo_steps(&s), before, "no document gets an undo step");
+}
