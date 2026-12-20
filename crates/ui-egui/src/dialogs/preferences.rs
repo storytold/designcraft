@@ -13,6 +13,7 @@ use craft_ui_widgets::contract::{Bind, Entry, Gap, Politeness, Props as _, Show 
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::Field;
 use craft_ui_widgets::layout_components::{Row, Stack};
+use craft_ui_widgets::runtime::overlay::Backdrop;
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::runtime::env::{WordsOverride, with_env};
 use craft_ui_widgets::style::TypeRole;
@@ -600,7 +601,8 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
                     .mode(PreferencesMode::Staged)
                     .hide_apply()
                     .size(SIZE)
-                    .automation_key("preferences");
+                    .automation_key("preferences")
+                    .backdrop(Backdrop::None);
                 let window = if own { window } else { window.embedded() };
                 let _ = window.show(ui, &mut host);
             },
