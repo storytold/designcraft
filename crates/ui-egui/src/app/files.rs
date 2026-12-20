@@ -722,10 +722,11 @@ impl DesignApp {
 
     /// A Paste, Paste in Place or Paste Into chosen in the window asks before taking pasted
     /// colours into this document's profiles, when Color Settings say so: `askProfiles` goes with
-    /// a paste that has no answers yet. Scripts and the control channel (`system_clipboard` false)
-    /// don't ask.
-    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, system_clipboard: bool) {
-        if system_clipboard
+    /// a paste that has no answers yet. `window` is false for a command a control request runs
+    /// (`engine.execute`, a script), which doesn't ask. Keys and clicks a control client sends to
+    /// the window do ask, though they paste from the control clipboard.
+    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, window: bool) {
+        if window
             && asks_paste_profiles(id)
             && let Some(o) = params.as_object_mut()
             && !o.contains_key("profiles")
