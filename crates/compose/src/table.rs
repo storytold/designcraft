@@ -680,9 +680,10 @@ fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
     cur.fi < frames.len()
 }
 
-/// Moves on from a column the next row didn't fit: as its start option asks (`forced`; returns
-/// true), else to the next column. A row its start option already moved (`met`, that option) still
-/// has to start on a page of the asked parity there, not on whatever frame comes next.
+/// Moves on from a column the next row didn't fit: as its start option asks (`forced`), else to
+/// the next column. A row whose start was already met (`met`, that option) still has to start on
+/// a page of the asked parity there, not on whatever frame comes next; past that, its start stays
+/// met. Returns whether the row's start is met where the cursor lands.
 fn move_on(
     cur: &mut Cursor,
     forced: Option<StartParagraph>,
@@ -697,7 +698,7 @@ fn move_on(
     if let Some(start) = met {
         cur.start_at_top(start, frames, doc);
     }
-    false
+    met.is_some()
 }
 
 /// Start Row: where a row must begin, unless it already begins there: at the top of a column

@@ -2,6 +2,24 @@ use super::{Arc, Story, StoryId, TABLE_ANCHOR, Table};
 use crate::endnotes::{ENDNOTE_REF, EditorialNote, NOTE_MARK};
 use crate::notes::{FOOTNOTE_REF, Footnote};
 
+/// The marks whose payloads [`Story::tables_to_text`] carries out of the cells, in the order it
+/// fills them.
+const MARKS: [char; 7] =
+    [crate::anchored::OBJECT_MARK, FOOTNOTE_REF, ENDNOTE_REF, NOTE_MARK, crate::index::INDEX_MARK, crate::xref::XREF_MARK, crate::xref::ANCHOR_MARK];
+
+/// Gives the `n` places after the first `k` the payloads `from` brings, in order; `take` builds
+/// each from the empty place and the payload.
+fn fill<'a, T: 'a>(places: &mut [Arc<T>], k: usize, n: usize, from: impl Iterator<Item = &'a Arc<T>>, take: impl Fn(&Arc<T>, &Arc<T>) -> Arc<T>) {
+    for (place, payload) in places.iter_mut().skip(k).take(n).zip(from) {
+        *place = take(place, payload);
+    }
+}
+
+/// A payload that moves as it is.
+fn same<T>(_: &Arc<T>, payload: &Arc<T>) -> Arc<T> {
+    Arc::clone(payload)
+}
+
 /// Append `other` to `s` as new paragraphs.
 pub(super) fn append_story(s: &mut Story, other: &Story) {
     if s.is_empty() {
@@ -83,44 +101,35 @@ impl Story {
     }
 
     /// Replaces each table with its text, cells separated by tabs and rows by returns, as Convert
-    /// Table to Text does; the text takes the format at the table's anchor, and the objects
-    /// and notes in its cells stay with their marks. Returns each replacement in
-    /// order as (anchor byte, length of its text), in the text as it was right before that
-    /// replacement, so byte ranges kept outside the story can follow.
+    /// Table to Text does; the text takes the format at the table's anchor, and the objects,
+    /// notes, index references, cross-references and anchors in its cells stay with their marks.
+    /// Returns each replacement in order as (anchor byte, length of its text), in the text as it
+    /// was right before that replacement, so byte ranges kept outside the story can follow.
     pub fn tables_to_text(&mut self) -> Vec<(usize, usize)> {
         let (mut from, mut done) = (0, Vec::new());
         while let Some(i) = self.text.get(from..).and_then(|rest| rest.find(TABLE_ANCHOR)) {
             let a = from + i;
             let table = self.para_table(self.para_at(a)).cloned();
             let text = table.as_ref().map(|t| t.text_with("\t", "\n")).unwrap_or_default();
-            let before = |mark: char| self.text[..a].matches(mark).count();
-            let k = before(crate::anchored::OBJECT_MARK);
-            let (kf, ke, kn) = (before(FOOTNOTE_REF), before(ENDNOTE_REF), before(NOTE_MARK));
+            let k = MARKS.map(|m| self.text[..a].matches(m).count());
             self.replace(a..a + TABLE_ANCHOR.len_utf8(), &text);
-            // The text brings the cells' object and note marks in row order, each with an empty
-            // object or note in its place: the cells' own objects and notes take those places.
-            // Notes keep the ids their places got, which are unique in this story.
+            // The text brings the cells' marks in row order, each with an empty object, note,
+            // reference or anchor in its place: the cells' own take those places. Notes keep the
+            // ids their places got, which are unique in this story; anchors keep their own ids,
+            // which cross-references name.
             if let Some(t) = &table {
-                let objects = t.cells.iter().flat_map(|c| c.text.objects.iter());
-                let n = text.matches(crate::anchored::OBJECT_MARK).count();
-                for (slot, o) in self.objects.iter_mut().skip(k).take(n).zip(objects) {
-                    *slot = Arc::clone(o);
-                }
-                let footnotes = t.cells.iter().flat_map(|c| c.text.notes.iter());
-                let n = text.matches(FOOTNOTE_REF).count();
-                for (slot, note) in self.notes.iter_mut().skip(kf).take(n).zip(footnotes) {
-                    *slot = Arc::new(Footnote { id: slot.id, text: note.text.clone() });
-                }
-                let endnotes = t.cells.iter().flat_map(|c| c.text.endnotes.iter());
-                let n = text.matches(ENDNOTE_REF).count();
-                for (slot, note) in self.endnotes.iter_mut().skip(ke).take(n).zip(endnotes) {
-                    *slot = Arc::new(Footnote { id: slot.id, text: note.text.clone() });
-                }
-                let editorial = t.cells.iter().flat_map(|c| c.text.editorial.iter());
-                let n = text.matches(NOTE_MARK).count();
-                for (slot, note) in self.editorial.iter_mut().skip(kn).take(n).zip(editorial) {
-                    *slot = Arc::new(EditorialNote { id: slot.id, ..EditorialNote::clone(note) });
-                }
+                let n = MARKS.map(|m| text.matches(m).count());
+                let cells = || t.cells.iter().map(|c| &c.text);
+                let note = |s: &Arc<Footnote>, o: &Arc<Footnote>| Arc::new(Footnote { id: s.id, text: o.text.clone() });
+                fill(&mut self.objects, k[0], n[0], cells().flat_map(|c| &c.objects), same);
+                fill(&mut self.notes, k[1], n[1], cells().flat_map(|c| &c.notes), note);
+                fill(&mut self.endnotes, k[2], n[2], cells().flat_map(|c| &c.endnotes), note);
+                fill(&mut self.editorial, k[3], n[3], cells().flat_map(|c| &c.editorial), |s, o| {
+                    Arc::new(EditorialNote { id: s.id, ..EditorialNote::clone(o) })
+                });
+                fill(&mut self.index_refs, k[4], n[4], cells().flat_map(|c| &c.index_refs), same);
+                fill(&mut self.xrefs, k[5], n[5], cells().flat_map(|c| &c.xrefs), same);
+                fill(&mut self.anchors, k[6], n[6], cells().flat_map(|c| &c.anchors), same);
             }
             from = a + text.len();
             done.push((a, text.len()));
