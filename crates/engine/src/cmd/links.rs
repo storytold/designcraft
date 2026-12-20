@@ -1710,8 +1710,9 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
             if !already {
                 todo.push((a.id, cand));
             }
-        } else if listed.is_some() || missing.unwrap_or_else(|| image_status(a, document, images, Some(&st.links)).0 == "missing") {
-            // Not found is said of the graphics asked for or missing, not of every other one.
+        } else if ext.is_some() || listed.is_some() || missing.unwrap_or_else(|| image_status(a, document, images, Some(&st.links)).0 == "missing") {
+            // Not found is said of the graphics asked for (by list or by a new extension) or missing,
+            // not of every other one a folder relink passes over.
             not_found.push(name);
         }
     }
