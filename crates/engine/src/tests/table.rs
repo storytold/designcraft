@@ -351,7 +351,8 @@ fn selected_merged_owners_receive_cell_options_and_unique_style_counts() {
             assert_eq!(cell.text.text, "REPLACED");
         }
         s.execute("style.cell.create", &json!({"name": "Selected cell owners", "insets": 9})).unwrap();
-        assert_eq!(s.execute("style.cell.apply", &json!({"name": "Selected cell owners"})).unwrap()["cells"], 2);
+        // The owners' insets of 7 are their own, which a plain apply keeps.
+        assert_eq!(s.execute("style.cell.apply", &json!({"name": "Selected cell owners", "clearOverrides": true})).unwrap()["cells"], 2);
         let after = table_for(&s, sid, tid);
         for (r, c) in [(0, 0), (1, 1)] {
             assert_eq!(after.cell(r, c).unwrap().style, "Selected cell owners");
