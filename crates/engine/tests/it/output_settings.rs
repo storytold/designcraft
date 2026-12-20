@@ -74,7 +74,10 @@ fn copies_that_are_not_a_whole_number_are_refused() {
     assert!(print.contains("copies") && print.contains("\"x\""), "{print}");
     let store = s.execute("document.outputSettings", &json!({"kind": "print", "settings": {"copies": "x"}})).unwrap_err().to_string();
     assert!(store.contains("copies") && store.contains("\"x\""), "{store}");
-    assert!(s.execute("file.print", &json!({"printer": "Office", "copies": 2, "dryRun": true})).is_ok());
+    assert!(s.execute("file.print", &json!({"printer": "Office", "copies": 2.5, "dryRun": true})).is_err());
+    for whole in [json!(2), json!(2.0)] {
+        assert!(s.execute("file.print", &json!({"printer": "Office", "copies": whole, "dryRun": true})).is_ok(), "{whole}");
+    }
 }
 
 /// A whole-book export merges its chapters, which keeps no tags or standard: a preset exports without its tagging,
