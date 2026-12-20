@@ -443,8 +443,9 @@ mod native {
             UserList::new(&self.language, Some(&self.path))
         }
 
+        /// The file's name without its extension ("Clients" for `Clients.txt`), as rows and messages show it.
         fn name(&self) -> String {
-            self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
+            self.path.file_stem().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
         }
     }
 
