@@ -42,7 +42,7 @@ pub fn open(app: &mut DesignApp) {
     let headers = header_texts(app, &t, h > 0, nc);
     let body_end = nr.saturating_sub(f);
     let selected = r1.min(body_end.saturating_sub(1)) > r0.max(h);
-    let dialog = Dialog::new(
+    let mut dialog = Dialog::new(
         ID,
         json!({
             "uid": app.session.active().map(|doc| doc.uid),
@@ -59,6 +59,7 @@ pub fn open(app: &mut DesignApp) {
             "thenOrder": "ascending",
         }),
     );
+    dialog.contents = app.session.active().map(|doc| doc.doc.clone());
     super::replace_dialog(app, dialog);
 }
 
@@ -159,7 +160,7 @@ fn radios(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, entries: &[(Strin
 /// announced.
 pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     // The table belongs to the document the dialog was opened for: that document becomes active first, and when it
-    // has closed, nothing is sorted. A reverted document is refused.
+    // has closed, nothing is sorted. A reverted or edited document is refused.
     let has_uid = d.fields.get("uid").and_then(Value::as_u64).is_some();
     match super::table_forms::draft_document(app, &d)? {
         Some(i) if app.session.active_index() != Some(i) => {

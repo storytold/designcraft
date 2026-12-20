@@ -91,7 +91,7 @@ pub(crate) fn open_insert_tracks(app: &mut DesignApp, rows: bool) {
         let rtl = t["options"]["direction"] == "rightToLeft";
         if at_start != rtl { "left" } else { "right" }
     };
-    let dialog = Dialog::new(
+    let mut dialog = Dialog::new(
         if rows { INSERT_ROWS_ID } else { INSERT_COLUMNS_ID },
         json!({
             "uid": app.session.active().map(|doc| doc.uid),
@@ -103,17 +103,24 @@ pub(crate) fn open_insert_tracks(app: &mut DesignApp, rows: bool) {
             "count": 1
         }),
     );
+    dialog.contents = app.session.active().map(|doc| doc.doc.clone());
     super::replace_dialog(app, dialog);
 }
 
 /// The open document a table dialog's draft was opened in (its `uid`, and its `epoch` when given), by index; `None`
-/// when it has closed. A document that was reverted or replaced keeps its uid but not its epoch: its draft is refused.
+/// when it has closed. A document that was reverted or replaced keeps its uid but not its epoch, and an edited one
+/// holds other contents than the draft's `contents`: either draft is refused.
 pub(super) fn draft_document(app: &DesignApp, d: &Dialog) -> Result<Option<usize>, String> {
     let (uid, epoch) = (d.fields.get("uid").and_then(Value::as_u64), d.fields.get("epoch").and_then(Value::as_u64));
     let docs = app.session.documents();
     let Some(i) = uid.map_or(app.session.active_index(), |uid| docs.iter().position(|doc| doc.uid == uid)) else { return Ok(None) };
     if epoch.is_some_and(|e| docs.get(i).is_some_and(|doc| doc.identity_epoch != e)) {
         return Err("the document the dialog opened in was reverted".into());
+    }
+    // The saved table id and track indices may name others once the document has changed (undo restores the id
+    // counter). A selection change keeps the contents.
+    if d.contents.as_ref().is_some_and(|c| docs.get(i).is_some_and(|doc| !std::sync::Arc::ptr_eq(&doc.doc, c))) {
+        return Err("the document changed while the dialog was open".into());
     }
     Ok(Some(i))
 }

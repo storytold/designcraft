@@ -4137,3 +4137,24 @@ fn print_booklet_refusals_are_announced() {
         assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
     }
 }
+
+/// The saved table id and rows may name another table once the document has changed, so Insert Rows and Sort refuse a
+/// draft whose document was edited while they were open.
+#[test]
+fn insert_rows_and_sort_dialogs_are_refused_after_their_document_is_edited() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let tid = table_document_for_diagonals(&mut app);
+    let rows = |app: &DesignApp| app.session.active().unwrap().doc.stories.values().find_map(|s| s.tables.get(&tid)).unwrap().rows.len();
+    crate::dialogs::open_insert_tracks(&mut app, true);
+    app.run("table.insertRowAbove", json!({})).unwrap();
+    let before = rows(&app);
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(rows(&app), before, "a refused Insert Rows adds nothing");
+    // A selection change keeps the contents, so Sort still goes through; an edit does not.
+    crate::dialogs::table_sort_form::open(&mut app);
+    app.run("table.select", json!({"rows": [1, 1], "cols": [0, 0]})).unwrap();
+    assert!(confirm(&mut app).is_ok());
+    crate::dialogs::table_sort_form::open(&mut app);
+    app.run("table.setCell", json!({"row": 1, "col": 0, "text": "edited"})).unwrap();
+    assert!(confirm(&mut app).is_err());
+}
