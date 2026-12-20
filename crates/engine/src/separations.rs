@@ -161,11 +161,14 @@ impl Sheet {
     /// Which plates a view shows, indexed by [`InkId::index`] with one entry per ink of the sheet:
     /// with `plate`, that ink alone; otherwise every ink not in `hidden`. Names compare as
     /// [`Sheet::ink`] reads them, and a name the sheet doesn't print is ignored. A `plate` the
-    /// sheet doesn't print shows every ink, as the composite.
+    /// sheet doesn't print shows every ink, as the composite, whatever `hidden` holds.
     pub fn shown(&self, plate: Option<&str>, hidden: &[String]) -> Vec<bool> {
         let n = self.plates.inks.len();
-        if let Some(id) = plate.and_then(|p| self.ink(p)) {
-            return (0..n).map(|i| i == id.index()).collect();
+        if let Some(plate) = plate {
+            return match self.ink(plate) {
+                Some(id) => (0..n).map(|i| i == id.index()).collect(),
+                None => vec![true; n],
+            };
         }
         let mut shown = vec![true; n];
         for id in hidden.iter().filter_map(|name| self.ink(name)) {
@@ -370,6 +373,14 @@ mod tests {
         let apart = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).any(|(x, y)| x.abs_diff(y) > 20);
         assert!(apart(shown, alone) && apart(shown, all), "two shown {shown:?}, Gold alone {alone:?}, every ink {all:?}");
         assert!(shown[0].abs_diff(shown[2]) > 20, "Gold shows in its colour, not gray: {shown:?}");
+    }
+
+    #[test]
+    fn a_plate_the_sheet_does_not_print_shows_every_ink_whatever_is_hidden() {
+        let sheet = sheet(&document());
+        let hidden = ["Cyan".to_string()];
+        assert!(sheet.shown(Some("Silver"), &hidden).iter().all(|s| *s), "{:?}", sheet.shown(Some("Silver"), &hidden));
+        assert!(!sheet.shown(None, &hidden).iter().all(|s| *s), "without a plate, hidden applies");
     }
 
     #[test]
