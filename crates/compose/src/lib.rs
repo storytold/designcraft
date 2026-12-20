@@ -2347,7 +2347,7 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     cursor: &'a Cursor,
     frames: &'a [FrameSpec],
     columns: &'a [Vec<Rect>],
-    exceptions: &'a HashMap<String, Vec<usize>>,
+    exceptions: &'a HashMap<String, Vec<(usize, u8)>>,
     suppressed_hyphens: &'a [usize],
     subst: &'a SubstCtx,
     style_table: &'a mut StyleTable<'b>,
@@ -2507,7 +2507,7 @@ struct ParagraphLines<'a> {
     range: Range<usize>,
     props: &'a designcraft_doc::ParaProps,
     glyphs: &'a [Glyph],
-    hyph_after: &'a [bool],
+    hyph_after: &'a [u8],
     drop_cap: Option<&'a DropCap>,
     base_chars: &'a designcraft_doc::CharProps,
     mark_chars: &'a designcraft_doc::CharProps,
@@ -2546,7 +2546,7 @@ struct PositionLineInput<'a, 'font> {
     frame: &'a FrameSpec,
     column: Rect,
     glyphs: &'a [Glyph],
-    hyph_after: &'a [bool],
+    hyph_after: &'a [u8],
     range_start: usize,
     props: &'a designcraft_doc::ParaProps,
     cursor: &'a mut Cursor,
@@ -2835,7 +2835,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
 struct BreakInput<'a> {
     text: &'a str,
     glyphs: &'a [Glyph],
-    hyphens: &'a [bool],
+    hyphens: &'a [u8],
     props: &'a designcraft_doc::ParaProps,
     slots: &'a [(f64, f64)],
     column: Rect,
@@ -3605,7 +3605,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // part of the cluster before it), which is what `suppress_hyphens` compares against.
             hyphen_at = e
                 .checked_sub(1)
-                .filter(|&i| b.hyphen && hyph_after.get(i) == Some(&true))
+                .filter(|&i| b.hyphen && hyph_after.get(i).is_some_and(|&r| r > 0))
                 .and_then(|i| glyphs.get(..=i)?.iter().rev().find(|g| g.len > 0))
                 .map(|g| g.byte + g.len);
             line_no += 1;
@@ -3726,7 +3726,7 @@ struct ParagraphShapeInput<'a, 'font> {
     frame: Option<&'a FrameSpec>,
     paragraph: usize,
     subst: &'a SubstCtx,
-    exceptions: &'a HashMap<String, Vec<usize>>,
+    exceptions: &'a HashMap<String, Vec<(usize, u8)>>,
     suppressed_hyphens: &'a [usize],
     named_labels: &'a [Option<String>],
     list_counter: &'a mut ListCounter,
@@ -3748,7 +3748,7 @@ struct ShapedParagraph {
     list_align: ListAlign,
     glyphs: Vec<Glyph>,
     bidi_text: String,
-    hyph_after: Vec<bool>,
+    hyph_after: Vec<u8>,
     base_size: f64,
     spacing: Spacing,
     mark_chars: designcraft_doc::CharProps,
@@ -7690,7 +7690,7 @@ fn foreign_ranges(
 
 /// Leave out the hyphenation points after the glyphs that end at story bytes `at`. A glyph
 /// without bytes of its own (len 0) is part of the cluster before it and ends where that does.
-fn suppress_hyphens(hy: &mut [bool], glyphs: &[Glyph], at: &[usize]) {
+fn suppress_hyphens(hy: &mut [u8], glyphs: &[Glyph], at: &[usize]) {
     if at.is_empty() {
         return;
     }
@@ -7699,8 +7699,8 @@ fn suppress_hyphens(hy: &mut [bool], glyphs: &[Glyph], at: &[usize]) {
         if g.len > 0 || end == 0 {
             end = g.byte + g.len;
         }
-        if *h && at.contains(&end) {
-            *h = false;
+        if *h > 0 && at.contains(&end) {
+            *h = 0;
         }
     }
 }
@@ -7743,11 +7743,11 @@ fn hyphenation_points(
     text: &str,
     glyphs: &[Glyph],
     pp: &ParaProps,
-    exceptions: &HashMap<String, Vec<usize>>,
+    exceptions: &HashMap<String, Vec<(usize, u8)>>,
     foreign: &[(Range<usize>, Option<hyphen::Lang>)],
     korean: bool,
-) -> Vec<bool> {
-    let mut out = vec![false; glyphs.len()];
+) -> Vec<u8> {
+    let mut out = vec![0; glyphs.len()];
     if !pp.hyphenate {
         return out;
     }
@@ -7803,16 +7803,18 @@ fn hyphenation_points(
             let lang = foreign.iter().find(|(r, _)| r.contains(&a)).map_or(Some(hyphen::Lang::English), |(_, l)| *l);
             if !is_last_word && let Some(lang) = lang {
                 let user = (!exceptions.is_empty()).then(|| exceptions.get(&word.to_lowercase())).flatten();
-                let cached;
-                let pts: &[usize] = match user {
-                    // User dictionary exceptions win over the patterns and the built-in list.
-                    Some(v) => v,
-                    None => {
-                        cached = cached_hyphen_points(&lim, lang, word);
-                        &cached
+                // Pattern points all rank 1; exception points carry their own ranks.
+                let (cached, ranked): (Arc<[usize]>, Vec<(usize, u8)>) = match user {
+                    // Exceptions win over the patterns and the built-in list, with the paragraph
+                    // limits applied to them as to pattern points.
+                    Some(v) => {
+                        let chars: Vec<char> = word.chars().collect();
+                        let allowed = hyphen::within_limits(&chars, &lim, lang);
+                        (Arc::from([]), v.iter().copied().filter(|&(p, _)| allowed(p)).collect())
                     }
+                    None => (cached_hyphen_points(&lim, lang, word), Vec::new()),
                 };
-                if !pts.is_empty() {
+                if !cached.is_empty() || !ranked.is_empty() {
                     // char index p → byte → the last glyph of the cluster that ends at that byte.
                     // A cluster's first glyph owns its bytes and the glyphs after it (len 0) are
                     // the rest of it: a Devanagari syllable such as वि is drawn as the ि sign
@@ -7825,10 +7827,10 @@ fn hyphenation_points(
                         let last = (k + 1..j).take_while(|&m| glyphs[m].len == 0).last().unwrap_or(k);
                         glyph_ending_at.entry(glyphs[k].byte + glyphs[k].len).or_insert(last);
                     }
-                    for &p in pts.iter() {
+                    for (p, rank) in cached.iter().map(|&p| (p, 1)).chain(ranked) {
                         let byte = a + char_bytes.get(p).copied().unwrap_or(word.len());
                         if let Some(&k) = glyph_ending_at.get(&byte) {
-                            out[k] = true;
+                            out[k] = rank;
                         }
                     }
                 }

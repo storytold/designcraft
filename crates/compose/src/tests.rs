@@ -5,6 +5,7 @@ use designcraft_geom::Rect;
 use super::*;
 
 mod framegrid;
+mod hyphen_ranks;
 
 #[test]
 fn long_wrapped_paragraph_rechecks_width_after_estimated_slots_end() {
