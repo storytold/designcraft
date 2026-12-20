@@ -161,6 +161,8 @@ fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
         && a.kind == b.kind
         && a.gap_color == b.gap_color
         && same_tint(a.gap_tint, b.gap_tint)
+        && a.overprint == b.overprint
+        && a.gap_overprint == b.gap_overprint
 }
 
 /// How a fill pattern paints, as [`AltFills::fill_for`] does: `None` when it paints nothing,
@@ -1081,5 +1083,18 @@ impl TableStyle {
             TableAttr::SpaceBefore => set(&mut o.space_before, new.space_before.unwrap_or(blank.space_before)),
             TableAttr::SpaceAfter => set(&mut o.space_after, new.space_after.unwrap_or(blank.space_after)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strokes_differing_only_in_overprint_do_not_match() {
+        let plain = CellStroke::default();
+        assert!(same_stroke(&plain, &plain.clone()));
+        assert!(!same_stroke(&plain, &CellStroke { overprint: true, ..plain.clone() }));
+        assert!(!same_stroke(&plain, &CellStroke { gap_overprint: true, ..plain.clone() }));
     }
 }

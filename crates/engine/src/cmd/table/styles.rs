@@ -77,6 +77,8 @@ fn overlay(slot: &mut designcraft_doc::CellStrokeAttrs, o: designcraft_doc::Cell
     slot.kind = o.kind.or(slot.kind.take());
     slot.gap_color = o.gap_color.or(slot.gap_color.take());
     slot.gap_tint = o.gap_tint.or(slot.gap_tint);
+    slot.overprint = o.overprint.or(slot.overprint);
+    slot.gap_overprint = o.gap_overprint.or(slot.gap_overprint);
 }
 
 /// The largest cell inset and table space before or after a style takes, in points.
@@ -1924,5 +1926,17 @@ mod style_alt_rows_tests {
         assert_eq!(a.next, u32::MAX, "next");
         assert_eq!(a.skip_first, u32::MAX, "skip_first");
         assert_eq!(a.skip_last, 3, "skip_last");
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::overlay;
+
+    #[test]
+    fn overlay_keeps_overprint_flags() {
+        let mut slot = designcraft_doc::CellStrokeAttrs::default();
+        overlay(&mut slot, designcraft_doc::CellStrokeAttrs { overprint: Some(true), gap_overprint: Some(true), ..Default::default() });
+        assert_eq!((slot.overprint, slot.gap_overprint), (Some(true), Some(true)));
     }
 }

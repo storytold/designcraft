@@ -455,8 +455,13 @@ impl<'r> Importer<'r> {
     }
 
     pub(super) fn alt_stroke_attrs(&mut self, el: &El, kind: &str) -> designcraft_doc::AltStrokesAttrs {
-        let values = craft_idml::model::Values::of(&crate::xml::to_craft(el)).alternating_stroke_values(kind);
-        self.map_alt_stroke_values(values)
+        let values = craft_idml::model::Values::of(&crate::xml::to_craft(el));
+        let mut attrs = self.map_alt_stroke_values(values.alternating_stroke_values(kind));
+        for (stroke, prefix) in [(&mut attrs.first_stroke, "Start"), (&mut attrs.next_stroke, "End")] {
+            stroke.overprint = values.boolean(&format!("{prefix}{kind}StrokeOverprint"));
+            stroke.gap_overprint = values.boolean(&format!("{prefix}{kind}StrokeGapOverprint"));
+        }
+        attrs
     }
 
     fn map_alt_stroke_values(&mut self, values: craft_idml::model::AlternatingStrokeValues) -> designcraft_doc::AltStrokesAttrs {

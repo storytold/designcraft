@@ -176,8 +176,10 @@ impl<'r> Importer<'r> {
         // materialized independently, so their edges retain their higher precedence.
         let mut border_unset = style.border.is_none() && style.borders.iter().all(|b| b.is_empty());
         let mut borders = std::array::from_fn::<_, 4, _>(|i| t.options.border_for(i).clone());
-        for (attrs, border) in table_options.borders.into_iter().zip(&mut borders) {
-            let attrs = self.map_stroke_values(attrs);
+        for ((attrs, border), side) in table_options.borders.into_iter().zip(&mut borders).zip(["Top", "Left", "Bottom", "Right"]) {
+            let mut attrs = self.map_stroke_values(attrs);
+            attrs.overprint = model_table.values.boolean(&format!("{side}BorderStrokeOverprint"));
+            attrs.gap_overprint = model_table.values.boolean(&format!("{side}BorderStrokeGapOverprint"));
             border_unset &= attrs.is_empty();
             attrs.apply_to(border);
         }
