@@ -782,14 +782,12 @@ impl Document {
             && template
                 .as_ref()
                 .is_some_and(|t| !t.local_margins && (margins_fit(dm, t.width, t.height) || !margins_fit(t.margins, t.width, t.height)));
-        let (cols, gutter, margins, default_positions) = if use_doc_defaults {
-            let c = self.default_columns();
-            (c.count, c.gutter, dm, c.positions)
-        } else if let Some(t) = &template {
-            (t.columns.count, t.columns.gutter, t.margins, None)
-        } else {
-            let c = self.default_columns();
-            (c.count, c.gutter, dm, c.positions)
+        let (cols, gutter, margins, default_positions) = match &template {
+            Some(t) if !use_doc_defaults => (t.columns.count, t.columns.gutter, t.margins, None),
+            _ => {
+                let c = self.default_columns();
+                (c.count, c.gutter, dm, c.positions)
+            }
         };
         let mut ids = Vec::new();
         let new_pages: Vec<Page> = (0..count)
@@ -798,18 +796,19 @@ impl Document {
                 if let Some(t) = &template {
                     p.width = t.width;
                     p.height = t.height;
-                    if use_doc_defaults {
-                        if let Some(pos) = &default_positions {
-                            let c = Columns { count: cols, gutter, positions: Some(pos.clone()) };
-                            if c.valid_positions(p.margin_rect().width()).is_some() {
-                                p.columns.positions = c.positions;
-                            }
-                        }
-                    } else {
-                        // Dragged column guides too: the same width and margins keep them valid.
-                        // They are taken as for this single page; repaginating mirrors them if the
-                        // page lands on a left page.
-                        p.columns.positions = p.columns_from(t).positions;
+                }
+                if let Some(t) = template.as_ref().filter(|_| !use_doc_defaults) {
+                    // Dragged column guides too: the same width and margins keep them valid.
+                    // They are taken as for this single page; repaginating mirrors them if the
+                    // page lands on a left page.
+                    p.columns.positions = p.columns_from(t).positions;
+                    if parent.is_none() {
+                        p.local_margins = t.local_margins;
+                    }
+                } else if let Some(pos) = &default_positions {
+                    let c = Columns { count: cols, gutter, positions: Some(pos.clone()) };
+                    if c.valid_positions(p.margin_rect().width()).is_some() {
+                        p.columns.positions = c.positions;
                     }
                 }
                 ids.push(p.id);
@@ -2427,5 +2426,42 @@ mod tests {
         let right_page = d.page(1).unwrap();
         assert_eq!(right_page.side, PageSide::Right);
         assert_eq!(right_page.columns, expected_right);
+    }
+
+    #[test]
+    fn insert_pages_preserves_local_flag_across_repeated_insertions_and_applies_empty_doc_positions() {
+        let mut d = Document::new(&NewDocument { pages: 1, margins: Margins::uniform(36.0), columns: 1, ..Default::default() });
+        {
+            let pg0 = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
+            pg0.margins = Margins::uniform(60.0);
+            pg0.columns = Columns { count: 3, gutter: 10.0, positions: None };
+            pg0.local_margins = true;
+        }
+        d.insert_pages(Some(0), 1, None).unwrap();
+        d.insert_pages(Some(1), 1, None).unwrap();
+        for idx in [1, 2] {
+            let pg = d.page(idx).unwrap();
+            assert!(pg.local_margins, "page {idx} should preserve local_margins");
+            assert_eq!(pg.margins, Margins::uniform(60.0));
+            assert_eq!(pg.columns.count, 3);
+        }
+
+        // Inserting into a document with no pages still applies valid custom default positions.
+        let mut empty = Document::new(&NewDocument {
+            pages: 1,
+            width: 500.0,
+            margins: Margins::uniform(50.0),
+            columns: 2,
+            gutter: 12.0,
+            facing_pages: false,
+            ..Default::default()
+        });
+        let custom_pos = vec![0.0, 100.0, 112.0, 400.0];
+        if let Some(c) = empty.settings.columns.as_mut() {
+            c.positions = Some(custom_pos.clone());
+        }
+        empty.spreads.clear();
+        empty.insert_pages(None, 1, None).unwrap();
+        assert_eq!(empty.page(0).unwrap().columns.positions.as_deref(), Some(custom_pos.as_slice()));
     }
 }

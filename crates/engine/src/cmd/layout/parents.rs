@@ -1371,5 +1371,47 @@ mod parent_base_tests {
         let d = &s.doc().unwrap().doc;
         let c_right = d.parents[d.parent_index(c_id).unwrap()].pages.iter().find(|p| p.side == designcraft_doc::PageSide::Right).unwrap();
         assert_eq!(c_right.columns.positions.as_deref(), Some(expected_after_adjust.as_slice()));
+
+        // Explicit margins via layout.documentSetup scale dragged column positions on existing pages too.
+        let mut s_m = crate::Session::new();
+        s_m.execute(
+            "file.new",
+            &json!({"width": 500.0, "height": 700.0, "pages": 1, "facingPages": false, "margins": 50.0, "columns": 2, "gutter": 12.0}),
+        )
+        .unwrap();
+        s_m.edit(|d, _| {
+            if let Some(c) = d.settings.columns.as_mut() {
+                c.positions = Some(initial_positions.clone());
+            }
+            for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
+                for pg in &mut std::sync::Arc::make_mut(sp).pages {
+                    pg.columns.positions = Some(initial_positions.clone());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Margin width changes from 400 pt to 200 pt (margins 50 -> 150).
+        s_m.execute("layout.documentSetup", &json!({"margins": 150.0})).unwrap();
+        let expected_half = vec![0.0, 50.0, 56.0, 200.0];
+        let dm = &s_m.doc().unwrap().doc;
+        assert_eq!(dm.page(0).unwrap().columns.positions.as_deref(), Some(expected_half.as_slice()));
+        assert_eq!(dm.parents[0].pages[0].columns.positions.as_deref(), Some(expected_half.as_slice()));
+        assert_eq!(dm.default_columns().positions.as_deref(), Some(expected_half.as_slice()));
+    }
+
+    #[test]
+    fn document_setup_appended_pages_reconcile_margins_against_final_width() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"width": 500.0, "height": 700.0, "pages": 1, "facingPages": false, "margins": 100.0})).unwrap();
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 10.0})).unwrap();
+        s.execute("layout.pages.applyParent", &json!({"pages": [0], "parent": null})).unwrap();
+
+        // Increase page count and shrink width in one command: appended page must get usable margins.
+        s.execute("layout.documentSetup", &json!({"pages": 2, "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let appended = d.page(1).unwrap();
+        assert!(appended.margin_rect().width() > 0.0, "appended page must have positive margin box width: {:?}", appended.margins);
+        assert_eq!(appended.margins, d.default_margins());
     }
 }
