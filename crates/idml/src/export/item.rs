@@ -203,7 +203,8 @@ impl<'a> Ex<'a> {
             let mut t = self.transparency_el("TransparencySetting", &object, styled, &id);
             if group_flags {
                 let mut c = crate::xml::to_craft(&t);
-                craft_idml::model::BlendingGroup { isolate_blending: it.isolate.then_some(true), knockout_group: it.knockout.then_some(true) }.write(&mut c);
+                craft_idml::model::BlendingGroup { isolate_blending: it.isolate.then_some(true), knockout_group: it.knockout.then_some(true) }
+                    .write(&mut c);
                 t = crate::xml::from_craft(c);
             }
             el.push(t);

@@ -559,10 +559,8 @@ pub(crate) fn adopt_used(
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let cell: Vec<String> = cell.iter().filter(|n| *n != NO_CELL_STYLE && src.styles.cell.iter().any(|c| &c.name == *n)).cloned().collect();
-    let asked = Asked::none()
-        .with(StyleKind::Paragraph, Some(paragraph))
-        .with(StyleKind::Character, Some(character))
-        .with(StyleKind::Cell, Some(cell));
+    let asked =
+        Asked::none().with(StyleKind::Paragraph, Some(paragraph)).with(StyleKind::Character, Some(character)).with(StyleKind::Cell, Some(cell));
     // The copied text names the styles as `src` does, so they come in under those names, however deep their groups.
     let loaded = merge(doc, src, &asked, &Conflicts::all(Conflict::UseExisting), &HashMap::new(), false)?;
     if let Some(looped) = &loaded.looped {
