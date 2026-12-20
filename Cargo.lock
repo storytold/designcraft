@@ -1293,6 +1293,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-browse"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=4b2db88329881496f2c1311ec43f22f86d582008#4b2db88329881496f2c1311ec43f22f86d582008"
+dependencies = [
+ "craft-behavior",
+ "craft-docpath",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-platform",
+ "craft-settings",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-cfb"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=4b2db88329881496f2c1311ec43f22f86d582008#4b2db88329881496f2c1311ec43f22f86d582008"
@@ -2981,9 +3000,11 @@ version = "0.23.0"
 dependencies = [
  "craft-automation",
  "craft-behavior",
+ "craft-browse",
  "craft-color-ui",
  "craft-control",
  "craft-dialogs",
+ "craft-docpath",
  "craft-file-formats",
  "craft-host",
  "craft-i18n",
