@@ -798,7 +798,7 @@ fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
         let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
         let item = d.item_mut(id).unwrap();
         let designcraft_doc::Content::Graphic(g) = &mut item.content else { panic!("a placed graphic") };
-        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() });
+        g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() }));
         let d = &s.doc().unwrap().doc;
         let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default());
         assert_eq!(n, 1);

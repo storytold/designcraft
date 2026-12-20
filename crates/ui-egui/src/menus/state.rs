@@ -39,6 +39,17 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "window.controlBarFocus" {
         return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
     }
+    // The colour-management dialogs open only where their command can run. Image Color
+    // Settings acts on the selection's raster images, so it needs one selected (its command
+    // also runs with `ids` and no selection).
+    if let Some(engine_id) = match id {
+        "app.assignProfiles" => Some("color.assignProfiles"),
+        "app.imageColorSettings" => Some("object.imageColorSettings"),
+        _ => None,
+    } {
+        let runs = designcraft_engine::find_command(engine_id).is_some_and(|c| (c.enabled)(&app.session).is_ok());
+        return runs && (id != "app.imageColorSettings" || designcraft_engine::cmd::selection_has_raster(&app.session));
+    }
     if waits_for_ime(app, id) {
         return false;
     }

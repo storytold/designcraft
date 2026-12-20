@@ -1098,6 +1098,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         alpha.wrap.mode = WrapMode::Contour;
         alpha.wrap.contour = ContourType::AlphaChannel;

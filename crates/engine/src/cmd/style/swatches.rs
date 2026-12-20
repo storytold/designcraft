@@ -512,6 +512,7 @@ mod swatch_options_tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: designcraft_doc::Fill::swatch("Brand"),
+                color: None,
             };
             d.item_mut(ItemId(image)).unwrap().content = designcraft_doc::Content::Graphic(graphic.clone());
             let story = d.story_mut(StoryId(sid)).unwrap();

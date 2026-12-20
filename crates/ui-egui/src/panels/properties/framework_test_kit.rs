@@ -180,6 +180,7 @@ pub(super) fn graphic_frame(app: &mut DesignApp) -> u64 {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     app.run("selection.set", json!({"ids": [item.0]})).expect("the frame is selected");
     item.0

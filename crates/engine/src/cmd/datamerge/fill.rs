@@ -691,6 +691,7 @@ fn inline_image(
         wrap: Default::default(),
         clip: None,
         fill: Default::default(),
+        color: None,
     });
     Some(AnchoredObject::new(it, AnchorPosition::default()))
 }
@@ -722,6 +723,7 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
         wrap: Default::default(),
         clip: None,
         fill: Default::default(),
+        color: None,
     };
     if let Some(xf) = g.fitted(inner, mode) {
         g.xf = xf;

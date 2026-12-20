@@ -46,24 +46,30 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
     let hidden = HIDDEN_LAYERS.with(|h| h.borrow().clone());
     // Linked bytes not in memory aren't loaded to ask: their type says.
     let pdf = asset.data.resident().map_or(asset.mime == "application/pdf", |b| is_pdf(&b));
-    let want = |bytes| Source::Want(images::Want { bytes, page: asset.page, width_pt: page_w, on_screen });
+    let want = |bytes, look| Source::Want(images::Want { bytes, page: asset.page, width_pt: page_w, on_screen, look });
     let source = match hidden.as_deref().filter(|_| pdf) {
         // An explicit choice (including all-on) that cannot be rewritten fails closed:
         // stale persisted/relinked choices must not reveal hidden source content.
         Some(hidden) => {
             let covered = |id| images::cached(id, asset.page, page_w, on_screen).is_some_and(|(_, exact)| exact);
             match pdf_layers::layered(&asset.data, hidden, wait, covered) {
-                pdf_layers::Layered::Ready(v) => want(v),
+                // A PDF page reads no Image Color Settings.
+                pdf_layers::Layered::Ready(v) => want(v, images::Look::STORED),
                 pdf_layers::Layered::Making(cached) => Source::Waiting { cached, page: asset.page, width_pt: page_w, on_screen },
                 pdf_layers::Layered::Failed => return None,
             }
         }
         // A proxy with the pixels this size needs stands in for the original, which isn't
         // decoded. Not under a fill: the proxy is in colour, so it would lose the swatch a
-        // greyscale or 1-bit image is coloured with.
-        None => match asset.proxy.as_ref().filter(|p| f.opts.proxies && g.fill.is_none() && f64::from(p.pixels.0) >= page_w * on_screen) {
-            Some(p) => Source::Want(images::Want { bytes: p.data.clone(), page: 0, width_pt: page_w, on_screen }),
-            None => want(asset.data.clone()),
+        // greyscale or 1-bit image is coloured with. Nor for a graphic with Image Color Settings:
+        // the proxy's pixels were decoded as stored, so they would show the wrong colours.
+        None => match asset
+            .proxy
+            .as_ref()
+            .filter(|p| f.opts.proxies && g.fill.is_none() && g.color.is_none() && f64::from(p.pixels.0) >= page_w * on_screen)
+        {
+            Some(p) => Source::Want(images::Want { bytes: p.data.clone(), page: 0, width_pt: page_w, on_screen, look: images::Look::display() }),
+            None => want(asset.data.clone(), images::Look::of(g.color.as_ref())),
         },
     };
     Some((source, page, page_h))
@@ -84,22 +90,22 @@ enum Drawn<'a> {
 fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_doc::AssetData>) -> Drawn<'a> {
     let (width_pt, on_screen) = (want.width_pt, want.on_screen);
     if !f.opts.defer_images {
-        if let Some((pm, bitmap)) = images::mip_with_bitmap(&want.bytes, want.page, width_pt, on_screen) {
+        if let Some((pm, bitmap)) = images::mip_with_bitmap_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
             return Drawn::Pixels(pm, &want.bytes, bitmap);
         }
         return proxy
             .and_then(|p| {
-                let (pm, bitmap) = images::mip_with_bitmap(p, 0, width_pt, on_screen)?;
+                let (pm, bitmap) = images::mip_with_bitmap_as(p, 0, width_pt, on_screen, &images::Look::display())?;
                 Some(Drawn::Pixels(pm, p, bitmap))
             })
             .unwrap_or(Drawn::Nothing);
     }
-    let loading = match images::mip_now_entry(&want.bytes, want.page, width_pt, on_screen) {
+    let loading = match images::mip_now_entry_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
         images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))) => return Drawn::Pixels(pm, &want.bytes, bitmap),
         images::MipEntry::Pending(None) => true,
         images::MipEntry::Failed => false,
     };
-    match proxy.map(|p| (p, images::mip_now_entry(p, 0, width_pt, on_screen))) {
+    match proxy.map(|p| (p, images::mip_now_entry_as(p, 0, width_pt, on_screen, &images::Look::display()))) {
         Some((p, images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))))) => Drawn::Pixels(pm, p, bitmap),
         Some((_, images::MipEntry::Pending(None))) => Drawn::Loading,
         _ if loading => Drawn::Loading,
@@ -391,11 +397,19 @@ impl Renderer {
             }
         };
         let page_w = want.width_pt;
-        // A layer variant has no proxy: the asset's shows the file's default layers.
+        // A layer variant has no proxy: the asset's shows the file's default layers. With Image
+        // Color Settings the proxy (decoded as stored) still stands in while the original decodes
+        // or when its file is missing: an approximate preview beats an empty frame.
         let proxy = asset.proxy.as_ref().map(|p| &p.data).filter(|_| want.bytes.key() == asset.data.key());
         let mut drawn = pixels(f, &want, proxy);
         // A proxy that can't be decoded (or was never stored) isn't the end of it: the file may be.
-        let original = images::Want { bytes: asset.data.clone(), page: asset.page, width_pt: want.width_pt, on_screen: want.on_screen };
+        let original = images::Want {
+            bytes: asset.data.clone(),
+            page: asset.page,
+            width_pt: want.width_pt,
+            on_screen: want.on_screen,
+            look: images::Look::of(g.color.as_ref()),
+        };
         if matches!(drawn, Drawn::Nothing)
             && want.bytes.key() != asset.data.key()
             && asset.proxy.as_ref().is_some_and(|p| want.bytes.key() == p.data.key())

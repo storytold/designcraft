@@ -280,6 +280,9 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "print" => Some(super::export_forms::PRINT),
         "printBooklet" => Some(super::export_forms::PRINT_BOOKLET),
         "colorSettings" => Some(super::document_forms::COLOR_SETTINGS),
+        "assignProfiles" => Some(super::colormgmt_forms::ASSIGN_PROFILES),
+        "imageColorSettings" => Some(super::colormgmt_forms::IMAGE_COLOR_SETTINGS),
+        "profileAlert" => Some(super::colormgmt_forms::PROFILE_ALERT),
         "documentSetup" => Some(super::document_forms::DOCUMENT_SETUP),
         "adjustLayout" => Some(super::document_forms::ADJUST_LAYOUT),
         "fileInfo" => Some(super::document_forms::FILE_INFO),
@@ -346,7 +349,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).trim().to_owned();
     let mut buttons = vec![FooterButton::new(tr(&ok), DialogRole::Accept).enabled(enabled).stays_open(true)];
-    if d.id != "alert" {
+    if super::has_cancel(&d) {
         buttons.push(FooterButton::new(tr(cancel), DialogRole::Cancel).enabled(enabled));
     }
     for (label, _) in form.extra.iter().chain(form.actions) {
@@ -418,7 +421,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     });
     let (app, mut d) = state.into_inner();
     let out = shown.inner;
-    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if d.id == "alert" { 1 } else { 2 }));
+    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if super::has_cancel(&d) { 2 } else { 1 }));
     let picked_extra = picked_after.filter(|at| *at < form.extra.len());
     if let Some((_, field)) = picked_extra.and_then(|at| form.extra.get(at)) {
         d.fields.insert((*field).into(), serde_json::json!(true));

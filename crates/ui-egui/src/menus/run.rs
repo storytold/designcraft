@@ -165,7 +165,8 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 {
+        let profiles = lost.get("colorProfiles").and_then(Value::as_bool).unwrap_or(false);
+        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 || profiles {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -1185,6 +1186,8 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("colorSettings", f));
             Ok(Value::Null)
         }
+        "app.assignProfiles" => crate::dialogs::colormgmt_forms::open_assign_profiles(app),
+        "app.imageColorSettings" => crate::dialogs::colormgmt_forms::open_image_color_settings(app),
         "view.separations" => separations_view(app, p),
         "view.firstPage" | "view.previousPage" | "view.nextPage" | "view.lastPage" => {
             let n = app.session.active().map_or(0, |d| d.doc.page_count());

@@ -232,6 +232,7 @@ pub fn synthetic(spec: &Spec) -> Result<Document, String> {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: None,
             });
             if k == 0 && pi == 0 {
                 it.effects.drop_shadow.on = true;

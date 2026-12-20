@@ -9,8 +9,9 @@ use designcraft_doc::Document;
 pub mod objects;
 
 /// One object copy: the clipping (a document whose spread 0 holds copies of the copied items, in
-/// spread coordinates, with the stories, swatches, styles and assets they use) and the x Paste
-/// measures their distance from (the spine, or the left edge of single-sided pages).
+/// spread coordinates, with the stories, swatches, styles and assets they use, and the source
+/// document's colour profiles for Paste's colour policy) and the x Paste measures their distance
+/// from (the spine, or the left edge of single-sided pages).
 #[derive(Clone, Debug)]
 pub struct ClipSnapshot {
     pub doc: Arc<Document>,

@@ -837,6 +837,10 @@ fn export_pdf_inner(
             options.remove("pages");
         }
         let (options, cache) = (Value::Object(options), designcraft_compose::Cache::new());
+        // The chapter's own profiles resolve its colours in the export: offer their bytes first.
+        for name in crate::colormgmt::register_unrecorded(&d) {
+            warnings.push(format!("{path}: profile {name} isn't available; the working space is used"));
+        }
         let r = super::export::pdf_report(&d, &cache, &options)
             .map_err(|e| EngineError::Other(format!("Book PDF preparation failed for {path}: {e}")))?;
         let unfit = super::export::content_warnings(&d, &cache, &options)?;
@@ -928,13 +932,13 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"documents": n}))
         }),
         cmd!(noundo "book.openDocument", "Open Book Document", [], None,
-        "{index} — open the chapter at this zero-based Book index, resolving its path relative to the Book file", has_book, |s, p| {
+        "{index, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert|discard}} — open the chapter at this zero-based Book index, resolving its path relative to the Book file; the colour profile params as file.open takes them", has_book, |s, p| {
             let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
                 .ok_or_else(|| bad("book.openDocument", "`index` required"))?;
             let b = s.book.as_ref().ok_or_else(no_book)?;
             let stored = b.documents.get(index).ok_or_else(|| bad("book.openDocument", format!("no document {index}")))?;
             let path = chapter(b, stored)?;
-            s.execute("file.open", &json!({"path": path}))
+            s.execute("file.open", &json!({"path": path, "askProfiles": p.get("askProfiles"), "profiles": p.get("profiles")}))
         }),
         cmd!(noundo "book.close", "Close Book", [], None, "{}", has_book, |s, _| {
             s.book = None;

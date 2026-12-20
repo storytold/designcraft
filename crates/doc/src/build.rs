@@ -189,6 +189,7 @@ impl Document {
             color_groups: vec![],
             conditions: vec![],
             inks: Default::default(),
+            color_profiles: Default::default(),
             stroke_styles: vec![],
             presets: Default::default(),
             articles: vec![],

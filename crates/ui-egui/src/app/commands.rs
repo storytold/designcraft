@@ -11,10 +11,30 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
+        let (params, dropped) = match self.paste_input(id, params, system_clipboard) {
             Ok(input) => input,
             Err(done) => return done,
         };
+        self.run_with_input(id, params, system_clipboard, &dropped)
+    }
+
+    /// The Paste whose profile question was just answered, run with `params` (the answers in `profiles`) over the
+    /// objects it took from the clipboard when it asked: the clipboard is not read again.
+    pub(crate) fn resume_paste(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let dropped = match self.asked_paste.take() {
+            Some((clip, dropped)) => {
+                self.session.clipboard = Some(clip);
+                self.session.text_clipboard = None;
+                dropped
+            }
+            None => Vec::new(),
+        };
+        self.run_with_input(id, params, true, &dropped)
+    }
+
+    /// [`Self::run`] once the clipboard's content is in `params` and the session's clipboards (`dropped`: what the
+    /// pasted copy loses).
+    fn run_with_input(&mut self, id: &str, mut params: Value, system_clipboard: bool, dropped: &[String]) -> Result<Value, String> {
         let id = self.svg_paste(id, &mut params);
         // Copied objects paste on the spread in view.
         if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteSvg")
@@ -23,8 +43,12 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
+        Self::ask_paste_profiles(id, &mut params, system_clipboard);
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        if self.ask_paste_question(id, &params, &r, dropped) {
+            return r;
+        }
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
         // export-name proposal reads the cache alone rather than paying that on the UI thread. A
@@ -72,7 +96,7 @@ impl DesignApp {
             // Under control it goes to the control clipboard, never the user's.
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
-                self.paste_notice(&dropped, v.get("warnings"))
+                self.paste_notice(dropped, v.get("warnings"))
             }
             Ok(v) => self.row_start_notice(id, &params, v),
         }

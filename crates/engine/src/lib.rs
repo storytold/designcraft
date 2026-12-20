@@ -13,6 +13,7 @@ pub mod atomic;
 pub mod autosize;
 pub mod clipboard;
 pub mod cmd;
+pub mod colormgmt;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
 pub mod dtd;
@@ -833,6 +834,8 @@ pub struct Session {
     outline_images: u64,
     /// A refresh skipped a document with an open interaction; the next call retries.
     outlines_deferred: bool,
+    /// Document profiles registered from their assets, and the status lines about missing ones.
+    pub(crate) color: colormgmt::ColorState,
 }
 
 impl Default for Session {
@@ -881,6 +884,7 @@ impl Session {
             guard_history: Vec::new(),
             outline_images: 0,
             outlines_deferred: false,
+            color: Default::default(),
             ui_requests: vec![],
             view_shifts: Vec::new(),
             loaded: None,
@@ -994,6 +998,7 @@ impl Session {
             self.active = Some(i);
             self.refresh_pasteboards_of(i);
             self.sync_tool_doc();
+            self.sync_color();
         }
     }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
@@ -1013,6 +1018,7 @@ impl Session {
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();
+        self.sync_color();
         self.docs.len() - 1
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
@@ -1055,13 +1061,43 @@ impl Session {
                 // own it, but must not repopulate the idle session's cache after closing.
                 self.cache = Arc::new(Cache::new());
             }
+            self.sync_color();
         }
+    }
+
+    /// Make the active colour context (`cms::active`, which the canvas draws with) that of the
+    /// document shown: the working settings with its profiles and intents applied, or the working
+    /// settings alone without a document. Profile bytes the document keeps are registered first.
+    /// Leaves the context alone when it is already equal, so switching between documents with the
+    /// same effective settings rebuilds no colour caches. Runs after every command, and when
+    /// documents are added, switched or closed; the window calls it after changing the working
+    /// settings itself.
+    pub fn sync_color(&mut self) {
+        let colour = designcraft_color::cms::generation();
+        colormgmt::sync(self);
+        // Detect Edges outlines traced under the context it replaced are out of date.
+        if designcraft_color::cms::generation() != colour {
+            self.refresh_outlines();
+        }
+    }
+
+    /// The status lines not shown yet about document profiles that aren't available ("Profile
+    /// <name> isn't available; using <working name>"), each once per document and session.
+    pub fn take_profile_notices(&mut self) -> Vec<String> {
+        colormgmt::take_notices(self)
     }
 
     /// Run a command by id. Edits push one undo step (unless inside an interaction).
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let r = self.execute_command(id, params);
+        // Undo, redo, Assign Profiles, opening and Color Settings all change the colour context.
+        self.sync_color();
+        r
+    }
+
+    fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id);
         if let Some(spec) = spec
             && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes

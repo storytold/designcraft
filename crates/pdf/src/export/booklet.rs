@@ -113,8 +113,9 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
     }
     let pdf_opts = PdfOptions { title: opts.title.clone(), ..PdfOptions::default() };
     let mut warnings = Vec::new();
+    let cms = designcraft_color::cms::for_document(&doc.color_profiles);
     let (base, cmyk_icc) = if print_color(doc, &pdf_opts) {
-        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile(false)?;
+        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(&cms, false)?;
         warnings.extend(warning);
         (settings, Some(icc))
     } else {
@@ -158,6 +159,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         srgb: false,
         to_cmyk: None,
         x1a_process: None,
+        cms: cms.clone(),
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
@@ -222,7 +224,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         bytes = crate::optional_content::register(&bytes)?;
     }
     let mut warnings = ex.warnings;
-    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), Standard::None, &mut warnings)?;
+    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), &cms, Standard::None, &mut warnings)?;
     warnings.dedup();
     Ok(ExportReport { bytes, pages: pairs.len(), warnings })
 }

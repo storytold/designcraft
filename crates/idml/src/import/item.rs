@@ -9,6 +9,10 @@ use super::{
 /// InDesign's corner size when a corner shape is set without an explicit radius.
 const INDESIGN_CORNER_SIZE: f64 = 12.0;
 
+/// Longest image profile name read from a package (ICC descriptions are far shorter); a longer
+/// one is dropped as damaged.
+const MAX_PROFILE_NAME: usize = 1024;
+
 /// Matches any element name, so `first_start` returns the root's start tag.
 #[derive(Clone, Copy)]
 struct AnyTag;
@@ -426,13 +430,54 @@ impl<'r> Importer<'r> {
         Fill { swatch, tint, ..Fill::none() }
     }
 
+    /// Object › Image Color Settings of a placed raster image: its `ImageRenderingIntent` and
+    /// its `<Properties><Profile>`. `UseColorSettings` is the document's image intent; `$ID/None`,
+    /// an empty or no profile is no profile setting, `$ID/Embedded` the file's own profile and any
+    /// other value a profile by name. `None` when the image sets neither, or only `$ID/Embedded`
+    /// (which is what no setting reads).
+    fn image_color(&mut self, g: &El) -> Option<designcraft_doc::ImageColor> {
+        use designcraft_color::cms::Intent;
+        use designcraft_doc::{ImageColor, ImageProfile};
+        let id = g.get("Self").unwrap_or("(unnamed)");
+        let intent = match g.get("ImageRenderingIntent").map(str::trim) {
+            None | Some("UseColorSettings") => None,
+            Some("Perceptual") => Some(Intent::Perceptual),
+            Some("Saturation") => Some(Intent::Saturation),
+            Some("RelativeColorimetric") => Some(Intent::RelativeColorimetric),
+            Some("AbsoluteColorimetric") => Some(Intent::AbsoluteColorimetric),
+            Some(_) => {
+                self.warnings.push(format!("graphic {id}: unknown ImageRenderingIntent; the document's image intent applies"));
+                None
+            }
+        };
+        let name = g.prop_el("Profile").map(El::text_content);
+        let profile = match name.as_deref().map(str::trim) {
+            None | Some("" | "$ID/None") => None,
+            Some("$ID/Embedded") => Some(ImageProfile::Embedded),
+            Some(n) if n.chars().count() > MAX_PROFILE_NAME || n.chars().any(char::is_control) => {
+                self.warnings.push(format!("graphic {id}: image profile name is too long or has control characters; it is dropped"));
+                None
+            }
+            Some(n) => Some(ImageProfile::Named(n.to_string())),
+        };
+        // With an intent but no profile setting the profile is `Embedded`: like no setting, it
+        // reads the file's own profile when it has a usable one and the document's otherwise.
+        // `Embedded` without an intent of its own is no setting.
+        match (profile, intent) {
+            (None | Some(ImageProfile::Embedded), None) => None,
+            (profile, intent) => Some(ImageColor { profile: profile.unwrap_or(ImageProfile::Embedded), intent }),
+        }
+    }
+
     fn graphic(&mut self, g: &El, model: &craft_idml::model::Graphic) -> Content {
-        let layer_options = model.layer_options().map(|options| designcraft_doc::GraphicLayerOptions {
-            attributes: options.attributes.into_iter().collect(),
-            layers: options.layers.into_iter().map(IntoIterator::into_iter).map(Iterator::collect).collect(),
-            parents: options.parents,
+        let layer_options = model.layer_options().map(|options| {
+            Box::new(designcraft_doc::GraphicLayerOptions {
+                attributes: options.attributes.into_iter().collect(),
+                layers: options.layers.into_iter().map(IntoIterator::into_iter).map(Iterator::collect).collect(),
+                parents: options.parents,
+            })
         });
-        if layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
+        if layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
             self.warnings.push(format!("graphic {}: {}", model.self_id().unwrap_or("(unnamed)"), designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING));
         }
         let gxf = Affine::new(model.item_transform());
@@ -454,6 +499,7 @@ impl<'r> Importer<'r> {
         wrap.user_modified &= wrap.path.is_some();
         let clip = clipping_path(g, Affine::translate((-l, -t)));
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
+        let color = if g.local() == "Image" { self.image_color(g) } else { None };
         let graphic = |asset, size| {
             Content::Graphic(designcraft_doc::Graphic {
                 layer_options: layer_options.clone(),
@@ -468,6 +514,7 @@ impl<'r> Importer<'r> {
                 // over the graphic's own object style when it names one.
                 wrap,
                 fill: Default::default(),
+                color: color.clone(),
             })
         };
         let mut data = model.contents().unwrap_or_default();

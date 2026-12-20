@@ -1101,9 +1101,10 @@ fn list(
         Some(json!({"story": st.id.0, "name": file_name(&l.path), "path": l.path, "status": status, "refused": why, "edited": story_edited(st, &l.story_hash), "uses": uses}))
     });
     let used = d.used_assets();
+    // A document profile's ICC bytes are part of the document, not a link.
     d.assets
         .values()
-        .filter(|a| used.contains(&a.id))
+        .filter(|a| used.contains(&a.id) && !a.is_icc_profile())
         .map(|a| {
             if stopped() {
                 return None;
@@ -1409,7 +1410,9 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     let mut todo: Vec<(AssetId, std::path::PathBuf)> = Vec::new();
     let mut not_found = Vec::new();
     for a in d.assets.values() {
-        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0)) || (missing_only && image_status(a, document, images, Some(&st.links)).0 != "missing")
+        if a.is_icc_profile()
+            || only.as_ref().is_some_and(|o| !o.contains(&a.id.0))
+            || (missing_only && image_status(a, document, images, Some(&st.links)).0 != "missing")
         {
             continue;
         }
@@ -1581,7 +1584,7 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
         let missing: Vec<(AssetId, String)> = d
             .assets
             .values()
-            .filter(|a| placed.contains(&a.id) && image_status(a, document, &mut checks, None).0 == "missing")
+            .filter(|a| placed.contains(&a.id) && !a.is_icc_profile() && image_status(a, document, &mut checks, None).0 == "missing")
             .map(|a| (a.id, a.link.clone().unwrap_or_else(|| a.name.clone())))
             .collect();
         let (chosen, named);
@@ -1810,7 +1813,12 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fresh = Vec::new();
     // The files are asked here, not the check the open of the document started: until that is in,
     // it says `checking`, and Update would do nothing to a file the Links panel shows as changed.
-    for a in d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, None).0 == "modified") {
+    for a in d
+        .assets
+        .values()
+        .filter(|a| (all || only_asset == Some(a.id.0)) && !a.is_icc_profile())
+        .filter(|a| image_status(a, document, images, None).0 == "modified")
+    {
         if let Some(at) = update_source(a, document) {
             fresh.push((a.id, relinked_asset(a, &at, document, true)?));
         }
@@ -2305,6 +2313,7 @@ mod shared_asset_tests {
             crop: [1.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         src.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         let ids = super::super::object::duplicate_from(&mut dst, &src, &[iid], SpreadRef::Doc(0), designcraft_geom::Vec2::ZERO).unwrap();
@@ -2351,6 +2360,7 @@ mod shared_asset_tests {
             crop: [1.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         src.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         let ids = super::super::object::duplicate_from(&mut dst, &src, &[iid], SpreadRef::Doc(0), designcraft_geom::Vec2::ZERO).unwrap();
@@ -2388,6 +2398,7 @@ mod shared_asset_tests {
             crop: [1.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         src.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         let ids = super::super::object::duplicate_from(&mut dst, &src, &[iid], SpreadRef::Doc(0), designcraft_geom::Vec2::ZERO).unwrap();
@@ -2817,7 +2828,7 @@ mod relink_layer_options_tests {
         s.edit(|d, _| {
             for id in &ids {
                 if let Some(Content::Graphic(g)) = d.item_mut(*id).map(|it| &mut it.content) {
-                    g.layer_options = Some(hidden_layer());
+                    g.layer_options = Some(Box::new(hidden_layer()));
                 }
             }
             Ok(json!({}))

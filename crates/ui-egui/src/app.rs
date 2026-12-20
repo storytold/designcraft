@@ -138,6 +138,8 @@ impl DesignApp {
             other_pane: None,
             power_zoom: None,
             color_applied: false,
+            queued_open_dialogs: Default::default(),
+            asked_paste: None,
             perf: Perf::default(),
             synthetic: vec![],
             control_synthetic: vec![],
@@ -240,8 +242,9 @@ impl DesignApp {
         self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
     }
 
-    /// First frame only: load the saved colour profiles and make the saved Color Settings active.
-    fn apply_saved_color_settings(&mut self) {
+    /// Once, before the first file opens (desktop startup) or else on the first frame: load the saved colour profiles,
+    /// make the saved Color Settings the working settings, and give the shown document its colour context under them.
+    pub fn apply_saved_color_settings(&mut self) {
         if self.color_applied {
             return;
         }
@@ -261,11 +264,27 @@ impl DesignApp {
                     self.status_error("Color Settings", e);
                 }
             }
-            let _ = designcraft_color::cms::set_active(&known);
+            if let Err(e) = designcraft_color::cms::set_working(&known) {
+                log::warn!("Color Settings: {e}");
+                self.status_error("Color Settings", e);
+            }
+            self.session.sync_color();
         }
         // Documents opened before the settings were applied (from the command line) have Detect
         // Edges outlines traced under the defaults.
         self.session.refresh_outlines();
+    }
+
+    /// The documents' profile notices ("Profile <name> isn't available; using <working name>") in the status line, and
+    /// through the live region: they come from an open or a switch of document, away from where the focus is.
+    fn show_profile_notices(&mut self, ctx: &egui::Context) {
+        let notices = self.session.take_profile_notices();
+        if notices.is_empty() {
+            return;
+        }
+        let text = notices.join("; ");
+        self.status(text.clone());
+        craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
     }
 
     /// Queue and deadline work, run once per app callback.
@@ -332,6 +351,7 @@ impl DesignApp {
             if !screen_picker::busy(self) {
                 menus::shortcuts(self, &ctx);
             }
+            self.show_profile_notices(&ctx);
         }
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);

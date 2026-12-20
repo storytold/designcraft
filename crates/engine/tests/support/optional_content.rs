@@ -120,6 +120,7 @@ pub fn document(bytes: Vec<u8>, hidden_sets: &[&[&str]]) -> Document {
             wrap: Default::default(),
             fill: Default::default(),
             layer_options: None,
+            color: None,
         });
         doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     }

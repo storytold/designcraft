@@ -38,6 +38,7 @@ fn color_theme_tool_requests_a_palette_without_editing_the_image() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
     let off = l.xf(SpreadRef::Doc(0)).translation();
@@ -1545,6 +1546,7 @@ fn graphic_frame(doc: &mut Document) -> ItemId {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     id
@@ -2339,6 +2341,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.assets.insert(
         designcraft_doc::AssetId(1),
@@ -2912,6 +2915,7 @@ fn eyedropper_ignores_inactive_states_of_a_multi_state_object() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it
     };

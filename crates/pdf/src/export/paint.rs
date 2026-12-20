@@ -117,7 +117,7 @@ impl Exporter<'_> {
             let o = o.clamp(last, 1.0);
             last = o;
             let color = if mixed && !matches!(c, Color::Rgb { .. }) {
-                let [r, g, b] = c.to_rgb();
+                let [r, g, b] = self.cms.display_rgb(&c);
                 rgb::Color::new(q(r), q(g), q(b)).into()
             } else {
                 // Preserve RGB values, including already-interpolated display RGB, and

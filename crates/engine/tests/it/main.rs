@@ -9,12 +9,17 @@ mod character_style_from_selection;
 mod close_retention;
 #[cfg(not(target_arch = "wasm32"))]
 mod collection_state_atomicity;
+#[cfg(not(target_arch = "wasm32"))]
+mod color_policies;
+#[cfg(not(target_arch = "wasm32"))]
+mod color_profiles;
 mod combined_close_glyph;
 #[cfg(not(target_arch = "wasm32"))]
 mod distribute_locks;
 mod export_page_input;
 mod find_footnotes;
 mod hyperlink_cell_text;
+mod image_color_settings;
 mod insert_pages_bounds;
 mod insert_pages_parent;
 #[cfg(not(target_arch = "wasm32"))]

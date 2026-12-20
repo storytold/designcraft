@@ -286,6 +286,7 @@ fn pictures_are_cropped_to_their_frames() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
     });
     let mut z = export(&d, &PptxOptions::default());

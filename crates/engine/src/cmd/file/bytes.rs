@@ -96,7 +96,7 @@ pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Resul
 /// The bytes a save to `path` writes: an IDML package (images embedded) for a `.idml` name, else
 /// DesignCraft's own format with its first-page picture (Preferences › File Handling › Save
 /// documents as). An IDML save that would lose content IDML can't hold (editorial notes,
-/// endnotes, hyphenation exceptions) is refused unless `allow_loss`: the save marks the document saved and drops its
+/// endnotes, hyphenation exceptions, the document's colour profiles) is refused unless `allow_loss`: the save marks the document saved and drops its
 /// recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
 /// gives (images written as links past the embedded-image limit, Bounding Box crops of PDFs that
 /// can't be read, and hyphenation exceptions that are not written).
@@ -105,9 +105,16 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
         crate::SaveFormat::Idml => {
             let lost = designcraft_idml::unwritten(d);
             if !allow_loss && !lost.is_empty() {
+                let (notes, exceptions) = (lost.editorial_notes, lost.hyphenation_exceptions);
+                let kept = match lost.color_profiles {
+                    true => format!(
+                        "{notes} editorial note(s), {exceptions} hyphenation exception(s) or the colour profiles and intents (the document's, and images set to Use Document Default)"
+                    ),
+                    false => format!("{notes} editorial note(s) or {exceptions} hyphenation exception(s)"),
+                };
                 return Err(EngineError::Other(format!(
-                    "{LOSSY_IDML_SAVE}: IDML does not keep {} editorial note(s) or {} hyphenation exception(s), and {} endnote(s) become plain text; pass allowLoss to save anyway",
-                    lost.editorial_notes, lost.hyphenation_exceptions, lost.endnotes
+                    "{LOSSY_IDML_SAVE}: IDML does not keep {kept}, and {} endnote(s) become plain text; pass allowLoss to save anyway",
+                    lost.endnotes
                 )));
             }
             crate::cmd::interchange::idml_bytes(d, &designcraft_idml::ExportOptions::default())

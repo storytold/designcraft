@@ -6,6 +6,11 @@ use super::bytes::{base64_decode, from_bytes};
 use super::{
     Affine, Asset, AssetId, Content, Graphic, Item, ItemId, PdfCrop, Rect, Result, Selection, Session, Shape, Value, bad, json, ok, shapes, str_param,
 };
+use designcraft_color::cms::{self, Policy};
+use designcraft_doc::{ImageColor, ImageProfile};
+use designcraft_images::colour::ImageKind;
+
+use crate::cmd::imagecolor;
 use crate::cmd::links::{FileLink, give_placed};
 use crate::cmd::native_links::Pending;
 
@@ -31,6 +36,11 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         && s.doc()?.doc.item(fid).is_some_and(|it| it.locked)
     {
         return Err(bad("file.place", "the frame is locked"));
+    }
+    // Image Color Settings given with the place; refused for anything but a raster image.
+    let color = imagecolor::place_color(&bytes, str_param(p, "colorProfile"), str_param(p, "renderingIntent")).map_err(|e| bad("file.place", e))?;
+    if color.is_some() && p.get("loadCursor").and_then(Value::as_bool) == Some(true) {
+        return Err(bad("file.place", "colorProfile and renderingIntent apply to an image placed at once, not one loaded into the place cursor"));
     }
     // A page of another layout (IDML or DesignCraft): its objects, as one group.
     let format = craft_file_formats::detect(&name, &bytes);
@@ -118,6 +128,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     // The graphic's natural size: the box in points (the whole page when the box can't be found,
     // and then the document says so).
     let cropped = crop_pdf_from(&mut asset, &bytes);
+    let color = color.or_else(|| policy_color(&bytes));
     let pending = give_placed(&mut asset, bytes, file, embed, document.as_deref());
     let (bw, bh) = match cropped {
         Some(size) => size,
@@ -170,7 +181,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             let fill = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
             let xf = in_place_of(it, (bw, bh)).unwrap_or(fill);
             validate_placement((bw, bh), r, xf, "file.place")?;
-            it.content = Content::Graphic(replacing_graphic(it, aid, (bw, bh), xf));
+            it.content = Content::Graphic(Graphic { color: color.clone(), ..replacing_graphic(it, aid, (bw, bh), xf) });
             fid
         } else {
             let sp = d.spread(spread).ok_or_else(|| bad("file.place", "no such spread"))?;
@@ -197,6 +208,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: color.clone(),
             });
             d.insert_item(spread, it, None)?;
             id
@@ -206,6 +218,29 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     prepare_placed(s, pending);
     Ok(r)
+}
+
+/// The Image Color Settings the colour policy gives a raster image placed from `bytes`: Use
+/// Document Default where the policy of its colour model drops or converts profiles (RGB, grey,
+/// indexed and bitmap images follow the RGB policy), none of its own (its embedded profile when
+/// it has one) under Preserve Embedded Profiles. `None` for files that are no raster image and
+/// with colour management off.
+pub(crate) fn policy_color(bytes: &[u8]) -> Option<ImageColor> {
+    let working = cms::working();
+    let rgb = matches!(working.rgb_policy, Policy::Off | Policy::Convert);
+    let cmyk = matches!(working.cmyk_policy, Policy::Off | Policy::Convert | Policy::PreserveNumbers);
+    // Reading the file's colour model costs a decode of its header: skip it when nothing would change.
+    if !working.enabled || !(rgb || cmyk) {
+        return None;
+    }
+    let info = imagecolor::probe(bytes)?;
+    let default = if info.kind == ImageKind::Cmyk { cmyk } else { rgb };
+    default.then_some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None })
+}
+
+/// [`policy_color`] for the image of asset `aid` in `d` (one loaded into the place cursor).
+fn asset_policy_color(d: &designcraft_doc::Document, aid: AssetId) -> Option<ImageColor> {
+    policy_color(&d.assets.get(&aid)?.data.load().ok()?)
 }
 
 /// The placed PDF `id` shows: its asset, and its bytes when they can be read as a PDF. `None`
@@ -441,6 +476,7 @@ fn replacing_graphic(frame: &Item, asset: AssetId, size: (f64, f64), xf: Affine)
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     };
     match shown_graphic(frame) {
         Some((old, _)) => Graphic { auto_fit: old.auto_fit, fit_align: old.fit_align, crop: old.crop, fill: old.fill.clone(), ..base },
@@ -640,6 +676,7 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
         (r, Affine::translate((r.x0, r.y0)) * Affine::scale(k), Default::default())
     };
     validate_placement((nw, nh), frame_rect, xf, "place.drop")?;
+    let color = asset_policy_color(d, aid);
     let r = s.edit(|d, sel| {
         let graphic = Content::Graphic(Graphic {
             layer_options: None,
@@ -652,10 +689,11 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: color.clone(),
         });
         let id = if let Some(fid) = frame {
             let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
-            it.content = Content::Graphic(replacing_graphic(it, aid, (nw, nh), xf));
+            it.content = Content::Graphic(Graphic { color, ..replacing_graphic(it, aid, (nw, nh), xf) });
             fid
         } else {
             let id = ItemId(d.alloc());
@@ -900,6 +938,7 @@ fn insert_grid_image(
         clip: None,
         wrap: Default::default(),
         fill: Default::default(),
+        color: asset_policy_color(d, asset),
     });
     d.insert_item(spread, item, None)?;
     Ok(id)

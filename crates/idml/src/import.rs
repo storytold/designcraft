@@ -928,6 +928,7 @@ impl<'r> Importer<'r> {
             color_groups: std::mem::take(&mut self.color_groups),
             conditions: std::mem::take(&mut self.conditions),
             inks: std::mem::take(&mut self.inks),
+            color_profiles: Default::default(),
             stroke_styles: std::mem::take(&mut self.stroke_styles),
             presets: Default::default(),
             articles: vec![],

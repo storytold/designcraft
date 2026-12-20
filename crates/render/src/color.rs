@@ -4,7 +4,7 @@ use super::{Affine, BlendMode, Compose, DcBlend, Document, Item, Mix, Rect, Rend
 const CMYK_N: usize = 17;
 
 /// The sRGB → working CMYK table for the current colour settings (17³, built once per settings,
-/// trilinear);
+/// trilinear), in the after-blending intent of the document shown;
 /// sample it with [`cmyk_in`]. Fetch it once for many pixels.
 pub(crate) fn cmyk_table() -> std::sync::Arc<Vec<[f32; 4]>> {
     const N: usize = CMYK_N;
@@ -17,9 +17,8 @@ pub(crate) fn cmyk_table() -> std::sync::Arc<Vec<[f32; 4]>> {
         _ => {
             let cms = designcraft_color::cms::active();
             let step = |i: usize| i as f32 / (N - 1) as f32;
-            let t: Vec<[f32; 4]> = (0..N * N * N)
-                .map(|i| cms.srgb_to_cmyk([step(i / (N * N)), step(i / N % N), step(i % N)], designcraft_color::cms::Intent::RelativeColorimetric))
-                .collect();
+            let t: Vec<[f32; 4]> =
+                (0..N * N * N).map(|i| cms.srgb_to_cmyk([step(i / (N * N)), step(i / N % N), step(i % N)], settings.blend_intent())).collect();
             let t = std::sync::Arc::new(t);
             *g = Some((settings, t.clone()));
             t
@@ -477,6 +476,7 @@ mod plate_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         };
         let item = |d: &mut Document, shadow: f64, with_graphic: bool| {
             let mut it = Item::new(

@@ -211,7 +211,7 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
                 .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
                 let bytes = match kind {
                     Kind::Png => img.to_png_as(color, Some(ppi)),
-                    Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi)),
+                    Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi), &designcraft_color::cms::for_document(&st.doc.color_profiles)),
                 }
                 .map_err(|e| bad(id, format!("page {label}: {e}")))?;
                 (img.width, img.height, bytes)

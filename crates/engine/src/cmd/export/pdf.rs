@@ -283,7 +283,7 @@ fn flattened_overrides(d: &designcraft_doc::Document, regions: &[super::flatten:
 }
 
 fn graphic_chosen(g: &designcraft_doc::Graphic) -> bool {
-    g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+    g.layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
 }
 
 fn item_overrides(

@@ -108,6 +108,7 @@ fn same_document(old: &Document, new: &Document) -> bool {
         stroke_styles,
         presets,
         inks,
+        color_profiles,
         endnote_options,
         endnote_story,
         conditions,
@@ -152,6 +153,7 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.stroke_styles == *stroke_styles
         && old.presets == *presets
         && old.inks == *inks
+        && old.color_profiles == *color_profiles
         && old.endnote_options == *endnote_options
         && old.endnote_story == *endnote_story
         && old.conditions == *conditions

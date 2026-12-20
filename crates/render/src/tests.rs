@@ -523,6 +523,7 @@ fn display_performance_fast_draws_grey_boxes() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let cache = Cache::new();
@@ -575,6 +576,7 @@ fn clipping_path_hides_the_image_outside_it() {
         wrap: Default::default(),
         clip: Some(Arc::new(clip.clone())),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let cache = Cache::new();
@@ -1149,6 +1151,7 @@ fn images_in_view_are_decoded_together_before_drawing() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         data

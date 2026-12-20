@@ -774,6 +774,37 @@ mod tests {
         assert_eq!(clip.borrow().object_reads, 2, "DesignCraft's flavour, then craft-objects");
     }
 
+    /// Regression: Paste in Place asks the profile question Paste asks, and its answer pastes the objects it asked
+    /// about, in place, though another app copied something else while the question was open.
+    #[test]
+    fn paste_in_place_asks_and_its_answer_pastes_what_it_asked_about() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let (mut app, clip) = app_over(None);
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [frame]})).unwrap();
+        let copied = app.session.active().unwrap().doc.item(ItemId(frame)).unwrap().bounds();
+        app.session.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        let items = |app: &DesignApp| app.session.active().unwrap().doc.spreads[0].items.clone();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        assert!(items(&app).is_empty(), "asking pastes nothing");
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"));
+        crate::test_clipboard::copy_elsewhere(&clip, Some("other words"), None);
+        crate::dialogs::confirm(&mut app).unwrap();
+        let pasted = items(&app);
+        assert_eq!(pasted.len(), 1, "{pasted:?}");
+        let item = &pasted[0];
+        assert!(item.text_frame().is_none(), "the copied frame, not the other app's text");
+        assert_eq!(item.bounds(), copied, "in place");
+    }
+
     #[test]
     fn paste_after_another_app_s_unreadable_copy_never_pastes_the_older_copy_made_here() {
         let (mut app, clip, _, _) = copied();

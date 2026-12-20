@@ -2346,6 +2346,7 @@ mod anchored_content_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.story_mut(sid).unwrap().insert_object(0, AnchoredObject::new(item, Default::default()));
         let c = Cache::new();

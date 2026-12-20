@@ -26,6 +26,7 @@ fn placed_document(source: Vec<u8>) -> Document {
         wrap: Default::default(),
         fill: Default::default(),
         layer_options: None,
+        color: None,
     });
     doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     doc

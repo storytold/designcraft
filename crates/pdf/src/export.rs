@@ -120,6 +120,8 @@ pub(crate) struct Exporter<'a> {
     /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
     /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
+    /// The document's colour context, which process colours are converted to RGB with.
+    pub(crate) cms: Arc<designcraft_color::cms::Cms>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
     story_tags: HashMap<designcraft_doc::StoryId, Vec<Identifier>>,

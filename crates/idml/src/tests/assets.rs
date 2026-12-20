@@ -194,7 +194,7 @@ fn malformed_native_graphic_layer_parents_cannot_cycle_or_overflow_xml_depth() {
         options.parents.push(Some(i.saturating_sub(1)));
     }
     options.parents[1] = Some(usize::MAX);
-    g.layer_options = Some(options);
+    g.layer_options = Some(Box::new(options));
     let reopened = import_idml(&export_idml(&d)).unwrap();
     assert_eq!(reopened.spreads[0].items[0].graphic().unwrap().layer_options.as_ref().unwrap().layers.len(), 300);
 }
@@ -205,11 +205,11 @@ fn closed_graphic_layer_subtrees_cannot_reorder_native_layers() {
     let Content::Graphic(g) = &mut std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut d.spreads[0]).items[0]).content else {
         panic!("graphic")
     };
-    g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+    g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions {
         layers: ["A", "B", "C", "D"].into_iter().map(|name| std::collections::BTreeMap::from([("Name".into(), name.into())])).collect(),
         parents: vec![None, None, Some(0), Some(2)],
         ..Default::default()
-    });
+    }));
     let reopened = import_idml(&export_idml(&d)).unwrap();
     let options = reopened.spreads[0].items[0].graphic().unwrap().layer_options.as_ref().unwrap();
     assert_eq!(options.layers.iter().map(|a| a["Name"].as_str()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
@@ -228,7 +228,8 @@ fn graphic_layer_attributes_from_native_data_cannot_inject_xml_or_self_ids() {
         ("xmlns".into(), "urn:injected".into()),
         ("bad\" injected=\"true".into(), "invalid".into()),
     ]);
-    g.layer_options = Some(designcraft_doc::GraphicLayerOptions { attributes: attributes.clone(), layers: vec![attributes], ..Default::default() });
+    g.layer_options =
+        Some(Box::new(designcraft_doc::GraphicLayerOptions { attributes: attributes.clone(), layers: vec![attributes], ..Default::default() }));
     let out = export_idml(&d);
     let xml = zip_text(&out, "Spreads/");
     assert!(!xml.contains("injected-id") && !xml.contains("injected=") && !xml.contains("urn:injected"));
@@ -606,4 +607,66 @@ fn an_embedded_wmf_draws_its_bitmap() {
     let rgba = designcraft_images::decode_rgba(asset.data.embedded_bytes().unwrap()).expect("the WMF's bitmap decodes");
     assert_eq!((rgba.get_pixel(0, 0).0, rgba.get_pixel(1, 0).0), ([255, 0, 0, 255], [0, 0, 255, 255]));
     assert_eq!(g.size, (40.0, 30.0));
+}
+
+/// Object › Image Color Settings (`ImageRenderingIntent`, `<Properties><Profile>`): an intent and
+/// a named profile come in and go back out; `UseColorSettings`, `$ID/None` and `$ID/Embedded`
+/// without an intent are no setting, and an image without a setting writes neither. Use
+/// Document Default isn't written: a save reports it as a loss.
+#[test]
+fn image_colour_settings_survive_a_round_trip() {
+    use designcraft_color::cms::Intent;
+    use designcraft_doc::{ImageColor, ImageProfile};
+    const FOGRA: &str = "Coated FOGRA39 (ISO 12647-2:2004)";
+    let bytes = vec![42u8; 300];
+    let reader = |p: &str| p.ends_with("couple.jpg").then(|| bytes.clone());
+    let set = |n: usize, intent: &str, profile: &str| {
+        image(n, PHOTO, None).replacen(&format!(r#"Self="im{n}""#), &format!(r#"Self="im{n}" ImageRenderingIntent="{intent}""#), 1).replacen(
+            "<Properties>",
+            &format!(r#"<Properties><Profile type="string">{profile}</Profile>"#),
+            1,
+        )
+    };
+    let frames = vec![
+        frame(1, 0.0, 0.0, &set(1, "Perceptual", FOGRA)),
+        frame(2, 100.0, 0.0, &set(2, "UseColorSettings", "$ID/None")),
+        frame(3, 200.0, 0.0, &set(3, "AbsoluteColorimetric", "$ID/Embedded")),
+        frame(4, 300.0, 0.0, &image(4, PHOTO, None)),
+        frame(5, 400.0, 0.0, &set(5, "UseColorSettings", "$ID/Embedded")),
+    ];
+    let colors = |d: &Document| {
+        let mut v: Vec<(f64, Option<ImageColor>)> =
+            d.spreads[0].items.iter().filter_map(|i| i.graphic().map(|g| (i.xf.translation().x, g.color.clone()))).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|(_, c)| c).collect::<Vec<_>>()
+    };
+    let want = vec![
+        Some(ImageColor { profile: ImageProfile::Named(FOGRA.to_string()), intent: Some(Intent::Perceptual) }),
+        None,
+        Some(ImageColor { profile: ImageProfile::Embedded, intent: Some(Intent::AbsoluteColorimetric) }),
+        None,
+        None,
+    ];
+    let d = import_idml_with(&package(&frames), &reader).unwrap();
+    assert_eq!(colors(&d), want);
+    assert!(!crate::unwritten(&d).color_profiles);
+
+    let out = export_idml_with(&d, &ExportOptions::default());
+    let spreads = zip_text(&out, "Spreads/");
+    let images: Vec<&str> = spreads.split("<Image ").skip(1).map(|s| s.split('>').next().unwrap_or("")).collect();
+    assert_eq!(images.len(), 5);
+    assert_eq!(images.iter().filter(|e| e.contains("ImageRenderingIntent=")).count(), 2, "{images:?}");
+    assert_eq!(spreads.matches("<Profile").count(), 1, "{spreads}");
+    assert!(spreads.contains(&format!(r#"<Profile type="string">{FOGRA}</Profile>"#)), "{spreads}");
+    assert_eq!(colors(&import_idml_with(&out, &reader).unwrap()), want);
+
+    let mut d = d;
+    for it in &mut std::sync::Arc::make_mut(&mut d.spreads[0]).items {
+        if let Content::Graphic(g) = &mut std::sync::Arc::make_mut(it).content {
+            g.color = Some(ImageColor { profile: ImageProfile::DocumentDefault, intent: None });
+        }
+    }
+    assert!(crate::unwritten(&d).color_profiles, "Use Document Default is an IDML loss");
+    let (_, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.iter().any(|w| w.contains("Use Document Default")), "{warnings:?}");
 }

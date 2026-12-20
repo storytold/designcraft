@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craft_cms::{Profile, Transform, TransformOptions};
 use designcraft_color::Color;
-use designcraft_color::cms::{Cms, ColorSettings};
+use designcraft_color::cms::{Cms, ColorSettings, Intent};
 use designcraft_images::CmykRaster;
 
 use crate::{ColorConversion, OutputSettings, PdfError};
@@ -17,16 +17,22 @@ pub(crate) struct CmykConverter {
     source: Arc<Cms>,
     /// The working spaces with the destination as CMYK.
     dest: Cms,
-    /// Display sRGB → destination CMYK.
+    /// Display sRGB → destination CMYK, for solid colours.
     rgb: Arc<Transform>,
-    /// Working CMYK → destination CMYK; `None` when CMYK keeps its numbers: Preserve Numbers, or
-    /// a destination that is the working CMYK's profile (compared by its ICC bytes).
+    /// Working CMYK → destination CMYK, for solid colours; `None` when CMYK keeps its numbers:
+    /// Preserve Numbers, or a destination that is the working CMYK's profile (compared by its ICC
+    /// bytes).
     cmyk: Option<Arc<Transform>>,
+    /// [`Self::rgb`] and [`Self::cmyk`] with the image intent, for rasters.
+    image_rgb: Arc<Transform>,
+    image_cmyk: Option<Arc<Transform>>,
     /// Convert to Destination: CMYK rasters with a profile of their own convert from it into
-    /// `dest_profile` with `opts`.
+    /// `dest_profile` with `image_opts`.
     to_destination: bool,
     dest_profile: Arc<Profile>,
-    opts: TransformOptions,
+    /// The image intent (the document's Default Image Intent, else the settings' intent) and
+    /// black point compensation.
+    image_opts: TransformOptions,
 }
 
 /// The ICC profile of `cms`'s CMYK space. Device CMYK has none and is described by the Generic
@@ -42,7 +48,8 @@ fn cmyk_profile(cms: &Cms) -> Result<Arc<Profile>, PdfError> {
 
 impl CmykConverter {
     /// The converter for `output` from the working spaces `source`, `None` without a conversion.
-    /// The transforms use the colour settings' rendering intent and black point compensation.
+    /// Solid colours convert with the colour settings' rendering intent, rasters with their image
+    /// intent; both with the settings' black point compensation.
     /// An unknown destination is an error, not a silent fallback: the PDF would carry other inks
     /// than asked for.
     pub(crate) fn with_source(output: &OutputSettings, source: Arc<Cms>) -> Result<Option<Arc<Self>>, PdfError> {
@@ -57,22 +64,28 @@ impl CmykConverter {
         let dest = Cms::new(&ColorSettings { cmyk: name.clone(), ..settings.clone() })
             .map_err(|e| PdfError::Write(format!("Output: the destination `{name}` can't be used: {e}")))?;
         let opts = TransformOptions { intent: settings.intent.into(), bpc: settings.bpc, precise_float: false };
-        let build = |src: &Profile, dst: &Profile| {
+        let image_opts = TransformOptions { intent: settings.image_intent().into(), ..opts };
+        let build = |src: &Profile, dst: &Profile, opts: TransformOptions| {
             craft_cms::cached(src, dst, opts).map_err(|e| PdfError::Write(format!("Output: no conversion into `{name}`: {e}")))
         };
         let dest_profile = cmyk_profile(&dest)?;
-        let rgb = build(craft_cms::builtin::srgb(), &dest_profile)?;
+        let rgb = build(craft_cms::builtin::srgb(), &dest_profile, opts)?;
+        let image_rgb = build(craft_cms::builtin::srgb(), &dest_profile, image_opts)?;
         // By the profile itself, not its name: a name the built-in profile stands in for is that
         // profile, and converting it into itself would still move K-only values.
-        let cmyk = match output.conversion {
+        let (cmyk, image_cmyk) = match output.conversion {
             ColorConversion::Destination => {
                 let working = cmyk_profile(&source)?;
-                if working.same_bytes(&dest_profile) { None } else { Some(build(&working, &dest_profile)?) }
+                if working.same_bytes(&dest_profile) {
+                    (None, None)
+                } else {
+                    (Some(build(&working, &dest_profile, opts)?), Some(build(&working, &dest_profile, image_opts)?))
+                }
             }
-            _ => None,
+            _ => (None, None),
         };
         let to_destination = output.conversion == ColorConversion::Destination;
-        Ok(Some(Arc::new(Self { source, dest, rgb, cmyk, to_destination, dest_profile, opts })))
+        Ok(Some(Arc::new(Self { source, dest, rgb, cmyk, image_rgb, image_cmyk, to_destination, dest_profile, image_opts })))
     }
 
     /// The destination's colour management: its CMYK is the output intent and blending space.
@@ -94,19 +107,52 @@ impl CmykConverter {
         }
     }
 
-    /// A straight-alpha sRGB raster as destination inks with the same alpha (`None` when opaque).
-    /// `None` when the transform refuses the buffer.
+    /// A straight-alpha sRGB raster as destination inks with the same alpha (`None` when opaque),
+    /// with the image intent. `None` when the transform refuses the buffer.
     pub(crate) fn rgb_raster(&self, rgba: &image::RgbaImage) -> Option<CmykRaster> {
-        let (width, height) = rgba.dimensions();
-        let mut cmyk = vec![0u8; rgba.as_raw().len()];
-        self.rgb.convert_u8(rgba.as_raw(), 4, &mut cmyk, 4, false).ok()?;
-        // An alpha channel only when a pixel is less than opaque.
-        let alpha = rgba.pixels().any(|px| px[3] < 255).then(|| rgba.pixels().map(|px| px[3]).collect());
-        Some(CmykRaster { width, height, cmyk, alpha })
+        raster_through(&self.image_rgb, rgba)
     }
 
+    /// [`Self::rgb_raster`] with a placed image's own rendering intent (`None`: the image intent).
+    pub(crate) fn rgb_raster_as(&self, rgba: &image::RgbaImage, intent: Option<Intent>) -> Option<CmykRaster> {
+        let Some(intent) = intent else { return self.rgb_raster(rgba) };
+        let t =
+            craft_cms::cached(craft_cms::builtin::srgb(), &self.dest_profile, TransformOptions { intent: intent.into(), ..self.image_opts }).ok()?;
+        raster_through(&t, rgba)
+    }
+
+    /// [`Self::cmyk_transform`] with a placed image's own rendering intent (`None`: the image
+    /// intent).
+    pub(crate) fn cmyk_transform_as(&self, icc: Option<&[u8]>, intent: Option<Intent>) -> Option<Arc<Transform>> {
+        let Some(intent) = intent else { return self.cmyk_transform(icc) };
+        if !self.to_destination {
+            return None;
+        }
+        let own = icc.and_then(|b| Profile::parse(b).ok()).filter(|p| p.channels() == 4);
+        let src = match own {
+            Some(p) => Arc::new(p),
+            None => cmyk_profile(&self.source).ok()?,
+        };
+        if src.same_bytes(&self.dest_profile) {
+            return None;
+        }
+        craft_cms::cached(&src, &self.dest_profile, TransformOptions { intent: intent.into(), ..self.image_opts }).ok()
+    }
+}
+
+/// A straight-alpha sRGB raster through `t` into inks with the same alpha (`None` when opaque).
+fn raster_through(t: &Transform, rgba: &image::RgbaImage) -> Option<CmykRaster> {
+    let (width, height) = rgba.dimensions();
+    let mut cmyk = vec![0u8; rgba.as_raw().len()];
+    t.convert_u8(rgba.as_raw(), 4, &mut cmyk, 4, false).ok()?;
+    // An alpha channel only when a pixel is less than opaque.
+    let alpha = rgba.pixels().any(|px| px[3] < 255).then(|| rgba.pixels().map(|px| px[3]).collect());
+    Some(CmykRaster { width, height, cmyk, alpha })
+}
+
+impl CmykConverter {
     /// The transform that takes CMYK inks described by `icc` (a raster's own CMYK profile;
-    /// `None` for working CMYK) into the destination. `None` when the inks keep their numbers:
+    /// `None` for working CMYK) into the destination, with the image intent. `None` when the inks keep their numbers:
     /// Preserve Numbers, or a profile that is the destination's. A profile that can't be read as
     /// CMYK or converted from counts as working CMYK. Transforms come from craft-cms's shared
     /// cache, so rasters with the same profile don't rebuild its table.
@@ -117,8 +163,8 @@ impl CmykConverter {
         let own = icc.and_then(|b| Profile::parse(b).ok()).filter(|p| p.channels() == 4);
         match own {
             Some(p) if p.same_bytes(&self.dest_profile) => None,
-            Some(p) => craft_cms::cached(&p, &self.dest_profile, self.opts).ok().or_else(|| self.cmyk.clone()),
-            None => self.cmyk.clone(),
+            Some(p) => craft_cms::cached(&p, &self.dest_profile, self.image_opts).ok().or_else(|| self.image_cmyk.clone()),
+            None => self.image_cmyk.clone(),
         }
     }
 }
@@ -146,6 +192,8 @@ pub(crate) struct ColorOut<'a> {
     /// Output into sRGB: no plates, so [Registration] is a process colour.
     pub srgb: bool,
     pub to_cmyk: Option<&'a CmykConverter>,
+    /// The document's colour context: CMYK goes to RGB through its CMYK profile.
+    pub cms: &'a Cms,
 }
 
 impl ColorOut<'_> {
