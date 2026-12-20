@@ -1181,6 +1181,34 @@ mod tests {
         assert_eq!(user.text.as_deref(), Some("USER CLIPBOARD"));
         assert!(call(&mut app, "ui.clipboard.set", json!({}))["ok"] == false, "`text` is required");
     }
+
+    #[test]
+    fn control_paste_with_its_own_text_pastes_that_text() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let (req, _) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => {
+                    assert_eq!(v["ok"], true, "{command}: {v}");
+                    v["result"].clone()
+                }
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        run(&mut app, "file.new", json!({}));
+        // Objects copied under control after the clipboard was set from elsewhere.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "elsewhere"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let shape = run(&mut app, "frame.create", json!({"rect": [10, 10, 60, 60]}))["id"].clone();
+        run(&mut app, "selection.set", json!({"ids": [shape]}));
+        run(&mut app, "edit.copy", json!({}));
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "ab"}))["story"].clone();
+        run(&mut app, "text.select", json!({"story": story, "anchor": 2}));
+        let pasted = run(&mut app, "edit.paste", json!({"text": "typed"}));
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped", "{pasted}");
+    }
 }
 
 #[cfg(test)]
