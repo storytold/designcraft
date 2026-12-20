@@ -13,8 +13,8 @@ use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui_widgets::contract::{
     Bind, CollectionEvent, ColumnSpec, Common, Component, Cx, Entry, MeasureCx, NoValue, Outcome, PaintUi, Pointer as _, Politeness, PopupKind,
-    Props as _, ReorderRule, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Styled as _, ToggleColumn,
-    Trigger, announce,
+    Props as _, ReorderKeys, ReorderRule, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, SpaceAction,
+    Styled as _, ToggleColumn, Trigger, announce,
 };
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::layout::{GridFit, RowAlign};
@@ -29,7 +29,6 @@ use craft_ui_widgets::style::{TypeRole, Variant};
 use craft_ui_widgets::text::{NumberField, TextField};
 use designcraft_doc::{ActionEntry, ButtonAction, ButtonEvent, ExportTarget, IssueReason, ItemId, ViewZoom, VisibilityTarget, Zoom};
 use egui::Ui;
-use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -329,8 +328,6 @@ struct ActionIds {
     target_state: egui::Id,
     /// UI state: where focus goes on the next pass.
     focus_state: egui::Id,
-    /// UI state: the action list's widget id and whether it had focus on the last pass.
-    list_state: egui::Id,
     /// UI state: the document, item, event and action count the last pass ended with.
     seen_state: egui::Id,
 }
@@ -461,7 +458,7 @@ fn target_short(target: ExportTarget) -> &'static str {
 
 /// Reads what the Buttons section shows for item `id`, with the edits the keys of the focused action list ask for
 /// (Alt+Up, Alt+Down, Space). They are taken before the list draws, so it doesn't read them as its own.
-fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView, Vec<ActionEdit>)> {
+fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView> {
     let (uid, doc, doc_path) = app.session.active().map(|d| (d.uid, d.doc.clone(), d.path.clone()))?;
     let base = ui.make_persistent_id(("interactive-button-actions", uid, id.0));
     let ids = ActionIds {
@@ -477,7 +474,6 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
         row_state: base.with("row-state"),
         target_state: ui.make_persistent_id("interactive-button-target-state"),
         focus_state: ui.make_persistent_id("interactive-button-focus"),
-        list_state: ui.make_persistent_id("interactive-button-list"),
         seen_state: ui.make_persistent_id("interactive-button-seen"),
     };
     let event = ui.data(|d| d.get_temp::<ButtonEvent>(ids.event_state)).unwrap_or(ButtonEvent::ReleaseOrTap);
@@ -497,7 +493,6 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
     let selected = ui.data(|d| d.get_temp::<usize>(ids.row_state)).filter(|i| *i < rows.len()).or((!rows.is_empty()).then_some(0));
     let hidden = (item.button.is_some() || item.form_field.is_some()).then_some(item.hidden_until_triggered);
     let focus = ui.data(|d| d.get_temp::<PendingFocus>(ids.focus_state));
-    let list_focused = ui.data(|d| d.get_temp::<(egui::Id, bool)>(ids.list_state)).is_some_and(|(_, focused)| focused);
 
     let mut show_hide = Vec::new();
     let mut multi = Vec::new();
@@ -535,19 +530,6 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
     {
         let message = tr(app, if rows.len() < n { "Action deleted" } else { "Action added" });
         announce(ui.ctx(), message, Politeness::Polite);
-    }
-    let mut keyed = Vec::new();
-    if editable
-        && list_focused
-        && let Some(i) = selected
-    {
-        if i > 0 && ui.input_mut(|input| input.consume_key(Modifiers::ALT, Key::ArrowUp)) {
-            keyed.push(ActionEdit::Move(i, i - 1));
-        } else if i + 1 < rows.len() && ui.input_mut(|input| input.consume_key(Modifiers::ALT, Key::ArrowDown)) {
-            keyed.push(ActionEdit::Move(i, i + 1));
-        } else if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space)) {
-            keyed.push(ActionEdit::Toggle(i, !rows[i].enabled));
-        }
     }
     let kind = selected.and_then(|i| rows.get(i)).map(|r| action_param(&r.action));
     let settings = InteractiveFields::new(app, ui, ("button-action", id.0, event.id(), selected, kind));
@@ -602,7 +584,7 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<(ActionsView
         v.markers.push(marker);
         v.reasons.push(reason);
     }
-    Some((v, keyed))
+    Some(v)
 }
 
 /// The formats the selected action works in, or why it doesn't run.
@@ -679,7 +661,9 @@ fn draw_action_list(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: boo
             .natural_height(true)
             .header(false)
             .columns(columns)
-            .reorder(ReorderRule::new())
+            // Alt+Up and Alt+Down move the selected action; Space switches it on or off.
+            .reorder(ReorderRule::new().keys(ReorderKeys::AltArrows))
+            .space(SpaceAction::ToggleCell)
             .enabled(editable)
             .sizing(Sizing::FillWidth)
             .selection(Bind::bound(&mut selection));
@@ -722,13 +706,8 @@ fn draw_action_list(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: boo
         if editable && now != v.selected {
             edits.push(ActionEdit::Select(now));
         }
-        if editable {
-            if matches!(v.focus, Some(PendingFocus::Row(_))) {
-                let _ = craft_ui_widgets::runtime::focus::request(ui.ctx(), craft_ui_widgets::runtime::focus::FocusTarget::Id(out.response.id));
-            }
-            // `has_focus` reads the context, so it can't run inside `data_mut`.
-            let state = (out.response.id, out.response.has_focus());
-            ui.data_mut(|d| d.insert_temp(v.ids.list_state, state));
+        if editable && matches!(v.focus, Some(PendingFocus::Row(_))) {
+            let _ = craft_ui_widgets::runtime::focus::request(ui.ctx(), craft_ui_widgets::runtime::focus::FocusTarget::Id(out.response.id));
         }
     }
 }
@@ -1281,7 +1260,7 @@ pub(super) fn buttons(app: &mut DesignApp, ui: &mut Ui) {
         Stack::new().id_salt("interactive_buttons_empty").fill_width().show(ui, |ui, _| hint(ui, "buttons_empty", empty.clone()));
         return;
     };
-    let Some((view, keyed)) = actions_view(app, ui, id) else { return };
+    let Some(view) = actions_view(app, ui, id) else { return };
     let text_source = view.selected.and_then(|i| view.rows.get(i)).and_then(|e| match &e.action {
         designcraft_doc::ButtonAction::GoToUrl { url } => Some(url.clone()),
         designcraft_doc::ButtonAction::OpenFile { path } => Some(path.clone()),
@@ -1355,7 +1334,6 @@ pub(super) fn buttons(app: &mut DesignApp, ui: &mut Ui) {
             }
         });
     }
-    action_edits.extend(keyed);
     apply_actions(app, ui, &view, action_edits);
     if let Some(i) = kind_pick
         && let Some((k, _)) = kinds.get(i)
