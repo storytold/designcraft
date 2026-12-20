@@ -3289,3 +3289,19 @@ fn a_table_pasted_on_a_path_brings_the_text_of_the_tables_nested_in_it() {
     assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
     assert!(st.text.contains("Inner") && st.text.contains("Outer"), "{:?}", st.text);
 }
+
+#[test]
+fn text_on_a_path_threads_into_a_frame_whose_table_stays_in_that_frame() {
+    let (mut s, _, fid) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("type.onPath", &json!({"id": line, "text": "On the line"})).unwrap();
+    let sid = s.execute("text.thread", &json!({"from": line, "to": fid})).unwrap()["story"].as_u64().unwrap();
+    check(&s);
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.story(doc::StoryId(sid)).unwrap().frames, [doc::ItemId(line), doc::ItemId(fid)]);
+    let cs = designcraft_compose::compose_story(d, doc::StoryId(sid), &Default::default());
+    assert!(!cs.is_overset());
+    let with_table: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(i, _)| i).collect();
+    assert_eq!(with_table, [1], "the table is set in the frame, not on the path");
+}

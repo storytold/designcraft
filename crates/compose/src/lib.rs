@@ -2361,18 +2361,14 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     // A table whose first row went on from the column its chain ends in, split or not, takes the
     // chain along to that row's column (#2935). A kept table that moved whole is handled above.
     if let Some(h) = first_row_replay {
-        if budget && first_at != first_row_dest {
+        // Below the replayed chain the first row went on past the column it was sent to: that
+        // column can't hold both, and sending the chain on again would leave it empty. The chain
+        // goes back where it was and the table is set from there, flagged as a keep violation.
+        // This needs no budget, as `Stay` is never replayed again.
+        if first_at != first_row_dest {
             *restores += 1;
+            keep_chain_in_place(h, force_to, force_col, line_cap);
             rewind(h, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
-            // Below the replayed chain the first row went on again, and the table still fits: the
-            // chain is tried with the row in that later column. Where none holds both, the table
-            // is not placed and the chain goes back (above), so a table that fitted never goes
-            // overset for its heading.
-            match (force_to[h], first_at) {
-                (Some(ForceTo::Column(d, f)), Some(to)) if to > d => force_to[h] = Some(ForceTo::Column(to, f)),
-                (Some(ForceTo::Tail(d, f)), Some(to)) if to > d => force_to[h] = Some(ForceTo::Tail(to, f)),
-                _ => keep_chain_in_place(h, force_to, force_col, line_cap),
-            }
             return TableParagraphResult::Restart(h);
         }
     } else if head < paragraph
