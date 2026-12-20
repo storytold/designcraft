@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craft_cms::{Profile, Transform, TransformOptions};
 use designcraft_color::Color;
-use designcraft_color::cms::{Cms, ColorSettings};
+use designcraft_color::cms::{Cms, ColorSettings, Intent};
 use designcraft_images::CmykRaster;
 
 use crate::{ColorConversion, OutputSettings, PdfError};
@@ -97,14 +97,46 @@ impl CmykConverter {
     /// A straight-alpha sRGB raster as destination inks with the same alpha (`None` when opaque).
     /// `None` when the transform refuses the buffer.
     pub(crate) fn rgb_raster(&self, rgba: &image::RgbaImage) -> Option<CmykRaster> {
-        let (width, height) = rgba.dimensions();
-        let mut cmyk = vec![0u8; rgba.as_raw().len()];
-        self.rgb.convert_u8(rgba.as_raw(), 4, &mut cmyk, 4, false).ok()?;
-        // An alpha channel only when a pixel is less than opaque.
-        let alpha = rgba.pixels().any(|px| px[3] < 255).then(|| rgba.pixels().map(|px| px[3]).collect());
-        Some(CmykRaster { width, height, cmyk, alpha })
+        raster_through(&self.rgb, rgba)
     }
 
+    /// [`Self::rgb_raster`] with a placed image's own rendering intent (`None`: the settings').
+    pub(crate) fn rgb_raster_as(&self, rgba: &image::RgbaImage, intent: Option<Intent>) -> Option<CmykRaster> {
+        let Some(intent) = intent else { return self.rgb_raster(rgba) };
+        let t = craft_cms::cached(craft_cms::builtin::srgb(), &self.dest_profile, TransformOptions { intent: intent.into(), ..self.opts }).ok()?;
+        raster_through(&t, rgba)
+    }
+
+    /// [`Self::cmyk_transform`] with a placed image's own rendering intent (`None`: the
+    /// settings').
+    pub(crate) fn cmyk_transform_as(&self, icc: Option<&[u8]>, intent: Option<Intent>) -> Option<Arc<Transform>> {
+        let Some(intent) = intent else { return self.cmyk_transform(icc) };
+        if !self.to_destination {
+            return None;
+        }
+        let own = icc.and_then(|b| Profile::parse(b).ok()).filter(|p| p.channels() == 4);
+        let src = match own {
+            Some(p) => Arc::new(p),
+            None => cmyk_profile(&self.source).ok()?,
+        };
+        if src.same_bytes(&self.dest_profile) {
+            return None;
+        }
+        craft_cms::cached(&src, &self.dest_profile, TransformOptions { intent: intent.into(), ..self.opts }).ok()
+    }
+}
+
+/// A straight-alpha sRGB raster through `t` into inks with the same alpha (`None` when opaque).
+fn raster_through(t: &Transform, rgba: &image::RgbaImage) -> Option<CmykRaster> {
+    let (width, height) = rgba.dimensions();
+    let mut cmyk = vec![0u8; rgba.as_raw().len()];
+    t.convert_u8(rgba.as_raw(), 4, &mut cmyk, 4, false).ok()?;
+    // An alpha channel only when a pixel is less than opaque.
+    let alpha = rgba.pixels().any(|px| px[3] < 255).then(|| rgba.pixels().map(|px| px[3]).collect());
+    Some(CmykRaster { width, height, cmyk, alpha })
+}
+
+impl CmykConverter {
     /// The transform that takes CMYK inks described by `icc` (a raster's own CMYK profile;
     /// `None` for working CMYK) into the destination. `None` when the inks keep their numbers:
     /// Preserve Numbers, or a profile that is the destination's. A profile that can't be read as
