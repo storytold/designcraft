@@ -132,6 +132,29 @@ fn table_style_menu(
 // TABLE_STYLE_CONTROLS_END
 
 /// The Table panel on the craft framework.
+/// The Rows or Columns field's growth: `left` more rows or columns after track `last` of table `tid` in story `sid`,
+/// through `id` (`table.insertRow` or `table.insertColumn`, its track key `key` and side `side`). A command adds at
+/// most 1000 tracks, so larger counts go in steps, each after the last. The final size is checked first: a count past
+/// the table's limits adds nothing, rather than the steps that still fit.
+fn grow_tracks(app: &mut DesignApp, sid: &Value, tid: &Value, (id, key, side, mut last, mut left): (&str, &str, &str, usize, usize)) {
+    let rows = key == "rows";
+    let story = sid.as_u64().map(designcraft_doc::StoryId);
+    let table = app.session.active().zip(story).and_then(|(st, sid)| st.doc.story(sid)?.tables.get(&tid.as_u64()?).cloned());
+    if let Some(Err(e)) = table.map(|t| if rows { t.check_growth(left, 0) } else { t.check_growth(0, left) }) {
+        app.status_error("Table", e);
+        return;
+    }
+    while left > 0 {
+        let k = left.min(1000);
+        if let Err(e) = app.run(id, serde_json::json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": k})) {
+            app.status_error("Table", e);
+            break;
+        }
+        last += k;
+        left -= k;
+    }
+}
+
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui);
 }
@@ -466,17 +489,8 @@ mod framework {
                 app.status_error("Table", e);
             }
         }
-        // A command adds at most 1000 tracks: larger counts go in steps, each after the last.
-        if let Some((id, key, side, mut last, mut left)) = grow {
-            while left > 0 {
-                let k = left.min(1000);
-                if let Err(e) = app.run(id, json!({"story": sid, "table": tid, (key): [last, last], "where": side, "count": k})) {
-                    app.status_error("Table", e);
-                    break;
-                }
-                last += k;
-                left -= k;
-            }
+        if let Some(grow) = grow {
+            super::grow_tracks(app, &sid, &tid, grow);
         }
         for (cell, action, name) in style_dialogs {
             match action {
@@ -769,6 +783,26 @@ mod installed_action_tests {
         assert_eq!(table(&h.state().app, &made), refused);
         assert_eq!(undo_len(&h), undo);
         assert_ne!(h.state().app.ui.status, status, "the existing merged-row refusal is shown");
+    }
+
+    /// Rows past the table's limit add nothing: the final size is checked before the first step of 1000.
+    #[test]
+    fn growing_past_the_row_limit_adds_no_rows() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 500, "cols": 1})).unwrap();
+        for _ in 0..8 {
+            let last = table(&app, &made).nrows() - 1;
+            app.run(
+                "table.insertRow",
+                json!({"story": made["story"], "table": made["table"], "rows": [last, last], "where": "below", "count": 1000}),
+            )
+            .unwrap();
+        }
+        let before = table(&app, &made).nrows();
+        let grow = ("table.insertRow", "rows", "below", before - 1, designcraft_doc::MAX_TABLE_ROWS + 100 - before);
+        super::grow_tracks(&mut app, &made["story"], &made["table"], grow);
+        assert_eq!(table(&app, &made).nrows(), before, "no step was added");
+        assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
     }
 
     /// The original main journey, with installed framework input and observable table state.
