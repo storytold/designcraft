@@ -1,6 +1,6 @@
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::test_window::{self, Window, click_at};
@@ -376,7 +376,10 @@ fn pick_named_instance(h: &mut Harness<'static, (crate::DesignApp, Option<crate:
     h.run_steps(3);
     h.get_by_label(&format!("Expand {family}")).click();
     h.run_steps(3);
-    h.query_all_by_label("SemiBold").find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption).expect("the named instance is listed").click();
+    h.query_all_by_label("SemiBold")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption)
+        .expect("the named instance is listed")
+        .click();
     h.run_steps(3);
 }
 
