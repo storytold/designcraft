@@ -19,7 +19,6 @@
 use crate::DesignApp;
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable as _;
 use serde_json::json;
 
@@ -377,6 +376,6 @@ fn escape_on_a_dialog_opened_from_a_group_row_menu_returns_focus_to_the_style_li
     assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("styleGroupName"));
     press(&mut h, Key::Escape, Modifiers::NONE);
     assert!(h.state().ui.dialog.is_none(), "Escape closes the dialog");
-    let focused = h.query_by(|n| n.is_focused()).map(|n| (n.role(), n.label()));
+    let focused = h.query_by(|n| n.is_focused()).map(|n| (n.accesskit_node().role(), n.accesskit_node().label()));
     assert!(matches!(focused, Some((Role::List | Role::ListBox | Role::Tree, _))), "the style list has the focus back: {focused:?}");
 }
