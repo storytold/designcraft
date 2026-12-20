@@ -323,7 +323,7 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
         assert!(!list_open(&h), "Escape closes the list");
     }
     for (at, popup) in &geometry {
-        assert!(popup.width() <= size.x / 2.0, "the list stays a dropdown's width: {geometry:?}");
+        assert!(popup.width() >= 350.0 && popup.width() <= size.x / 2.0, "the list stays a dropdown's width: {geometry:?}");
         assert!(popup.left() <= at.center().x && popup.right() >= at.center().x, "the list stays on its field: {geometry:?}");
     }
 }
@@ -445,10 +445,11 @@ fn a_catalogued_font_not_yet_loaded_offers_its_named_instances() {
     let family = "Synthetic Unloaded Menu";
     let path = dir.path().join("variable.ttf");
     std::fs::write(&path, designcraft_fonts::testing::variable_font(family).unwrap()).unwrap();
-    // Catalogued from its file, never loaded by the font database.
+    // Catalogued from its file, never loaded by the font database: its styles are its default style alone.
     catalog_installed(&path);
+    let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(crate::panels::fonts(&app).styles(family), ["Regular"], "the font is catalogued but not loaded");
     assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
     // The style fields list it too.
-    let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     assert!(crate::panels::fonts(&app).styles(family).iter().any(|s| s == "SemiBold"), "the font's styles list the instance");
 }
