@@ -8,6 +8,7 @@ use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId
 use designcraft_geom::Vec2;
 
 use super::registry::{apply_parent_pages, distinct_pages};
+use crate::cmd::object::CopySource;
 use super::{CommandSpec, Result, Session, Value, bad, cmd, json};
 
 const MOVE: &str = "layout.pages.moveToDocument";
@@ -140,15 +141,17 @@ fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.interaction.is_some() {
         return Err(bad(COPY, "this document has a change in progress: finish or cancel it first"));
     }
+    let source = crate::cmd::object::CopySource::other(&src, s.documents().get(from).and_then(|st| st.path.as_deref()), s.doc()?.path.as_deref());
     s.edit(|d, _| {
-        let page = copy_pages(d, &src, &pages, at)?;
+        let page = copy_pages(d, &src, &pages, at, source.clone())?;
         Ok(json!({"page": page, "pages": distinct_pages(&pages)}))
     })
 }
 
 /// Copy pages `pages` of `src` (in their order) into `d` before its page `at`, with the objects on
-/// them and what those need; returns the index of the first copy.
-pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize) -> Result<usize> {
+/// them and what those need; returns the index of the first copy. `source` names `src` for the copies' button
+/// actions.
+pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize, source: CopySource) -> Result<usize> {
     let mut pages = pages.to_vec();
     pages.sort_unstable();
     pages.dedup();
@@ -160,7 +163,7 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     let mut src = src.clone();
     adopt_layers(d, &mut src, &pages, &copied_parents);
     let src = &src;
-    let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages)?;
+    let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages, source.clone())?;
 
     // The pages, one by one in their order, with the size, margins and columns they had.
     let mut copies: Vec<(usize, PageId)> = Vec::with_capacity(pages.len());
@@ -202,7 +205,7 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
             placed.push((it.id, SpreadRef::Doc(si), Vec2::new(dx, 0.0)));
         }
     }
-    let (new, page_stories) = crate::cmd::object::duplicate_from_placed_with_story_map(d, src, &placed)?;
+    let (new, page_stories) = crate::cmd::object::duplicate_from_other_with_story_map(d, src, &placed, source)?;
     // Cross-references between the pages' text and the parents' follow the copies.
     stories.extend(page_stories);
     crate::cmd::object::retarget_copied_xrefs(d, src, &stories);
@@ -410,7 +413,7 @@ fn map_parent_items(sp: &designcraft_doc::Spread, same: &designcraft_doc::Spread
 /// parent each of `src` is in `d`, and the copy of each copied parent object.
 type Adopted = (HashMap<SpreadId, SpreadId>, HashMap<ItemId, ItemId>, HashMap<StoryId, StoryId>);
 
-fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Adopted> {
+fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], source: CopySource) -> Result<Adopted> {
     let needed = needed_parents(d, src, pages);
     let mut stories = HashMap::new();
     let mut map = HashMap::new();
@@ -463,7 +466,7 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Ad
         let Some(sp) = src.parent_index(from).and_then(|i| src.parents.get(i)) else { continue };
         let ids: Vec<ItemId> = sp.items.iter().map(|it| it.id).collect();
         let entries: Vec<_> = ids.iter().map(|&id| (id, SpreadRef::Parent(at), Vec2::ZERO)).collect();
-        let (new, copied_stories) = crate::cmd::object::duplicate_from_placed_with_story_map(d, src, &entries)?;
+        let (new, copied_stories) = crate::cmd::object::duplicate_from_other_with_story_map(d, src, &entries, source.clone())?;
         items.extend(ids.into_iter().zip(new));
         stories.extend(copied_stories);
     }

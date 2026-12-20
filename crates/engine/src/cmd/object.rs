@@ -1424,6 +1424,28 @@ struct CopiedButtons {
 /// document's creation time and title; the title tells apart two documents made in the same second. A document
 /// saved under a new name since the copy is still found when it is the one being pasted into. A source no longer
 /// open is treated as another document that was never saved.
+impl CopySource {
+    /// Objects copied from `src`, another document saved at `path` (`None`: never saved), into the document saved
+    /// at `dst_path`.
+    pub(in crate::cmd) fn other(src: &Document, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        CopySource::OtherDocument {
+            document: path.map(|p| super::buttons::document_ref(p, dst_path)),
+            anchors: src.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect(),
+        }
+    }
+}
+
+/// [`duplicate_from_placed_with_story_map`] for objects from another document: their button actions keep only
+/// what was copied with them (see [`CopySource::OtherDocument`]).
+pub(super) fn duplicate_from_other_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+    source: CopySource,
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::from_source(source))
+}
+
 pub(in crate::cmd) fn clip_source(s: &Session, clip: &Document) -> CopySource {
     let docs: Vec<(usize, &crate::DocState)> = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.created).collect();
     let from = docs
@@ -1433,10 +1455,7 @@ pub(in crate::cmd) fn clip_source(s: &Session, clip: &Document) -> CopySource {
         .or_else(|| if docs.len() == 1 { docs.first() } else { None });
     match from {
         Some((i, _)) if Some(*i) == s.active => CopySource::SameDocument,
-        Some((_, st)) => CopySource::OtherDocument {
-            document: st.path.as_deref().map(|p| super::buttons::document_ref(p, s.active().and_then(|a| a.path.as_deref()))),
-            anchors: st.doc.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect(),
-        },
+        Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), s.active().and_then(|a| a.path.as_deref())),
         None => CopySource::OtherDocument { document: None, anchors: HashMap::new() },
     }
 }
