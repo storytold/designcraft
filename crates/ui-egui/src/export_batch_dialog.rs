@@ -75,7 +75,8 @@ fn layout_names(app: &DesignApp) -> Vec<String> {
 fn for_document(app: &DesignApp, mut job: ExportJob) -> ExportJob {
     let names = layout_names(app);
     if !job.layouts.iter().any(String::is_empty) {
-        job.layouts.retain(|l| names.contains(l));
+        let mut seen = std::collections::HashSet::new();
+        job.layouts.retain(|l| names.contains(l) && seen.insert(l.clone()));
         if job.layouts.len() == names.len() {
             job.layouts.clear();
         }
@@ -137,21 +138,19 @@ impl ExportControls {
         ui.make_persistent_id((ID, self.document, kind, label))
     }
 
-    /// A line of controls, `wrap`ping onto more lines when the room runs out, its ids scoped by `scope`.
+    /// A line of controls, `wrap`ping onto more lines when the room runs out, its ids scoped by `scope`. The row runs
+    /// `add` in each of its runs in a pass (a measuring run, then the run that draws); what it returns is the last run's.
     fn row<R>(
         &self,
         ui: &mut egui::Ui,
         scope: impl std::hash::Hash + std::fmt::Debug,
         wrap: bool,
-        add: impl FnOnce(&mut egui::Ui) -> R,
+        mut add: impl FnMut(&mut egui::Ui) -> R,
     ) -> Option<R> {
         use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
-        let mut add = Some(add);
         let mut out = None;
         craft_ui_widgets::layout_components::Row::new().id_salt(scope).wrap(wrap).show(ui, |ui, _| {
-            if let Some(add) = add.take() {
-                out = Some(add(ui));
-            }
+            out = Some(add(ui));
         });
         out
     }
@@ -440,7 +439,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     job.layouts = if ordered.len() == layout_names.len() && others.is_empty() {
                         vec![]
                     } else if ordered.is_empty() {
-                        vec![String::new()]
+                        std::iter::once(String::new()).chain(others).collect()
                     } else {
                         ordered.into_iter().chain(others).collect()
                     };
@@ -1083,6 +1082,13 @@ mod ui223_export_batch_workflow_tests {
 
     fn key(h: &mut Harness<'_, DesignApp>, key: Key) {
         key_mod(h, key, Modifiers::NONE);
+    }
+
+    /// The hosted dialog draws the preset row, whose controls a measuring run of the row lays out too.
+    #[test]
+    fn the_hosted_dialog_draws_the_preset_row() {
+        let h = harness(app(), true);
+        assert!(h.query_by_label("Manage Presets…").is_some());
     }
 
     #[test]

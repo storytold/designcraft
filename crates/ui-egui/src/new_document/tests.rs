@@ -166,8 +166,12 @@ fn presets_are_saved_by_name_and_recent_documents_once() {
     assert_eq!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session).len(), 1, "the same name replaces the preset");
     assert!(save_preset(&mut app, &mut d, "Letter").is_err(), "a built-in name is refused");
     assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Newsletter".into()));
+    save_preset(&mut app, &mut d, "Q4: Report").unwrap();
+    let stored = designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session);
+    assert!(stored.iter().any(|(name, _)| d.s("preset") == format!("saved:{name}")), "the stored name is picked");
+    save_preset(&mut app, &mut d, "Newsletter").unwrap();
     let saved = cards(&app, "saved");
-    assert_eq!(saved.len(), 2);
+    assert_eq!(saved.len(), 3);
     assert_eq!((saved[0].key.as_str(), saved[0].nd.pages), (DEFAULT_CARD, 1), "[Default] comes first, as in InDesign");
     assert_eq!((saved[1].label.as_str(), saved[1].nd.pages), ("Newsletter", 8));
     let p = params(&d);
@@ -189,4 +193,20 @@ fn a_recent_right_to_left_document_keeps_its_binding() {
     let card = cards(&app, "recent").into_iter().find(|c| c.nd.right_to_left_binding).expect("the right-to-left card");
     select(&mut d, &card);
     assert_eq!(params(&d)["binding"], "rightToLeft");
+}
+
+/// Edit… in the preset manager opens New Document on the saved preset, with Save Document Preset open on its name.
+#[test]
+fn edit_from_the_preset_manager_opens_the_save_popover_on_the_name() {
+    use crate::dialogs::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    let mut app = kit::app(1, false);
+    app.run("file.savePreset", json!({"name": "Newsletter", "width": 400, "height": 600})).unwrap();
+    app.run("app.managePresets", json!({"kind": "document", "select": "Newsletter"})).unwrap();
+    let mut h = kit::harness_sized(app, vec2(1440.0, 900.0));
+    kit::click(&mut h, &[Role::Button], "Edit…", 0);
+    kit::steps(&mut h, 4);
+    assert_eq!(kit::draft(&h).id, "newDocument");
+    assert!(kit::shows(&h, "Preset Name"), "the popover is open");
+    assert_eq!(kit::draft(&h).s("presetName"), "Newsletter");
 }
