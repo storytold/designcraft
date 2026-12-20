@@ -483,13 +483,14 @@ const ADDED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30 * 24
 const PREVIEW_CHARS: usize = 60;
 
 /// What the font fields keep between passes, shared by every field: settings a dialog's field changed while it could
-/// only read the app (stored by [`flush_font_settings`]), the list's filters, and the selected text of the last pass
-/// that read it.
+/// only read the app (stored by [`flush_font_settings`]), the list's filters, the selected text of the last pass
+/// that read it, and the last pass that drew a dialog's field.
 #[derive(Clone, Default)]
 struct FontFieldMemory {
     pending: Option<FontPickerSettings>,
     filters: FontFilters,
     selected: Option<(u64, Option<String>)>,
+    dialog_shown: Option<u64>,
 }
 
 fn font_field_memory_id() -> egui::Id {
@@ -543,10 +544,24 @@ fn store_font_settings(app: &mut DesignApp, s: &FontPickerSettings) {
 /// that can change the app calls it; the window calls it once a pass, so a change made in a dialog is kept even when no
 /// other font field is shown.
 pub fn flush_font_settings(app: &mut DesignApp, ctx: &egui::Context) {
-    let mut pending = None;
-    edit_font_field_memory(ctx, |m| pending = m.pending.take());
+    let frame = ctx.cumulative_frame_nr();
+    let (mut pending, mut dialog) = (None, false);
+    edit_font_field_memory(ctx, |m| {
+        pending = m.pending.take();
+        dialog = m.dialog_shown == Some(frame);
+    });
     if let Some(s) = pending {
         store_font_settings(app, &s);
+    }
+    // A dialog's field can't read the selected text it previews: read it here for the next pass, drawn again when it
+    // changed.
+    if dialog {
+        let selected = |ctx: &egui::Context| font_field_memory(ctx).selected.and_then(|(_, text)| text);
+        let before = selected(ctx);
+        note_selected_text(app, ctx);
+        if selected(ctx) != before {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -775,9 +790,13 @@ pub fn dialog_font_field(
     let id = ui.make_persistent_id(("dialog_font_field", salt));
     let spec = FontFieldSpec { label: label.to_owned(), current, rows, current_row, enabled };
     let (picked, changed) = show_font_field(app, ui, id, None, spec);
-    if let Some(s) = changed {
-        edit_font_field_memory(ui.ctx(), |m| m.pending = Some(s));
-    }
+    let frame = ui.ctx().cumulative_frame_nr();
+    edit_font_field_memory(ui.ctx(), |m| {
+        m.dialog_shown = Some(frame);
+        if let Some(s) = changed {
+            m.pending = Some(s);
+        }
+    });
     picked.map(|p| match p {
         FontFieldPicked::Family(pick) => DialogFontPick::Family(pick),
         FontFieldPicked::Row(key) => DialogFontPick::Row(key),
