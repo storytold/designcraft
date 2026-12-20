@@ -250,6 +250,7 @@ fn imports_resolve_taken_names_by_on_conflict() {
     assert_eq!(run(&mut s, "preset.get", json!({"kind": kind, "name": builtin}))["source"], "builtIn", "no user preset shadows it");
     assert!(s.execute("preset.get", &json!({"kind": kind, "name": "[Mine]", "source": "user"})).is_err());
     assert!(s.execute("preset.save", &json!({"kind": kind, "name": "newer", "settings": b})).is_err(), "a save doesn't replace it either");
+    assert!(s.execute("preset.rename", &json!({"kind": kind, "name": "Newer", "newName": "Moved"})).is_err(), "nor a rename");
     assert_eq!(newer_text(), json!(newer), "the newer build's preset is as it was");
 }
 

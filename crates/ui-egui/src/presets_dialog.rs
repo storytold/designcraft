@@ -7,13 +7,14 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use craft_behavior::SelectionChange;
+use craft_behavior::{Selection, SelectionChange};
 use craft_ui::contract::Bind;
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetFooterEvent, PresetManager, PresetRow, PresetSource};
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui_widgets::contract::Entry;
 use designcraft_doc::build::NewDocument;
+use designcraft_doc::presets::same_name;
 use designcraft_engine::cmd::export_batch::ExportJob;
 use designcraft_engine::presets::{self, KindOps, Listed, Source, unknown_kind};
 use serde_json::{Map, Value, json};
@@ -24,11 +25,10 @@ use crate::dialogs::Dialog;
 
 pub const ID: &str = "presets";
 
-/// Dialog fields: the kind shown, the selected row of each kind, the preset to start from, the Export Layouts dialog
-/// to go back to, the last result, and which opening of the dialog this is.
+/// Dialog fields: the kind shown, the selected row of each kind, the Export Layouts dialog to go back to, the last
+/// result, and which opening of the dialog this is.
 const KIND: &str = "kind";
 const SELECTED: &str = "selected";
-const SELECT: &str = "select";
 const RETURN_TO: &str = "returnTo";
 const STATUS: &str = "status";
 const OPENING: &str = "_opening";
@@ -122,14 +122,25 @@ pub(crate) fn open(app: &mut DesignApp, kind: &str, select: Option<&str>, return
     let Some(kind) = presets::kind(kind) else { return Err(unknown_kind(kind)) };
     let mut fields = Map::new();
     fields.insert(KIND.into(), json!(kind.id()));
-    if let Some(select) = select.filter(|s| !s.is_empty()) {
-        fields.insert(SELECT.into(), json!(select));
-    }
     if let Some(back) = return_to {
         fields.insert(RETURN_TO.into(), Value::Object(back.fields));
     }
     fields.insert(OPENING.into(), json!(OPENINGS.fetch_add(1, Ordering::Relaxed)));
-    app.ui.dialog = Some(Dialog::new(ID, Value::Object(fields)));
+    let mut dialog = Dialog::new(ID, Value::Object(fields));
+    // The requested preset is selected: the document's entry first, as lookups prefer it, then the user's, then
+    // the built-in.
+    if let Some(select) = select.map(str::trim).filter(|s| !s.is_empty()) {
+        let rank = |source: Source| match source {
+            Source::Document => 0,
+            Source::User => 1,
+            Source::BuiltIn => 2,
+        };
+        let listed = kind.list(&app.session, false);
+        if let Some(found) = listed.iter().filter(|l| same_name(&l.name, select)).min_by_key(|l| rank(l.source)) {
+            set_selected(&mut dialog, kind.id(), Some(key_of(found)));
+        }
+    }
+    app.ui.dialog = Some(dialog);
     Ok(Value::Null)
 }
 
@@ -341,6 +352,8 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         app.preset_rows = RowCache { rows: rows(app, kind), key: Some(key) };
     }
     let mut picked_kind = kind.id().to_owned();
+    // The list shows the selection kept per kind in the dialog; its changes come back as `PresetEvent::Selection`.
+    let shown = selected.clone().map(Selection::single).unwrap_or_default();
     let opening = d.fields.get(OPENING).and_then(Value::as_u64).unwrap_or(0);
     let out = {
         let rows = &app.preset_rows.rows;
@@ -353,6 +366,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
                 ui.disable();
             }
             PresetManager::new(tr(kind.label()), &kinds, Bind::bound(&mut picked_kind), &source)
+                .selection(Bind::given(shown))
                 .actions(labels)
                 .empty(tr("No presets of this kind yet."))
                 .show(ui)
