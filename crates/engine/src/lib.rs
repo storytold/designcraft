@@ -869,7 +869,7 @@ impl Session {
         &self.user_dictionaries
     }
 
-    /// Replace the user dictionaries and ignored words (the settings folder's store reads them).
+    /// Replace the user dictionaries and ignored words the session composes and checks with.
     /// Every open document gets them at once, outside its undo history, and so does every
     /// document opened or created later; text they hyphenate recomposes.
     pub fn set_user_dictionaries(&mut self, mut dictionaries: designcraft_doc::UserDictionaries) {
