@@ -119,6 +119,8 @@ quick-xml = "0.41"
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
 # Which paths stored in documents may be followed (craft-libs).
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008" }
+# Find Missing Links dialog and link search (craft-libs).
+craft-browse = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008" }
 # Atomic file replacement for saves and exports (craft-libs).
 craft-atomic = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "4b2db88329881496f2c1311ec43f22f86d582008" }
 # File › Print through the system print spooler (craft-libs).

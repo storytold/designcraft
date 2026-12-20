@@ -126,6 +126,7 @@ impl DesignApp {
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),
             link_open: Default::default(),
+            find_missing: None,
             preflight: crate::preflight_worker::State::default(),
             canvas_rect: None,
             screen_pick: Default::default(),

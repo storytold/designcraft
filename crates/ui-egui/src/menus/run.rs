@@ -1322,6 +1322,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "links.editOriginal" => open_link(app, p, false),
         "links.reveal" => open_link(app, p, true),
+        "links.findMissingDialog" => crate::dialogs::find_missing::open(app),
         "window.controlBarFocus" => {
             if app.session.active().is_none() {
                 return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));

@@ -16,6 +16,7 @@ mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
 pub(crate) mod find_forms;
+pub(crate) mod find_missing;
 pub(crate) mod frame_forms;
 pub(crate) mod framework;
 pub(crate) mod import_forms;
@@ -3768,6 +3769,12 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
             return;
         }
     }
+    if app.find_missing.is_some() {
+        find_missing::show(app, ctx);
+        if app.ui.dialog.as_ref().is_some_and(|d| d.id == find_missing::DIALOG_ID) {
+            return;
+        }
+    }
     if app.ui.dialog.as_ref().is_some_and(|d| d.id == "numberingSection") {
         crate::section_options::show_framework(app, ctx);
         return;
@@ -3978,6 +3985,9 @@ pub fn cancel(app: &mut DesignApp) {
         app.session.reset_find_scope();
     }
     let mut d = app.ui.dialog.take();
+    if d.as_ref().is_some_and(|d| d.id == find_missing::DIALOG_ID) {
+        app.find_missing = None;
+    }
     if d.as_ref().is_some_and(|d| d.id == crate::shortcuts_dialog::DIALOG_ID) {
         let _ = crate::shortcuts_dialog::close(app, false);
     }
@@ -4083,6 +4093,10 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
     let Some(mut d) = app.ui.dialog.take() else { return Err("no dialog open".into()) };
     if d.id == crate::shortcuts_dialog::DIALOG_ID {
         return crate::shortcuts_dialog::close(app, true).map(|()| Value::Null);
+    }
+    if d.id == find_missing::DIALOG_ID {
+        find_missing::close(app);
+        return Ok(Value::Null);
     }
     if matches!(
         d.id.as_str(),
