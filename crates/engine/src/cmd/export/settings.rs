@@ -80,14 +80,6 @@ pub fn keys(kind: OutputKind) -> &'static [&'static str] {
     }
 }
 
-/// How a refusal names `kind`'s settings.
-fn kind_name(kind: OutputKind) -> &'static str {
-    match kind {
-        OutputKind::PdfExport => "PDF export",
-        OutputKind::Print => "print",
-    }
-}
-
 /// `v` as the stored settings of `kind`, refused as command `id`: an object of `kind`'s keys
 /// (null members dropped at any depth), each value one the command accepts. Values are kept as
 /// given, so the stored form runs exactly as the parameters did.
@@ -195,7 +187,7 @@ fn merge(base: &mut Map<String, Value>, key: &str, v: &Value) {
 
 /// Refusal `e` of a document's stored settings, saying where the value came from.
 fn from_document(e: EngineError, kind: OutputKind) -> EngineError {
-    let note = format!(" (from the document's stored {} settings)", kind_name(kind));
+    let note = format!(" (from the document's stored {} settings)", kind.id());
     match e {
         EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: msg + &note },
         e => EngineError::Other(format!("{e}{note}")),
