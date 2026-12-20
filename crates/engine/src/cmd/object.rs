@@ -1285,9 +1285,10 @@ pub(super) fn duplicate_from_sharing_names(
     duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
 }
 
-/// `ids` that exist in `d`, each once, in back-to-front drawing order (layer rank, spread, then
-/// tree path), so copy/paste and duplication preserve front/back arrangement regardless of
-/// selection order.
+/// `ids` that exist in `d`, each once, with descendants of another selected item omitted, in
+/// back-to-front drawing order (top-level layer rank, parent spreads before document spreads, then
+/// tree path), so copy/paste and duplication preserve front/back arrangement without duplicating
+/// group members twice.
 pub(super) fn stacking_order(d: &Document, ids: &[ItemId]) -> Vec<(ItemId, ItemLoc)> {
     let mut seen = HashSet::new();
     let mut out: Vec<(ItemId, ItemLoc, usize)> = Vec::new();
@@ -1296,15 +1297,24 @@ pub(super) fn stacking_order(d: &Document, ids: &[ItemId]) -> Vec<(ItemId, ItemL
             continue;
         }
         let Some(loc) = d.find(id) else { continue };
-        let Some(it) = d.item_at(&loc) else { continue };
-        out.push((id, loc, d.layer_rank(it.layer)));
+        let Some(top) = d.spread(loc.spread).and_then(|sp| loc.path.first().and_then(|&i| sp.items.get(i))) else {
+            continue;
+        };
+        out.push((id, loc, d.layer_rank(top.layer)));
     }
     let spread_key = |r: SpreadRef| match r {
-        SpreadRef::Doc(i) => (0u8, i),
-        SpreadRef::Parent(i) => (1u8, i),
+        SpreadRef::Parent(i) => (0u8, i),
+        SpreadRef::Doc(i) => (1u8, i),
     };
     out.sort_by(|a, b| (a.2, spread_key(a.1.spread), &a.1.path).cmp(&(b.2, spread_key(b.1.spread), &b.1.path)));
-    out.into_iter().map(|(id, loc, _)| (id, loc)).collect()
+    let mut roots: Vec<(ItemId, ItemLoc)> = Vec::with_capacity(out.len());
+    for (id, loc, _) in out {
+        if roots.last().is_some_and(|(_, prev)| prev.spread == loc.spread && loc.path.starts_with(&prev.path)) {
+            continue;
+        }
+        roots.push((id, loc));
+    }
+    roots
 }
 
 fn duplicate_placed_with_story_map(
@@ -5396,6 +5406,59 @@ mod arrange_tests {
         assert_eq!(d.item(rep[0]).unwrap().fill.swatch, "[Paper]");
         assert_eq!(d.item(rep[1]).unwrap().fill.swatch, "[Black]");
         assert_eq!(d.hit_item(0, Point::new(170.0, 100.0), 0.0), Some(rep[1]));
+    }
+
+    #[test]
+    fn stacking_order_puts_parent_behind_page_and_uses_group_layer() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let bottom_layer = s.doc().unwrap().doc.default_layer();
+        let top_layer = designcraft_doc::LayerId(s.execute("layer.new", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap());
+
+        let page_item = ItemId(s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap());
+        let parent_item = ItemId(
+            s.execute("frame.create", &json!({"rect": [10, 10, 60, 60], "spread": {"kind": "parent", "index": 0}})).unwrap()["id"].as_u64().unwrap(),
+        );
+        assert_eq!(s.doc().unwrap().doc.find(parent_item).unwrap().spread, SpreadRef::Parent(0));
+        let ordered: Vec<ItemId> = stacking_order(&s.doc().unwrap().doc, &[page_item, parent_item]).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ordered, vec![parent_item, page_item], "parent items draw behind document items on the same layer");
+
+        // Group on bottom_layer containing a member whose stale layer is top_layer draws behind an item on top_layer.
+        let g_back = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"ids": [g_back], "layer": bottom_layer.0})).unwrap();
+        let g_front = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"ids": [g_front], "layer": top_layer.0})).unwrap();
+        s.execute("object.group", &json!({"ids": [g_back, g_front]})).unwrap();
+        let top_standalone = ItemId(s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("object.setLayer", &json!({"ids": [top_standalone.0], "layer": top_layer.0})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(ItemId(g_front)).unwrap().layer, top_layer);
+        assert_eq!(d.item(d.top_level_of(ItemId(g_front)).unwrap()).unwrap().layer, bottom_layer);
+        let ordered: Vec<ItemId> = stacking_order(d, &[top_standalone, ItemId(g_front)]).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ordered, vec![ItemId(g_front), top_standalone], "group member sorts on its group's layer");
+    }
+
+    #[test]
+    fn duplicate_and_copy_with_group_and_child_text_frame_skip_overlapping_descendant() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let tf = s.execute("frame.create", &json!({"rect": [20, 20, 120, 80], "content": "text", "text": "Hello"})).unwrap()["id"].as_u64().unwrap();
+        let box_id = s.execute("frame.create", &json!({"rect": [140, 20, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+        let group = s.execute("object.group", &json!({"ids": [tf, box_id]})).unwrap()["id"].as_u64().unwrap();
+
+        // Select both the group and its child text frame, then duplicate.
+        s.execute("selection.set", &json!({"ids": [group, tf]})).unwrap();
+        let dup = s.execute("edit.duplicate", &json!({})).unwrap()["ids"].as_array().unwrap().len();
+        assert_eq!(dup, 1, "duplicate copies the group once without duplicating its child separately");
+        s.doc().unwrap().doc.check().unwrap();
+
+        // Same overlapping selection through copy + paste.
+        s.execute("selection.set", &json!({"ids": [group, tf]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let pasted = s.execute("edit.paste", &json!({})).unwrap()["ids"].as_array().unwrap().len();
+        assert_eq!(pasted, 1, "paste copies the group once without duplicating its child separately");
+        s.doc().unwrap().doc.check().unwrap();
     }
 }
 

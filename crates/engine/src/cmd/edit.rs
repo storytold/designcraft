@@ -1586,6 +1586,16 @@ mod paste_swatch_tests {
             "destination's existing gradient is untouched"
         );
 
+        let adopted_grad_name = pasted_grad.fill.swatch.clone();
+        let swatches_after_first = d.swatches.len();
+
+        // Pasting the same clipboard again reuses the adopted swatch instead of adding another copy.
+        let pasted2: Vec<u64> = s.execute("edit.paste", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.swatches.len(), swatches_after_first, "repeat paste does not add duplicate swatches");
+        assert_eq!(d.item(ItemId(pasted2[1])).unwrap().fill.swatch, adopted_grad_name);
+
+        s.execute("edit.undo", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(s.doc().unwrap().doc.swatch(&orange).unwrap().hidden, "undo restores hidden state");
     }

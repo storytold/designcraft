@@ -449,7 +449,7 @@ impl Document {
                 n.chars(&mut c.chars.clone());
             }
         }
-        let (needed, renamed, added) = self.adopt_swatches(src, used.into_inner());
+        let (pushed, renamed) = self.adopt_swatches(src, used.into_inner());
         let changed = !renamed.is_empty();
         if changed {
             let rename = |v: &mut String| {
@@ -458,9 +458,7 @@ impl Document {
                 }
             };
             let r = Names { visit: &rename };
-            let new: BTreeSet<&String> = renamed.values().collect();
-            let from_src: BTreeSet<&String> = needed.iter().collect();
-            for w in self.swatches.iter_mut().filter(|w| new.contains(&w.name) || from_src.contains(&w.name)) {
+            for w in self.swatches.iter_mut().filter(|w| pushed.contains(&w.name)) {
                 match &mut w.value {
                     SwatchValue::Tint { base, .. } => r.s(base),
                     SwatchValue::Gradient { gradient } => gradient.stops.iter_mut().for_each(|s| r.o(&mut s.swatch)),
@@ -494,53 +492,39 @@ impl Document {
             }
         }
         // An adopted gradient's stops show this document's colour for a swatch it already had.
-        if added > 0 {
+        if !pushed.is_empty() {
             self.refresh_gradient_stops();
         }
         changed
     }
 
     /// Add or unhide the swatches in `used` (and the swatches they depend on) from `src`,
-    /// returning `(needed, renamed, added)`.
-    fn adopt_swatches(&mut self, src: &Document, used: BTreeSet<String>) -> (BTreeSet<String>, std::collections::BTreeMap<String, String>, usize) {
-        let mut needed = BTreeSet::new();
-        let mut renamed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        let mut unhide: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
-        let mut todo: Vec<String> = used.into_iter().collect();
-        while let Some(name) = todo.pop() {
-            let Some(w) = src.swatch(&name) else { continue };
-            if let Some(here) = self.swatch(&name) {
-                if here.value == w.value {
-                    if here.hidden && !w.hidden && unhide.insert(name.clone(), w.named).is_none() {
-                        // Fall through to adopt base/stop swatches of the newly visible swatch.
-                    } else {
-                        continue;
-                    }
-                } else if (!w.hidden && !here.hidden) || renamed.contains_key(&name) {
-                    continue;
-                } else {
-                    let taken = |n: &str| self.swatch(n).is_some() || renamed.values().any(|r| r == n) || src.swatch(n).is_some();
-                    let free = crate::styles::Styles::unique_name(taken, &name);
-                    renamed.insert(name.clone(), free);
-                }
-            } else if !needed.insert(name.clone()) {
-                continue;
-            }
-            match &w.value {
-                SwatchValue::Tint { base, .. } => todo.push(base.clone()),
-                SwatchValue::Gradient { gradient } => todo.extend(gradient.stops.iter().filter_map(|s| s.swatch.clone())),
-                _ => {}
-            }
+    /// returning `(pushed, renamed)` where `pushed` names only swatches newly added to `self`.
+    fn adopt_swatches(&mut self, src: &Document, used: BTreeSet<String>) -> (BTreeSet<String>, std::collections::BTreeMap<String, String>) {
+        let mut plan = SwatchAdoption {
+            dst: self,
+            src,
+            needed: BTreeSet::new(),
+            renamed: std::collections::BTreeMap::new(),
+            unhide: std::collections::BTreeMap::new(),
+            visiting: BTreeSet::new(),
+            decided: BTreeSet::new(),
+        };
+        for name in &used {
+            plan.decide(name, 0);
         }
+        let SwatchAdoption { needed, renamed, unhide, .. } = plan;
         // In `src`'s order, so they line up in the Swatches panel as they did there.
-        let mut added = 0;
+        let mut pushed = BTreeSet::new();
         for w in &src.swatches {
             if let Some(new) = renamed.get(&w.name) {
-                self.swatches.push(Swatch { name: new.clone(), ..w.clone() });
-                added += 1;
+                if self.swatch(new).is_none() {
+                    self.swatches.push(Swatch { name: new.clone(), ..w.clone() });
+                    pushed.insert(new.clone());
+                }
             } else if needed.contains(&w.name) && self.swatch(&w.name).is_none() {
                 self.swatches.push(w.clone());
-                added += 1;
+                pushed.insert(w.name.clone());
             }
         }
         if !unhide.is_empty() {
@@ -551,7 +535,7 @@ impl Document {
                 }
             }
         }
-        (needed, renamed, added)
+        (pushed, renamed)
     }
 
     /// Copy from `src` the swatches that this document's styles name and its styles `before` did
@@ -669,9 +653,121 @@ fn style_names(st: &Story, depth: u32, paras: &mut BTreeSet<String>, chars: &mut
     }
 }
 
+/// Bottom-up planner for [`Document::adopt_swatches`]: resolves base/stop swatches before any
+/// composite swatch that names them so visibility and collision checks compare effective values.
+struct SwatchAdoption<'a> {
+    dst: &'a Document,
+    src: &'a Document,
+    needed: BTreeSet<String>,
+    renamed: std::collections::BTreeMap<String, String>,
+    unhide: std::collections::BTreeMap<String, bool>,
+    visiting: BTreeSet<String>,
+    decided: BTreeSet<String>,
+}
+
+impl SwatchAdoption<'_> {
+    fn decide(&mut self, name: &str, depth: u32) {
+        if depth > MAX_ITEM_DEPTH || self.decided.contains(name) || !self.visiting.insert(name.to_string()) {
+            return;
+        }
+        let Some(w) = self.src.swatch(name) else {
+            self.visiting.remove(name);
+            self.decided.insert(name.to_string());
+            return;
+        };
+        let here = self.dst.swatch(name);
+        // A visible swatch the destination already shows keeps its definition (and its own bases).
+        if here.is_some_and(|h| !h.hidden) && !w.hidden {
+            self.visiting.remove(name);
+            self.decided.insert(name.to_string());
+            return;
+        }
+        match &w.value {
+            SwatchValue::Tint { base, .. } => self.decide(base, depth + 1),
+            SwatchValue::Gradient { gradient } => {
+                for stop in &gradient.stops {
+                    if let Some(s) = &stop.swatch {
+                        self.decide(s, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(here) = here {
+            let effective = self.effective_value(&w.value);
+            if here.value == effective {
+                if here.hidden && !w.hidden {
+                    self.unhide.insert(name.to_string(), w.named);
+                }
+            } else if let Some(existing) =
+                self.dst.swatches.iter().find(|s| s.hidden == w.hidden && s.value == effective && is_numbered_copy(&s.name, name))
+            {
+                self.renamed.insert(name.to_string(), existing.name.clone());
+            } else {
+                let taken = |n: &str| self.dst.swatch(n).is_some() || self.renamed.values().any(|r| r == n) || self.src.swatch(n).is_some();
+                let free = crate::styles::Styles::unique_name(taken, name);
+                self.renamed.insert(name.to_string(), free);
+            }
+        } else {
+            self.needed.insert(name.to_string());
+        }
+        self.visiting.remove(name);
+        self.decided.insert(name.to_string());
+    }
+
+    fn effective_value(&self, value: &SwatchValue) -> SwatchValue {
+        match value {
+            SwatchValue::Tint { base, tint } => {
+                SwatchValue::Tint { base: self.renamed.get(base.as_str()).cloned().unwrap_or_else(|| base.clone()), tint: *tint }
+            }
+            SwatchValue::Gradient { gradient } => {
+                let mut gradient = gradient.clone();
+                for stop in &mut gradient.stops {
+                    if let Some(s) = stop.swatch.as_mut() {
+                        if let Some(new) = self.renamed.get(s.as_str()) {
+                            *s = new.clone();
+                        }
+                        if designcraft_color::swatch::resolve_gradient(&self.dst.swatches, s).is_none()
+                            && let Some(c) = self.dst.resolve_color(s, 1.0)
+                        {
+                            stop.color = c;
+                        }
+                    }
+                }
+                SwatchValue::Gradient { gradient }
+            }
+            other => other.clone(),
+        }
+    }
+}
+
+/// Whether `candidate` is a numbered copy of `base` as [`crate::styles::Styles::unique_name`]
+/// makes them (`"{base} 2"`, `"{base} 3"`, …).
+fn is_numbered_copy(candidate: &str, base: &str) -> bool {
+    candidate
+        .strip_prefix(base)
+        .and_then(|s| s.strip_prefix(' '))
+        .is_some_and(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<usize>().is_ok_and(|k| k >= 2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use designcraft_color::{Color, ColorType};
+
+    fn color_swatch(name: &str, color: Color, hidden: bool) -> Swatch {
+        Swatch { name: name.into(), value: SwatchValue::Color { color, color_type: ColorType::Process }, locked: false, named: !hidden, hidden }
+    }
+
+    fn tint_swatch(name: &str, base: &str, tint: f32, hidden: bool) -> Swatch {
+        Swatch { name: name.into(), value: SwatchValue::Tint { base: base.into(), tint }, locked: false, named: !hidden, hidden }
+    }
+
+    fn item_with_fill(d: &mut Document, swatch: &str) -> Item {
+        let mut it = Item::new(ItemId(d.alloc()), d.default_layer(), crate::Shape::Rectangle, designcraft_geom::PathData::default());
+        it.fill.swatch = swatch.into();
+        it
+    }
 
     #[test]
     fn rename_swatch_refs_updates_new_object_defaults() {
@@ -685,5 +781,77 @@ mod tests {
         assert_eq!(d.settings.new_object.fill, "Renamed Gap");
         assert_eq!(d.settings.new_object.stroke, "Keep");
         assert_eq!(d.settings.new_object.gap_swatch, "Renamed Gap");
+    }
+
+    #[test]
+    fn tint_whose_base_is_renamed_is_adopted_under_new_name_and_reused_on_repeat() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let mut src = Document::new(&crate::build::NewDocument::default());
+        src.swatches.push(color_swatch("Base", red, false));
+        src.swatches.push(tint_swatch("Half", "Base", 0.5, false));
+
+        let mut dst = Document::new(&crate::build::NewDocument::default());
+        dst.swatches.push(color_swatch("Base", blue, true));
+        dst.swatches.push(tint_swatch("Half", "Base", 0.5, true));
+
+        let mut pasted = vec![item_with_fill(&mut dst, "Half")];
+        dst.adopt_item_styles_and_swatches(&src, &mut pasted);
+
+        // Destination's hidden tint and blue base stay hidden and untouched.
+        assert!(dst.swatch("Half").unwrap().hidden);
+        assert!(dst.swatch("Base").unwrap().hidden);
+        assert_eq!(dst.resolve_color("Base", 1.0), Some(blue));
+
+        // Pasted tint and its red base come in under visible free names and stay linked.
+        let adopted_tint = pasted[0].fill.swatch.clone();
+        assert_ne!(adopted_tint, "Half");
+        let SwatchValue::Tint { base, tint } = &dst.swatch(&adopted_tint).unwrap().value else {
+            panic!("expected tint swatch");
+        };
+        assert_ne!(base, "Base");
+        assert!((tint - 0.5).abs() < 1e-6);
+        assert!(!dst.swatch(&adopted_tint).unwrap().hidden);
+        assert!(!dst.swatch(base).unwrap().hidden);
+        assert_eq!(dst.resolve_color(&adopted_tint, 1.0), src.resolve_color("Half", 1.0));
+
+        // A second adoption reuses both renamed swatches instead of adding another pair.
+        let count_after_first = dst.swatches.len();
+        let mut pasted_again = vec![item_with_fill(&mut dst, "Half")];
+        dst.adopt_item_styles_and_swatches(&src, &mut pasted_again);
+        assert_eq!(dst.swatches.len(), count_after_first);
+        assert_eq!(pasted_again[0].fill.swatch, adopted_tint);
+    }
+
+    #[test]
+    fn matching_tint_unhides_without_renaming_and_visible_tint_leaves_hidden_base_alone() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let mut src = Document::new(&crate::build::NewDocument::default());
+        src.swatches.push(color_swatch("Base", red, false));
+        src.swatches.push(tint_swatch("Half", "Base", 0.5, false));
+
+        // Matching base + matching tint: both unhide, nothing is renamed.
+        let mut dst = Document::new(&crate::build::NewDocument::default());
+        dst.swatches.push(color_swatch("Base", red, true));
+        dst.swatches.push(tint_swatch("Half", "Base", 0.5, true));
+        let before = dst.swatches.len();
+        let mut pasted = vec![item_with_fill(&mut dst, "Half")];
+        dst.adopt_item_styles_and_swatches(&src, &mut pasted);
+        assert_eq!(dst.swatches.len(), before);
+        assert_eq!(pasted[0].fill.swatch, "Half");
+        assert!(!dst.swatch("Half").unwrap().hidden);
+        assert!(!dst.swatch("Base").unwrap().hidden);
+
+        // Destination already shows visible "Half": destination wins and does not create an unused "Base 2".
+        let mut dst_vis = Document::new(&crate::build::NewDocument::default());
+        dst_vis.swatches.push(color_swatch("Base", blue, true));
+        dst_vis.swatches.push(tint_swatch("Half", "Base", 0.5, false));
+        let before_vis = dst_vis.swatches.len();
+        let mut pasted_vis = vec![item_with_fill(&mut dst_vis, "Half")];
+        dst_vis.adopt_item_styles_and_swatches(&src, &mut pasted_vis);
+        assert_eq!(dst_vis.swatches.len(), before_vis);
+        assert_eq!(pasted_vis[0].fill.swatch, "Half");
+        assert_eq!(dst_vis.resolve_color("Half", 1.0), Some(Color::rgb(0.5, 0.5, 1.0)));
     }
 }
