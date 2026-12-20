@@ -1185,6 +1185,22 @@ mod ui223_export_batch_workflow_tests {
         no_idle_replay(&mut h);
     }
 
+    /// A preset's layouts for other documents survive unchecking every layout here and checking one again.
+    #[test]
+    fn layouts_of_other_documents_survive_an_empty_choice() {
+        let mut h = harness(app(), false);
+        if let Some(d) = h.state_mut().ui.dialog.as_mut() {
+            let mut job = job_of(d);
+            job.layouts = vec!["Print".into(), "Elsewhere".into()];
+            d.fields.insert("job".into(), json!(job));
+        }
+        idle(&mut h, 2);
+        sdk_click(&mut h, "Checkbox", "Print", 0);
+        assert!(job(&h).layouts.contains(&"Elsewhere".to_owned()), "{:?}", job(&h).layouts);
+        sdk_click(&mut h, "Checkbox", "Tablet H", 0);
+        assert_eq!(job(&h).layouts, ["Tablet H", "Elsewhere"]);
+    }
+
     #[test]
     fn ui223_export_body_pdf_custom_marks_standard_and_quick_settings() {
         let mut h = harness(app(), false);
