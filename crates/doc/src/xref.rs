@@ -197,6 +197,30 @@ impl Story {
         self.anchors.iter().filter(|a| a.id >> 24 == self.id.0).map(|a| a.id + 1).max().unwrap_or(base + 1).max(base + 1)
     }
 
+    /// Give the anchors just inserted at `pos` from `src` ids above every id in `src` where one
+    /// took an id `src` holds. After a cut the copied anchors are gone, so the ids made for the new
+    /// markers can be theirs again, and a reference to a cut anchor would find the paste.
+    pub(crate) fn renumber_pasted_anchors(&mut self, pos: usize, src: &Story) {
+        let m = src.text.matches(ANCHOR_MARK).count();
+        if m == 0 {
+            return;
+        }
+        let copied: std::collections::HashSet<u64> = src.anchors.iter().map(|a| a.id).collect();
+        let first = self.point_index_before::<AnchorKind>(pos).min(self.anchors.len());
+        let end = (first + m).min(self.anchors.len());
+        if !self.anchors[first..end].iter().any(|a| copied.contains(&a.id)) {
+            return;
+        }
+        let above = copied.iter().filter(|id| *id >> 24 == self.id.0).map(|id| id + 1).max().unwrap_or(0);
+        let mut next = self.next_anchor_id().max(above);
+        for a in &mut self.anchors[first..end] {
+            if copied.contains(&a.id) {
+                Arc::make_mut(a).id = next;
+                next += 1;
+            }
+        }
+    }
+
     /// Insert a text anchor at `pos`. Returns its id.
     pub fn insert_anchor(&mut self, pos: usize, name: &str) -> u64 {
         let pos = crate::story::floor_char_boundary(&self.text, pos);

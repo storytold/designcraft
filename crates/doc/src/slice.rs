@@ -78,6 +78,7 @@ impl Story {
         // Marker payloads in text order; kinds with ids keep the fresh ids made for the new markers,
         // so a pasted copy never shares an id.
         self.adopt_points(pos, src);
+        self.renumber_pasted_anchors(pos, src);
         // Tables: re-attach at their anchors (fresh ids so a pasted copy never shares an id).
         if !src.tables.is_empty() {
             let mut next = self.tables.keys().max().copied().unwrap_or(0) + 1;
