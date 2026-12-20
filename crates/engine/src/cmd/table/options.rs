@@ -314,28 +314,34 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let footer_rows = count_param(p, "footerRows", 0, MAX_HEADER_FOOTER_ROWS)?;
     let caption = parse_caption(s, p)?;
     let apply = |t: &mut Table, moves: &mut Moves| -> Result<Value> {
-        // Header and footer counts first: lowering one turns rows into body rows, which the body
-        // count then settles.
+        let set_columns = |t: &mut Table, moves: &mut Moves, n: usize| -> Result<()> {
+            let before = t.ncols();
+            let at = t.set_column_count(n).map_err(|e| bad(CMD, e))?;
+            moves.cols.push(Shift::of(before, t.ncols(), at, at));
+            Ok(())
+        };
+        // Columns first when they shrink, so the cell limit of the rows the header, footer and
+        // body counts add sees the final width; when they grow, last. The counts shift different
+        // axes, so their order changes nothing else.
+        let shrink = columns.filter(|&n| n < t.ncols());
+        if let Some(n) = shrink {
+            set_columns(t, moves, n)?;
+        }
+        // Header and footer counts before the body count: lowering one turns rows into body rows,
+        // which the body count then settles.
         if header_rows.is_some() || footer_rows.is_some() {
             let h = t.header_rows();
             let header = header_rows.unwrap_or(h);
             t.set_header_footer_counts(header, footer_rows.unwrap_or(t.footer_rows())).map_err(|e| bad(CMD, e))?;
             moves.rows.push(Shift::Insert(0, header.saturating_sub(h)));
         }
-        // Columns first when they shrink, so the row count's cell limit sees the final width. The
-        // two counts shift different axes, so their order changes nothing else.
-        let columns_first = columns.is_some_and(|n| n < t.ncols());
-        for step in if columns_first { [false, true] } else { [true, false] } {
-            if let (true, Some(n)) = (step, body_rows) {
-                let (body, before) = (t.body_rows(), t.nrows());
-                t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
-                moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
-            }
-            if let (false, Some(n)) = (step, columns) {
-                let before = t.ncols();
-                let at = t.set_column_count(n).map_err(|e| bad(CMD, e))?;
-                moves.cols.push(Shift::of(before, t.ncols(), at, at));
-            }
+        if let Some(n) = body_rows {
+            let (body, before) = (t.body_rows(), t.nrows());
+            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
+            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+        }
+        if let Some(n) = columns.filter(|_| shrink.is_none()) {
+            set_columns(t, moves, n)?;
         }
         let ncols = t.ncols();
         let o = &mut t.options;
