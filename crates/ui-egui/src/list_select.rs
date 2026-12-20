@@ -314,7 +314,7 @@ pub fn styles_moved(app: &mut crate::DesignApp, kind: StyleKind, result: &Value,
     }
 }
 
-/// Select-by-name for one list: armed by an Alt+Cmd press (Option+Cmd on macOS, Alt+Ctrl elsewhere) or the
+/// Select-by-name for one list: armed by an Alt+Cmd press without Shift (Option+Cmd on macOS, Alt+Ctrl elsewhere) or the
 /// context menu's "Select by Name"; while armed the list takes typed letters (type-ahead), so they reach no tool
 /// shortcut. Kept between passes in the context's memory under the list's id ([`Self::load`], [`Self::keep`]).
 #[derive(Clone, Debug, Default)]
@@ -346,7 +346,8 @@ impl NameSelect {
         list.with("select-by-name")
     }
 
-    /// Before showing the list: arms on an Alt+Cmd primary press inside `rect`; disarms on a press there without both,
+    /// Before showing the list: arms on an Alt+Cmd primary press without Shift inside `rect` (Shift+Alt+Cmd presses
+    /// belong to the lists: options without applying); disarms on any other press there,
     /// on Escape and when focus has left the list. True while this pass's input must leave the selection alone (the
     /// arming press until release, an Escape that disarms): pass it to [`Self::after`].
     pub fn before(&mut self, ui: &egui::Ui, rect: egui::Rect, list: egui::Id) -> bool {
@@ -367,7 +368,7 @@ impl NameSelect {
         });
         // A press on a popup over the list is not the list's.
         if pressed && at.is_some_and(|at| rect.contains(at) && ctx.layer_id_at(at) == Some(ui.layer_id())) {
-            if primary && mods.alt && mods.command {
+            if primary && mods.alt && mods.command && !mods.shift {
                 self.holding = true;
                 self.arm(ctx, list);
                 return true;
@@ -470,6 +471,26 @@ pub fn multi<'a, K: Clone + Eq + Hash + Send + Sync + 'static>(list: List<'a, K>
 pub fn applies(ctx: &egui::Context) -> bool {
     let mods = craft_ui_widgets::runtime::pointer::mods(ctx);
     !(mods.shift || mods.cmd)
+}
+
+/// The text-style rows' two Shift gestures that act although Shift is held (see [`style_gesture`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleGesture {
+    /// Alt+Shift: apply the style and clear overrides.
+    ClearOverrides,
+    /// Cmd+Shift+Alt: apply nothing; a double click opens the style's options.
+    OptionsOnly,
+}
+
+/// The gesture of an activation on a paragraph or character style row whose modifiers [`applies`] refuses, if any.
+/// Either one makes the row the selection on its own: neither extends it.
+pub fn style_gesture(ctx: &egui::Context) -> Option<StyleGesture> {
+    let mods = craft_ui_widgets::runtime::pointer::mods(ctx);
+    match (mods.alt && mods.shift, mods.cmd) {
+        (true, false) => Some(StyleGesture::ClearOverrides),
+        (true, true) => Some(StyleGesture::OptionsOnly),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
