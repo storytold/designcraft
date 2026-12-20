@@ -100,10 +100,12 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
 /// text transform turns and places its objects), its cell, and the part of the frame where it
 /// shows. `clip` is where `ft` shows (the intersection of its container cells' rectangles); a cell
 /// that clips its contents also hides its objects' parts outside it. An object entirely hidden is
-/// left out. A graphic cell hides its text and objects.
+/// left out. A graphic cell hides its text and objects. A repeated header or footer cell is left
+/// out, as in [`designcraft_compose::hit_cell`]: its objects are copies of the editable
+/// placement's, and one selection must name one placement.
 fn cell_objects(ft: &FrameText, xf: Affine, clip: Option<Rect>, depth: usize, f: &mut impl FnMut(&PlacedObject, Affine, CellAddr, Option<Rect>)) {
     for t in &ft.tables {
-        for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
+        for c in t.cells.iter().filter(|c| c.graphic.is_none() && !c.repeated) {
             let Some(inner) = c.text.frames.first() else { continue };
             let text_xf = xf * c.text_xf();
             let shown = xf.transform_rect_bbox(c.rect);

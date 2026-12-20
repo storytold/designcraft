@@ -1998,6 +1998,28 @@ fn an_object_in_a_turned_cell_is_picked_where_it_is_drawn() {
     assert!(p.turned, "its handles don't resize a turned object");
 }
 
+/// An object in a header cell of a table split across two frames is picked only at its own
+/// placement, not at the header's repeat in the second frame.
+#[test]
+fn an_object_in_a_repeated_header_cell_is_picked_only_at_its_own_placement() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (a, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 250.0), layer, "", ParaFormat::default()).unwrap();
+    let (b, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 300.0, 400.0, 450.0), layer, "", ParaFormat::default()).unwrap();
+    d.thread(a, b).unwrap();
+    let tid = d.alloc();
+    d.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(tid, 40, 2, 1, 0, 240.0));
+    let item = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 5.0)));
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap();
+    cell.text.insert_object(0, designcraft_doc::AnchoredObject::new(item, Default::default()));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cs = c.get(&d, sid, None);
+    assert!(cs.frames.get(1).is_some_and(|f| f.tables.iter().any(|t| t.cells.iter().any(|c| c.repeated))), "the header repeats in the second frame");
+    let placed = crate::anchored::placed(&d, &c, &l, None);
+    let [p] = placed.as_slice() else { panic!("{placed:?}") };
+    assert_eq!(p.frame, a, "picked where the header is editable");
+}
+
 /// A click on the part of a cell's object outside the cell selects it only when the cell lets
 /// its contents overhang; with Clip Contents to Cell that part isn't drawn.
 #[test]
