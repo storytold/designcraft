@@ -2306,6 +2306,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
             pdf_crop: Default::default(),
             pdf_box: None,
             pdf_recorded_box: None,
+            auto_embedded: false,
         }),
     );
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();

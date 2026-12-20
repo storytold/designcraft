@@ -621,7 +621,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             match &it.content {
                 Content::Graphic(g) => match d.assets.get(&g.asset) {
                     None => out.push(Issue { severity: "error", kind: "missingLink", message: "Missing graphic".into(), item: Some(it.id.0), page }),
-                    Some(a) if a.data.is_empty() || super::links::link_missing(a, document) => out.push(Issue {
+                    // An auto-embedded graphic outputs its copy whether or not its file is there.
+                    Some(a) if a.data.is_empty() || (!a.auto_embedded && super::links::link_missing(a, document)) => out.push(Issue {
                         severity: "error",
                         kind: "missingLink",
                         message: match a.link.as_deref().and_then(|l| super::links::refused(l, document)) {
