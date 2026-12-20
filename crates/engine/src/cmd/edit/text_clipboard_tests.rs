@@ -547,3 +547,32 @@ fn pasted_page_dependent_variable_with_no_free_index_refuses_the_paste() {
         assert_eq!(d.story(target).unwrap().text, "", "{kind}: the paste changes nothing");
     }
 }
+
+/// A refused paste rolls back a variable that filled the last free slot before the error.
+#[test]
+fn failed_paste_that_fills_a_slot_adds_no_variable() {
+    use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New Custom", "type": "custom", "text": "value"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let (a, b) = (d.variable("New Custom").unwrap(), d.variable("Head").unwrap());
+    let source = frame(&mut s, &format!("{}{}", var_char(a).unwrap(), var_char(b).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.text_variables = (0..VAR_MAX - 1).map(|k| TextVariable::new(&format!("V{k}"), VarKind::Custom { text: format!("value {k}") })).collect();
+        Ok(())
+    })
+    .unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    let before = s.doc().unwrap().doc.text_variables.clone();
+    assert!(s.execute("edit.paste", &json!({"text": copied["text"]})).is_err(), "the running header refuses the paste");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables, before, "the custom variable that filled the last slot is rolled back");
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
+}
