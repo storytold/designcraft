@@ -950,4 +950,5 @@ fn render_probe_sees_a_filled_frame_and_its_colour() {
     assert!(ink(0) > ink(1) + 100 && ink(0) > ink(2) + 100, "the fill reads as red: {r}");
     assert!(r.get("pngBase64").is_none());
     assert!(b.call("ui.render", json!({"page": 0, "probe": [0, 0, 0, 10]})).is_err());
+    assert!(b.call("ui.render", json!({"page": 0, "probe": [150, 120, 1, 60], "grid": [1, 8]})).is_err(), "more columns than pixels");
 }

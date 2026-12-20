@@ -771,7 +771,6 @@ pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Opti
     }
 }
 
-/// Parse explicit page indices without treating invalid values as omission.
 /// `ui.render` with `probe`: pixel statistics of a rect on the page instead of an image.
 fn probe(
     r: &mut designcraft_render::Renderer,
@@ -789,6 +788,7 @@ fn probe(
     serde_json::to_value(r.probe_page(doc, cache, page, scale, &req)?).map_err(|e| e.to_string())
 }
 
+/// Parse explicit page indices without treating invalid values as omission.
 pub(crate) fn page_index(p: &Value, default: usize, count: usize) -> Result<usize, String> {
     let page = match p.get("page") {
         None => default,

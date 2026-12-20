@@ -45,9 +45,14 @@ pub struct Probe {
 }
 
 impl Renderer {
-    /// Render `req.probe` on document page `abs` at `scale` px/pt (printing items, white paper)
-    /// and measure it. `Err` names what is wrong with the request.
+    /// Render `req.probe` on document page `abs` at `scale` px/pt, clamped to 0.05–16 as page
+    /// renders are (printing items, white paper), and measure it. `Err` names what is wrong with
+    /// the request.
     pub fn probe_page(&mut self, doc: &Document, cache: &Cache, abs: usize, scale: f64, req: &ProbeRequest) -> Result<Probe, String> {
+        if !scale.is_finite() {
+            return Err("`scale` must be a number of pixels per point".into());
+        }
+        let scale = scale.clamp(0.05, 16.0);
         let [x, y, w, h] = req.probe;
         if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
             return Err("`probe` must be [x, y, w, h] in points with a positive width and height".into());
@@ -61,10 +66,15 @@ impl Renderer {
         }
         let opts = RenderOptions { background: Some([255, 255, 255, 255]), printing_only: true, ..Default::default() };
         let img = self.render_area(doc, cache, si, area, scale, &opts).ok_or("the probe rect is too large to render at this scale")?;
-        let grid = req.grid.map(|_| {
-            let (rows, cols) = (rows.min(img.height as usize), cols.min(img.width as usize));
-            (0..rows).map(|r| (0..cols).map(|c| stats(&img, span(c, cols, img.width), span(r, rows, img.height))).collect()).collect()
-        });
+        if rows > img.height as usize || cols > img.width as usize {
+            return Err(format!(
+                "`grid` [{rows}, {cols}] is finer than the {}×{} pixels the rect renders to: give a higher `scale`",
+                img.width, img.height
+            ));
+        }
+        let grid = req
+            .grid
+            .map(|_| (0..rows).map(|r| (0..cols).map(|c| stats(&img, span(c, cols, img.width), span(r, rows, img.height))).collect()).collect());
         Ok(Probe { width: img.width, height: img.height, all: stats(&img, 0..img.width, 0..img.height), grid })
     }
 }

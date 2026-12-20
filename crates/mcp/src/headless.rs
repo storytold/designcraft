@@ -261,7 +261,7 @@ impl Headless {
             }
             let req: designcraft_render::ProbeRequest =
                 serde_json::from_value(p.clone()).map_err(|e| format!("`probe` must be [x, y, w, h] and `grid` [rows, cols]: {e}"))?;
-            let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(4.0).clamp(0.05, 16.0);
+            let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(4.0);
             let probe = self.renderer.probe_page(&st.doc, &self.session.cache, page, scale, &req)?;
             return serde_json::to_value(probe).map_err(|e| e.to_string());
         }

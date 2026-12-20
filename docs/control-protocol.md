@@ -73,13 +73,14 @@ are not checked; the package it writes is), as is input it queues that would, an
 `ui.render` with `probe` renders only the rect `[x, y, w, h]`, in points on the page (the coordinates `table.layout`
 gives cells), with printing items on white paper, as Preview shows them. It returns no image:
 
-- `width`, `height`: the rendered size in pixels (`scale` px/pt, default 4).
+- `width`, `height`: the rendered size in pixels (`scale` px/pt, default 4, kept within 0.05–16).
 - `coverage`: the share of pixels that are ink, 0 to 1. A pixel is ink when its darkest channel is below 240 of 255,
   so a coloured paper swatch counts as ink.
 - `mean`: the mean colour of all pixels, `[r, g, b]` 0–255.
 - `ink`: the mean colour of the ink pixels only, or `null` when there are none.
 - `grid`: with `grid: [rows, cols]` (each 1–64), the same statistics for each part of the rect cut into equal parts,
-  as `grid[row][col]`, top-left first.
+  as `grid[row][col]`, top-left first. A grid with more rows or columns than the rendered pixels is refused: give a
+  higher `scale`.
 
 Screen marks (frame edges, overset marks, guides) are drawn by the window, not the page renderer, so a probe never
 sees them. Use relations in checks (more coverage here than there, red above green), not exact values: antialiasing
