@@ -175,6 +175,7 @@ fn assign(s: &mut Session, p: &Value) -> Result<Value> {
             *field = intent_param(v)?;
         }
     }
+    let models = convert_param(p.get("convert"))?;
     if new == old {
         return document_profiles(s);
     }
@@ -190,11 +191,28 @@ fn assign(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     doc.color_profiles = new;
-    if bool_or(p, "convert", false) {
+    if models.rgb || models.cmyk {
         let to = cms::for_document(&doc.color_profiles);
-        crate::colormgmt::convert_document_colors(doc, &from, &to, crate::colormgmt::Models::BOTH);
+        crate::colormgmt::convert_document_colors(doc, &from, &to, models);
     }
     document_profiles(s)
+}
+
+/// `convert`: `true` converts both models, `{rgb?, cmyk?}` only the ones set, so one call can
+/// convert one model and keep the other's numbers.
+fn convert_param(v: Option<&Value>) -> Result<crate::colormgmt::Models> {
+    let flag = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("color.assignProfiles", "`convert` must be true, false or {rgb?, cmyk?}")),
+    };
+    match v {
+        Some(Value::Object(m)) => Ok(crate::colormgmt::Models { rgb: flag(m.get("rgb"))?, cmyk: flag(m.get("cmyk"))? }),
+        v => {
+            let both = flag(v)?;
+            Ok(crate::colormgmt::Models { rgb: both, cmyk: both })
+        }
+    }
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -213,7 +231,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Assign Profiles",
             [],
             None,
-            "{rgb?: profile name|\"working\"|null, cmyk?: profile name|\"working\"|null, solidIntent?: perceptual|relative|saturation|absolute|settings, imageIntent?: same, blendIntent?: same, convert?: bool (default false: colour numbers stay, their look changes; true: process colours are converted so they look the same)} → as color.documentProfiles — the document's own profiles and intents; an absent key keeps its value, null discards the profile (the working space applies), \"working\" assigns the working space now, \"settings\" uses the Color Settings intent",
+            "{rgb?: profile name|\"working\"|null, cmyk?: profile name|\"working\"|null, solidIntent?: perceptual|relative|saturation|absolute|settings, imageIntent?: same, blendIntent?: same, convert?: bool|{rgb?: bool, cmyk?: bool} (default false: colour numbers stay, their look changes; true: process colours of both models are converted so they look the same; an object converts only the models set)} → as color.documentProfiles — the document's own profiles and intents; an absent key keeps its value, null discards the profile (the working space applies), \"working\" assigns the working space now, \"settings\" uses the Color Settings intent",
             has_doc,
             assign
         ),

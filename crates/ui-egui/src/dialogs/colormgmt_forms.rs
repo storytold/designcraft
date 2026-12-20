@@ -452,7 +452,8 @@ fn open_answer_params(d: &Dialog) -> Map<String, Value> {
         match (q["kind"].as_str(), d.s(&choice_key(model)).as_str()) {
             (Some("mismatch"), "convert") => {
                 p.insert(model.into(), json!("working"));
-                p.insert("convert".into(), json!(true));
+                let convert = p.entry("convert").or_insert_with(|| json!({}));
+                convert[model] = json!(true);
             }
             (Some("mismatch"), "discard") => {
                 p.insert(model.into(), Value::Null);
@@ -539,7 +540,8 @@ mod tests {
         kit::click(&mut h, BUTTON, "OK", 0);
         let sent = kit::journal(&h, "color.assignProfiles");
         assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!((sent[0].1["cmyk"].as_str(), sent[0].1["convert"].as_bool()), (Some("working"), Some(true)));
+        assert_eq!((sent[0].1["cmyk"].as_str(), sent[0].1["convert"]["cmyk"].as_bool()), (Some("working"), Some(true)));
+        assert_eq!(sent[0].1["convert"].get("rgb"), None, "only the converted model's numbers change");
         assert!(sent[0].1.get("rgb").is_none(), "the model not asked about stays");
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("alert"), "Import Warnings follow");
     }
