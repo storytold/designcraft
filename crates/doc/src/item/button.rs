@@ -543,7 +543,7 @@ impl Document {
                 if let Some(old) = it.legacy_button.take()
                     && it.button.is_none()
                 {
-                    it.button = Some(Button::single(ButtonEvent::ReleaseOrTap, old.into()));
+                    it.button = Some(Button::single(ButtonEvent::ReleaseOrTap, (*old).into()));
                 }
             },
         );
@@ -555,7 +555,7 @@ impl Document {
         self.update_items(
             |it| it.button.is_some(),
             |it| {
-                it.legacy_button = it.button.as_ref().and_then(Button::to_legacy);
+                it.legacy_button = it.button.as_ref().and_then(Button::to_legacy).map(Box::new);
             },
         );
     }

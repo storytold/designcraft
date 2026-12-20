@@ -124,7 +124,7 @@ pub struct Item {
     /// on load before [`Document::migrate_legacy_buttons`](crate::Document::migrate_legacy_buttons)
     /// and on the copy the writer saves ([`Document::write_legacy_buttons`](crate::Document::write_legacy_buttons)).
     #[serde(default, rename = "button", skip_serializing_if = "Option::is_none")]
-    pub legacy_button: Option<LegacyButtonAction>,
+    pub legacy_button: Option<Box<LegacyButtonAction>>,
     /// Buttons, form fields and multi-state objects: hidden in interactive PDF and preview until a
     /// Show/Hide action shows it. The layout, print and non-interactive PDF still draw it.
     #[serde(default, skip_serializing_if = "is_false")]
