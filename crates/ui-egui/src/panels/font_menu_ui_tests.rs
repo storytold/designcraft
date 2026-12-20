@@ -64,9 +64,10 @@ fn list_open(h: &Harness<'static, Window>) -> bool {
     h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Favorite "))).next().is_some()
 }
 
-/// The open list's row for `family`.
-fn row(h: &Harness<'static, Window>, family: &str) -> Option<egui::Rect> {
-    h.query_all_by(|n| n.role() == egui::accesskit::Role::ListBoxOption && n.label().as_deref() == Some(family))
+/// The open list's topmost row named `name` (a family, or a style of an opened family): the list is a tree of
+/// families with their styles.
+fn row(h: &Harness<'static, Window>, name: &str) -> Option<egui::Rect> {
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().as_deref() == Some(name))
         .map(|n| n.rect())
         .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
 }
@@ -123,15 +124,13 @@ fn picked_fonts_come_first_as_recently_used() {
         click_at(&mut h, at);
     }
     assert_eq!(h.state().app.session.prefs.recent_fonts, ["Source Sans 3"]);
-    // Reopened without a search: Source Sans 3 is the first row, under the Recently Used heading, and listed again in its
-    // place.
+    // Reopened without a search: Source Sans 3 is the list's first row.
     open_menu(&mut h, "Source Sans 3", "");
-    let heading = h.get_by_label("Recently Used Fonts").rect();
-    let recent = row(&h, "Source Sans 3").expect("Source Sans 3 is listed");
-    assert!(
-        recent.min.y >= heading.max.y - 0.5 && recent.min.y - heading.max.y < 40.0,
-        "the first row, under the heading: {recent:?} vs {heading:?}"
-    );
+    let first = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
+        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .and_then(|n| n.accesskit_node().label());
+    assert_eq!(first.as_deref(), Some("Source Sans 3"), "the first row");
 }
 
 #[test]
@@ -260,7 +259,7 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
         click_at(&mut h, at.center());
         h.run_steps(4);
         let rows = h
-            .query_all_by(|n| n.role() == egui::accesskit::Role::ListBoxOption)
+            .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
             .map(|n| n.rect())
             .reduce(|a, b| a.union(b))
             .expect("the open list shows its rows");
@@ -377,7 +376,7 @@ fn pick_named_instance(h: &mut Harness<'static, (crate::DesignApp, Option<crate:
     h.get_by_label(&format!("Expand {family}")).click();
     h.run_steps(3);
     h.query_all_by_label("SemiBold")
-        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption)
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TreeItem)
         .expect("the named instance is listed")
         .click();
     h.run_steps(3);
