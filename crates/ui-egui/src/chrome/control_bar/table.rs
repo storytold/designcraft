@@ -3,7 +3,7 @@
 //! back this frame (`story`, `table`, `rows`, `cols`), so a selection change between the read and the commit cannot
 //! retarget the edit.
 
-use super::framework::{group, id, text_width};
+use super::framework::{group, id};
 use crate::DesignApp;
 use crate::framework_transform::{self as kit, Number, Quantity};
 use crate::object_control::HEIGHT;
@@ -80,7 +80,7 @@ fn icon_field(ui: &mut Ui, group: Rect, slot: Slot, control: egui::Id, artwork: 
     cell(ui, group, slot.x, slot.row, slot.width, slot.enabled, |ui, at| {
         let icon_at = Rect::from_min_size(at.min + vec2(0.0, 1.5), vec2(18.0, 18.0));
         let field_at = Rect::from_min_size(at.min + vec2(ICON_W, 0.0), vec2(slot.width - ICON_W, at.height()));
-        kit::icon_number(ui, icon_at, field_at, control, artwork, n).flatten()
+        kit::icon_number(ui, icon_at, field_at, control, artwork, n.revert_refused()).flatten()
     })
 }
 
@@ -307,8 +307,8 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
         }
         let stroke_label = tr("Stroke");
         let fill_label = tr("Fill");
-        let stroke_caption_w = text_width(ui, &stroke_label);
-        let fill_caption_w = text_width(ui, &fill_label);
+        let stroke_caption_w = kit::caption_width(ui, &stroke_label);
+        let fill_caption_w = kit::caption_width(ui, &fill_label);
         let stroke_chip_x = STROKE_X + stroke_caption_w + 4.0;
         let fill_x = stroke_chip_x + CHIP_W + 12.0;
         let fill_chip_x = fill_x + fill_caption_w + 4.0;
