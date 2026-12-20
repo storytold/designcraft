@@ -6047,6 +6047,7 @@ fn transparency_levels_and_knockout_groups_round_trip() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), photo, None).unwrap();
     let square = |d: &mut Document, x: f64| {

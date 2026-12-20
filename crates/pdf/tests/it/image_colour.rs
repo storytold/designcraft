@@ -48,6 +48,7 @@ fn doc_with(data: Vec<u8>, name: &str, mime: &str, color: Option<ImageColor>) ->
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        transparency: Default::default(),
         color,
     });
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();

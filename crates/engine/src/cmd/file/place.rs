@@ -814,6 +814,7 @@ fn drop_into_cell(
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            transparency: Default::default(),
             color: asset_policy_color(d, aid),
         });
         let end = crate::cmd::anchored::anchor_items(d, sid, Some(addr), pos, vec![it], &Default::default())?;

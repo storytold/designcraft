@@ -193,6 +193,7 @@ pub(crate) fn cell_graphic(
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        transparency: Default::default(),
         color: None,
     }
 }
