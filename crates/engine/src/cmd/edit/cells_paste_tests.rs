@@ -390,3 +390,46 @@ fn an_adopted_cell_style_follows_a_renamed_hidden_swatch() {
     let fill = style.fill.clone().unwrap_or_default();
     assert_eq!(d.resolve_color(&fill, 1.0), Some(red), "the style's fill {fill:?} is the copied swatch");
 }
+
+/// A cell style that comes with pasted cells names its own hidden swatch even when the copied
+/// cell overrides that fill: the destination's swatch of that name keeps its colour, and the
+/// style takes the copied one under a free name.
+#[test]
+fn an_adopted_cell_style_keeps_its_hidden_swatch_when_the_copied_cell_overrides_the_fill() {
+    use designcraft_color::Color;
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    let hidden = |color: Color| Swatch {
+        name: "Gradient".into(),
+        value: SwatchValue::Color { color, color_type: designcraft_color::ColorType::Process },
+        locked: false,
+        named: false,
+        hidden: true,
+    };
+    let (red, blue) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0));
+    let (mut s, _, _) = table(2, 2);
+    s.edit(|d, _| {
+        d.swatches.push(hidden(red));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "Gradient"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Shaded", "row": 0, "col": 0})).unwrap();
+    s.execute("table.setCell", &json!({"row": 0, "col": 0, "fill": "[Black]"})).unwrap();
+    select(&mut s, 0, 0);
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(hidden(blue));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let style = d.styles.cell.iter().find(|c| c.name == "Shaded").expect("the cell style came over");
+    let fill = style.fill.clone().unwrap_or_default();
+    assert_eq!(d.resolve_color(&fill, 1.0), Some(red), "the style's fill {fill:?} is the copied swatch");
+    assert_eq!(d.resolve_color("Gradient", 1.0), Some(blue), "the destination's swatch keeps its colour");
+}
