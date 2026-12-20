@@ -236,22 +236,24 @@ impl Table {
 
     /// Make the body `n` rows long. New rows go after the last body row and are formatted like
     /// it; removed rows come off the bottom of the body. Header and footer rows stay.
-    pub fn set_body_row_count(&mut self, n: usize) {
+    /// Refused when the added rows would take the table past its size limits.
+    pub fn set_body_row_count(&mut self, n: usize) -> Result<(), String> {
         let body = self.body_rows();
         let have = body.len();
         if n < have {
             self.delete_rows(body.start + n, have - n);
-            return;
+            return Ok(());
         }
         let add = n - have;
         if add == 0 {
-            return;
+            return Ok(());
         }
+        self.check_growth(add, 0)?;
         let Some(last) = body.end.checked_sub(1).filter(|&r| r >= body.start) else {
             // No body row to copy: `insert_rows` makes rows between headers and footers body rows.
             self.insert_rows(body.start, add);
             self.clear_graphics(body.start..body.start + add, 0..self.ncols());
-            return;
+            return Ok(());
         };
         self.insert_rows(body.end, add);
         // Rows inserted before a footer row copy the footer row; body rows copy the last body row.
@@ -265,27 +267,30 @@ impl Table {
             }
         }
         self.clear_graphics(body.end..body.end + add, 0..nc);
+        Ok(())
     }
 
     /// Make the table `n` columns wide, adding or removing columns at the logical end. New
     /// columns take the last column's width. Returns the logical column where columns were added
-    /// or from which they were removed.
-    pub fn set_column_count(&mut self, n: usize) -> usize {
+    /// or from which they were removed. Refused when the added columns would take the table past
+    /// its size limits.
+    pub fn set_column_count(&mut self, n: usize) -> Result<usize, String> {
         let have = self.ncols();
         // Header columns at the logical end stay there: columns come and go on their body side.
         let (b0, b1) = self.header_col_block();
         let end = if b0 < b1 && b1 == have { b0 } else { have };
-        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return end };
+        let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return Ok(end) };
         if n > have {
+            self.check_growth(0, n - have)?;
             self.insert_cols_from(end, n - have, width, end - 1);
             self.clear_graphics(0..self.nrows(), end..end + (n - have));
-            end
+            Ok(end)
         } else {
             let at = end.saturating_sub(have - n);
             if n < have {
                 self.delete_cols(at, have - n);
             }
-            at
+            Ok(at)
         }
     }
 
@@ -361,6 +366,7 @@ impl Table {
         if (header < h && self.straddles_row(header)) || (footer < f && self.straddles_row(n - footer)) {
             return Err(STRADDLED.into());
         }
+        self.check_growth(header.saturating_sub(h) + footer.saturating_sub(f), 0)?;
         if header > h {
             self.insert_rows(0, header - h);
             self.clear_graphics(0..header - h, 0..self.ncols());

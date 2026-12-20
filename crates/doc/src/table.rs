@@ -271,7 +271,7 @@ mod tests {
         for r in 0..2 {
             t.cell_mut(r, 2).unwrap().fill = "Header".into();
         }
-        t.set_column_count(5);
+        t.set_column_count(5).unwrap();
         t.check().unwrap();
         assert_eq!(t.header_col_block(), (4, 5), "the header column stays at the end");
         for c in 2..4 {

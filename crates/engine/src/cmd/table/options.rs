@@ -311,12 +311,12 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(n) = body_rows {
             let (body, before) = (t.body_rows(), t.nrows());
-            t.set_body_row_count(n);
+            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
             moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
         }
         if let Some(n) = columns {
             let before = t.ncols();
-            let at = t.set_column_count(n);
+            let at = t.set_column_count(n).map_err(|e| bad(CMD, e))?;
             moves.cols.push(Shift::of(before, t.ncols(), at, at));
         }
         let ncols = t.ncols();

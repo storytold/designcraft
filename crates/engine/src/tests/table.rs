@@ -3337,3 +3337,20 @@ fn convert_table_to_text_keeps_what_a_cells_footnote_holds() {
     assert!(st.tables.is_empty() && st.text.contains("Cell"), "{:?}", st.text);
     assert!(st.notes.iter().any(|n| n.text.text.contains("Held in the cell")), "the note keeps its text");
 }
+
+#[test]
+fn table_options_refuses_growth_past_the_cell_limit_and_leaves_the_table_alone() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // Within the row limit and the column cap of Table Options, but 200 columns would pass the cell limit.
+    let rows = designcraft_doc::MAX_TABLE_CELLS / crate::cmd::table::MAX_COLUMNS as usize + 100;
+    s.edit(|d, _| {
+        d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap().insert_rows(0, rows);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    let err = s.execute("table.options", &json!({"table": tid, "columns": crate::cmd::table::MAX_COLUMNS})).unwrap_err();
+    assert!(err.to_string().contains("cells"), "{err}");
+    assert!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap() == &before);
+}
