@@ -607,6 +607,17 @@ mod tests {
         assert!(ran.is_empty(), "nothing runs: {ran:?}");
         assert_eq!(undo_depth(&h), before, "no undo step");
         assert_eq!(value(&h, "Rows"), "3", "the field shows the real count again");
+
+        // A length in picas is the app's own measure field, not the framework's number field: the same rule holds.
+        let doc = h.state_mut().app.session.active_mut().unwrap();
+        doc.doc.settings.vertical_units = designcraft_geom::Unit::Picas;
+        idle(&mut h, 3);
+        let shown = value(&h, "Row Height");
+        assert!(!shown.is_empty(), "one cell shows its row height");
+        let ran = commit(&mut h, "Row Height", "abc");
+        assert!(ran.is_empty(), "nothing runs: {ran:?}");
+        assert_eq!(undo_depth(&h), before, "no undo step");
+        assert_eq!(value(&h, "Row Height"), shown, "the field shows the row height again");
     }
 
     #[test]
