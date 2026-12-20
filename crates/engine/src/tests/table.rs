@@ -3167,6 +3167,36 @@ fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
     check(&s);
 }
 
+#[test]
+fn a_moved_caption_holding_the_only_footnotes_keeps_all_their_ids() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // A footnote outside the caption takes the lowest id, then goes, so the caption's two
+    // footnotes hold the story's only ids and they don't start at the lowest.
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Gone"})).unwrap();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    let mark = doc::FOOTNOTE_REF.len_utf8();
+    for (k, text) in ["First", "Second"].into_iter().enumerate() {
+        s.execute("text.select", &json!({"story": sid, "anchor": at + k * mark})).unwrap();
+        s.execute("footnote.insert", &json!({"text": text})).unwrap();
+    }
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": mark})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let ids = |s: &Session| story(s).notes.iter().map(|n| (n.text.text.clone(), n.id)).collect::<Vec<_>>();
+    let before = ids(&s);
+    assert_eq!(before.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+    assert!(before.iter().all(|n| n.1 > 1), "the caption's footnotes don't hold the lowest id");
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    assert_eq!(story(&s).caption_paras(tid).len(), 1, "the caption moved");
+    assert_eq!(ids(&s), before, "each footnote keeps its id");
+    check(&s);
+}
+
 /// A frame whose story holds an `outer` table with an `inner` table nested in its first cell.
 fn nested_tables(outer: (usize, usize), inner: (usize, usize)) -> (Session, u64, u64, u64) {
     let (mut s, sid, _) = session_with_frame();
