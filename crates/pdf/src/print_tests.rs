@@ -598,6 +598,72 @@ fn cell_overprint_flags_and_turned_glyphs_reach_the_pdf() {
     assert!(glyphs.len() >= 6 && (first.x - last.x).abs() < 0.5 && (first.y - last.y).abs() > 10.0, "{glyphs:?}");
 }
 
+/// An object anchored in a nested table's cell shows only inside the outer cell holding that
+/// table, as the screen draws it, though neither cell clips its contents.
+#[test]
+fn objects_in_a_nested_table_are_clipped_to_the_container_cell() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+    let mut object =
+        Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 150.0, 20.0)));
+    object.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    // The nested table is wider than its container cell, so the box fits its own cell but not the container.
+    let mut inner = designcraft_doc::Table::new(78, 1, 1, 0, 0, 180.0);
+    inner.cells[0].text.insert_object(0, designcraft_doc::AnchoredObject::new(object, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+    let mut outer = designcraft_doc::Table::new(77, 1, 2, 0, 0, 200.0);
+    outer.columns[0].width = 60.0;
+    outer.columns[1].width = 140.0;
+    outer.cells[0].text.insert_table(0, inner);
+    d.story_mut(sid).unwrap().insert_table(0, outer);
+    let container = Cache::new().get(&d, sid, None).frames[0].tables[0].cell(0, 0).unwrap().rect;
+    assert!(!container.is_zero_area() && container.width() < 100.0, "{container:?}");
+    let fills = fills_in_clips(&exported(&d));
+    let (_, clips) = fills.iter().find(|(b, _)| b.width() > 140.0).unwrap_or_else(|| panic!("no anchored box: {fills:?}"));
+    let shown = clips.iter().fold(kurbo::Rect::new(f64::MIN, f64::MIN, f64::MAX, f64::MAX), |a, c| a.intersect(*c));
+    assert!(shown.width() < container.width() + 1.0, "the box shows past its container cell: {shown:?} in {container:?}");
+}
+
+/// Device bounds of every filled path on the first page, with the bounds of the clips around it.
+fn fills_in_clips(bytes: &[u8]) -> Vec<(kurbo::Rect, Vec<kurbo::Rect>)> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    use kurbo::Shape;
+    #[derive(Default)]
+    struct Rec {
+        clips: Vec<kurbo::Rect>,
+        fills: Vec<(kurbo::Rect, Vec<kurbo::Rect>)>,
+    }
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, p: &kurbo::BezPath, xf: kurbo::Affine, _: &Paint<'_>, mode: &PathDrawMode) {
+            if let PathDrawMode::Fill(_) = mode {
+                self.fills.push(((xf * p.clone()).bounding_box(), self.clips.clone()));
+            }
+        }
+        fn push_clip_path(&mut self, c: &ClipPath) {
+            self.clips.push(c.path.bounding_box());
+        }
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {
+            self.clips.pop();
+        }
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut rec);
+    rec.fills
+}
+
 /// Device origin of every glyph on the first page, with the bounds of the clips around it.
 fn glyphs_in_clips(bytes: &[u8]) -> Vec<(kurbo::Point, Vec<kurbo::Rect>)> {
     use hayro_interpret::font::Glyph;
