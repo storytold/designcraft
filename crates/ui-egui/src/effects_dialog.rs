@@ -1,8 +1,11 @@
 //! Object › Effects (and the Effects panel's fx button): InDesign's Effects dialog. Transparency
 //! and every effect in one window: the list on the left (a checkbox turns an effect on, a click on
 //! its name shows its settings and turns it on), the settings on the right in the document's
-//! units, Preview on the page while it is open, and OK as one undo step (`object.effects`).
+//! units, Preview on the page while it is open, and OK as one undo step (`object.effects`). Settings For
+//! chooses the level shown (Object, Stroke, Fill, Text or Graphic); the draft keeps every level, and OK
+//! applies the levels that changed in that one step.
 
+use designcraft_doc::Level;
 use serde_json::{Value, json};
 
 use crate::DesignApp;
@@ -42,6 +45,112 @@ pub const PAGES: [(&str, &str); 10] = [
     ("gradientFeather", "Gradient Feather"),
 ];
 
+/// The first effect a level has, in the dialog's order: the page a level row of the Effects panel
+/// opens on (Enter or a double click). None without effects.
+pub fn first_page(e: &designcraft_doc::Effects) -> Option<&'static str> {
+    let on = [
+        ("dropShadow", e.drop_shadow.on),
+        ("innerShadow", e.inner_shadow.on),
+        ("outerGlow", e.outer_glow.on),
+        ("innerGlow", e.inner_glow.on),
+        ("bevel", e.bevel.on),
+        ("satin", e.satin.on),
+        ("feather", e.feather > 0.0),
+        ("directionalFeather", e.directional_feather.on),
+        ("gradientFeather", e.gradient_feather.on),
+    ];
+    on.iter().find(|p| p.1).map(|p| p.0)
+}
+
+/// The pages whose feathers fade from the frame's edge on the Stroke and Text levels.
+const FEATHER_PAGES: [&str; 3] = ["feather", "directionalFeather", "gradientFeather"];
+/// The note those pages show while the Stroke or Text level is shown.
+pub(crate) const FEATHER_NOTE: &str = "On the Stroke and Text levels, feathers fade from the frame's edge.";
+
+/// A level's name: a group's object level is its Group.
+pub(crate) fn level_label(level: Level, group: bool) -> &'static str {
+    if group && level == Level::Object { "Group" } else { level.label() }
+}
+
+/// A level's caption in the Effects panel's rows ("Fill:").
+pub(crate) fn level_caption(level: Level, group: bool) -> &'static str {
+    match level {
+        Level::Object if group => "Group:",
+        Level::Object => "Object:",
+        Level::Stroke => "Stroke:",
+        Level::Fill => "Fill:",
+        Level::Text => "Text:",
+        Level::Graphic => "Graphic:",
+    }
+}
+
+/// One level's values across the selected objects, as `object.levels` reports them: `None` where they differ.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LevelValues {
+    pub(crate) level: Level,
+    pub(crate) opacity: Option<f32>,
+    pub(crate) blend: Option<designcraft_color::BlendMode>,
+    /// The effects turned on (`dropShadow`, …).
+    pub(crate) effects: Option<Vec<String>>,
+}
+
+impl LevelValues {
+    /// Whether some selected object has effects on this level (mixed effects count: one of them has some).
+    pub(crate) fn has_effects(&self) -> bool {
+        self.effects.as_ref().is_none_or(|e| !e.is_empty())
+    }
+}
+
+/// The selection's levels: those every selected object has, in panel order, and each level's values.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LevelsInfo {
+    pub(crate) available: Vec<Level>,
+    pub(crate) levels: Vec<LevelValues>,
+}
+
+impl LevelsInfo {
+    pub(crate) fn values(&self, level: Level) -> Option<&LevelValues> {
+        self.levels.iter().find(|v| v.level == level)
+    }
+}
+
+/// A blend mode as `object.levels` writes it (`ColorBurn`).
+fn blend_of(v: &Value) -> Option<designcraft_color::BlendMode> {
+    v.as_str().and_then(designcraft_color::BlendMode::parse)
+}
+
+/// The selection's levels, read with the `object.levels` query (the engine resolves a text selection to its frames).
+/// None without a document or a selection that has levels.
+pub(crate) fn levels_info(app: &mut DesignApp) -> Option<LevelsInfo> {
+    let v = app.session.execute("object.levels", &json!({})).ok()?;
+    if v["count"].as_u64().unwrap_or(0) == 0 {
+        return None;
+    }
+    let available: Vec<Level> = v["available"].as_array()?.iter().filter_map(|l| l.as_str().and_then(Level::parse)).collect();
+    let levels = v["levels"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| {
+                    Some(LevelValues {
+                        level: r["level"].as_str().and_then(Level::parse)?,
+                        opacity: r["opacity"].as_f64().map(|o| o as f32),
+                        blend: blend_of(&r["blend"]),
+                        effects: r["effects"].as_array().map(|e| e.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(LevelsInfo { available, levels })
+}
+
+/// The objects the panel and the dialog act on: the selected objects, or with the Type tool the frames showing the
+/// caret or the selected text.
+pub(crate) fn targets(app: &DesignApp) -> Vec<designcraft_doc::ItemId> {
+    designcraft_engine::cmd::text_frame_options_frames(&app.session)
+}
+
 /// The page an effect command opens (Object › Effects › Drop Shadow…, its shortcut).
 pub fn page_of_command(id: &str) -> Option<&'static str> {
     Some(match id {
@@ -61,38 +170,100 @@ pub fn page_of_command(id: &str) -> Option<&'static str> {
 /// The status line when Effects is chosen while the document has an action in progress.
 const FINISH_INTERACTION: &str = "Finish the action in progress before you open Effects.";
 
-/// Open the dialog on `page` for the selected objects, the page's effect turned on (as InDesign
-/// does when an effect is chosen from a menu). Nothing selected: a status message. While the
-/// document has an action in progress (a gesture, or the preview of a dialog in another
-/// document), the dialog does not open, the status line says why and the reason is returned. The
-/// preview of the open dialog in this document ends first, as the dialog is replaced.
+/// Open the dialog on `page` for the selected objects at the Effects panel's current level, the
+/// page's effect turned on (as InDesign does when an effect is chosen from a menu). Nothing
+/// selected: a status message. While the document has an action in progress (a gesture, or the
+/// preview of a dialog in another document), the dialog does not open, the status line says why
+/// and the reason is returned. The preview of the open dialog in this document ends first, as the
+/// dialog is replaced.
 pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
+    // The current level follows the selection here too, for a menu choice made before the panel showed it.
+    if let Some(info) = levels_info(app) {
+        let (text, content) =
+            app.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
+        app.ui.follow_effects_level(text, content, &info.available);
+    }
+    let level = app.ui.effects_level;
+    open_at(app, Some(page), level)
+}
+
+/// Open the dialog as [`open`] does, showing `level` (the first level the selection has when it
+/// lacks that one) and `page`, or with `None` that level's first applied effect (a level row of
+/// the panel opened), else Transparency.
+pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<(), String> {
     let Some(st) = app.session.active() else { return Err("no document open".into()) };
     if st.interaction.is_some() && !crate::dialogs::open_dialog_owns_interaction(app) {
         app.status(crate::i18n::tr(&app.ui.language, FINISH_INTERACTION).to_string());
         return Err(FINISH_INTERACTION.into());
     }
-    if st.selection.items.first().and_then(|i| st.doc.item(*i)).is_some() {
+    let targets = targets(app);
+    if targets.first().and_then(|i| st.doc.item(*i)).is_some() {
         // The object's effects are read as they are, not as the open dialog's preview shows them.
         crate::dialogs::end_open_dialog_preview(app);
     }
     let Some(st) = app.session.active() else { return Err("no document open".into()) };
-    let ids: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
-    let Some(it) = st.selection.items.first().and_then(|i| st.doc.item(*i)) else {
+    let ids: Vec<u64> = targets.iter().map(|i| i.0).collect();
+    let Some(it) = targets.first().and_then(|i| st.doc.item(*i)).cloned() else {
         app.status(crate::i18n::tr(&app.ui.language, "Select an object.").to_string());
         return Err("Select an object.".into());
     };
-    let mut fx = effects_json(&it.effects);
-    let fields = json!({"ids": ids, "fx": Value::Null, "opacity": it.opacity, "blend": it.blend.label(), "preview": true, "page": "transparency"});
+    let (uid, state, content) = (st.uid, doc_state(st, &ids), st.selection.content);
+    let available: Vec<Level> =
+        levels_info(app).map(|info| info.available).filter(|a| !a.is_empty()).unwrap_or_else(|| it.levels_available(content).to_vec());
+    let level = if available.contains(&level) { level } else { available.first().copied().unwrap_or_default() };
+    // Every level the selection has, as the first object has it; the one shown is also the dialog's `fx`, `opacity`
+    // and `blend`, which its pages edit.
+    let levels: serde_json::Map<String, Value> = available
+        .iter()
+        .map(|l| {
+            let t = it.transparency(*l).unwrap_or_default();
+            (l.id().to_owned(), json!({"opacity": t.opacity, "blend": t.blend.label(), "fx": effects_json(&t.effects)}))
+        })
+        .collect();
+    let page = match page {
+        Some(page) => PAGES.iter().find(|p| p.0 == page).map_or("transparency", |p| p.0),
+        None => it.transparency(level).and_then(|t| first_page(&t.effects)).unwrap_or("transparency"),
+    };
+    let shown = levels.get(level.id()).cloned().unwrap_or(Value::Null);
+    let fields = json!({"ids": ids, "levels": levels, "level": level.id(), "group": it.is_group(), "fx": shown["fx"],
+        "opacity": shown["opacity"], "blend": shown["blend"], "preview": true, "page": page});
     let mut d = Dialog::new(ID, fields);
-    d.fields.insert(DOC.into(), json!(st.uid));
-    d.fields.insert(DOC_STATE.into(), doc_state(st, &ids));
-    let page = PAGES.iter().find(|p| p.0 == page).map_or("transparency", |p| p.0);
-    turn_on(&mut fx, page);
-    d.fields.insert("fx".into(), fx);
-    d.fields.insert("page".into(), json!(page));
+    d.fields.insert(DOC.into(), json!(uid));
+    d.fields.insert(DOC_STATE.into(), state);
+    d.fields.insert(OPENED.into(), Value::Object(levels));
+    if let Some(fx) = d.fields.get_mut("fx") {
+        turn_on(fx, page);
+    }
     crate::dialogs::replace_dialog(app, d);
     Ok(())
+}
+
+/// Every level as the dialog opened on it, to tell which ones the draft changed.
+const OPENED: &str = "_opened";
+
+/// The draft of every level, the shown one as its pages have it (`fx`, `opacity`, `blend`). A
+/// draft without levels (Object Style Options' shape) is the object level alone.
+fn draft_levels(d: &Dialog) -> serde_json::Map<String, Value> {
+    let mut levels = d.fields.get("levels").and_then(Value::as_object).cloned().unwrap_or_default();
+    let shown = d.fields.get("level").and_then(Value::as_str).unwrap_or("object").to_owned();
+    let field = |k: &str| d.fields.get(k).cloned().unwrap_or(Value::Null);
+    levels.insert(shown, json!({"opacity": field("opacity"), "blend": field("blend"), "fx": field("fx")}));
+    levels
+}
+
+/// Shows the level `to` of the draft: the shown one keeps its edits in `levels`, and `to` becomes
+/// the `fx`, `opacity` and `blend` the pages edit.
+fn show_level(d: &mut Dialog, to: &str) {
+    let mut levels = draft_levels(d);
+    let Some(next) = levels.get(to).cloned() else { return };
+    for k in ["fx", "opacity", "blend"] {
+        d.fields.insert(k.into(), next[k].clone());
+    }
+    levels.remove(to);
+    let mut kept = d.fields.get("levels").and_then(Value::as_object).cloned().unwrap_or_default();
+    kept.extend(levels);
+    d.fields.insert("levels".into(), Value::Object(kept));
+    d.fields.insert("level".into(), json!(to));
 }
 
 /// Every effect's settings, those still at their defaults included (the document leaves them out).
@@ -156,14 +327,52 @@ pub(crate) fn switch(fx: &mut Value, page: &str, on: bool) {
     }
 }
 
-/// The `object.effects` params the dialog stands for.
+/// The `object.effects` params the dialog stands for: the levels whose draft differs from how the
+/// dialog opened on them, each with only the effect settings, opacity and blend mode that differ.
+/// The dialog opens on the first object's values, so a setting the user left alone stays as each
+/// object has it. A level the dialog has no opened values for gets all three.
 pub fn params(d: &Dialog) -> Value {
-    let mut p = json!({"ids": d.fields.get("ids").cloned().unwrap_or(json!([])), "effects": d.fields.get("fx").cloned().unwrap_or(json!({})),
-        "opacity": d.fields.get("opacity").and_then(Value::as_f64).unwrap_or(1.0), "blend": d.fields.get("blend").and_then(Value::as_str).unwrap_or("Normal")});
+    let opened = d.fields.get(OPENED).and_then(Value::as_object);
+    let levels: serde_json::Map<String, Value> = draft_levels(d)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let Some(was) = opened.and_then(|o| o.get(&k)) else {
+                let p = json!({"effects": v["fx"].clone(), "opacity": v["opacity"].as_f64().unwrap_or(1.0), "blend": v["blend"].as_str().unwrap_or("Normal")});
+                return Some((k, p));
+            };
+            let diff = changed_fields(&v, was)?;
+            let mut p = serde_json::Map::new();
+            for (from, to) in [("fx", "effects"), ("opacity", "opacity"), ("blend", "blend")] {
+                if let Some(x) = diff.get(from) {
+                    p.insert(to.into(), x.clone());
+                }
+            }
+            Some((k, Value::Object(p)))
+        })
+        .collect();
+    let mut p = json!({"ids": d.fields.get("ids").cloned().unwrap_or(json!([])), "levels": levels});
     if let Some(a) = d.fields.get(GLOBAL_LIGHT).and_then(Value::as_f64) {
         p["globalLight"] = json!(a);
     }
     p
+}
+
+/// The fields of `now` that differ from `was`, objects compared field by field; None when nothing
+/// differs.
+fn changed_fields(now: &Value, was: &Value) -> Option<Value> {
+    match (now, was) {
+        (Value::Object(n), Value::Object(w)) => {
+            let diff: serde_json::Map<String, Value> =
+                n.iter().filter_map(|(k, v)| changed_fields(v, w.get(k).unwrap_or(&Value::Null)).map(|x| (k.clone(), x))).collect();
+            (!diff.is_empty()).then_some(Value::Object(diff))
+        }
+        _ => (now != was).then(|| now.clone()),
+    }
+}
+
+/// Whether `params` change anything: a level or the global light.
+fn changes(p: &Value) -> bool {
+    p["levels"].as_object().is_some_and(|l| !l.is_empty()) || p.get("globalLight").is_some()
 }
 
 /// The global light angle as changed in the dialog (an Angle field with Use Global Light on).
@@ -229,7 +438,12 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
         // The preview goes from the document it is shown in.
         crate::dialogs::end_dialog_preview(app, &mut d.clone());
     }
-    app.run("object.effects", params(d))
+    let p = params(d);
+    // OK with nothing changed closes the dialog without an undo step.
+    if !changes(&p) {
+        return Ok(Value::Null);
+    }
+    app.run("object.effects", p)
 }
 
 /// Preview on: the effects show on the page (redone when a value changes); off: they go. The
@@ -319,14 +533,26 @@ fn wrap_angle(deg: f64) -> f64 {
     if a <= -180.0 { 180.0 } else { a }
 }
 
-/// One line per applied level, as in InDesign's summary: "OBJECT: Normal 100%; Drop Shadow".
+/// One line per applied level, as in InDesign's summary: "OBJECT: Normal 100%; Drop Shadow",
+/// "FILL: Multiply 40%; (no effects)". The first level (Object, or a placed graphic's Graphic)
+/// always has its line; the others have one when they aren't Normal 100 % without effects.
 fn summary(lang: &str, d: &Dialog) -> String {
-    let fx = d.fields.get("fx").cloned().unwrap_or(Value::Null);
-    let blend = d.fields.get("blend").and_then(Value::as_str).unwrap_or("Normal");
-    let opacity = d.fields.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
-    let on: Vec<String> = PAGES.iter().skip(1).filter(|p| is_on(&fx, p.0)).map(|p| crate::i18n::tr(lang, p.1).to_string()).collect();
-    let effects = if on.is_empty() { crate::i18n::tr(lang, "(no effects)").to_string() } else { on.join(", ") };
-    format!("{}: {} {:.0}%; {}", crate::i18n::tr(lang, "OBJECT").to_uppercase(), crate::i18n::tr(lang, blend), opacity * 100.0, effects)
+    let group = d.fields.get("group").and_then(Value::as_bool).unwrap_or(false);
+    let levels = draft_levels(d);
+    let mut lines = Vec::new();
+    for level in Level::ALL {
+        let Some(v) = levels.get(level.id()) else { continue };
+        let blend = v["blend"].as_str().unwrap_or("Normal");
+        let opacity = v["opacity"].as_f64().unwrap_or(1.0);
+        let on: Vec<String> = PAGES.iter().skip(1).filter(|p| is_on(&v["fx"], p.0)).map(|p| crate::i18n::tr(lang, p.1).to_string()).collect();
+        if !lines.is_empty() && on.is_empty() && blend == "Normal" && opacity >= 1.0 - 5e-4 {
+            continue;
+        }
+        let effects = if on.is_empty() { crate::i18n::tr(lang, "(no effects)").to_string() } else { on.join(", ") };
+        let name = crate::i18n::tr(lang, level_label(level, group)).to_uppercase();
+        lines.push(format!("{name}: {} {:.0}%; {effects}", crate::i18n::tr(lang, blend), opacity * 100.0));
+    }
+    lines.join("\n")
 }
 
 /// The Effects dialog's form under the framework's dialog host.
@@ -335,7 +561,7 @@ pub(crate) const FORM: crate::dialogs::framework::Form = crate::dialogs::framewo
 /// The Effects dialog on the framework's components, and the controls its pages share with Object Style Options,
 /// which shows the same effect pages. Every control edits the dialog's draft only; OK and Cancel stay the host's.
 pub(crate) mod form {
-    use super::{GLOBAL_LIGHT, PAGES, is_on, num, preview, set, summary, switch, turn_on};
+    use super::{FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, num, preview, set, show_level, summary, switch, turn_on};
     use crate::DesignApp;
     use crate::dialogs::Dialog;
     use craft_behavior::{
@@ -453,11 +679,13 @@ pub(crate) mod form {
         edited(out.events, value)
     }
 
-    /// The level a style or the Effects dialog sets effects for. Stroke, Fill and Text levels aren't in the document
-    /// model yet: the object only, so the select shows it and takes no pick.
-    pub(crate) fn level(ui: &mut Ui, salt: impl AsIdSalt, label: &str, object: &str) {
-        let entries = [Entry::new(0_u8, object.to_owned())];
-        Select::new(label.to_owned(), Bind::given(0_u8), &entries).id_salt(salt).enabled(false).show(ui);
+    /// The level a style or the Effects dialog sets effects for, among `levels` (id and label), showing `current`: the
+    /// level picked. Disabled, it shows the level and takes no pick (Object Style Options, which sets the object level
+    /// only).
+    pub(crate) fn level(ui: &mut Ui, salt: impl AsIdSalt, label: &str, levels: &[(String, String)], current: &str, enabled: bool) -> Option<String> {
+        let entries: Vec<Entry<String>> = levels.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())).collect();
+        let out = Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries).id_salt(salt).enabled(enabled).show(ui);
+        edited(out.events, current.to_owned()).filter(|_| enabled)
     }
 
     /// The column of the effect list's on boxes, and the column of its effect names.
@@ -857,8 +1085,22 @@ pub(crate) mod form {
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
         let shown = d.fields.get("page").and_then(Value::as_str).unwrap_or("transparency").to_owned();
         let view: &DesignApp = app;
+        let group = d.fields.get("group").and_then(Value::as_bool).unwrap_or(false);
+        let current = d.fields.get("level").and_then(Value::as_str).unwrap_or("object").to_owned();
+        let levels: Vec<(String, String)> = match d.fields.get("levels").and_then(Value::as_object) {
+            Some(drafted) => designcraft_doc::Level::ALL
+                .into_iter()
+                .filter(|l| drafted.contains_key(l.id()) || l.id() == current)
+                .map(|l| (l.id().to_owned(), tr(level_label(l, group))))
+                .collect(),
+            None => vec![(current.clone(), tr(level_label(designcraft_doc::Level::Object, group)))],
+        };
         Stack::new().id_salt("effects_form").fill_width().show(ui, |ui, _| {
-            field(ui, &tr("Settings for:"), |ui| level(ui, "fx_level", &tr("Settings for:"), &tr("Object")));
+            field(ui, &tr("Settings for:"), |ui| {
+                if let Some(to) = level(ui, "fx_level", &tr("Settings for:"), &levels, &current, levels.len() > 1) {
+                    show_level(d, &to);
+                }
+            });
             Row::new().id_salt("effects_columns").show(ui, |ui, _| {
                 Stack::new().id_salt("effects_list").show(ui, |ui, _| {
                     let fx = d.fields.get("fx").cloned().unwrap_or(Value::Null);
@@ -882,7 +1124,16 @@ pub(crate) mod form {
                     }
                     Text::new(summary(&lang, d)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 });
-                Stack::new().id_salt("effects_settings").fill_width().show(ui, |ui, _| page(view, ui, d, &shown));
+                // The settings of each level are fields of their own: a value typed and not yet committed is dropped when
+                // another level is shown, never committed into that level.
+                let level = d.fields.get("level").and_then(Value::as_str).unwrap_or("object").to_owned();
+                Stack::new().id_salt(("effects_settings", level.clone())).fill_width().show(ui, |ui, _| {
+                    page(view, ui, d, &shown);
+                    // Feathers on the Stroke and Text levels fade from the frame's edge, not the stroke's or the glyphs'.
+                    if FEATHER_PAGES.contains(&shown.as_str()) && matches!(level.as_str(), "stroke" | "text") {
+                        Text::new(tr(FEATHER_NOTE)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    }
+                });
             });
             if let Some(on) = check(ui, "fx_preview", &tr("Preview"), d.fields.get("preview").and_then(Value::as_bool).unwrap_or(false)) {
                 d.fields.insert("preview".into(), json!(on));
@@ -932,6 +1183,21 @@ mod tests {
         assert_eq!(d.fields, before, "an empty path changes nothing (and doesn't panic)");
     }
 
+    /// Across a selection the dialog opens on the first object's values: a level sends only what
+    /// was edited on it, so the other objects keep their own opacity and effect settings.
+    #[test]
+    fn a_level_sends_only_the_settings_edited_on_it() {
+        let fill = json!({"opacity": 0.4, "blend": "Normal", "fx": {"dropShadow": {"on": false, "distance": 7.0}}});
+        let mut d = Dialog::new(ID, json!({"ids": [1, 2], "level": "fill", "levels": {}, "opacity": 0.4, "blend": "Normal", "fx": fill["fx"]}));
+        d.fields.insert(OPENED.into(), json!({ "fill": fill }));
+        d.fields.insert("blend".into(), json!("Multiply"));
+        set(&mut d, &["dropShadow", "on"], json!(true));
+        let sent = &params(&d)["levels"]["fill"];
+        assert_eq!(sent["blend"], "Multiply", "{sent}");
+        assert_eq!(sent["effects"], json!({"dropShadow": {"on": true}}), "{sent}");
+        assert!(sent.get("opacity").is_none(), "{sent}");
+    }
+
     #[test]
     fn offsets_follow_distance_and_angle_as_in_indesign() {
         let (mut app, _) = app_with_frame();
@@ -943,7 +1209,7 @@ mod tests {
         let a = 120f64.to_radians();
         assert!(((-7.0 * a.cos()) / 72.0 - 0.0486).abs() < 1e-4 && ((7.0 * a.sin()) / 72.0 - 0.0842).abs() < 1e-4);
         let p = params(d);
-        assert_eq!(p["effects"]["dropShadow"]["on"], true, "chosen from the menu: on");
+        assert_eq!(p["levels"]["object"]["effects"]["dropShadow"]["on"], true, "chosen from the menu: on");
         assert_eq!(summary("en", d), "OBJECT: Normal 100%; Drop Shadow");
     }
 

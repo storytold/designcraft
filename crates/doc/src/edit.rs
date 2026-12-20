@@ -1183,6 +1183,7 @@ mod placed_item_tests {
         let mut image = Item::new(ItemId(2), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 400.0, 400.0)));
         image.xf = Affine::translate((-150.0, -150.0));
         image.content = Content::Graphic(crate::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: crate::AssetId(1),
             size: (400.0, 400.0),

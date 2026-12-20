@@ -700,6 +700,20 @@ pub struct UiState {
     /// Color panel act on it (X toggles).
     #[serde(skip)]
     pub stroke_front: bool,
+    /// The Effects panel's current level, its primary one: what its Blending, Opacity and shadow fields, the fx menu
+    /// and the Effects dialog edit. Session-only: a reopened document starts at Object.
+    #[serde(skip)]
+    pub effects_level: designcraft_doc::Level,
+    /// The Effects panel's selected levels, the current one among them: what Remove Effects clears. Session-only.
+    #[serde(skip)]
+    pub effects_levels: Vec<designcraft_doc::Level>,
+    /// The fixed end of a Shift range in the Effects panel's level list.
+    #[serde(skip)]
+    pub(crate) effects_levels_anchor: Option<designcraft_doc::Level>,
+    /// Whether the selection the current level last followed was a text selection and a content selection, so the
+    /// start of either is told from its continuation (`follow_effects_level`).
+    #[serde(skip)]
+    pub(crate) effects_level_seen: (bool, bool),
 }
 
 impl Default for UiState {
@@ -833,6 +847,10 @@ impl Default for UiState {
             last_color: None,
             last_gradient: None,
             stroke_front: false,
+            effects_level: designcraft_doc::Level::Object,
+            effects_levels: vec![designcraft_doc::Level::Object],
+            effects_levels_anchor: None,
+            effects_level_seen: (false, false),
         }
     }
 }
@@ -852,6 +870,49 @@ impl UiState {
             zone_px: self.snap_zone,
             guides_locked: self.guides_locked,
         }
+    }
+
+    /// Moves the Effects panel's current level with the selection, whose levels are `available`: to Text when a text
+    /// selection starts (`text`), to Graphic when a content selection starts (`content`), and to Object (or the only
+    /// level there is) when the selection lacks the current one. A change leaves that level the only one selected;
+    /// otherwise the selected levels the selection lacks drop out. True when the level changed, for the panel to say so.
+    pub(crate) fn follow_effects_level(&mut self, text: bool, content: bool, available: &[designcraft_doc::Level]) -> bool {
+        use designcraft_doc::Level;
+        let before = self.effects_level;
+        let (was_text, was_content) = self.effects_level_seen;
+        self.effects_level_seen = (text, content);
+        if available.is_empty() {
+            return false;
+        }
+        if text && !was_text && available.contains(&Level::Text) {
+            self.effects_level = Level::Text;
+        } else if content && !was_content && available.contains(&Level::Graphic) {
+            self.effects_level = Level::Graphic;
+        }
+        if !available.contains(&self.effects_level) {
+            self.effects_level = if available.contains(&Level::Object) { Level::Object } else { available[0] };
+        }
+        let changed = self.effects_level != before;
+        if changed || !self.effects_levels.contains(&self.effects_level) {
+            self.select_effects_level(self.effects_level);
+        } else {
+            self.effects_levels.retain(|l| available.contains(l));
+        }
+        changed
+    }
+
+    /// Makes `level` the Effects panel's current level and its only selected one.
+    pub(crate) fn select_effects_level(&mut self, level: designcraft_doc::Level) {
+        self.effects_level = level;
+        self.effects_levels = vec![level];
+        self.effects_levels_anchor = Some(level);
+    }
+
+    /// Forgets a text or content selection that has ended, so the next one moves the Effects level again, also while
+    /// neither the Effects panel nor its dialog calls [`Self::follow_effects_level`].
+    pub(crate) fn effects_selection_ended(&mut self, text: bool, content: bool) {
+        self.effects_level_seen.0 &= text;
+        self.effects_level_seen.1 &= content;
     }
 }
 

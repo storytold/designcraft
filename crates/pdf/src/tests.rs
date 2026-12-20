@@ -409,6 +409,7 @@ fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), xf: designcraft_geo
     let id = ItemId(d.alloc());
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 272.0, 172.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (px.0 as f64, px.1 as f64),
@@ -3261,4 +3262,45 @@ fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholde
     assert!(rgb(&uncompressed(&d, PdfOptions::default())), "the placeholder is RGB without a conversion");
     let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
     assert!(!rgb(&s), "no RGB left:\n{}", s.chars().take(2500).collect::<String>());
+}
+
+/// A fill level is a transparency group of its own inside the object, and the stroke is drawn
+/// outside it at full opacity.
+#[test]
+fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
+    use designcraft_doc::{Shape, Stroke};
+    use designcraft_geom::shapes::rectangle;
+    let export = |fill_opacity: f32| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, rectangle(Rect::new(72.0, 72.0, 216.0, 216.0)));
+        it.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+        it.stroke = Stroke { weight: 6.0, ..Stroke::default() };
+        it.levels.fill.opacity = fill_opacity;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..PdfOptions::default() }).expect("export")
+    };
+    let (solid, half) = (export(1.0), export(0.5));
+    let ca = |b: &[u8]| String::from_utf8_lossy(b).matches("/ca ").count();
+    assert!(ca(&half[..]) > ca(&solid[..]), "the fill level adds an ExtGState with /ca");
+    // Each paint with the opacity it is drawn at: the product of the groups around it.
+    let painted = |b: &[u8]| {
+        let mut stack = vec![1.0f32];
+        let mut out = Vec::new();
+        for (op, v) in paint_events(b, true) {
+            let top = stack.last().copied().unwrap_or(1.0);
+            match op.as_str() {
+                "group" => stack.push(top * v),
+                "end group" => {
+                    stack.pop();
+                }
+                _ => out.push((op, top)),
+            }
+        }
+        out
+    };
+    let ops = painted(&half[..]);
+    assert!(ops.iter().any(|(op, a)| op == "fill path" && *a < 0.9), "the fill is drawn through its level's opacity: {ops:?}");
+    let strokes: Vec<f32> = ops.iter().filter(|(op, _)| op == "stroke path").map(|(_, a)| *a).collect();
+    assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
 }

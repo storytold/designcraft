@@ -202,6 +202,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Gradient", "Gradient"),
     ("Transparency", "Transparens"),
     ("Effects", "Effekter"),
+    ("Clear Effects", "Rensa effekter"),
     ("Links", "Länkar"),
     ("Notes", "Anteckningar"),
     ("Conditions", "Villkor"),

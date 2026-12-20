@@ -5,6 +5,7 @@ use super::{
     Affine, Anchor, Arc, Asset, AssetId, Content, Corner, CornerOptions, El, Fill, Importer, Item, ItemId, OBJECT_BUILTINS, PathData, Point, Shape,
     Story, StoryId, Stroke, SubPath, TextFrame, TextFrameOptions, names, sniff_image, swatch, unescape_id,
 };
+use designcraft_doc::{Level, Transparency};
 
 /// InDesign's corner size when a corner shape is set without an explicit radius.
 const INDESIGN_CORNER_SIZE: f64 = 12.0;
@@ -148,16 +149,9 @@ impl<'r> Importer<'r> {
                 it.corners = corners;
             }
         }
-        // Transparency.
+        // Transparency: the object level, and a group's Isolate Blending and Knockout Group.
         if let Some(t) = self.with_style(e, "TransparencySetting") {
-            let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(&t));
-            if let Some(o) = settings.opacity {
-                it.opacity = (o / 100.0).clamp(0.0, 1.0) as f32;
-            }
-            if let Some(m) = settings.blend_mode.as_deref() {
-                it.blend = names::blend_in(m);
-            }
-            self.effects_from_model(&settings, &t, &mut it.effects);
+            self.read_object_transparency(&t, tag == "Group", &mut it);
         }
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {
@@ -213,6 +207,7 @@ impl<'r> Importer<'r> {
             }
         }
         self.read_content(e, &model_item, tag, id, &mut it);
+        self.read_levels(e, &model_item, &mut it);
         // A text frame drawn as a slightly slanted rectangle carries the slant in its transform:
         // its text is set in the rectangle and slants with the frame, instead of being cut by
         // the sloped edges as in a shaped frame (#2615).
@@ -244,6 +239,68 @@ impl<'r> Importer<'r> {
             }
         }
         Some(it)
+    }
+
+    /// The stroke, fill and text levels of `it`, whose content is read: `StrokeTransparencySetting`,
+    /// `FillTransparencySetting` and `ContentTransparencySetting`, each over the item's object style
+    /// chain. A graphic frame's `ContentTransparencySetting` is its graphic's level when the
+    /// graphic element has no `TransparencySetting` of its own.
+    // Kept out of the item reader: its settings are large, and nested items recurse through it.
+    #[inline(never)]
+    fn read_object_transparency(&mut self, t: &El, group: bool, it: &mut Item) {
+        let object = self.transparency_in(t, it.transparency(Level::Object).unwrap_or_default());
+        it.set_transparency(Level::Object, object);
+        if group {
+            let (isolate, knockout) = crate::xml::blending_group(t);
+            it.isolate = isolate.unwrap_or(false);
+            it.knockout = knockout.unwrap_or(false);
+        }
+    }
+
+    #[inline(never)]
+    fn read_levels(&mut self, e: &El, model_item: &craft_idml::model::PageItem, it: &mut Item) {
+        let levels =
+            [("StrokeTransparencySetting", Level::Stroke), ("FillTransparencySetting", Level::Fill), ("ContentTransparencySetting", Level::Text)];
+        for (name, level) in levels {
+            // Most files set none of them: skip merging the style chain for nothing.
+            if e.find(name).is_none() && !self.object_els.values().any(|s| s.find(name).is_some()) {
+                continue;
+            }
+            let Some(t) = self.with_style(e, name) else { continue };
+            let (level, unread) = match (level, &it.content) {
+                (Level::Text, Content::Graphic(_)) => {
+                    let own = model_item.graphics().next().is_some_and(|g| crate::xml::from_craft(g.to_el()).find("TransparencySetting").is_some());
+                    (Level::Graphic, own.then_some("the graphic in the frame has its own TransparencySetting"))
+                }
+                (level, _) => (level, None),
+            };
+            let current = it.transparency(level).filter(|_| unread.is_none());
+            let read = self.transparency_in(&t, current.clone().unwrap_or_default());
+            if current.is_none() {
+                if !read.is_default() {
+                    let why = unread.unwrap_or("the object has no such part");
+                    let w = format!("{name} of {} is not read: {why}", model_item.self_id().unwrap_or("an item"));
+                    self.warnings.push(w);
+                }
+                continue;
+            }
+            it.set_transparency(level, read);
+        }
+    }
+
+    /// One level's opacity, blend mode and effects from its IDML element (`TransparencySetting`,
+    /// `FillTransparencySetting`, ...) over `t`. An opacity outside 0–100 % is clamped; one that
+    /// isn't a finite number is left out.
+    fn transparency_in(&mut self, el: &El, mut t: Transparency) -> Transparency {
+        let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(el));
+        if let Some(o) = settings.opacity.filter(|o| o.is_finite()) {
+            t.opacity = (o / 100.0).clamp(0.0, 1.0) as f32;
+        }
+        if let Some(m) = settings.blend_mode.as_deref() {
+            t.blend = names::blend_in(m);
+        }
+        self.effects_from_model(&settings, el, &mut t.effects);
+        t
     }
 
     /// Alt text and decoration from an `ObjectExportOption`, as InDesign writes them. Typed-in
@@ -498,10 +555,16 @@ impl<'r> Importer<'r> {
         }
         wrap.user_modified &= wrap.path.is_some();
         let clip = clipping_path(g, Affine::translate((-l, -t)));
+        // The graphic level, set on the placed graphic (Direct Selection), over the graphic's own
+        // object style when it names one.
+        let transparency_el =
+            if model.applied_object_style().is_some() { self.with_style(g, "TransparencySetting") } else { g.find("TransparencySetting").cloned() };
+        let transparency = transparency_el.map(|el| self.transparency_in(&el, Transparency::default())).unwrap_or_default();
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let color = if g.local() == "Image" { self.image_color(g) } else { None };
         let graphic = |asset, size| {
             Content::Graphic(designcraft_doc::Graphic {
+                transparency: Box::new(transparency.clone()),
                 layer_options: layer_options.clone(),
                 asset,
                 size,

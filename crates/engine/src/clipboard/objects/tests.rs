@@ -105,6 +105,7 @@ fn objects_survive_a_round_trip_through_the_payload() {
     });
     let mut picture = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)), Affine::translate((400.0, 300.0)));
     picture.content = Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (48.0, 48.0),
@@ -345,6 +346,32 @@ fn an_even_odd_path_past_the_resolving_limits_keeps_its_outline_and_reports_the_
         let path = &items(&pasted)[0].path;
         assert_eq!(path.anchor_count(), anchors, "the outline as copied");
     }
+}
+
+/// A path whose fill and stroke paint opacities differ pastes with them as its fill and stroke
+/// levels, reports nothing lost, and copies back out with the same paint opacities.
+#[test]
+fn fill_and_stroke_paint_opacities_round_trip_as_their_levels() {
+    let solid = |opacity: f64| co::Paint::Solid(co::Solid { colour: super::write::colour(Color::rgb(1.0, 0.0, 0.0)), opacity, ..Default::default() });
+    let square = super::write::subpaths(&shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    let mut payload = co::Payload::new(co::Generator::default());
+    let path = co::Path { subpaths: square, fills: vec![solid(0.4)], strokes: vec![co::Stroke::new(solid(1.0), 1.0)], ..Default::default() };
+    payload.nodes = vec![co::Node::new(co::NodeId(0), co::NodeKind::Path(path))];
+
+    let (pasted, report) = round_trip(&payload);
+    assert!(!report.dropped().contains(&Feature::Opacity), "{:?}", report.dropped());
+    let it = &items(&pasted)[0];
+    let (fill, stroke) = (f64::from(it.levels.fill.opacity), f64::from(it.levels.stroke.opacity));
+    assert!(close(fill, 0.4) && close(stroke, 1.0), "fill {fill}, stroke {stroke}");
+    assert!(it.opacity >= 1.0, "the object level stays opaque: {}", it.opacity);
+
+    let out = to_objects(&ClipSnapshot { doc: pasted.clone(), origin: 0.0 }, &designcraft_compose::Cache::new());
+    let co::NodeKind::Path(p) = &out.nodes[0].kind else { panic!("not a path: {:?}", out.nodes[0].kind) };
+    let opacity = |paint: &co::Paint| match paint {
+        co::Paint::Solid(s) => s.opacity,
+        other => panic!("not solid: {other:?}"),
+    };
+    assert!(close(opacity(&p.fills[0]), 0.4) && close(opacity(&p.strokes[0].paint), 1.0), "{p:?}");
 }
 
 /// A swatch name the destination has keeps the destination's definition.

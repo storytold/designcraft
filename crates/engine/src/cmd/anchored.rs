@@ -658,6 +658,7 @@ mod tests {
             object.item.xf = Affine::rotate(0.4);
             object.item.stroke.weight = 3.0;
             object.item.content = Content::Graphic(designcraft_doc::Graphic {
+                transparency: Default::default(),
                 asset: designcraft_doc::AssetId(1),
                 size: (100.0, 60.0),
                 xf: Affine::translate((17.0, 23.0)),
@@ -698,6 +699,7 @@ mod tests {
             let item = &mut Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]).item;
             let bounds = item.inner_bounds();
             item.content = Content::Graphic(designcraft_doc::Graphic {
+                transparency: Default::default(),
                 asset: designcraft_doc::AssetId(1),
                 size: (24.0, 40.0),
                 xf: Affine::translate((bounds.x0, bounds.y0)),
@@ -740,6 +742,7 @@ mod tests {
         s.edit(|d, _| {
             let obj = Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]);
             obj.item.content = Content::Graphic(designcraft_doc::Graphic {
+                transparency: Default::default(),
                 asset: designcraft_doc::AssetId(1),
                 size: (24.0, 40.0),
                 xf: Affine::IDENTITY,
@@ -801,6 +804,7 @@ mod tests {
         let layer = s.doc().unwrap().doc.default_layer();
         let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 60.0)));
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(1),
             size: (100.0, 60.0),
@@ -1026,6 +1030,7 @@ mod tests {
     fn a_left_or_top_handle_crops_that_side_of_the_picture() {
         let (mut s, sid) = inline_box();
         let graphic = designcraft_doc::Graphic {
+            transparency: Default::default(),
             asset: designcraft_doc::AssetId(1),
             size: (24.0, 40.0),
             xf: Affine::IDENTITY,

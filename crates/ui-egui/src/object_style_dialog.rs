@@ -422,7 +422,7 @@ mod framework {
             Pages(ATTRIBUTES.iter().map(|(key, label)| ((*key).to_owned(), tr(label), (*key != "general").then(|| included(d, key)))).collect());
         let basic = page_list(ui, "object_style_pages", tr("Basic Attributes"), &basic, &shown);
         Field::new(tr("Effects for:")).id_salt("object_style_fx_level").show(ui, |ui, _| {
-            level(ui, "os_fx_level", &tr("Effects for:"), &tr("Object"));
+            let _ = level(ui, "os_fx_level", &tr("Effects for:"), &[("object".to_owned(), tr("Object"))], "object", false);
         });
         let fx = d.fields.get("fx").cloned().unwrap_or(Value::Null);
         let effects = Pages(

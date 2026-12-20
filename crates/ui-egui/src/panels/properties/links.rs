@@ -961,6 +961,7 @@ mod ui223_links_tests {
                 }),
             );
             doc.item_mut(item).unwrap().content = Content::Graphic(Graphic {
+                transparency: Default::default(),
                 layer_options: None,
                 asset,
                 size: (72.0, 72.0),

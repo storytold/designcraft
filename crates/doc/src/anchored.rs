@@ -766,6 +766,7 @@ mod tests {
         let image = ItemId(d.alloc());
         let mut item = Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(999),
             size: (30.0, 20.0),
@@ -836,6 +837,7 @@ mod tests {
             let id = ItemId(d.alloc());
             let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
             item.content = Content::Graphic(Graphic {
+                transparency: Default::default(),
                 layer_options: None,
                 asset: AssetId(999),
                 size: (30.0, 20.0),
@@ -924,6 +926,7 @@ mod tests {
                 let mut item =
                     Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
                 item.content = Content::Graphic(Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: AssetId(999),
                     size: (30.0, 20.0),
@@ -1190,6 +1193,7 @@ mod tests {
         let mut g =
             Item::new(ItemId(a.alloc()), a.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0)));
         g.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (20.0, 20.0),

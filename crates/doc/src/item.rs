@@ -15,6 +15,7 @@ mod effects;
 mod graphic;
 mod paint;
 mod text_frame;
+mod transparency;
 
 pub use button::{
     ActionEntry, Button, ButtonAction, ButtonEvent, ButtonIssue, EventActions, ExportTarget, IssueReason, LegacyButtonAction, ViewZoom,
@@ -37,6 +38,7 @@ pub use text_frame::{
     AutoSize, ColumnsKind, ContourType, DEFAULT_ALPHA_THRESHOLD, FirstBaseline, FrameBaselineGrid, FrameGridRelative, PathAlign, PathType, TextFrame,
     TextFrameOptions, TextWrap, VerticalJustification, WrapMode, WrapSide, vertical_text_xf,
 };
+pub use transparency::{Level, Levels, Transparency};
 
 fn is_zero_usize(v: &usize) -> bool {
     *v == 0
@@ -72,6 +74,10 @@ pub struct Item {
     pub blend: BlendMode,
     #[serde(default)]
     pub effects: Effects,
+    /// The fill, stroke and text levels' own transparency, inside the object level above. Boxed
+    /// to keep `Item` small: code that recurses through nested items holds one per level.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub levels: Box<Levels>,
     #[serde(default)]
     pub wrap: TextWrap,
     #[serde(default)]
@@ -183,6 +189,7 @@ impl Item {
             opacity: 1.0,
             blend: BlendMode::default(),
             effects: Effects::default(),
+            levels: Box::default(),
             wrap: TextWrap::default(),
             locked: false,
             hidden: false,
@@ -326,7 +333,74 @@ impl Item {
             || self.blend != Default::default()
             || self.effects.any()
             || self.knockout
+            || self.levels.fill.any()
+            || self.levels.stroke.any()
+            || self.text_level().is_some_and(Transparency::any)
+            || self.graphic().is_some_and(|g| g.transparency.any())
             || self.children().iter().any(|c| c.involves_transparency())
+    }
+
+    /// The levels this item takes transparency on, in Effects panel order. `content` is a Direct
+    /// Selection of the placed graphic.
+    pub fn levels_available(&self, content: bool) -> &'static [Level] {
+        if self.is_group() {
+            &[Level::Object]
+        } else if content && self.graphic().is_some() {
+            &[Level::Graphic]
+        } else if self.is_text_frame() {
+            &[Level::Object, Level::Stroke, Level::Fill, Level::Text]
+        } else {
+            &[Level::Object, Level::Stroke, Level::Fill]
+        }
+    }
+
+    /// The transparency of one level, or None where this item has no such level (Text on a
+    /// non-text item, Graphic without a placed graphic, anything but Object on a group).
+    pub fn transparency(&self, level: Level) -> Option<Transparency> {
+        let group = self.is_group();
+        match level {
+            Level::Object => Some(Transparency { opacity: self.opacity, blend: self.blend, effects: self.effects.clone() }),
+            Level::Fill if !group => Some(self.levels.fill.clone()),
+            Level::Stroke if !group => Some(self.levels.stroke.clone()),
+            Level::Text if self.is_text_frame() => Some(self.levels.text.clone()),
+            Level::Graphic => self.graphic().map(|g| (*g.transparency).clone()),
+            _ => None,
+        }
+    }
+
+    /// Writes one level's transparency back; false when this item has no such level.
+    pub fn set_transparency(&mut self, level: Level, t: Transparency) -> bool {
+        let group = self.is_group();
+        match level {
+            Level::Object => {
+                self.opacity = t.opacity;
+                self.blend = t.blend;
+                self.effects = t.effects;
+            }
+            Level::Fill if !group => self.levels.fill = t,
+            Level::Stroke if !group => self.levels.stroke = t,
+            Level::Text if self.is_text_frame() => self.levels.text = t,
+            Level::Graphic => match &mut self.content {
+                Content::Graphic(g) => *g.transparency = t,
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Effects on the object level or on any of its fill, stroke, text or graphic levels?
+    pub fn any_effects(&self) -> bool {
+        self.effects.any()
+            || self.levels.fill.effects.any()
+            || self.levels.stroke.effects.any()
+            || self.text_level().is_some_and(|t| t.effects.any())
+            || self.graphic().is_some_and(|g| g.transparency.effects.any())
+    }
+
+    /// The text level, on a text frame only: a frame whose text has left keeps none that applies.
+    pub fn text_level(&self) -> Option<&Transparency> {
+        self.is_text_frame().then_some(&self.levels.text)
     }
 
     /// A frame with items pasted into it (Edit › Paste Into): drawn clipped to its path.
@@ -505,6 +579,7 @@ mod tests {
     #[test]
     fn graphics_without_a_clipping_path_load_and_save_as_before() {
         let g = Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(3),
             size: (40.0, 30.0),

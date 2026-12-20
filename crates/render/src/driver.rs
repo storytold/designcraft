@@ -20,6 +20,7 @@ impl Renderer {
             images_pending: false,
             kept: Default::default(),
             bare: false,
+            proxy: None,
             #[cfg(test)]
             cmyk_passes: 0,
             #[cfg(test)]

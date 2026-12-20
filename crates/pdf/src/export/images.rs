@@ -1262,6 +1262,7 @@ mod image_content_cache_tests {
         let mut surface = page.surface();
         for (id, hidden, count) in [(a, None, 1), (a, None, 1), (a, Some(vec!["Hidden".into()]), 2), (b, None, 3), (a, None, 3)] {
             let graphic = designcraft_doc::Graphic {
+                transparency: Default::default(),
                 asset: id,
                 size: (100.0, 100.0),
                 xf: Affine::IDENTITY,
@@ -1573,6 +1574,7 @@ mod eps_tests {
             designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 272.0, 172.0)),
         );
         item.content = Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (2.0, 1.0),

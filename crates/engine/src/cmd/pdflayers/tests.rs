@@ -452,6 +452,7 @@ fn an_anchored_placement_keeps_its_layer_choice_in_saves_and_exports() {
         Item::new(designcraft_doc::ItemId(d.alloc()), d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
     item.pdf_layer_override = true;
     item.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         asset,
         size: (100.0, 100.0),
         xf: Affine::IDENTITY,
@@ -512,6 +513,7 @@ fn an_anchored_placement_in_a_rasterised_frame_still_warns_of_its_layer_choice()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             asset,
             size: (40.0, 40.0),
             xf: Affine::IDENTITY,
@@ -579,6 +581,7 @@ fn a_placement_under_a_flattened_region_still_warns_of_its_layer_choice() {
             })
             .collect();
         placed.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             asset,
             size: (40.0, 40.0),
             xf: Affine::IDENTITY,

@@ -1,6 +1,7 @@
 use super::content::Content;
 use super::paint::Fill;
 use super::text_frame::TextWrap;
+use super::transparency::Transparency;
 use super::{Affine, Arc, AssetId, Deserialize, Item, ItemId, PathData, Rect, Serialize};
 use designcraft_color::cms::Intent;
 
@@ -97,6 +98,11 @@ pub struct Graphic {
     /// it, colour images ignore it. `None` (the default, like InDesign's Black) leaves it as is.
     #[serde(default, skip_serializing_if = "Fill::is_none")]
     pub fill: Fill,
+    /// The graphic level: the placed graphic's own opacity, blend mode and effects, drawn inside
+    /// its frame's clip. It travels with the graphic when it is copied or pasted into a frame.
+    /// Boxed: its effects would make `Content::Graphic` far larger than the other variants.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub transparency: Box<Transparency>,
     /// Object › Image Color Settings: the source profile and intent of a placed raster image.
     /// `None`: the file's embedded profile when it has a usable one, else the document default,
     /// with the document's image intent.
@@ -129,6 +135,10 @@ pub enum ImageProfile {
     Embedded,
     /// A profile by name (of the image's colour model).
     Named(String),
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 fn center_ref() -> u8 {

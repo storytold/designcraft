@@ -35,6 +35,7 @@ mod list_deletes;
 #[cfg(not(target_arch = "wasm32"))]
 mod output_settings;
 mod param_keys;
+mod paste_levels;
 mod pdf_backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdf_flatten_print_regressions;
