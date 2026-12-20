@@ -4912,11 +4912,15 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                         let (a, b) = (a.trim().to_lowercase(), b.trim().to_string());
                         (!a.is_empty() && !b.is_empty()).then(|| json!([a, b]))
                     }).collect::<Vec<_>>()});
-            if d.b("cjkFeatures") != d.b("cjkFeatures.initial") {
-                prefs["cjkFeatures"] = json!(d.b("cjkFeatures"));
-            }
-            if d.b("rtlFeatures") != d.b("rtlFeatures.initial") {
-                prefs["rtlFeatures"] = json!(d.b("rtlFeatures"));
+            // After Reset Section on Type, a box left as the language sets it goes back to following the language.
+            let type_reset = d.b(&preferences::reset_key("type"));
+            for (key, by_language) in [("cjkFeatures", crate::i18n::is_cjk(&app.ui.language)), ("rtlFeatures", crate::i18n::is_rtl(&app.ui.language))]
+            {
+                if type_reset && d.b(key) == by_language {
+                    prefs[key] = Value::Null;
+                } else if type_reset || d.b(key) != d.b(&format!("{key}.initial")) {
+                    prefs[key] = json!(d.b(key));
+                }
             }
             // Save documents as (File Handling): only a format the dialog shows.
             if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
@@ -4930,7 +4934,11 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 Ok(du) => du,
                 Err(e) => return refuse_preferences(app, d, e),
             };
-            let mut document = if d.b("defaults") || d.fields.contains_key("horizontalUnits") { preferences_document(&d) } else { Map::new() };
+            let defaults = match d.b("defaults").then(|| preferences_defaults(app, &d)).transpose() {
+                Ok(defaults) => defaults,
+                Err(e) => return refuse_preferences(app, d, e),
+            };
+            let mut document = if defaults.is_none() && d.fields.contains_key("horizontalUnits") { preferences_document(&d) } else { Map::new() };
             let mut page = preferences::Apply::default();
             for section in preferences::SECTIONS {
                 if !(section.shown)(app, &d) {
@@ -4944,15 +4952,7 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             }
             // No document open: the document settings are what new documents start with, the Units &
             // Increments in `defaultUnits` and the rest in `documentDefaults`, in the same `prefs.set`.
-            if d.b("defaults") {
-                // Only settings the person changed: a measure shown in other units than points comes back from its
-                // text a hair off, and would otherwise be kept as a default of its own.
-                let opened = Dialog::new("preferences", Value::Object(crate::menus::run::preferences_draft(app, preferences::Source::Current)));
-                let opened = preferences_document(&opened);
-                let mut defaults: Map<String, Value> = std::mem::take(&mut document)
-                    .into_iter()
-                    .filter(|(k, v)| DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) && preferences_draft_names(&d, k) && opened.get(k) != Some(v))
-                    .collect();
+            if let Some(mut defaults) = defaults {
                 let mut units = default_units.unwrap_or_else(|| json!({}));
                 for (k, v) in page.document {
                     if DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) {
@@ -4974,6 +4974,17 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Err(e) = app.run("prefs.set", prefs) {
                 return refuse_preferences(app, d, e);
             }
+            // One call: the central keys, then the pages' (a page owns a key it sets).
+            let mut interface = serde_json::Map::new();
+            interface.insert("dynamicSpelling".to_owned(), json!(d.b("dynamicSpelling")));
+            if let Some(size) = d.n("storyEditorSize").filter(|v| v.is_finite()) {
+                interface.insert("storyEditorSize".to_owned(), json!(size));
+            }
+            if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
+                interface.insert("autoCollapseIconicPanels".to_owned(), json!(on));
+            }
+            interface.extend(page.ui);
+            app.run("window.preferences", Value::Object(interface))?;
             if d.fields.contains_key("userWords") {
                 let words: Vec<String> = d.s("userWords").lines().map(str::to_string).collect();
                 app.run("spelling.setWords", json!({"words": words}))?;
@@ -5015,17 +5026,6 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 app.run("view.snapPreferences", snap)?;
             }
             let out = if document.is_empty() { Value::Null } else { app.run("document.preferences", Value::Object(document))? };
-            // One call: the central keys, then the pages' (a page owns a key it sets).
-            let mut interface = serde_json::Map::new();
-            interface.insert("dynamicSpelling".to_owned(), json!(d.b("dynamicSpelling")));
-            if let Some(size) = d.n("storyEditorSize").filter(|v| v.is_finite()) {
-                interface.insert("storyEditorSize".to_owned(), json!(size));
-            }
-            if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
-                interface.insert("autoCollapseIconicPanels".to_owned(), json!(on));
-            }
-            interface.extend(page.ui);
-            app.run("window.preferences", Value::Object(interface))?;
             for (id, params) in page.then {
                 app.run(&id, params)?;
             }
@@ -5782,34 +5782,26 @@ fn preferences_document(d: &Dialog) -> Map<String, Value> {
     if let Some(o) = d.fields.get("rulerOrigin").filter(|o| o.is_string()) {
         doc["rulerOrigin"] = o.clone();
     }
-    let mut bg = json!({"relativeTo": d.s("bg.relativeTo"), "color": d.fields.get("bg.color").cloned().unwrap_or(json!([140, 205, 230]))});
-    if let Some(v) = d.m("bg.start") {
-        bg["start"] = json!(v.max(0.0));
-    }
-    if let Some(v) = d.m("bg.increment").filter(|v| *v > 0.0) {
-        bg["increment"] = json!(v);
-    }
-    if let Some(v) = d.n("bg.viewThreshold") {
-        bg["viewThreshold"] = json!((v / 100.0).clamp(0.05, 40.0));
-    }
-    doc["baselineGrid"] = bg;
-    let mut grid = json!({"inBack": d.b("grid.inBack"), "color": d.fields.get("grid.color").cloned().unwrap_or(json!([200, 200, 200]))});
-    for k in ["horizontal", "vertical"] {
-        if let Some(v) = d.m(&format!("grid.{k}")).filter(|v| *v > 0.0) {
-            grid[k] = json!(v);
+    let number = |doc: &mut Value, key: &str, member: &str, field: &str| {
+        if let Some(v) = preferences_number(d, field) {
+            doc[key][member] = v;
         }
+    };
+    doc["baselineGrid"] = json!({"relativeTo": d.s("bg.relativeTo"), "color": d.fields.get("bg.color").cloned().unwrap_or(json!([140, 205, 230]))});
+    for k in ["start", "increment", "viewThreshold"] {
+        number(&mut doc, "baselineGrid", k, &format!("bg.{k}"));
     }
-    if let Some(v) = d.n("grid.subdivisions") {
-        grid["subdivisions"] = json!(v.clamp(1.0, 100.0) as u32);
+    doc["grid"] = json!({"inBack": d.b("grid.inBack"), "color": d.fields.get("grid.color").cloned().unwrap_or(json!([200, 200, 200]))});
+    for k in ["horizontal", "vertical", "subdivisions"] {
+        number(&mut doc, "grid", k, &format!("grid.{k}"));
     }
-    doc["grid"] = grid;
     for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
         if let Some(v) = d.fields.get(k) {
             doc[k] = v.clone();
         }
     }
-    if let (Some(h), Some(v)) = (d.m("pasteboard.h"), d.m("pasteboard.v")) {
-        doc["pasteboard"] = json!([h.max(0.0), v.max(0.0)]);
+    if let (Some(h), Some(v)) = (preferences_number(d, "pasteboard.h"), preferences_number(d, "pasteboard.v")) {
+        doc["pasteboard"] = json!([h, v]);
     }
     if let Some(v) = d.fields.get("keyboardIncrement").and_then(Value::as_str).and_then(|s| parse_measure(s, Unit::Points).ok()) {
         doc["keyboardIncrement"] = json!(v.max(0.001));
@@ -5817,13 +5809,10 @@ fn preferences_document(d: &Dialog) -> Map<String, Value> {
     if let Some(v) = d.n("kerningIncrement").filter(|v| v.is_finite()) {
         doc["kerningIncrement"] = json!(v.clamp(1.0, 1000.0));
     }
-    let mut adv = json!({});
+    doc["advancedType"] = json!({});
     for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
-        if let Some(v) = d.n(&format!("adv.{k}")) {
-            adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
-        }
+        number(&mut doc, "advancedType", k, &format!("adv.{k}"));
     }
-    doc["advancedType"] = adv;
     doc["overprintBlack"] = json!(d.b("overprintBlack"));
     doc["glyphFallback"] = json!(d.b("glyphFallback"));
     match doc {
@@ -5832,17 +5821,118 @@ fn preferences_document(d: &Dialog) -> Map<String, Value> {
     }
 }
 
-/// Whether the Preferences draft `d` holds the fields of the document setting `key`. A draft from `ui.dialog.open` may
-/// name only some of them; a setting it doesn't name keeps its saved new-document default.
-fn preferences_draft_names(d: &Dialog, key: &str) -> bool {
-    let prefix = match key {
-        "baselineGrid" => "bg.",
-        "grid" => "grid.",
-        "pasteboard" => "pasteboard.",
-        "advancedType" => "adv.",
-        _ => return d.fields.contains_key(key),
+/// The Preferences fields that hold the new-document default `key` (one of `DOCUMENT_DEFAULT_KEYS`), each with the
+/// member of the key's value it sets: a name in an object, an index in the pasteboard's `[h, v]`, or none for the
+/// whole value.
+fn preferences_default_fields(key: &str) -> Vec<(String, Option<Value>)> {
+    let members =
+        |prefix: &str, names: &[&str]| -> Vec<(String, Option<Value>)> { names.iter().map(|&n| (format!("{prefix}{n}"), Some(json!(n)))).collect() };
+    match key {
+        "baselineGrid" => members("bg.", &["start", "increment", "relativeTo", "viewThreshold", "color"]),
+        "grid" => members("grid.", &["horizontal", "vertical", "subdivisions", "inBack", "color"]),
+        "advancedType" => members("adv.", &["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"]),
+        "pasteboard" => vec![("pasteboard.h".to_owned(), Some(json!(0))), ("pasteboard.v".to_owned(), Some(json!(1)))],
+        _ => vec![(key.to_owned(), None)],
+    }
+}
+
+/// The number the Preferences field `field` of the draft `d` sets, as OK saves it (clamped, a spacing only when more
+/// than 0), or None when `field` is not one of the numeric document settings or its text doesn't read.
+fn preferences_number(d: &Dialog, field: &str) -> Option<Value> {
+    let measure = d.m(field).filter(|v| v.is_finite());
+    let number = d.n(field).filter(|v| v.is_finite());
+    match field {
+        "bg.start" | "pasteboard.h" | "pasteboard.v" => measure.map(|v| json!(v.max(0.0))),
+        "bg.increment" | "grid.horizontal" | "grid.vertical" => measure.filter(|v| *v > 0.0).map(|v| json!(v)),
+        "bg.viewThreshold" => number.map(|v| json!((v / 100.0).clamp(0.05, 40.0))),
+        "grid.subdivisions" => number.map(|v| json!(v.clamp(1.0, 100.0) as u32)),
+        "adv.superscriptSize" | "adv.subscriptSize" => number.map(|v| json!(v.clamp(1.0, 200.0))),
+        "adv.superscriptPosition" | "adv.subscriptPosition" => number.map(|v| json!(v.clamp(-500.0, 500.0))),
+        _ => None,
+    }
+}
+
+/// The value the changed Preferences field `field` of the draft `d` saves: a numeric one read as OK reads it, or an
+/// error naming the field when its text doesn't read; any other as the draft holds it, for `prefs.set` to check.
+fn preferences_member(d: &Dialog, field: &str) -> Result<Value, String> {
+    let label = match field {
+        "bg.start" => "Start:",
+        "bg.increment" => "Increment Every:",
+        "bg.viewThreshold" => "View Threshold:",
+        "grid.horizontal" => "Horizontal Gridline Every:",
+        "grid.vertical" => "Vertical Gridline Every:",
+        "grid.subdivisions" => "Subdivisions:",
+        "adv.superscriptSize" => "Superscript Size:",
+        "adv.superscriptPosition" => "Superscript Position:",
+        "adv.subscriptSize" => "Subscript Size:",
+        "adv.subscriptPosition" => "Subscript Position:",
+        "pasteboard.h" => "Horizontal Margins:",
+        "pasteboard.v" => "Vertical Margins:",
+        _ => return Ok(d.fields.get(field).cloned().unwrap_or(Value::Null)),
     };
-    d.fields.keys().any(|k| k.starts_with(prefix))
+    preferences_number(d, field).ok_or_else(|| match field {
+        "bg.increment" | "grid.horizontal" | "grid.vertical" => format!("{label} `{}` is not a measurement more than 0", d.s(field)),
+        "bg.start" | "pasteboard.h" | "pasteboard.v" => format!("{label} `{}` is not a measurement", d.s(field)),
+        _ => format!("{label} `{}` is not a number", d.s(field)),
+    })
+}
+
+/// Preferences with no document open: the `documentDefaults` OK saves (Units & Increments go in `defaultUnits`).
+/// A field counts only when the draft holds it and it differs from the text the window opened with, so a draft
+/// from `ui.dialog.open` that names some fields leaves the rest as saved, and a measure shown in other units than
+/// points isn't read back a hair off and kept. On a page Reset Section put back, the fields are compared with the
+/// factory texts instead, and a setting none of them changed goes back to the factory value. A changed field that
+/// doesn't read is an error naming it.
+fn preferences_defaults(app: &mut DesignApp, d: &Dialog) -> Result<Map<String, Value>, String> {
+    let opened = match d.fields.get("defaults.opened").filter(|v| v.is_object()) {
+        Some(v) => v.clone(),
+        None => app.session.execute("prefs.documentDefaults", &json!({})).unwrap_or_default(),
+    };
+    let factory = crate::menus::run::factory_document_preferences();
+    let texts = |doc: &Value| {
+        let mut f = json!({});
+        crate::menus::run::document_preference_fields(&mut f, doc);
+        f
+    };
+    let (opened_texts, factory_texts) = (texts(&opened), texts(&factory));
+    let reset = |field: &str| preferences::SECTIONS.iter().any(|s| d.b(&preferences::reset_key(s.id)) && s.owns(field));
+    let mut out = Map::new();
+    for &key in DOCUMENT_DEFAULT_KEYS {
+        let fields = preferences_default_fields(key);
+        let is_reset = fields.iter().any(|(field, _)| reset(field));
+        let (base, base_texts) = if is_reset { (&factory, &factory_texts) } else { (&opened, &opened_texts) };
+        let changed: Vec<&(String, Option<Value>)> =
+            fields.iter().filter(|(field, _)| d.fields.get(field).is_some_and(|v| base_texts.get(field) != Some(v))).collect();
+        if changed.is_empty() {
+            if is_reset {
+                out.insert(key.to_owned(), Value::Null);
+            }
+            continue;
+        }
+        let mut value = match key {
+            // The pasteboard is saved whole: the axis left as it was keeps its exact value.
+            "pasteboard" => {
+                base.get(key).filter(|v| v.as_array().is_some_and(|a| a.len() == 2)).or_else(|| factory.get(key)).cloned().unwrap_or_default()
+            }
+            // A reset group is saved whole, so members saved before the reset go.
+            _ if is_reset => base.get(key).cloned().unwrap_or_default(),
+            _ => json!({}),
+        };
+        for (field, member) in changed {
+            let v = preferences_member(d, field)?;
+            match member {
+                Some(Value::String(name)) => value[name.as_str()] = v,
+                Some(Value::Number(i)) => {
+                    if let Some(slot) = i.as_u64().and_then(|i| value.get_mut(i as usize)) {
+                        *slot = v;
+                    }
+                }
+                _ => value = v,
+            }
+        }
+        out.insert(key.to_owned(), value);
+    }
+    Ok(out)
 }
 
 /// Keeps Preferences open on the refusal `e`, shown in its status line and the app's, with nothing changed.

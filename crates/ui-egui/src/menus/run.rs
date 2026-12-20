@@ -818,10 +818,7 @@ pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<Stri
     };
     let has_doc = app.session.active().is_some();
     let doc = if factory {
-        let du = designcraft_engine::Prefs::default().default_units;
-        let mut settings = designcraft_doc::DocSettings { horizontal_units: du.horizontal_units, ..designcraft_doc::DocSettings::default() };
-        du.apply(&mut settings, false);
-        serde_json::to_value(settings).unwrap_or_default()
+        factory_document_preferences()
     } else if has_doc {
         app.session.execute("document.preferences", &json!({})).unwrap_or_default()
     } else {
@@ -830,6 +827,10 @@ pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<Stri
     document_preference_fields(&mut f, &doc);
     if !has_doc {
         f["defaults"] = json!(true);
+        // OK saves only the fields that differ from the ones these values show.
+        if !factory {
+            f["defaults.opened"] = doc;
+        }
     } else if !factory {
         let words = app.session.execute("spelling.words", &json!({})).unwrap_or_default();
         f["userWords"] = json!(words.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default());
@@ -880,9 +881,18 @@ pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<Stri
     draft.fields
 }
 
+/// The factory document settings, in `document.preferences` form, as Reset Section shows them: a new document's
+/// without a preset, in the factory units.
+pub(crate) fn factory_document_preferences() -> Value {
+    let du = designcraft_engine::Prefs::default().default_units;
+    let mut settings = designcraft_doc::DocSettings { horizontal_units: du.horizontal_units, ..designcraft_doc::DocSettings::default() };
+    du.apply(&mut settings, false);
+    serde_json::to_value(settings).unwrap_or_default()
+}
+
 /// The Preferences fields of the document settings `doc` (in `document.preferences` form), its measures in its own
 /// horizontal unit.
-fn document_preference_fields(f: &mut Value, doc: &Value) {
+pub(crate) fn document_preference_fields(f: &mut Value, doc: &Value) {
     let units: designcraft_geom::Unit = serde_json::from_value(doc["horizontalUnits"].clone()).unwrap_or_default();
     f["horizontalUnits"] = doc["horizontalUnits"].clone();
     f["rulerOrigin"] = doc["rulerOrigin"].clone();
@@ -1573,8 +1583,6 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     })
 }
 
-/// `links.editOriginal` (the linked file in its default application) or, with `reveal`, `links.reveal` (the file in
-/// the file manager), for asset `asset` or else the selected placed image's.
 /// `window.preferences`: the interface keys Preferences holds that have no command of their own. Every key is
 /// checked before any is set, so a refused call changes nothing.
 fn set_interface_preferences(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
@@ -1617,6 +1625,8 @@ fn set_interface_preferences(app: &mut DesignApp, p: &Value) -> Result<Value, St
     }))
 }
 
+/// `links.editOriginal` (the linked file in its default application) or, with `reveal`, `links.reveal` (the file in
+/// the file manager), for asset `asset` or else the selected placed image's.
 fn open_link(app: &mut DesignApp, p: &Value, reveal: bool) -> Result<Value, String> {
     let cmd = if reveal { "links.reveal" } else { "links.editOriginal" };
     let st = app.session.active().ok_or_else(|| format!("{cmd}: no document is open"))?;

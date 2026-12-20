@@ -46,6 +46,19 @@ pub(crate) struct Section {
     pub shown: fn(&DesignApp, &Dialog) -> bool,
 }
 
+impl Section {
+    /// Whether Reset Section on this page sets the draft key `key` back.
+    pub fn owns(&self, key: &str) -> bool {
+        self.fields.iter().any(|&field| key == field || (field.ends_with('.') && key.starts_with(field)))
+    }
+}
+
+/// The draft key that says Reset Section ran on page `page`: with no document open, OK saves that page's untouched
+/// new-document settings as the factory ones, and an untouched Show CJK or Right-to-Left Features follows the language.
+pub(crate) fn reset_key(page: &str) -> String {
+    format!("reset.{page}")
+}
+
 /// Where a draft's values come from: the app as it is, or the factory values (Reset Section).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Source {
@@ -462,13 +475,13 @@ impl PreferencesModel for Host<'_> {
         else {
             return;
         };
-        let owned = |key: &str| section.fields.iter().any(|&field| key == field || (field.ends_with('.') && key.starts_with(field)));
         let factory = crate::menus::run::preferences_draft(self.app, Source::Defaults);
         for (key, value) in factory {
-            if owned(&key) {
+            if section.owns(&key) {
                 self.d.fields.insert(key, value);
             }
         }
+        self.d.fields.insert(reset_key(page), json!(true));
         let said = crate::i18n::tr(&self.app.ui.language, "{page} reset to defaults. Press OK to keep it.");
         self.announcement = Some(said.replace("{page}", &label));
     }
@@ -1317,6 +1330,24 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().session.doc().unwrap().doc.settings.grid.subdivisions, factory, "Grids are factory");
         assert_eq!(h.state().session.prefs.scale_strokes, scale, "General keeps the change");
+    }
+
+    /// Reset Section on Type puts Show CJK Features back to following the interface language, not to a saved choice
+    /// that happens to match the language now.
+    #[test]
+    fn reset_section_on_type_follows_the_language_again() {
+        let mut app = with_preferences("type");
+        app.ui.language = "en".into();
+        app.run("prefs.set", json!({"cjkFeatures": true})).unwrap();
+        app.run("app.preferences", json!({"section": "type"})).unwrap();
+        let mut h = open(app);
+        assert!(dialog(&h).b("cjkFeatures"), "the saved choice shows");
+        h.get_by_role_and_label(Role::Button, "Reset Section").scroll_to_me();
+        steps(&mut h, 2);
+        click(&mut h, Role::Button, "Reset Section");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.prefs.cjk_features, None, "follows the language");
     }
 
     /// Quick Apply's lists have a page of their own, not the Interface page; OK saves a toggled one.

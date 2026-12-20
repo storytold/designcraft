@@ -103,8 +103,9 @@ pub fn start() {
                     app.ui.theme = theme_stored.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
                     app.ui.theme.theme_migrated = true;
                     // Stored interface preferences that couldn't be read in full are kept until the next real
-                    // change, as the desktop keeps `ui.json`: the baseline is then what was loaded, not the text.
-                    let ui_sync = PrefsSync::new(if ui_intact { ui_stored } else { serde_json::to_string(&app.ui).ok() });
+                    // change, as the desktop keeps `ui.json`: the baseline is then what was loaded, taken once the
+                    // first passes have settled it (the theme sets the brightness), not the text.
+                    let ui_sync = PrefsSync::new(if ui_intact { ui_stored } else { None });
 
                     // The craft UI framework's runtime, before the context's first pass (it refuses to install inside
                     // one): the whole interface is the framework's, in the browser as on the desktop.
@@ -120,6 +121,8 @@ pub fn start() {
                         graphics: creator_graphics,
                         prefs_sync,
                         ui_sync,
+                        ui_baseline_due: !ui_intact,
+                        drawn: false,
                         theme_stored,
                     }))
                 }),
@@ -410,6 +413,11 @@ struct WebShell {
     prefs_sync: PrefsSync,
     /// Writes the interface preferences to local storage when they change.
     ui_sync: PrefsSync,
+    /// The stored interface preferences couldn't be read in full: the first check after a drawn pass takes the
+    /// interface as it is for what is stored, without writing it.
+    ui_baseline_due: bool,
+    /// A UI pass has run.
+    drawn: bool,
     /// The interface theme choice as last written to local storage.
     theme_stored: Option<String>,
 }
@@ -473,8 +481,15 @@ impl eframe::App for WebShell {
                     pending = true;
                 }
             }
-            if let Some(json) = self.ui_sync.changed(&self.app.ui) {
-                if write_local(prefs_store::UI_KEY, &json, "interface preferences") {
+            // While Preferences is open its live preview (the language) isn't saved; the check after it closes saves
+            // what OK kept.
+            let previewing = self.app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences");
+            if !previewing
+                && (self.drawn || !self.ui_baseline_due)
+                && let Some(json) = self.ui_sync.changed(&self.app.ui)
+            {
+                // The baseline is counted as stored without a write.
+                if std::mem::take(&mut self.ui_baseline_due) || write_local(prefs_store::UI_KEY, &json, "interface preferences") {
                     self.ui_sync.stored(json);
                 } else {
                     pending = true;
@@ -509,6 +524,7 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _ = self.graphics.run_if_healthy(|| self.app.ui(ui));
+        self.drawn = true;
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

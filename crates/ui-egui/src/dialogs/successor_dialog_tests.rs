@@ -703,6 +703,36 @@ fn preferences_form_with_no_document_sets_the_grids_and_guide_colours_of_new_doc
     assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "the new document starts with them");
 }
 
+/// A no-document Preferences draft that names only some fields (as `ui.dialog.open` makes one) saves those and keeps
+/// the other saved new-document defaults: a Subdivisions change keeps a saved grid colour, and a Start change alone is
+/// taken without the Relative To it doesn't name.
+#[test]
+fn preferences_with_no_document_save_only_the_fields_a_draft_names() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    let factory = designcraft_doc::DocSettings::default();
+    let color = [10u8, 120, 30];
+    assert_ne!(color, factory.grid.color);
+    app.run("prefs.set", json!({"documentDefaults": {"grid": {"color": color}}})).unwrap();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    for (draft, what) in [
+        (json!({"defaults": true, "section": "grids", "grid.subdivisions": subdivisions}), "subdivisions"),
+        (json!({"defaults": true, "section": "grids", "bg.start": "4p0"}), "start"),
+    ] {
+        h.state_mut().ui.dialog = Some(Dialog::new("preferences", draft));
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "accepted: {what}");
+    }
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.subdivisions, subdivisions, "the named field is saved");
+    assert_eq!(st.grid.color, color, "the saved colour the draft doesn't name stays");
+    assert_ne!(st.baseline_grid.start, factory.baseline_grid.start, "Start is saved");
+    assert_eq!(st.baseline_grid.relative_to, factory.baseline_grid.relative_to);
+}
+
 /// Successor of `file_handling_shows_the_recent_items_count_as_a_whole_number`: File Handling shows the number of recent items
 /// as 20, without a decimal.
 #[test]
