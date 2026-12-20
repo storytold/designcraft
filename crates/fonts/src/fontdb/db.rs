@@ -159,9 +159,16 @@ impl FontDb {
     }
 
     /// Add a user font (TTF/OTF/TTC bytes). Returns the number of faces added (0 if unparseable or
-    /// every face was already present).
+    /// every face was already present). The faces added are listed in the catalog too, so the font
+    /// pickers offer them.
     pub fn add_font(&self, bytes: Vec<u8>) -> usize {
-        self.add_faces(bytes, FontSource::Memory)
+        let added = self.add_faces(bytes.clone(), FontSource::Memory);
+        if added > 0
+            && let Err(e) = self.catalog.add_bytes(bytes, Source::User, &craft_font_catalog::Limits::default())
+        {
+            log::warn!("an added font isn't listed in the font menus: {e}");
+        }
+        added
     }
 
     /// Add the faces of a font file from `source` to the shared fonts, skipping the family and
