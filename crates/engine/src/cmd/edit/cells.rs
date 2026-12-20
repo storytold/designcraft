@@ -79,9 +79,14 @@ pub(super) fn check_fit(table: &Table, r0: usize, c0: usize, rows: usize, cols: 
 }
 
 fn fit_refusal(rows: &str, cols: &str, a: usize, b: usize) -> crate::EngineError {
-    bad(format!(
+    refuse(format!(
         "the copied data needs {rows} rows and {cols} columns from the selected cell; the table has {a} rows and {b} columns there. Insert rows or columns first."
     ))
+}
+
+/// A paste the user asked for that can't be done: the message is for the user, not a parameter error.
+fn refuse(msg: impl Into<String>) -> crate::EngineError {
+    crate::EngineError::Other(msg.into())
 }
 
 fn target_table<'a>(s: &'a Session, target: &CellTarget) -> Result<&'a Table> {
@@ -202,12 +207,12 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
         let graphic = t.cell(target.r0, target.c0).is_some_and(|c| c.graphic.is_some());
         (t.nrows().saturating_sub(target.r0), t.ncols().saturating_sub(target.c0), graphic)
     };
-    // One past the room left, so a grid too big is still seen as too big.
-    let grid = grid_from_text(&text, free_rows.saturating_add(1), free_cols.saturating_add(1))?;
+    // Two past the room left: a grid one too big is read whole, and its size is told exactly.
+    let grid = grid_from_text(&text, free_rows.saturating_add(2), free_cols.saturating_add(2))?;
     let (rows, cols) = (grid.len(), grid.first().map_or(0, Vec::len));
-    // The grid was read only to one past the room left, so its true size may be larger.
+    // The grid was read only to two past the room left, so at that size its true size may be larger.
     if rows > free_rows || cols > free_cols {
-        let shown = |n: usize, room: usize| if n > room { format!("more than {room}") } else { n.to_string() };
+        let shown = |n: usize, room: usize| if n > room + 1 { format!("more than {}", room + 1) } else { n.to_string() };
         return Err(fit_refusal(&shown(rows, free_rows), &shown(cols, free_cols), free_rows, free_cols));
     }
     if rows == 1 && cols == 1 && anchor_graphic {
@@ -229,10 +234,10 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         let sel = &s.doc()?.selection;
         // Selected cells that no longer name a table cell: refused, not pasted at the caret.
         if sel.cells.is_some() {
-            return Err(bad("the selected cells are gone; select them again"));
+            return Err(refuse("the selected cells are gone; select them again"));
         }
         let in_cell = sel.text.and_then(|t| t.cell).is_some_and(|c| c.footnote_id().is_none());
-        return if in_cell { Err(bad(NO_NESTED_TABLES)) } else { Ok(None) };
+        return if in_cell { Err(refuse(NO_NESTED_TABLES)) } else { Ok(None) };
     };
     let Some(copy) = super::lone_table(slice) else { return Ok(None) };
     let (rows, cols) = (copy.nrows(), copy.ncols());

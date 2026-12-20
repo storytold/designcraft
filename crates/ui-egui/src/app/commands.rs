@@ -76,7 +76,13 @@ impl DesignApp {
             self.ui.status.clear();
         }
         match &r {
-            Err(e) => self.status(e.clone()),
+            Err(e) => {
+                self.status(e.clone());
+                // A refused paste happens away from the keyboard focus: say it aloud too.
+                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") {
+                    self.ui.status_announce = Some(e.clone());
+                }
+            }
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
