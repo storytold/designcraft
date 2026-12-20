@@ -50,6 +50,14 @@ impl Exporter<'_> {
         }
         let story = it.text_frame().map(|t| t.story);
         let figure = !it.alt_text.is_empty() || matches!(it.content, Content::Graphic(_)) || it.has_nested_items();
+        if !on_parent && !figure && !it.export_options.artifact && it.is_group() {
+            // A plain group only gathers objects: its text stays readable and its graphics stay
+            // figures, each tagged as if it stood on the spread.
+            let outer = std::mem::replace(&mut self.tag_through, true);
+            self.item(s, it, parent, page);
+            self.tag_through = outer;
+            return;
+        }
         if on_parent || it.export_options.artifact || (story.is_none() && !figure) {
             // Page furniture and decoration.
             let kind = if on_parent { ArtifactType::Page } else { ArtifactType::Other };
@@ -369,9 +377,15 @@ impl Exporter<'_> {
 
     fn draw_group_children(&mut self, s: &mut Surface, it: &Item, xf: Affine, page: Option<usize>) {
         let pushes = Self::push_group(s, it.opacity, it.blend) + Self::push_isolation(s, it);
+        let through = std::mem::take(&mut self.tag_through);
         for child in drawn_children(it) {
-            self.item(s, child, xf, page);
+            if through {
+                self.top_item(s, child, xf, page, false);
+            } else {
+                self.item(s, child, xf, page);
+            }
         }
+        self.tag_through = through;
         for _ in 0..pushes {
             s.pop();
         }
