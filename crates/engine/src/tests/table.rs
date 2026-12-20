@@ -3417,6 +3417,41 @@ fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count()
 }
 
 #[test]
+fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // 250 rows of 1000 columns fill the cell limit; at one column a header row fits.
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 247);
+        t.insert_cols(0, 997, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!(t.nrows() * t.ncols(), designcraft_doc::MAX_TABLE_CELLS);
+    s.execute("table.options", &json!({"table": tid, "columns": 1, "headerRows": 1})).unwrap();
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!((t.ncols(), t.header_rows()), (1, 1));
+    assert!(t.nrows() > 250, "the header row was added");
+
+    // 2500 rows of 100 columns, halved in width: 125,050 cells at the end.
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 2497);
+        t.insert_cols(0, 97, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": 50})).unwrap();
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!((t.ncols(), t.header_rows()), (50, 1));
+    assert!(t.nrows() > 2500, "the header row was added");
+}
+
+#[test]
 fn an_unchanged_caption_edit_on_a_nested_table_adds_no_undo_step() {
     let (mut s, _, _) = session_with_frame();
     s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
