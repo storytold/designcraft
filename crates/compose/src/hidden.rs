@@ -110,6 +110,10 @@ const POINT_SPACING: f64 = 0.3;
 /// about 0.36 em).
 const POINT_WIDTH: f64 = 0.4;
 
+/// How far above its baseline the middle of a mark's ink sits, in ems (about half the x-height,
+/// where the space dot is).
+pub const MARK_MIDDLE_EM: f64 = 0.25;
+
 /// One mark in frame inner space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HiddenMark {
@@ -236,10 +240,12 @@ pub fn frame_marks(text: &str, ft: &FrameText) -> Vec<HiddenMark> {
         for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
             if let Some(cf) = c.text.frames.first() {
                 // Through the cell's text transform, so turned text keeps its marks; the mark glyphs stay upright.
-                // The advance stays horizontal, so it is centred on where the turned advance's middle lands.
+                // The upright mark is centred on where the middle of the turned mark lands: half way along its
+                // advance, MARK_MIDDLE_EM up from its baseline.
                 out.extend(frame_marks(&c.source, cf).into_iter().map(|m| {
-                    let p = c.text_xf() * designcraft_geom::Point::new(m.x + m.adv / 2.0, m.baseline);
-                    HiddenMark { x: p.x - m.adv / 2.0, baseline: p.y, ..m }
+                    let rise = MARK_MIDDLE_EM * m.em;
+                    let p = c.text_xf() * designcraft_geom::Point::new(m.x + m.adv / 2.0, m.baseline - rise);
+                    HiddenMark { x: p.x - m.adv / 2.0, baseline: p.y + rise, ..m }
                 }));
             }
         }

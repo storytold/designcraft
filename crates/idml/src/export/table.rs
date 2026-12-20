@@ -11,12 +11,9 @@ impl<'a> Ex<'a> {
             el.set(&format!("{prefix}StrokeGapColor"), self.sw(&s.gap_color));
             el.set(&format!("{prefix}StrokeGapTint"), tint_value(s.gap_tint));
         }
-        if s.overprint {
-            el.set(&format!("{prefix}StrokeOverprint"), "true");
-        }
-        if s.gap_overprint {
-            el.set(&format!("{prefix}StrokeGapOverprint"), "true");
-        }
+        // Written off too, so a cell's or table's own stroke overrides a style that turns overprint on.
+        el.set(&format!("{prefix}StrokeOverprint"), bool_s(s.overprint));
+        el.set(&format!("{prefix}StrokeGapOverprint"), bool_s(s.gap_overprint));
     }
 
     /// A cell's diagonal lines, Diagonal In Front and their stroke, when they are not the defaults.

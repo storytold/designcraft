@@ -2927,28 +2927,31 @@ mod height_tests {
         assert!(container.rect.contains(caret) && b.contains(caret), "caret {caret:?} outside {b:?}");
     }
 
-    /// In a cell turned 90 each space mark is centred on where its space is drawn, which runs
-    /// down the cell.
+    /// In a turned cell each upright space mark is centred on where its space is drawn: the
+    /// middle of its advance, raised to the middle of the mark along the text's own up.
     #[test]
     fn a_turned_cell_s_space_marks_are_centred_on_their_spaces() {
-        use crate::hidden::{MarkKind, frame_marks};
-        let mut table = single_table(text_cell("a b c", 4.0));
-        table.cells[0].rotation = 90.0;
-        let cs = compose_table(table, 400.0);
-        let cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
-        let marks = frame_marks("\u{FFFC}", &cs.frames[0]);
-        let dots: Vec<_> = marks.iter().filter(|m| m.kind == MarkKind::Dot).collect();
-        assert_eq!(dots.len(), 2, "{marks:?}");
-        for d in dots {
-            let (l, g) = cell.text.frames[0]
-                .lines
-                .iter()
-                .find_map(|l| l.glyphs.iter().find(|g| g.byte == d.byte && g.len > 0).map(|g| (l, g)))
-                .expect("the space's glyph");
-            assert!(g.adv > 0.0, "{g:?}");
-            let drawn = cell.text_xf() * Point::new(g.x + g.adv / 2.0, l.baseline + g.y);
-            let mid = Point::new(d.x + d.adv / 2.0, d.baseline);
-            assert!((mid - drawn).hypot() < 1e-6, "the mark's middle {mid:?} is off its space's middle {drawn:?}");
+        use crate::hidden::{MARK_MIDDLE_EM, MarkKind, frame_marks};
+        for rotation in [90.0, 180.0, 270.0] {
+            let mut table = single_table(text_cell("a b c", 4.0));
+            table.cells[0].rotation = rotation;
+            let cs = compose_table(table, 400.0);
+            let cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
+            let marks = frame_marks("\u{FFFC}", &cs.frames[0]);
+            let dots: Vec<_> = marks.iter().filter(|m| m.kind == MarkKind::Dot).collect();
+            assert_eq!(dots.len(), 2, "{marks:?}");
+            for d in dots {
+                let (l, g) = cell.text.frames[0]
+                    .lines
+                    .iter()
+                    .find_map(|l| l.glyphs.iter().find(|g| g.byte == d.byte && g.len > 0).map(|g| (l, g)))
+                    .expect("the space's glyph");
+                assert!(g.adv > 0.0, "{g:?}");
+                let rise = MARK_MIDDLE_EM * d.em;
+                let drawn = cell.text_xf() * Point::new(g.x + g.adv / 2.0, l.baseline + g.y - rise);
+                let mid = Point::new(d.x + d.adv / 2.0, d.baseline - rise);
+                assert!((mid - drawn).hypot() < 1e-6, "turned {rotation}: the mark's middle {mid:?} is off its space's middle {drawn:?}");
+            }
         }
     }
 

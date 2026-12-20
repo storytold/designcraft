@@ -26,7 +26,7 @@ use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
 use designcraft_render::{EdgeLine, EdgeMark};
 
 use super::read::Reader;
-use super::text::{range, read_styles, story_in, story_out, text_nodes, within};
+use super::text::{range, read_styles, story_in, story_out, text_parts, within};
 use super::write::{Writer, subpaths};
 use crate::cmd::table::{MAX_TRACK, MIN_TRACK, composed_row_heights};
 
@@ -190,12 +190,19 @@ pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Nod
         if let Some(g) = &c.graphic {
             nodes.extend(cell_graphic(w, g, c.clip, xf));
         } else if let Some(cft) = c.text.frames.first() {
-            let text = text_nodes(w, &c.text, cft, xf * c.text_xf());
-            // Clip Contents to Cell: the text is cut at the cell's edges, as on screen.
-            if c.clip_contents && !text.is_empty() {
-                nodes.push(clipped_to(w, c.rect, xf, text));
+            let (tables, glyphs) = text_parts(w, &c.text, cft, xf * c.text_xf());
+            // Clip Contents to Cell: the text is cut at the cell's edges, as on screen. Nested tables are cut there
+            // either way, as the renderer cuts them.
+            if c.clip_contents {
+                let all: Vec<co::Node> = tables.into_iter().chain(glyphs).collect();
+                if !all.is_empty() {
+                    nodes.push(clipped_to(w, c.rect, xf, all));
+                }
             } else {
-                nodes.extend(text);
+                if !tables.is_empty() {
+                    nodes.push(clipped_to(w, c.rect, xf, tables));
+                }
+                nodes.extend(glyphs);
             }
         }
         if c.diagonals_in_front {

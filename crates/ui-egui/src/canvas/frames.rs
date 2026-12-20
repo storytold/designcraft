@@ -165,7 +165,8 @@ fn any_overset_cell(ft: &compose::FrameText) -> bool {
 fn overset_cell_dots(painter: &egui::Painter, xf: &Xf, ft: &compose::FrameText, m: Affine) {
     for c in ft.tables.iter().flat_map(|t| &t.cells) {
         if c.overset {
-            painter.circle_filled(inside_corner(xf, m, c.rect), 2.5, super::marks::OVERSET);
+            let (centre, radius) = overset_dot(xf, m, c.rect);
+            painter.circle_filled(centre, radius, super::marks::OVERSET);
         }
         if let Some(nested) = c.text.frames.first() {
             let inside = super::text_overlay::clipped(painter, xf, m, Some(c.rect));
@@ -174,14 +175,17 @@ fn overset_cell_dots(painter: &egui::Painter, xf: &Xf, ft: &compose::FrameText, 
     }
 }
 
-/// The point 5 screen points in from both edges at `r`'s bottom-right corner, with `r` drawn
-/// through `m` and the view, rotated or not. A side shorter than 10 points puts it at that side's middle, so
-/// it stays in the cell.
-fn inside_corner(xf: &Xf, m: Affine, r: DRect) -> Pos2 {
+/// The overset dot of cell rectangle `r`, drawn through `m` and the view, rotated or not: its centre 5 screen
+/// points in from both edges at the bottom-right corner, and a radius of 2.5. In a cell less than 10 points
+/// across on screen the centre sits at the middle of that side and the radius shrinks to fit, down to 1 so
+/// the dot still shows.
+fn overset_dot(xf: &Xf, m: Affine, r: DRect) -> (Pos2, f32) {
     let at = |x: f64, y: f64| xf.to_screen(m * Point::new(x, y));
     let corner = at(r.x1, r.y1);
+    let (along, up) = (at(r.x0, r.y1) - corner, at(r.x1, r.y0) - corner);
     let inset = |side: egui::Vec2| side.normalized() * (side.length() / 2.0).min(5.0);
-    corner + inset(at(r.x0, r.y1) - corner) + inset(at(r.x1, r.y0) - corner)
+    let radius = (along.length().min(up.length()) / 2.0).clamp(1.0, 2.5);
+    (corner + inset(along) + inset(up), radius)
 }
 
 /// How far, in screen points, an object's edges and port marks paint past its bounds: the 8.5 pt
@@ -1115,17 +1119,18 @@ mod tests {
 
     use super::*;
 
-    /// The overset dot of a cell smaller than its inset on screen still sits inside the cell, at
-    /// any view turn.
+    /// The overset dot of a cell smaller than the dot's inset on screen still paints inside the
+    /// cell, at any view turn.
     #[test]
     fn the_overset_dot_stays_inside_a_tiny_cell() {
         let cell = DRect::new(100.0, 100.0, 140.0, 103.0);
         for rot in 0..4 {
             let xf = Xf { min: Pos2::ZERO, origin: Point::new(0.0, 0.0), zoom: 1.0, rot, pivot: pos2(400.0, 300.0) };
-            let dot = inside_corner(&xf, Affine::IDENTITY, cell);
+            let (dot, radius) = overset_dot(&xf, Affine::IDENTITY, cell);
             let corners = [(cell.x0, cell.y0), (cell.x1, cell.y1)].map(|(x, y)| xf.to_screen(Point::new(x, y)));
-            let screen = egui::Rect::from_two_pos(corners[0], corners[1]);
-            assert!(screen.contains(dot), "turn {rot}: the dot {dot:?} is outside the cell {screen:?}");
+            let screen = egui::Rect::from_two_pos(corners[0], corners[1]).expand(1e-3);
+            assert!(radius > 0.0, "turn {rot}: the dot shows");
+            assert!(screen.shrink(radius).contains(dot), "turn {rot}: the dot at {dot:?}, radius {radius}, paints outside the cell {screen:?}");
         }
     }
 
@@ -1179,7 +1184,7 @@ mod tests {
             let (a, _) = item_canvas_xf(doc, &layout, fid).unwrap();
             let cs = app.session.cache.get(doc, sid, None);
             let r = cs.frame(fid).unwrap().tables[0].cells[0].rect;
-            inside_corner(&xf, a * doc.text_xf(doc.item(fid).unwrap()), r)
+            overset_dot(&xf, a * doc.text_xf(doc.item(fid).unwrap()), r).0
         };
         let red = |h: &mut Harness<'_, DesignApp>| {
             let img = h.render().expect("render UI screenshot");
