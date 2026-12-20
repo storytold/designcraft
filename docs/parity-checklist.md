@@ -175,6 +175,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Fill, stroke, colour | Appearance of Black prefs | P1 | D |
 | Effects & transparency | Opacity & blend modes | P0 | D |
 | Effects & transparency | Isolate Blending / Knockout Group | P2 | D |
+| Effects & transparency | Stroke, fill, text and graphic levels | P1 | D |
 | Effects & transparency | Drop Shadow | P1 | D |
 | Effects & transparency | Inner Shadow, Outer Glow, Inner Glow, Bevel, Satin | P2 | D |
 | Effects & transparency | Basic/Directional/Gradient Feather | P2 | D |

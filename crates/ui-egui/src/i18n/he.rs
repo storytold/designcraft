@@ -144,6 +144,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Lock", "נעילה"),
     ("Hide", "הסתרה"),
     ("Effects", "אפקטים"),
+    ("Clear Effects", "נקה אפקטים"),
     ("Fitting", "התאמה"),
     ("Text Frame Options…", "אפשרויות מסגרת טקסט…"),
     ("Insert Table…", "הוספת טבלה…"),
