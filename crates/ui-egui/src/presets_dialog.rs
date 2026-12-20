@@ -580,8 +580,9 @@ fn pending_delete(d: &Dialog, kind: &str) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// Asks before user presets are deleted, over the manager: `Some(true)` for Delete, `Some(false)` for Cancel or
-/// Escape (the framework gives the focus back to the list), `None` while it stays open.
+/// Asks before user presets are deleted, over the manager: `Some(true)` for Delete, `Some(false)` for Cancel, Enter or
+/// Escape, `None` while it stays open. Cancel is the default button, so it takes the focus when the question opens and
+/// no key press deletes what can't be undone.
 fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String]) -> Option<bool> {
     use craft_ui_panels::dialog::Dialog as FrameworkDialog;
     use craft_ui_panels::sections::{DialogRole, FooterButton};
@@ -595,7 +596,7 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
     };
     let shown = egui::Area::new(egui::Id::unique("designcraft_presets_delete").with(opening)).order(egui::Order::Foreground).show(ctx, |ui| {
         FrameworkDialog::new(tr("Delete Presets"))
-            .buttons([FooterButton::new(tr("Delete"), DialogRole::Destructive), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
+            .buttons([FooterButton::new(tr("Delete"), DialogRole::Destructive), FooterButton::new(tr("Cancel"), DialogRole::Accept)])
             .show(ui, |ui, _| {
                 Text::new(question.clone()).show(ui);
             })
@@ -815,6 +816,21 @@ mod tests {
         assert!(kit::shows(&h, "Delete Presets"), "the confirmation is open");
         kit::click(&mut h, &[Role::Button], "Cancel", 0);
         kit::steps(&mut h, 3);
+        assert!(row(&h, "A").is_focused(), "the row has the focus again");
+    }
+
+    #[test]
+    fn the_delete_confirmation_opens_on_cancel_and_escape_cancels_it() {
+        let mut h = manager("A");
+        row(&h, "A").focus();
+        kit::steps(&mut h, 2);
+        kit::key(&mut h, Key::Delete, Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        let cancel = h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Cancel")).last().expect("the Cancel button");
+        assert!(cancel.is_focused(), "Cancel has the focus");
+        kit::key(&mut h, Key::Escape, Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, "Delete Presets"), "the confirmation is closed");
         assert!(row(&h, "A").is_focused(), "the row has the focus again");
     }
 }
