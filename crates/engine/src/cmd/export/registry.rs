@@ -3,7 +3,7 @@ use super::images::{export_jpeg, export_png};
 use super::pdf::export_pdf;
 use super::settings::from_params;
 use super::{CommandSpec, Result, Session, Value, bad, cmd, has_doc, json, str_param};
-use designcraft_doc::OutputKind;
+use designcraft_doc::{OutputKind, OutputParams};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "{path?, pages?: \"1-3,5\" | [1,3] (1-based positions: \"1\" is the first page, which ui.render and app.export take as page 0; default all), flatten?: high|medium|low|ppi (Transparency Flattener: spreads with transparency are rasterised; with standard x1a, the resolution complex transparent regions are rasterized at: high 300, medium 150, low 72, default 300), spreads?: bool, fullScreen?: bool, bookmarksPanel?: bool, pageLayout?: single|continuous|twoUp|twoUpCover|twoUpContinuous, view?: fitPage|fitWidth|actual, advanceSeconds?: number (interactive PDF), bleed?: bool (document bleed), marks?: bool | {crop?, bleed?, pageInfo?, weight?, offset?}, standard?: \"none\"|\"x4\"|\"x1a\"|\"a2b\" (x1a: PDF/X-1a:2003, the PDF/X-4 file flattened in its inks by craft-prepress: no transparency, only CMYK, gray and spot color), compressImages?: bool (legacy: colour and grey classes whose compression is auto are JPEG, at their quality when they name one, else 90; never a CMYK raster), compression?: {color?, gray?: {downsample?: none|bicubic|average|subsample, ppi?: 9–2400 (target), abovePpi?: 9–2400 (images above it are downsampled; default 1.5× ppi), compression?: auto|zip|jpeg (auto: a JPEG stays JPEG, other images lossless), quality?: maximum|high|medium|low|minimum (JPEG 95|80|60|40|20)}, mono?: {downsample?, ppi?, abovePpi?, compression?: zip (monochrome images are always written lossless, including a black-and-white JPEG the class downsamples)}, compressText?: bool (default true)} (Compression, craft-pdf's settings model; default no downsampling, auto; jpeg2000, none and the CCITT and run-length codecs are refused; the effective resolution is pixels over the widest width the image is drawn at; a JPEG is re-encoded only when downsampled or converted into the Output destination; a CMYK raster (a placed CMYK TIFF, Photoshop file or JPEG, or an image converted into the destination) is written as CMYK JPEG when it is opaque and the colour class's compression is jpeg, or auto with a JPEG source, else lossless, and a CMYK JPEG neither downsampled nor converted into another profile is passed through; transparent and monochrome images stay lossless), output?: {conversion?: none|destination|preserveNumbers (destination: RGB becomes the destination CMYK, and working-space CMYK is converted when the destination is another profile, and a CMYK JPEG with its own CMYK profile is converted from it unless it is the destination; preserveNumbers keeps CMYK numbers; rendering intent and black point compensation from color.settings), destination?: a CMYK profile name from color.settings (default, or \"Document CMYK\": the working CMYK; load a file with color.loadProfile first), or \"sRGB IEC61966-2.1\" (either conversion: colours, spot colours, CMYK images, gradients and blending in sRGB, with no CMYK and no CMYK profile in the file, except what placed PDF and SVG content brings, which keeps its own colours; left out with a warning in PDF/X)} (Output, craft-pdf's settings model; a converting export blends in the destination and, in PDF/X, names it as the output intent; PDF/A stays RGB; profiles, outputIntent, outputCondition, outputConditionId, registry and trapped are refused unless left at their defaults), tagged?: bool (structure tree: stories as paragraphs, figures with alt text), media?: bool (interactive: embed placed video and sound), title?, author?, created?: int (creation date in Unix seconds; default now, for reproducible files), preset?: name (a built-in PDF preset, see file.pdfPresets, matched without case: its settings, under the keys given here), useDocumentSettings?: bool (the PDF export settings stored with the document, see document.outputSettings, under the keys given here; none stored: none; not with preset)} → {path, bytes, pages, warnings} (no path: {base64, …})",
         has_doc, export_pdf),
         cmd!(
-            "document.outputSettings",
+            on_document_change(output_settings_unchanged) "document.outputSettings",
             "Document Output Settings",
             [],
             None,
@@ -73,9 +73,17 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// `document.outputSettings`: the stored settings of `kind`, set, cleared or queried; a change is
-/// one undo step, and setting the stored value again changes nothing.
-fn output_settings(s: &mut Session, p: &Value) -> Result<Value> {
+/// What `document.outputSettings` asks for.
+struct OutputSettingsPlan {
+    kind: OutputKind,
+    /// The settings stored now.
+    current: Option<OutputParams>,
+    /// The settings to store: `None` for a query, `Some(None)` to remove them. Settings with no members remove them, as
+    /// nothing is left to store.
+    new: Option<Option<OutputParams>>,
+}
+
+fn output_settings_plan(s: &Session, p: &Value) -> Result<OutputSettingsPlan> {
     const ID: &str = "document.outputSettings";
     let kind = str_param(p, "kind").and_then(OutputKind::parse).ok_or_else(|| bad(ID, "`kind`: pdfExport or print"))?;
     let settings = p.get("settings").filter(|v| !v.is_null());
@@ -87,10 +95,32 @@ fn output_settings(s: &mut Session, p: &Value) -> Result<Value> {
     let current = s.doc()?.doc.settings.output.get(kind).cloned();
     let new = match (settings, clear) {
         (Some(_), true) => return Err(bad(ID, "choose `settings` or `clear`")),
-        (Some(v), false) => Some(from_params(kind, ID, v)?),
-        (None, true) => None,
-        (None, false) => return Ok(json!({"kind": kind.id(), "settings": current.map(|c| Value::Object(c.0))})),
+        (Some(v), false) => Some(Some(from_params(kind, ID, v)?).filter(|o| !o.is_empty())),
+        (None, true) => Some(None),
+        (None, false) => None,
     };
+    Ok(OutputSettingsPlan { kind, current, new })
+}
+
+fn output_settings_result(kind: OutputKind, settings: Option<OutputParams>) -> Value {
+    json!({"kind": kind.id(), "settings": settings.map(|o| Value::Object(o.0))})
+}
+
+/// A query, or settings equal to those stored: answered before the edit lifecycle, so it neither ends a data
+/// merge preview nor records an undo step.
+fn output_settings_unchanged(s: &Session, p: &Value) -> Option<Value> {
+    let OutputSettingsPlan { kind, current, new } = output_settings_plan(s, p).ok()?;
+    match new {
+        Some(new) if new != current => None,
+        _ => Some(output_settings_result(kind, current)),
+    }
+}
+
+/// `document.outputSettings`: the stored settings of `kind`, set, cleared or queried; a change is
+/// one undo step.
+fn output_settings(s: &mut Session, p: &Value) -> Result<Value> {
+    let OutputSettingsPlan { kind, current, new } = output_settings_plan(s, p)?;
+    let Some(new) = new else { return Ok(output_settings_result(kind, current)) };
     if new != current {
         let stored = new.clone();
         s.edit(move |d, _| {
@@ -98,5 +128,5 @@ fn output_settings(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(Value::Null)
         })?;
     }
-    Ok(json!({"kind": kind.id(), "settings": new.map(|n| Value::Object(n.0))}))
+    Ok(output_settings_result(kind, new))
 }

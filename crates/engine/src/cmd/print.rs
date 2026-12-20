@@ -235,9 +235,9 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
 }
 
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
-    let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
     #[cfg(target_arch = "wasm32")]
     {
+        let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
         let page_count = s.doc()?.doc.page_count();
         let opts = super::export::options(p, page_count)?;
         let order = PageOrder::parse(p, opts.spreads)?;
@@ -279,6 +279,8 @@ fn print_with_backend(
 ) -> Result<Value> {
     #[cfg(windows)]
     let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
+    // After the staged settings are taken, so a refused `preset` consumes them too.
+    let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;

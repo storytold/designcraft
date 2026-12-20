@@ -63,3 +63,24 @@ fn settings_the_command_would_refuse_are_not_stored() {
     }
     assert_eq!(s.doc().unwrap().doc, before, "a refused value leaves the document unchanged");
 }
+
+/// A whole-book export merges its chapters, which keeps no tags or standard: a preset exports without its tagging,
+/// and a preset that sets a standard is refused by name unless the call gives the standard.
+#[test]
+fn a_book_of_several_chapters_exports_with_a_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook")})).unwrap();
+    for name in ["a.designcraft", "b.designcraft"] {
+        let path = dir.path().join(name);
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+        s.execute("book.add", &json!({"path": path})).unwrap();
+    }
+    let r = s.execute("book.exportPdf", &json!({"preset": "Desktop Printing"})).unwrap();
+    assert!(r["pages"].as_u64().unwrap() > 1, "both chapters are exported: {r}");
+    let e = s.execute("book.exportPdf", &json!({"preset": "PDF/X-4"})).unwrap_err().to_string();
+    assert!(e.contains("PDF/X-4"), "the refusal names the preset: {e}");
+    s.execute("book.exportPdf", &json!({"preset": "PDF/X-4", "standard": "none"})).unwrap();
+}

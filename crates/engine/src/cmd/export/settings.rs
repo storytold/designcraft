@@ -131,6 +131,41 @@ pub(crate) fn effective_params(s: &Session, id: &str, kind: OutputKind, p: &Valu
 /// Without `preset` and `useDocumentSettings` the result is `p`, so every command behaves as it
 /// did before the stored form existed.
 pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKind, p: &Value) -> Result<Value> {
+    resolve(stored, id, kind, p, |_, _| Ok(()))
+}
+
+/// `book.exportPdf`'s parameters for `p`, see [`effective_params_with`]. When its pages merge several chapters
+/// (`merges`), a preset's `tagged` is left out and a preset that sets a standard is refused unless `p` gives
+/// `standard`, as the Export PDF dialog does for a book: a merged file keeps neither. Keys `p` gives itself are left to
+/// the merge refusal.
+pub(crate) fn book_params(p: &Value, merges: bool) -> Result<Value> {
+    const ID: &str = "book.exportPdf";
+    resolve(Stored::Book, ID, OutputKind::PdfExport, p, |name, base| {
+        if !merges {
+            return Ok(());
+        }
+        base.remove("tagged");
+        match base.get("standard").and_then(Value::as_str) {
+            Some(standard) if standard != "none" && p.get("standard").is_none() => Err(bad(
+                ID,
+                format!(
+                    "preset `{name}` sets standard `{standard}`, which pages merged from several chapters can't keep: export pages of one chapter, or give `standard: \"none\"`"
+                ),
+            )),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// [`effective_params_with`], with `adjust` applied to a preset's settings (named as given) before `p`'s keys merge
+/// over them.
+fn resolve(
+    stored: Stored<'_>,
+    id: &str,
+    kind: OutputKind,
+    p: &Value,
+    adjust: impl FnOnce(&str, &mut Map<String, Value>) -> Result<()>,
+) -> Result<Value> {
     let Value::Object(given) = p else { return Ok(p.clone()) };
     if !given.contains_key("preset") && !given.contains_key("useDocumentSettings") {
         // `pageNumbering` (section-aware page ranges) resolves a string `pages` here too, once it lands.
@@ -139,7 +174,8 @@ pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKi
     let preset = match given.get("preset") {
         None | Some(Value::Null) => None,
         Some(Value::String(name)) => {
-            Some(pdf_preset(name).ok_or_else(|| bad(id, format!("unknown PDF preset `{name}` (one of {})", preset_names())))?)
+            let settings = pdf_preset(name).ok_or_else(|| bad(id, format!("unknown PDF preset `{name}` (one of {})", preset_names())))?;
+            Some((name.as_str(), settings))
         }
         Some(_) => return Err(bad(id, "`preset` must be a preset name")),
     };
@@ -150,7 +186,11 @@ pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKi
     };
     let mut merged = match (preset, use_document) {
         (Some(_), true) => return Err(bad(id, "choose `preset` or `useDocumentSettings`, not both")),
-        (Some(preset), false) => preset.0,
+        (Some((name, preset)), false) => {
+            let mut base = preset.0;
+            adjust(name, &mut base)?;
+            base
+        }
         (None, true) => match stored {
             Stored::Book => return Err(bad(id, "useDocumentSettings needs one document; a book has several")),
             Stored::Document(output) => match output.get(kind) {
@@ -162,11 +202,35 @@ pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKi
     };
     for (k, v) in given {
         if k != "preset" && k != "useDocumentSettings" {
-            merge(&mut merged, k, v);
+            merge_setting(&mut merged, k, v);
         }
     }
     // `pageNumbering` (section-aware page ranges) resolves a string `pages` here, then is removed.
     Ok(Value::Object(merged))
+}
+
+/// The explicit setting `v` at `key` over `base`, as [`merge`] does, with two forms the command reads alike made one
+/// first: `marks: true` is all three marks, so an object merges into them; a compression class given `ppi` without
+/// `abovePpi` takes the command's threshold for that `ppi`, not the base's.
+fn merge_setting(base: &mut Map<String, Value>, key: &str, v: &Value) {
+    match (key, base.get_mut(key), v) {
+        ("marks", Some(marks @ Value::Bool(_)), Value::Object(_)) => {
+            let on = marks.as_bool().unwrap_or(false);
+            *marks = serde_json::json!({"crop": on, "bleed": on, "pageInfo": on});
+        }
+        ("compression", Some(Value::Object(classes)), Value::Object(over)) => {
+            for (class, given) in over {
+                if given.get("ppi").is_some()
+                    && given.get("abovePpi").is_none()
+                    && let Some(Value::Object(c)) = classes.get_mut(class)
+                {
+                    c.remove("abovePpi");
+                }
+            }
+        }
+        _ => {}
+    }
+    merge(base, key, v);
 }
 
 /// `v` at `key` of `base`: an object merges into an object member by member, `null` removes the

@@ -26,7 +26,7 @@ pub(crate) use pdf::{content_warnings, pdf_export};
 pub(crate) use pdf::{flatten_ppi, options, print_pdf};
 pub use presets::{pdf_preset, pdf_presets};
 pub use registry::specs;
-pub(crate) use settings::{Stored, effective_params, effective_params_with};
+pub(crate) use settings::{Stored, book_params, effective_params, effective_params_with};
 
 #[cfg(test)]
 mod text_tests;

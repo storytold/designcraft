@@ -358,6 +358,10 @@ pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bo
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = params.as_object_mut() {
         o.remove("path");
+    }
+    // A preset or the document's stored settings supply these themselves; a default here would override them.
+    let named = params.get("preset").is_some_and(|v| !v.is_null()) || params.get("useDocumentSettings").and_then(Value::as_bool) == Some(true);
+    if let Some(o) = params.as_object_mut().filter(|_| !named) {
         o.entry("bleed").or_insert(json!(true));
         o.entry("tagged").or_insert(json!(true));
         if app.ui.pdf_export.uses_global_flatten() && !app.ui.flattener.is_empty() {
