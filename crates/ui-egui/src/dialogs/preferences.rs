@@ -1386,9 +1386,11 @@ mod tests {
             },
         );
         steps(&mut h, 4);
+        // A row can leave the drawn set once the list scrolls, so each page shows once at one of the two positions.
         for (label, top) in labels.iter().zip(at_top) {
-            let listed = if top > 0 { top } else { h.query_all_by_role_and_label(Role::ListItem, label).count() };
-            assert_eq!(listed, 1, "{label} is listed once");
+            let scrolled = h.query_all_by_role_and_label(Role::ListItem, label).count();
+            assert!(top <= 1 && scrolled <= 1, "{label} is listed at most once ({top} at the top, {scrolled} scrolled)");
+            assert!(top == 1 || scrolled == 1, "{label} is listed");
         }
         event(&mut h, Event::PointerMoved(first));
         event(
