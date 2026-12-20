@@ -16,12 +16,14 @@ pub struct FrameTool {
     /// Gridify: columns and rows (arrow keys while dragging), and the last drawn rect.
     grid: (u32, u32),
     last: Option<(serde_json::Value, Rect)>,
+    /// Selection before `Begin`, so a refused or failed preview never excludes the user's old items.
+    pre_drag_selection: Vec<ItemId>,
 }
 
 impl FrameTool {
     pub fn new(id: &str) -> Self {
         let id = crate::tool_info(id).map(|t| t.id).unwrap_or("rectangleFrame");
-        Self { id, start: None, cur: Point::ZERO, active: false, guides: vec![], grid: (1, 1), last: None }
+        Self { id, start: None, cur: Point::ZERO, active: false, guides: vec![], grid: (1, 1), last: None, pre_drag_selection: vec![] }
     }
 
     /// The preview for `r`: one frame, or a grid of them.
@@ -388,6 +390,7 @@ impl Tool for FrameTool {
                 self.active = false;
                 self.grid = (1, 1);
                 self.last = None;
+                self.pre_drag_selection.clear();
                 vec![]
             }
             PointerKind::Drag => {
@@ -402,6 +405,7 @@ impl Tool for FrameTool {
                 let mut out = vec![];
                 if !self.active {
                     self.active = true;
+                    self.pre_drag_selection = cx.selection.items.clone();
                     out.push(Action::Begin(format!(
                         "Create {}",
                         crate::tool_info(self.id).map(|t| t.label.trim_end_matches(" Tool")).unwrap_or("Frame")
@@ -427,7 +431,7 @@ impl Tool for FrameTool {
                     out.push(Action::Preview("line.create".into(), json!({"spread": spread_json(sr), "a": [sa.x, sa.y], "b": [b.x, b.y]})));
                 } else {
                     let end = cx.layout.to_spread(sr, ev.pos);
-                    let exclude: &[ItemId] = if was_active { &cx.selection.items } else { &[] };
+                    let exclude: &[ItemId] = if was_active && cx.selection.items != self.pre_drag_selection { &cx.selection.items } else { &[] };
                     let (r, guides) = snapped_drag_rect(cx, sr, sa, end, ev.mods, exclude);
                     self.guides = guides;
                     self.last = Some((spread_json(sr), r));
@@ -437,6 +441,7 @@ impl Tool for FrameTool {
             }
             PointerKind::Up => {
                 self.guides.clear();
+                self.pre_drag_selection.clear();
                 let was = self.active;
                 self.active = false;
                 let start = self.start.take();

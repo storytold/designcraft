@@ -42,6 +42,8 @@ pub struct TypeTool {
     cur: Point,
     /// Latest preview rectangle while drawing a new text frame (spread space).
     draw_rect: Option<Rect>,
+    /// Caret frame before `Begin`, so a refused or failed preview never excludes the user's old frame.
+    pre_drag_frame: Option<ItemId>,
     selecting: Option<u64>,
     drawing: bool,
     /// A press on an empty frame: (frame, press point in spread space). A click turns it into a
@@ -467,6 +469,7 @@ impl TypeTool {
         self.draw_anchor = None;
         self.cur = ev.pos;
         self.draw_rect = None;
+        self.pre_drag_frame = None;
         self.drawing = false;
         self.selecting = None;
         self.cell_drag = None;
@@ -542,13 +545,14 @@ impl TypeTool {
             let cmd = if ev.mods.shift { "text.extendTo" } else { "text.placeCaret" };
             return vec![Action::Exec(cmd.into(), json!({"frame": id.0, "point": [sp.x, sp.y]}))];
         }
-        // Top-left corner of a margin or column: a click creates a text frame filling that
-        // column/margin box; a drag draws a custom frame instead.
-        if ev.click_count() == 1 && !ev.mods.shift {
+        let empty_hit = cx.hit(ev.pos).is_none();
+        // Top-left corner of a margin or column on empty space: a click creates a text frame
+        // filling that column/margin box; a drag draws a custom frame instead.
+        if ev.click_count() == 1 && !ev.mods.shift && empty_hit {
             self.corner_frame = column_corner_at(cx, ev.pos);
         }
         // Nothing under the press: wait to see whether this is a click or a drag.
-        self.deselect = self.corner_frame.is_none() && cx.hit(ev.pos).is_none();
+        self.deselect = self.corner_frame.is_none() && empty_hit;
         vec![]
     }
 
@@ -664,14 +668,17 @@ impl TypeTool {
                 (sr, sa)
             }
         };
-        let preview_id = if self.drawing { cx.selection.text.and_then(|t| t.frame) } else { None };
+        let preview_id = if self.drawing { cx.selection.text.and_then(|t| t.frame).filter(|&id| Some(id) != self.pre_drag_frame) } else { None };
         let (r, guides) = snapped_drag_rect(cx, sr, sa, cx.layout.to_spread(sr, ev.pos), ev.mods, preview_id.as_slice());
+        // Match `frame.create`'s 0.5 pt minimum size so the readout reflects the displayed frame.
+        let r = Rect::new(r.x0, r.y0, r.x1.max(r.x0 + 0.5), r.y1.max(r.y0 + 0.5));
         self.cur = ev.pos;
         self.draw_rect = Some(r);
         self.guides = guides;
         let mut out = vec![];
         if !self.drawing {
             self.drawing = true;
+            self.pre_drag_frame = cx.selection.text.and_then(|t| t.frame);
             self.convert = None;
             self.corner_frame = None;
             self.deselect = false;
@@ -688,6 +695,7 @@ impl TypeTool {
         self.guides.clear();
         self.draw_anchor = None;
         self.draw_rect = None;
+        self.pre_drag_frame = None;
         let start = self.start.take();
         let corner = self.corner_frame.take();
         if let Some(b) = self.border.take() {
@@ -767,6 +775,10 @@ impl Tool for TypeTool {
         if key == ToolKey::Escape && self.edge.take().is_some() {
             self.start = None;
             return vec![Action::Cancel];
+        }
+        if key == ToolKey::Escape && (self.corner_frame.take().is_some() || self.convert.take().is_some()) {
+            self.start = None;
+            return vec![Action::Handled];
         }
         // The IME owns the keys while it composes (the UI holds them back; this is a guard).
         if cx.selection.text.is_none() || self.preedit.is_some() {
@@ -878,6 +890,7 @@ impl Tool for TypeTool {
             self.start = None;
             self.draw_anchor = None;
             self.draw_rect = None;
+            self.pre_drag_frame = None;
         }
         had_edge
     }
