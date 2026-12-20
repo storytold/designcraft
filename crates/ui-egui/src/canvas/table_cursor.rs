@@ -62,6 +62,7 @@ pub(crate) fn disarm(app: &mut DesignApp) {
 /// The pointer and Esc while the table cursor is armed. True when it took this pass's input (the tools see none of it).
 pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect, xf: &Xf) -> bool {
     let Some(mut tc) = app.ui.table_cursor.clone() else { return false };
+    let held = tc.drag.is_some_and(|d| d.0 == app.pane);
     if app.session.active().is_none_or(|st| st.uid != tc.doc) || app.session.tool_id() != tc.tool {
         disarm(app);
         return false;
@@ -90,7 +91,7 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
         return true;
     };
     // A release ends the gesture where the button came up, not where the pointer moved after it.
-    let release = if released { ui.input(|i| super::input::primary_release_pos(&i.events)) } else { None };
+    let (released, release) = ui.input(|i| gesture_release(&i.events, held, released));
     if let Some(p) = release.or(latest).filter(|p| p.is_finite()) {
         end = p;
     }
@@ -113,6 +114,16 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
         Err(e) => app.status(e),
     }
     true
+}
+
+/// Whether a pass with `events` ends the gesture's press (`held`: the press came in an earlier pass; `released`: egui
+/// saw the button come up, or it is no longer down), and where the button came up. A pass can carry the held press's
+/// release and then a new press, as on the canvas tools' path: that release ends the gesture, at its own position.
+pub(super) fn gesture_release(events: &[egui::Event], held: bool, released: bool) -> (bool, Option<Pos2>) {
+    if held && let (Some(at), _) = super::input::primary_release_before_press(events) {
+        return (true, Some(at));
+    }
+    (released, if released { super::input::primary_release_pos(events) } else { None })
 }
 
 /// Where the press that started at point `a` of `spread` shows on screen now.
