@@ -4745,7 +4745,7 @@ How to read an entry:
 **Type on a Path Options…** · menu: Type › Type on a Path
 
 ```text
-{id?, start?, end?: distance along the path or null (the path's end), flip?, align?: baseline|ascender|descender|center, delete?: true (Delete Type from Path)} — start and end are the brackets: start ≤ end, both on the path
+{id?, start?, end?: distance along the path or null (the path's end), flip?, align?: baseline|ascender|descender|center, delete?: true (Delete Type from Path)} — start and end are the brackets, both on the path: start ≤ end on an open path; on a closed path start > end wraps across its first point
 ```
 
 ### `type.pickUpFormat`

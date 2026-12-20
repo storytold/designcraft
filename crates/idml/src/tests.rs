@@ -5630,7 +5630,15 @@ fn flipped_closed_path_seam_spans_round_trip() {
     let warp = designcraft_geom::warp::PathWarp::new(&bp, true);
     let len = warp.length();
 
-    for (start, end, expected_span) in [(0.0, None, len), (0.0, Some(0.0), 0.0), (0.0, Some(0.005), 0.005), (len, None, 0.0)] {
+    for (start, end, expected_span) in [
+        (0.0, None, len),
+        (0.0, Some(0.0), 0.0),
+        (0.0, Some(0.005), 0.005),
+        (len, None, 0.0),
+        (len, Some(0.0), 0.0),
+        (len - 0.005, None, 0.005),
+        (len - 0.005, Some(0.0), 0.005),
+    ] {
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
         let id = designcraft_doc::ItemId(d.alloc());

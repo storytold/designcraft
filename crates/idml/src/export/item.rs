@@ -8,9 +8,14 @@ fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, 
     let u_start = if pt.start.is_finite() { pt.start.max(0.0).min(len) } else { 0.0 };
     let u_end = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
     if pt.flip && len.is_finite() && len > 0.0 {
-        // On a closed path `0, 0` is IDML's full-loop seam marker, so encode a terminal empty
-        // span (`u_start ≈ len, u_end ≈ len`) as `len, len` to keep its zero span on re-import.
-        if warp.is_closed() && u_start >= len - 0.01 && u_end >= len - 0.01 { (len, len) } else { ((len - u_start).max(0.0), (len - u_end).max(0.0)) }
+        // On a closed path `0, 0` and `0, len` are IDML's full-loop seam markers, so encode an
+        // exact terminal empty span (`u_start == len`, `span == 0`) as `len, len` to keep its zero
+        // span on re-import without collapsing nearby positive intervals.
+        if warp.is_closed() && (len - u_start).abs() <= 1e-9 && warp.span(u_start, pt.end) <= 1e-9 {
+            (len, len)
+        } else {
+            ((len - u_start).max(0.0), (len - u_end).max(0.0))
+        }
     } else {
         (u_start, u_end)
     }

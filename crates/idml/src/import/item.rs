@@ -56,7 +56,7 @@ fn idml_path_type(tp: &craft_idml::model::TextPath, path: &PathData) -> designcr
         let mut start = raw_start.map_or(0.0, |s| (len - s.max(0.0).min(len)).max(0.0));
         // On a closed path, StartBracket="0" is the seam (0 ≡ len): start at 0 so the flipped run
         // goes backwards around the loop instead of collapsing to zero.
-        let seam_start = warp.is_closed() && raw_start.is_some() && start >= len - 0.01;
+        let seam_start = warp.is_closed() && raw_start.is_some_and(|s| s <= 1e-6);
         if seam_start {
             start = 0.0;
         }
