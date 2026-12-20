@@ -132,7 +132,6 @@ fn table_style_menu(
 // TABLE_STYLE_CONTROLS_END
 
 /// The Table panel on the craft framework.
-
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui);
 }
