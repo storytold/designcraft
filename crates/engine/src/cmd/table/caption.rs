@@ -193,8 +193,13 @@ fn insert_empty(st: &mut Story, at: usize, n: usize, mark: CharFormat) -> usize 
 fn delete_empty(st: &mut Story, i: usize) -> Range<usize> {
     let start = st.para_ranges()[i].start;
     if start > 0 {
-        // The return before it: the paragraph before absorbs it and keeps its own format.
+        // The return before it: the paragraph before absorbs it and keeps its own format. Deleting
+        // it would hand an empty paragraph before the dropped paragraph's caption flag.
+        let keep = st.paras.get(i - 1).cloned();
         st.delete(start - 1..start);
+        if let (Some(f), Some(p)) = (keep, st.paras.get_mut(i - 1)) {
+            *p = f;
+        }
         return start - 1..start;
     }
     // The first paragraph: its own return, after which the next paragraph keeps its format.

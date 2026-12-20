@@ -277,7 +277,7 @@ impl Table {
         let end = if b0 < b1 && b1 == have { b0 } else { have };
         let Some(width) = end.checked_sub(1).and_then(|c| self.columns.get(c)).map(|c| c.width) else { return end };
         if n > have {
-            self.insert_cols_beside(end, n - have, width, end - 1);
+            self.insert_cols_from(end, n - have, width, end - 1);
             self.clear_graphics(0..self.nrows(), end..end + (n - have));
             end
         } else {
