@@ -87,7 +87,7 @@ pub(crate) fn level_of(it: &Item, level: Level) -> Option<&Transparency> {
         Level::Fill if !it.is_group() => Some(&it.levels.fill),
         Level::Stroke if !it.is_group() => Some(&it.levels.stroke),
         Level::Text if it.is_text_frame() => Some(&it.levels.text),
-        Level::Graphic => it.graphic().map(|g| &g.transparency),
+        Level::Graphic => it.graphic().map(|g| &*g.transparency),
         _ => None,
     }
 }
@@ -123,7 +123,7 @@ pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
         }
     }
     if let Content::Graphic(g) = &mut p.content {
-        g.transparency = Transparency::default();
+        *g.transparency = Transparency::default();
     }
     Some(p)
 }

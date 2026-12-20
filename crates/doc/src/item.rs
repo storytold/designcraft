@@ -343,7 +343,7 @@ impl Item {
             Level::Fill if !group => Some(self.levels.fill.clone()),
             Level::Stroke if !group => Some(self.levels.stroke.clone()),
             Level::Text if self.is_text_frame() => Some(self.levels.text.clone()),
-            Level::Graphic => self.graphic().map(|g| g.transparency.clone()),
+            Level::Graphic => self.graphic().map(|g| (*g.transparency).clone()),
             _ => None,
         }
     }
@@ -361,7 +361,7 @@ impl Item {
             Level::Stroke if !group => self.levels.stroke = t,
             Level::Text if self.is_text_frame() => self.levels.text = t,
             Level::Graphic => match &mut self.content {
-                Content::Graphic(g) => g.transparency = t,
+                Content::Graphic(g) => *g.transparency = t,
                 _ => return false,
             },
             _ => return false,

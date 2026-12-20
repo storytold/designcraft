@@ -463,7 +463,7 @@ impl Exporter<'_> {
         let mut drawn = false;
         match &it.content {
             Content::Graphic(g) => {
-                let level = &g.transparency;
+                let level = &*g.transparency;
                 let g = &drawn_graphic(it, g, self.doc);
                 if let Some(p) = path {
                     s.push_clip_path(p, &FillRule::NonZero);

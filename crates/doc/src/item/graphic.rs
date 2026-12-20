@@ -99,8 +99,13 @@ pub struct Graphic {
     pub fill: Fill,
     /// The graphic level: the placed graphic's own opacity, blend mode and effects, drawn inside
     /// its frame's clip. It travels with the graphic when it is copied or pasted into a frame.
-    #[serde(default, skip_serializing_if = "Transparency::is_default")]
-    pub transparency: Transparency,
+    /// Boxed: its effects would make `Content::Graphic` far larger than the other variants.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub transparency: Box<Transparency>,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 fn center_ref() -> u8 {
