@@ -130,6 +130,68 @@ fn german_2006_language(language: &str) -> bool {
     matches!(words.as_slice(), ["german", "2006", "reform"] | ["german", "swiss", "2006", "reform"] | ["de"] | ["de", _] | ["de", _, "2006"])
 }
 
+/// Installed hyphenation: a `hyph_<locale>.dic` file in the dictionaries folder, else a Language
+/// pack's patterns, read by craft-proof. It comes before the bundled patterns for every language
+/// but English, which keeps its bundled dictionary, and also serves languages with no bundled
+/// patterns.
+static INSTALLED_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Composition looks up installed hyphenation again and composes every story again. Called after
+/// the installed hyphenation files, the dictionaries folder or the Language packs change.
+pub fn installed_hyphenation_changed() {
+    INSTALLED_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes with each [`installed_hyphenation_changed`].
+pub fn installed_hyphenation_generation() -> u64 {
+    INSTALLED_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The proofing language whose installed hyphenation text in `language` (a language name or
+/// locale code) may use: None for English and for text in no language.
+pub fn installed_language(language: &str) -> Option<craft_proof::ProofLang> {
+    if Lang::for_language(language) == Some(Lang::English) {
+        return None;
+    }
+    let lang = craft_proof::ProofLang::from_tag(Some(designcraft_doc::language_tag(language)?));
+    (lang != craft_proof::ProofLang::Other && !lang.is_english()).then_some(lang)
+}
+
+/// Whether an installed hyphenation dictionary can serve `lang` (one may still fail to read; then
+/// [`installed_breaks`] gives None and the bundled hyphenation is used). Looks in the folders.
+pub fn has_installed(lang: craft_proof::ProofLang) -> bool {
+    use craft_proof::{DictionaryKind, DictionarySource};
+    craft_proof::dictionary_candidates(lang)
+        .iter()
+        .any(|c| c.kind == DictionaryKind::Hyphenation && matches!(c.source, DictionarySource::Folder | DictionarySource::Pack))
+}
+
+/// Unrestricted break points of `word` from `lang`'s installed hyphenation (char indices; a hyphen
+/// goes before that char), each letter run looked up on its own. None when the installed
+/// hyphenation takes none of its letter runs.
+pub fn installed_breaks(word: &str, lang: craft_proof::ProofLang) -> Option<Vec<usize>> {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    let in_run = |c: char| c.is_alphabetic() || c.general_category_group() == GeneralCategoryGroup::Mark;
+    let chars: Vec<char> = word.chars().collect();
+    let mut out: Option<Vec<usize>> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && in_run(chars[i]) {
+            i += 1;
+        }
+        let run: String = chars[start..i].iter().collect();
+        if let Some(points) = craft_proof::hyphen::installed_run_breaks(&run, lang) {
+            out.get_or_insert_with(Vec::new).extend(points.into_iter().map(|p| start + p));
+        }
+    }
+    out
+}
+
 /// Where a word's break points came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {

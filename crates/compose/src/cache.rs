@@ -246,6 +246,13 @@ fn hyphenation_word_lists(doc: &Document) -> usize {
     h.finish() as usize
 }
 
+/// The compose-signature input for the hyphenation dictionaries outside the document: installed
+/// `hyph_*.dic` files and Language packs. Installing or removing one, or reloading them, changes it
+/// and recomposes every story.
+fn hyphenation_dictionaries() -> usize {
+    crate::hyphen::installed_hyphenation_generation() as usize
+}
+
 /// Where each list that continues across stories and that `sid` numbers starts in it, hashed.
 fn list_signature(starts: &NumberStarts, sid: StoryId) -> impl Iterator<Item = usize> + '_ {
     starts.lists_in(sid).map(|l| {
@@ -815,6 +822,7 @@ fn composition_signature(
         sig.push(h.finish() as usize);
     }
     sig.push(hyphenation_word_lists(doc));
+    sig.push(hyphenation_dictionaries());
     // Hidden conditions take their text out of the layout.
     for (i, c) in doc.conditions.iter().enumerate() {
         if !c.visible {
