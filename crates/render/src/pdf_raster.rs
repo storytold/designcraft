@@ -358,7 +358,7 @@ fn content_box(
     recorded: Option<[f64; 4]>,
     wait: bool,
 ) -> Prepared<[f64; 4]> {
-    if !data.readable() {
+    if (wait && !data.readable()) || (!wait && data.readable_cached() == Some(false)) {
         return Prepared::Failed;
     }
     let key = (data.key(), page, crop, recorded.map(|b| b.map(f64::to_bits)));

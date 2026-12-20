@@ -45,7 +45,8 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
     let page = Rect::new(-l * page_w, -t * page_h, (1.0 - l) * page_w, (1.0 - t) * page_h);
     let hidden = HIDDEN_LAYERS.with(|h| h.borrow().clone());
     // Linked bytes not in memory aren't loaded to ask: their type says.
-    let pdf = asset.data.resident().map_or(asset.mime == "application/pdf", |b| is_pdf(&b));
+    let resident = if wait { asset.data.resident() } else { asset.data.resident_cached() };
+    let pdf = resident.map_or(asset.mime == "application/pdf", |b| is_pdf(&b));
     let want = |bytes| Source::Want(images::Want { bytes, page: asset.page, width_pt: page_w, on_screen });
     let source = match hidden.as_deref().filter(|_| pdf) {
         // An explicit choice (including all-on) that cannot be rewritten fails closed:

@@ -41,7 +41,7 @@ fn find_tone(key: SourceKey, bytes: &[u8]) -> Option<Tone> {
 /// background. A linked file that can't be had isn't asked for again until the links change
 /// ([`crate::images::unavailable`]).
 fn tone_of(data: &AssetData, wait: bool) -> Prepared<Option<Tone>> {
-    if !data.readable() {
+    if (wait && !data.readable()) || (!wait && data.readable_cached() == Some(false)) {
         return Prepared::Failed;
     }
     let key = data.key();

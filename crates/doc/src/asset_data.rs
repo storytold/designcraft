@@ -23,9 +23,30 @@ pub fn read_scope() -> u64 {
     store::scope()
 }
 
+/// Whether the installed loader allows using `l`'s linked file in the current scope: its
+/// candidate files (or, when bytes were read, the candidate they came from). With `wait` false,
+/// only a result already known for this scope is given: the file system is not asked.
+fn linked_permit(l: &Linked, wait: bool) -> Option<bool> {
+    let Some(loader) = store::installed() else { return Some(true) };
+    let scope = loader.scope();
+    let from = l.from();
+    if let Some((s, f, allowed)) = l.permit.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        && s == scope
+        && f == from
+    {
+        return Some(allowed);
+    }
+    if !wait {
+        return None;
+    }
+    let allowed = loader.permits_from(&l.source, from.as_deref());
+    *l.permit.lock().unwrap_or_else(PoisonError::into_inner) = Some((scope, from, allowed));
+    Some(allowed)
+}
+
 /// Whether the installed loader allows reading `l`'s linked file in the current scope.
 fn linked_readable(l: &Linked) -> bool {
-    store::installed().is_none_or(|loader| loader.permits(&l.source))
+    linked_permit(l, true).unwrap_or(true)
 }
 
 /// Names one version of an asset's bytes. Every [`AssetData`] made from new bytes gets a key no
@@ -100,15 +121,34 @@ impl LinkedSource {
 struct Linked {
     source: LinkedSource,
     trusted: Mutex<Option<Fingerprint>>,
+    /// The candidate file a load read the bytes from, when the loader named it.
+    from: Mutex<Option<PathBuf>>,
+    /// The last permit result: the read scope, the candidate the bytes came from, and whether
+    /// that candidate may be read.
+    permit: Mutex<Option<(u64, Option<PathBuf>, bool)>>,
 }
 
 impl Linked {
+    fn new(source: LinkedSource) -> Self {
+        Linked { source, trusted: Mutex::new(None), from: Mutex::new(None), permit: Mutex::new(None) }
+    }
+
     fn trusted(&self) -> Option<Fingerprint> {
         *self.trusted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn trust(&self, fingerprint: Fingerprint) {
         *self.trusted.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
+    }
+
+    fn from(&self) -> Option<PathBuf> {
+        self.from.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_from(&self, from: Option<PathBuf>) {
+        if from.is_some() {
+            *self.from.lock().unwrap_or_else(PoisonError::into_inner) = from;
+        }
     }
 }
 
@@ -142,14 +182,14 @@ impl AssetData {
 
     /// The bytes of the linked file `source` names, under a new key.
     pub fn linked(source: LinkedSource) -> Self {
-        AssetData { key: SourceKey::fresh(), repr: Repr::Linked(Arc::new(Linked { source, trusted: Mutex::new(None) })) }
+        AssetData { key: SourceKey::fresh(), repr: Repr::Linked(Arc::new(Linked::new(source))) }
     }
 
     /// The linked file `source` names, under `key`: embedded bytes found identical to the file
     /// (hash-checked by the caller) become a link without decoding them again. As with
     /// [`AssetData::embedded_under`], other bytes under one key would draw stale pixels.
     pub fn linked_under(key: SourceKey, source: LinkedSource) -> Self {
-        AssetData { key, repr: Repr::Linked(Arc::new(Linked { source, trusted: Mutex::new(None) })) }
+        AssetData { key, repr: Repr::Linked(Arc::new(Linked::new(source))) }
     }
 
     /// This value pointing at `source` (the file moved, the document was saved elsewhere, the
@@ -181,11 +221,22 @@ impl AssetData {
     }
 
     /// Whether the current file roots allow reading this asset's linked file (always true for
-    /// embedded bytes, and when no loader confines reads).
+    /// embedded bytes, and when no loader confines reads). Asks the loader, which may look at
+    /// the file system: not for the drawing thread (use [`Self::readable_cached`] there).
     pub fn readable(&self) -> bool {
         match &self.repr {
             Repr::Embedded(_) => true,
             Repr::Linked(l) => linked_readable(l),
+        }
+    }
+
+    /// [`Self::readable`] without looking at the file system: `None` when the loader has no
+    /// result for the current read scope yet (the drawing thread then treats it as not readable
+    /// and lets a worker find out).
+    pub fn readable_cached(&self) -> Option<bool> {
+        match &self.repr {
+            Repr::Embedded(_) => Some(true),
+            Repr::Linked(l) => linked_permit(l, false),
         }
     }
 
@@ -208,13 +259,11 @@ impl AssetData {
     /// used only while the file still holds them ([`Loader::holds`]): output goes by the file as
     /// it is now.
     pub fn load_for_output(&self) -> Result<(Arc<Vec<u8>>, bool), Unavailable> {
-        if let Repr::Linked(l) = &self.repr
-            && !linked_readable(l)
-        {
+        let Repr::Linked(l) = &self.repr else { return Ok((self.load()?, false)) };
+        if !linked_readable(l) {
             return Err(Unavailable::Denied);
         }
-        if let Repr::Linked(l) = &self.repr
-            && let Some(kept) = store::global().resident(self.key)
+        if let Some(kept) = store::global().resident(self.key)
             && let Some(loader) = store::installed()
         {
             return match loader.holds(&l.source, l.trusted(), &kept) {
@@ -234,9 +283,21 @@ impl AssetData {
         match self.load() {
             Ok(b) => Ok((b, false)),
             Err(err @ (Unavailable::Modified | Unavailable::Denied)) => {
-                let (Some(source), Some(loader)) = (self.linked_source(), store::installed()) else { return Err(err) };
+                let Some(loader) = store::installed() else { return Err(err) };
+                if err == Unavailable::Denied {
+                    // A cold flight may have landed another caller's refusal (one that could
+                    // not read the candidate holding the bytes): verify the original again
+                    // under this caller's roots before falling back to the current file.
+                    if let Ok(loaded) = loader.load(&l.source, l.trusted()) {
+                        if let Some(fingerprint) = loaded.fingerprint {
+                            l.trust(fingerprint);
+                        }
+                        l.set_from(loaded.from);
+                        return Ok((Arc::new(loaded.bytes), false));
+                    }
+                }
                 loader
-                    .load_current(source)
+                    .load_current(&l.source)
                     .map(|b| (Arc::new(b), true))
                     .map_err(|e| if err == Unavailable::Denied && e == Unavailable::Missing { Unavailable::Denied } else { e })
             }
@@ -250,6 +311,15 @@ impl AssetData {
         match &self.repr {
             Repr::Embedded(b) => Some(Arc::clone(b)),
             Repr::Linked(l) => linked_readable(l).then(|| store::global().resident(self.key)).flatten(),
+        }
+    }
+
+    /// [`Self::resident`] without looking at the file system: `None` until the loader has a
+    /// permission result for the current read scope.
+    pub fn resident_cached(&self) -> Option<Arc<Vec<u8>>> {
+        match &self.repr {
+            Repr::Embedded(b) => Some(Arc::clone(b)),
+            Repr::Linked(_) => self.readable_cached().filter(|allowed| *allowed).and_then(|_| store::global().resident(self.key)),
         }
     }
 

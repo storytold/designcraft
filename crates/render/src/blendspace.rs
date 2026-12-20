@@ -35,6 +35,8 @@ pub(crate) struct CachedView {
     image: Rendered,
     stats: crate::FrameStats,
     inputs: ViewInputs,
+    /// The file-access read scope the viewport was rendered in.
+    scope: u64,
 }
 /// Rounds [`transparent_area`](Renderer::transparent_area) grows the blend area by joining touching objects.
 const MAX_AREA_ROUNDS: usize = 64;
@@ -58,6 +60,7 @@ impl CachedView {
             && self.opts == *opts
             && self.spreads == spreads
             && self.inputs == inputs
+            && self.scope == designcraft_doc::asset_data::read_scope()
             && self.settings == designcraft_color::cms::active_settings()
             && same_document(&self.doc, doc)
     }
@@ -85,6 +88,7 @@ impl CachedView {
             image: image.clone(),
             stats,
             inputs,
+            scope: designcraft_doc::asset_data::read_scope(),
         }
     }
 }

@@ -307,8 +307,9 @@ pub fn inspect(app: &DesignApp) -> serde_json::Value {
     let sheets: Vec<serde_json::Value> = preview
         .entries
         .iter()
+        .filter(|e| e.key.roots == roots)
         .map(|e| {
-            let mut v = serde_json::json!({"spread": e.key.spread, "dpi": e.key.dpi, "current": revision == Some((e.key.uid, e.key.revision)) && e.key.roots == roots});
+            let mut v = serde_json::json!({"spread": e.key.spread, "dpi": e.key.dpi, "current": revision == Some((e.key.uid, e.key.revision))});
             match &e.sheet {
                 Ok(sheet) => v["inks"] = sheet.inks().into_iter().map(|(name, spot)| serde_json::json!({"name": name, "spot": spot})).collect(),
                 Err(err) => v["error"] = serde_json::json!(err),
@@ -528,5 +529,26 @@ mod tests {
         designcraft_engine::file_access::confine(Some(&roots), || {
             assert_eq!(preview.sheet(0).and_then(|s| s.as_ref().err()).map(String::as_str), Some("restricted"));
         });
+    }
+
+    /// `ui.inspect` lists only the sheets of the roots that ask: a sheet cached under wider
+    /// roots is not shown to a restricted request.
+    #[test]
+    fn inspect_lists_only_sheets_of_the_requesting_roots() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.ui.separations = Some(super::Separations::default());
+        let free = super::key(&app, 0, 72.0).unwrap().0;
+        let none = std::sync::Arc::new(designcraft_engine::file_access::AutomationRoots::none());
+        let restricted = designcraft_engine::file_access::confine(Some(&none), || super::key(&app, 0, 72.0)).unwrap().0;
+        app.canvas.separations.insert(free, Err("wide".into()));
+        app.canvas.separations.insert(restricted, Err("restricted".into()));
+        let v = designcraft_engine::file_access::confine(Some(&none), || super::inspect(&app));
+        let sheets = v["sheets"].as_array().unwrap();
+        assert_eq!(sheets.len(), 1, "{v}");
+        assert_eq!(sheets[0]["error"], "restricted", "the wider-root sheet is withheld");
+        let all = super::inspect(&app);
+        let errors: Vec<&str> = all["sheets"].as_array().unwrap().iter().map(|s| s["error"].as_str().unwrap()).collect();
+        assert_eq!(errors, ["wide"], "an unconfined request sees only its own sheet");
     }
 }

@@ -33,7 +33,16 @@ impl Loader for FileLoader {
     }
 
     fn permits(&self, source: &LinkedSource) -> bool {
-        candidates(source).iter().any(|path| crate::file_access::check_read(path).is_ok())
+        let paths = candidates(source);
+        // No candidate to read: the unconfined result (missing) stands.
+        paths.is_empty() || paths.iter().any(|path| crate::file_access::check_read(path).is_ok())
+    }
+
+    fn permits_from(&self, source: &LinkedSource, from: Option<&Path>) -> bool {
+        match from {
+            Some(path) => crate::file_access::check_read(path).is_ok(),
+            None => self.permits(source),
+        }
     }
 
     fn scope(&self) -> u64 {
@@ -235,13 +244,14 @@ fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprin
     if bytes.len() as u64 != source.len {
         return Err(Miss::Modified);
     }
+    let from = Some(path.to_path_buf());
     if known {
-        return Ok(Loaded { bytes, fingerprint: None });
+        return Ok(Loaded { bytes, fingerprint: None, from });
     }
     match &source.hash {
         Some(hash) if *hash != content_hash(&bytes) => Err(Miss::Modified),
-        Some(_) => Ok(Loaded { bytes, fingerprint: Some(found) }),
-        None => Ok(Loaded { bytes, fingerprint: None }),
+        Some(_) => Ok(Loaded { bytes, fingerprint: Some(found), from }),
+        None => Ok(Loaded { bytes, fingerprint: None, from }),
     }
 }
 
@@ -337,6 +347,50 @@ mod tests {
         assert!(resident.is_none(), "the resident bytes are not handed out under the roots");
         assert_eq!(load, Some(Unavailable::Denied));
         assert_eq!(output, Some(Unavailable::Denied), "holds keeps the denial for resident bytes");
+    }
+
+    /// Cached bytes are permitted by the candidate file they were read from, not by any
+    /// candidate of the link that the roots happen to allow.
+    #[test]
+    fn cached_bytes_follow_the_candidate_they_were_read_from() {
+        install();
+        let dir = Dir::new("candidate");
+        let absolute = dir.0.join("absolute");
+        let relative = dir.0.join("relative");
+        std::fs::create_dir_all(&absolute).unwrap();
+        std::fs::create_dir_all(&relative).unwrap();
+        let elsewhere = absolute.join("a.png");
+        let nearby = relative.join("a.png");
+        std::fs::write(&nearby, b"original").unwrap();
+        std::fs::write(&elsewhere, b"changed and longer").unwrap();
+        let mut source = source_of(&nearby);
+        source.path = elsewhere.to_string_lossy().into_owned();
+        source.relative = Some("a.png".into());
+        source.document = Some(relative.join("doc.designcraft"));
+        let data = AssetData::linked(source);
+        let nearby_roots = crate::file_access::AutomationRoots::new(&[relative.as_path()], &[]).unwrap().unwrap();
+        let elsewhere_roots = crate::file_access::AutomationRoots::new(&[absolute.as_path()], &[]).unwrap().unwrap();
+        let loaded = crate::file_access::confine(Some(&nearby_roots), || data.load());
+        assert!(loaded.is_ok(), "the allowed relative copy serves: {:?}", loaded.err());
+        assert!(data.resident().is_some(), "the bytes are kept");
+        let (resident, err) = crate::file_access::confine(Some(&elsewhere_roots), || (data.resident(), data.load().err()));
+        assert!(resident.is_none(), "the relative copy is refused now: no cached bytes");
+        assert_eq!(err, Some(Unavailable::Denied), "the absolute copy does not authorize bytes read from the relative one");
+    }
+
+    /// A link with no candidate file (a Windows-only path on another platform) keeps the
+    /// unconfined result: missing, not denied.
+    #[test]
+    fn a_link_with_no_candidate_keeps_the_unconfined_result() {
+        install();
+        let source =
+            LinkedSource { path: "https://example.invalid/a.png".into(), relative: None, document: None, len: 10, fingerprint: None, hash: None };
+        assert!(candidates(&source).is_empty(), "no candidate resolves");
+        let data = AssetData::linked(source);
+        let none = crate::file_access::AutomationRoots::none();
+        let (resident, err) = crate::file_access::confine(Some(&none), || (data.resident(), data.load().err()));
+        assert!(resident.is_none());
+        assert_eq!(err, Some(Unavailable::Missing), "unconfined, the link is missing");
     }
 
     #[test]

@@ -166,7 +166,7 @@ fn unavailable_now(id: SourceKey) -> Option<Unavailable> {
 pub fn unavailable(data: &AssetData) -> Option<Unavailable> {
     if !data.is_linked() {
         None
-    } else if !data.readable() {
+    } else if data.readable_cached() == Some(false) {
         Some(Unavailable::Denied)
     } else {
         unavailable_now(data.key())
@@ -278,14 +278,12 @@ fn dims_of(data: &AssetData, page: u32) -> Option<(u32, u32)> {
     }
 }
 
-/// [`dims_of`] without loading anything: `None` for linked bytes not in memory.
+/// [`dims_of`] without loading anything or asking the file system: `None` for linked bytes not
+/// in memory, or not yet permitted in this read scope. The caller has checked permission.
 fn dims_now(data: &AssetData, page: u32) -> Option<(u32, u32)> {
-    if !data.readable() {
-        return None;
-    }
     match known_dims(data.key(), page) {
         Some(size) => Some(size),
-        None => dims_from(data.key(), &data.resident()?, page),
+        None => dims_from(data.key(), &data.resident_cached()?, page),
     }
 }
 
@@ -534,10 +532,24 @@ pub fn mip_now(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> Mi
 
 /// [`mip_now`], returning the 1-bit bitmap flag recorded with the cached pixels.
 pub(crate) fn mip_now_entry(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> MipEntry {
-    if !data.readable() {
-        return MipEntry::Failed;
-    }
     let id = data.key();
+    match data.readable_cached() {
+        Some(false) => return MipEntry::Failed,
+        Some(true) => {}
+        // Not yet permitted in this read scope: a worker asks the file system and reads or
+        // refuses it. Nothing is drawn meanwhile.
+        None => {
+            let want = Want { bytes: data.clone(), page, width_pt, on_screen };
+            match background::queue(want, None) {
+                background::Queued::InPlace => {
+                    return mip_with_bitmap(data, page, width_pt, on_screen).map_or(MipEntry::Failed, |(pm, bitmap)| MipEntry::Ready(pm, bitmap));
+                }
+                background::Queued::Yes | background::Queued::Recent => {}
+            }
+            DEFERRED.with(|d| d.set(true));
+            return MipEntry::Pending(None);
+        }
+    }
     if is_bad(id, page) || unavailable_now(id).is_some() {
         return MipEntry::Failed;
     }
@@ -2001,7 +2013,7 @@ pub(crate) mod tests {
             fn load(&self, source: &LinkedSource, _: Option<Fingerprint>) -> Result<Loaded, Unavailable> {
                 READS.lock().unwrap().push(source.path.clone());
                 let bytes = FILES.lock().unwrap().as_ref().and_then(|f| f.get(&source.path).cloned()).ok_or(Unavailable::Missing)?;
-                Ok(Loaded { bytes, fingerprint: None })
+                Ok(Loaded { bytes, fingerprint: None, from: None })
             }
         }
 

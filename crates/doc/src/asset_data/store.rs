@@ -1,6 +1,7 @@
 //! The process-wide store of linked files' bytes ([`super::AssetData::load`]).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 
 use super::{Linked, LinkedSource, SourceKey, Unavailable};
@@ -19,6 +20,9 @@ pub struct Loaded {
     /// The fingerprint the file had, when its bytes were found to be the expected ones by their
     /// hash: later loads trust that fingerprint as they trust [`LinkedSource::fingerprint`].
     pub fingerprint: Option<Fingerprint>,
+    /// The candidate file ([`designcraft_doc::asset_data::LinkedSource`]'s path or relative
+    /// path) the bytes came from: cached bytes are permitted only while that file may be read.
+    pub from: Option<PathBuf>,
 }
 
 /// Reads linked files (the engine's, [`install_loader`]).
@@ -48,6 +52,13 @@ pub trait Loader: Send + Sync {
     /// confine reads allows every source.
     fn permits(&self, _source: &LinkedSource) -> bool {
         true
+    }
+
+    /// Whether the file roots in force now allow using bytes that were read from `from`, a
+    /// candidate of `source` (`None`: the loader didn't record one). A loader that doesn't
+    /// confine reads allows every source.
+    fn permits_from(&self, source: &LinkedSource, _from: Option<&Path>) -> bool {
+        self.permits(source)
     }
 
     /// A number naming the read scope in force now (for instance the folder roots): a refusal
@@ -211,6 +222,7 @@ impl Store {
                 if let Some(fingerprint) = l.fingerprint {
                     linked.trust(fingerprint);
                 }
+                linked.set_from(l.from);
                 Ok(Arc::new(l.bytes))
             }
             Err(e) => Err(e),
@@ -270,7 +282,7 @@ mod tests {
                 return Err(e);
             }
             let fill = source.path.bytes().last().unwrap_or(0);
-            Ok(Loaded { bytes: vec![fill; source.len as usize], fingerprint: Some(Fingerprint { size: source.len, mtime: 5 }) })
+            Ok(Loaded { bytes: vec![fill; source.len as usize], fingerprint: Some(Fingerprint { size: source.len, mtime: 5 }), from: None })
         }
     }
 
