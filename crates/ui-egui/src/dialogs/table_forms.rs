@@ -233,6 +233,8 @@ pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value,
     }
     let mut d = default_style_dialog(app, "insertTable", p);
     d.fields.insert("create".into(), json!(true));
+    d.fields.insert("uid".into(), json!(app.session.active().map(|doc| doc.uid)));
+    d.fields.insert("epoch".into(), json!(app.session.active().map(|doc| doc.identity_epoch)));
     super::replace_dialog(app, d);
     Ok(Value::Null)
 }
@@ -255,7 +257,13 @@ fn insert_params(d: &Dialog) -> Value {
 pub(crate) fn confirm_insert_table(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let params = insert_params(&d);
     if d.b("create") {
-        if let Err(e) = crate::canvas::table_cursor::arm(app, params) {
+        // The cursor arms in the active document, so the dialog's own must still be it.
+        let bound = draft_document(app, &d).and_then(|i| match i {
+            Some(i) if app.session.active_index() == Some(i) => Ok(()),
+            Some(_) => Err("the document the dialog opened in is no longer the active one".into()),
+            None => Err("the document the dialog opened in was closed".into()),
+        });
+        if let Err(e) = bound.and_then(|()| crate::canvas::table_cursor::arm(app, params)) {
             app.status(e.clone());
             app.ui.dialog = Some(d);
             return Err(e);
@@ -1304,6 +1312,19 @@ mod tests {
             assert_eq!(columns(&app), before, "{cmd}: the preview ended with the dialog it replaced");
             assert!(app.session.active().unwrap().interaction.is_none(), "{cmd}: no preview interaction is left open");
         }
+    }
+
+    /// Create Table's OK arms the table cursor in the document the dialog opened in: once another document is active
+    /// (the control channel can switch it), OK refuses and arms nothing.
+    #[test]
+    fn create_table_ok_refuses_once_another_document_is_active() {
+        let mut app = kit::app(1, false);
+        app.run("app.createTableDialog", json!({})).unwrap();
+        let d = app.ui.dialog.take().expect("Create Table opens its dialog");
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 612.0, "height": 792.0})).unwrap();
+        assert_eq!(app.session.documents().len(), 2);
+        assert!(super::confirm_insert_table(&mut app, d).is_err(), "the dialog's document is not the active one");
+        assert!(app.ui.table_cursor.is_none(), "no table cursor is armed for the other document");
     }
 
     /// Guards Convert Text to Table: Number of Columns follows the separators as the native form did (dim until both are
