@@ -451,7 +451,13 @@ impl Loaded {
         // The styles before the load, for the overrides tables keep.
         let old = self.restyle.then(|| d.styles.clone());
         *d.styles_mut() = self.styles;
+        let new_swatches = !self.swatches.is_empty();
         d.swatches.extend(self.swatches);
+        if new_swatches {
+            // A copied gradient's stops cache the source's colours; a stop naming a swatch this
+            // document already had takes this document's colour.
+            d.refresh_gradient_stops();
+        }
         d.settings.lists.extend(self.lists);
         if let Some(old) = old {
             restyle_tables(d, &old);
