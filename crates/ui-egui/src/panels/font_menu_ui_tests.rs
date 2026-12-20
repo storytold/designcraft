@@ -64,11 +64,37 @@ fn list_open(h: &Harness<'static, Window>) -> bool {
     h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Favorite "))).next().is_some()
 }
 
-/// The open list's row for `family`.
-fn row(h: &Harness<'static, Window>, family: &str) -> Option<egui::Rect> {
-    h.query_all_by(|n| n.role() == egui::accesskit::Role::ListBoxOption && n.label().as_deref() == Some(family))
+/// The open list's topmost row named `name` (a family, or a style of an opened family): the list is a tree of
+/// families with their styles.
+fn row<S>(h: &Harness<'_, S>, name: &str) -> Option<egui::Rect> {
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().as_deref() == Some(name))
         .map(|n| n.rect())
         .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+}
+
+/// The open font list's area.
+fn list_area<S>(h: &Harness<'_, S>) -> Option<egui::Rect> {
+    h.query_by(|n| n.role() == egui::accesskit::Role::ListBox && n.label().as_deref() == Some("Fonts")).map(|n| n.rect())
+}
+
+/// [`row`] scrolled fully into the open list's view with the mouse wheel: the list draws only the rows in view.
+fn scrolled_to<S>(h: &mut Harness<'_, S>, name: &str) -> Option<egui::Rect> {
+    for _ in 0..60 {
+        let list = list_area(h)?;
+        if let Some(at) = row(h, name).filter(|at| list.contains_rect(*at)) {
+            return Some(at);
+        }
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    row(h, name)
 }
 
 fn family(h: &mut Harness<'static, Window>) -> String {
@@ -107,7 +133,7 @@ fn a_family_opens_to_its_styles_and_a_style_is_picked() {
         let at = h.get_by_label(&format!("Expand {serif}")).rect().center();
         click_at(&mut h, at);
     }
-    let style = row(&h, "Bold Italic").expect("its styles are listed");
+    let style = scrolled_to(&mut h, "Bold Italic").expect("its styles are listed");
     click_at(&mut h, style.center());
     let attrs = h.state_mut().app.run("type.selectionAttrs", json!({})).unwrap();
     assert_eq!((attrs["chars"]["fontFamily"].as_str(), attrs["chars"]["fontStyle"].as_str()), (Some(serif), Some("Bold Italic")));
@@ -123,15 +149,13 @@ fn picked_fonts_come_first_as_recently_used() {
         click_at(&mut h, at);
     }
     assert_eq!(h.state().app.session.prefs.recent_fonts, ["Source Sans 3"]);
-    // Reopened without a search: Source Sans 3 is the first row, under the Recently Used heading, and listed again in its
-    // place.
+    // Reopened without a search: Source Sans 3 is the list's first row.
     open_menu(&mut h, "Source Sans 3", "");
-    let heading = h.get_by_label("Recently Used Fonts").rect();
-    let recent = row(&h, "Source Sans 3").expect("Source Sans 3 is listed");
-    assert!(
-        recent.min.y >= heading.max.y - 0.5 && recent.min.y - heading.max.y < 40.0,
-        "the first row, under the heading: {recent:?} vs {heading:?}"
-    );
+    let first = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
+        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .and_then(|n| n.accesskit_node().label());
+    assert_eq!(first.as_deref(), Some("Source Sans 3"), "the first row");
 }
 
 #[test]
@@ -199,7 +223,12 @@ fn typing_in_the_font_menu_searches_and_never_reaches_the_story() {
     // Reopened, the list holds every family again.
     let at = field(&h, "Source Sans 3");
     click_at(&mut h, at.center());
-    assert!(row(&h, serif).is_some(), "the search starts over");
+    assert!(
+        h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().is_some_and(|l| !l.to_lowercase().contains("source sans")))
+            .next()
+            .is_some(),
+        "the search starts over"
+    );
     // A click on a family picks it.
     h.event(egui::Event::Text("serif 4".into()));
     h.run_steps(4);
@@ -245,6 +274,22 @@ fn search_in_menu(h: &mut Harness<'static, Window>, at: egui::Rect, what: &str) 
     assert!(!list_open(h), "{what}: the list closed");
 }
 
+/// The font list's filter chips.
+const FILTER_CHIPS: [&str; 12] = [
+    "Show favorite fonts",
+    "Recently Added",
+    "Any Kind",
+    "Serif",
+    "Slab Serif",
+    "Sans Serif",
+    "Script",
+    "Monospace",
+    "Handwritten",
+    "Blackletter",
+    "Decorative",
+    "Show variable fonts",
+];
+
 /// A font list hangs from its field, rather than spreading across the work surface.
 #[test]
 fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
@@ -259,19 +304,27 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
     for at in anchors {
         click_at(&mut h, at.center());
         h.run_steps(4);
+        let list = list_area(&h).expect("the list opened");
         let rows = h
-            .query_all_by(|n| n.role() == egui::accesskit::Role::ListBoxOption)
+            .query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem)
             .map(|n| n.rect())
+            .filter(|r| list.contains(r.center()))
             .reduce(|a, b| a.union(b))
             .expect("the open list shows its rows");
-        geometry.push((at, rows));
+        // The list hangs under its filters, whose chips can be wider than the rows.
+        let filters = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| FILTER_CHIPS.contains(&l.as_str())))
+            .map(|n| n.rect())
+            .reduce(|a, b| a.union(b))
+            .expect("the filters are shown");
+        geometry.push((at, rows.union(filters)));
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
         assert!(!list_open(&h), "Escape closes the list");
     }
-    for (at, rows) in &geometry {
-        assert!(rows.width() <= size.x / 2.0, "the list stays a dropdown's width: {geometry:?}");
-        assert!(rows.left() <= at.center().x && rows.right() >= at.center().x, "the list stays on its field: {geometry:?}");
+    for (at, popup) in &geometry {
+        assert!(popup.width() <= size.x / 2.0, "the list stays a dropdown's width: {geometry:?}");
+        assert!(popup.left() <= at.center().x && popup.right() >= at.center().x, "the list stays on its field: {geometry:?}");
     }
 }
 
@@ -350,37 +403,23 @@ fn font_fields_in_panels_and_dialogs_search() {
     }
 }
 
-/// A font field alone in a window, over `app`; the state keeps the last pick.
-fn lone_field(app: crate::DesignApp, family: &'static str) -> Harness<'static, (crate::DesignApp, Option<crate::panels::FontPick>)> {
-    Harness::builder()
-        .with_context_setup(|ctx| {
-            crate::theme::install_fonts(ctx, "");
-        })
-        .with_size(vec2(1000.0, 800.0))
-        .build_ui_state(
-            move |ui, state: &mut (crate::DesignApp, Option<crate::panels::FontPick>)| {
-                if let Some(pick) = crate::panels::font_combo(&mut state.0, ui, "lone_font_field", family, vec2(300.0, 24.0)) {
-                    state.1 = Some(pick);
-                }
-            },
-            (app, None),
-        )
+/// The text's font after opening `family` to its styles in the Control bar's font list and picking its named instance
+/// SemiBold: (family, style).
+fn pick_named_instance(family: &str) -> (Option<String>, Option<String>) {
+    let (mut h, _) = typing();
+    open_menu(&mut h, designcraft_fonts::DEFAULT_FAMILY, family);
+    let at = h.get_by_label(&format!("Expand {family}")).rect().center();
+    click_at(&mut h, at);
+    let at = scrolled_to(&mut h, "SemiBold").expect("the named instance is listed");
+    click_at(&mut h, at.center());
+    let attrs = h.state_mut().app.run("type.selectionAttrs", json!({})).unwrap();
+    let attr = |key: &str| attrs["chars"][key].as_str().map(str::to_owned);
+    (attr("fontFamily"), attr("fontStyle"))
 }
 
-/// Opens `family` to its styles in a [`lone_field`] and picks its named instance SemiBold.
-fn pick_named_instance(h: &mut Harness<'static, (crate::DesignApp, Option<crate::panels::FontPick>)>, family: &str) {
-    h.run_steps(3);
-    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox).click();
-    h.run_steps(3);
-    h.event(egui::Event::Text(family.into()));
-    h.run_steps(3);
-    h.get_by_label(&format!("Expand {family}")).click();
-    h.run_steps(3);
-    h.query_all_by_label("SemiBold")
-        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption)
-        .expect("the named instance is listed")
-        .click();
-    h.run_steps(3);
+/// Catalogs the font file at `path` as an installed font, without loading it.
+fn catalog_installed(path: &std::path::Path) {
+    craft_font_catalog::Catalog::global().add_file(path, craft_font_catalog::Source::App, &craft_font_catalog::Limits::default()).unwrap();
 }
 
 #[test]
@@ -389,35 +428,27 @@ fn cold_family_menu_contains_named_instances() {
     let path = std::path::PathBuf::from(std::env::var_os("DESIGNCRAFT_TEST_VARIABLE_FONT").expect("set DESIGNCRAFT_TEST_VARIABLE_FONT"));
     let family = "Bricolage Grotesque";
     // Catalogued from its file, not loaded: the list reads its named instances from the catalog.
-    craft_font_catalog::Catalog::global().add_file(&path, craft_font_catalog::Source::User, &craft_font_catalog::Limits::default()).unwrap();
-    let mut h = lone_field(crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()), family);
-    pick_named_instance(&mut h, family);
-    let pick = h.state().1.as_ref().expect("a style row was picked");
-    assert_eq!((pick.family.as_str(), pick.style.as_deref()), (family, Some("SemiBold")));
+    catalog_installed(&path);
+    assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
 }
 
 #[test]
 fn family_menu_selects_a_synthetic_named_instance() {
     let family = "Synthetic Menu Wiring";
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::variable_font(family).unwrap());
-    let mut h = lone_field(crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()), family);
-    pick_named_instance(&mut h, family);
-    let pick = h.state().1.as_ref().expect("the font field picked a style");
-    assert_eq!((pick.family.as_str(), pick.style.as_deref()), (family, Some("SemiBold")));
+    assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
 }
 
 #[test]
 fn a_catalogued_font_not_yet_loaded_offers_its_named_instances() {
     let dir = tempfile::tempdir().unwrap();
-    let family = "Synthetic Cold Menu";
+    let family = "Synthetic Unloaded Menu";
     let path = dir.path().join("variable.ttf");
     std::fs::write(&path, designcraft_fonts::testing::variable_font(family).unwrap()).unwrap();
     // Catalogued from its file, never loaded by the font database.
-    craft_font_catalog::Catalog::global().add_file(&path, craft_font_catalog::Source::User, &craft_font_catalog::Limits::default()).unwrap();
-    let mut h = lone_field(crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()), family);
-    pick_named_instance(&mut h, family);
-    let pick = h.state().1.clone().expect("the named instance of a font not yet loaded was picked");
-    assert_eq!((pick.family.as_str(), pick.style.as_deref()), (family, Some("SemiBold")));
+    catalog_installed(&path);
+    assert_eq!(pick_named_instance(family), (Some(family.to_owned()), Some("SemiBold".to_owned())));
     // The style fields list it too.
-    assert!(crate::panels::fonts(&h.state().0).styles(family).iter().any(|s| s == "SemiBold"), "the font's styles list the instance");
+    let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert!(crate::panels::fonts(&app).styles(family).iter().any(|s| s == "SemiBold"), "the font's styles list the instance");
 }

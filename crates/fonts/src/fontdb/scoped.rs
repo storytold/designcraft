@@ -285,8 +285,10 @@ impl ScopedFonts<'_> {
             .filter(|(_, (fam, _))| fam.eq_ignore_ascii_case(family))
             .map(|(f, (_, style))| (f.italic, f.weight, style.to_string()))
             .collect();
+        // A variable font that isn't loaded is listed under its default style: its named instances join the styles
+        // once it loads, which a style menu does when it opens.
         #[cfg(not(target_arch = "wasm32"))]
-        for c in self.db.read_catalog().iter() {
+        for c in self.db.read_catalog().iter().filter(|c| c.variations.is_empty()) {
             if let Some((fam, style)) = known_as(&c.family, &c.style, catalog_wws(c), by_wws)
                 && fam.eq_ignore_ascii_case(family)
                 && !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(style))
