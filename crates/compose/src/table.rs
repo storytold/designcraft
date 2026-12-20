@@ -699,6 +699,7 @@ fn footer_shows(
                 Some((start, doc)) => next.start(start, cols, frames, doc),
                 None => next.next_column(cols),
             }
+            skip_path_frames(&mut next, frames);
             parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
         })
 }
