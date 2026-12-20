@@ -40,6 +40,23 @@ fn clear_undefined_resets_only_attributes_the_style_leaves_open() {
 }
 
 #[test]
+fn clear_undefined_drops_an_edge_conflict_priority_with_the_edge() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let at = new_table(&mut s);
+    let (sid, id) = at;
+    s.edit(|d, _| {
+        let story = d.story_mut(sid).unwrap();
+        let t = std::sync::Arc::make_mut(story.tables.get_mut(&id).unwrap());
+        t.cell_mut(0, 0).unwrap().stroke_priorities = [5; 4];
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.cell.clearUndefined", &json!({"table": id, "row": 0, "col": 0})).unwrap();
+    assert_eq!(table(&s, at).cell(0, 0).unwrap().stroke_priorities, Cell::default().stroke_priorities, "a reset edge holds no imported priority");
+}
+
+#[test]
 fn a_broken_link_stops_style_edits_reaching_the_cell_or_table() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();

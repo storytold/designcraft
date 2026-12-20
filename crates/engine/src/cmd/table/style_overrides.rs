@@ -116,6 +116,7 @@ fn reset(cell: &mut Cell, a: CellAttr, blank: &Cell) -> bool {
             set(&mut cell.strokes[i], &blank.strokes[i])
                 | set(&mut cell.border_overrides[i], &blank.border_overrides[i])
                 | set(&mut cell.stroke_defined[i], &blank.stroke_defined[i])
+                | set(&mut cell.stroke_priorities[i], &blank.stroke_priorities[i])
         }
         CellAttr::ParagraphStyle => false,
     }
