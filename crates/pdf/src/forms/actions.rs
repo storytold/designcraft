@@ -55,24 +55,17 @@ fn exported_actions(button: &Button) -> impl Iterator<Item = (ButtonEvent, &Butt
 /// action on release.
 pub(crate) fn link_action(button: &Button) -> Option<&ButtonAction> {
     use ButtonAction as A;
-    button
-        .events
-        .iter()
-        .filter(|e| matches!(e.event, ButtonEvent::ReleaseOrTap | ButtonEvent::Release))
-        .flat_map(|e| e.actions.iter())
-        .filter(|a| a.enabled)
-        .map(|a| &a.action)
-        .find(|a| {
-            matches!(
-                a,
-                A::GoToPage { .. }
-                    | A::GoToFirstPage { .. }
-                    | A::GoToLastPage { .. }
-                    | A::GoToNextPage { .. }
-                    | A::GoToPreviousPage { .. }
-                    | A::GoToUrl { .. }
-            )
-        })
+    button.release_actions().find(|a| {
+        matches!(
+            a,
+            A::GoToPage { .. }
+                | A::GoToFirstPage { .. }
+                | A::GoToLastPage { .. }
+                | A::GoToNextPage { .. }
+                | A::GoToPreviousPage { .. }
+                | A::GoToUrl { .. }
+        )
+    })
 }
 
 /// The enabled button actions of the exported pages a non-interactive PDF leaves out: all but
