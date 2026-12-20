@@ -799,6 +799,24 @@ pub(crate) fn notice_missing_dictionaries(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("missingDictionaries", json!({ "count": missing })));
 }
 
+/// Whether a window of this app had the focus at the last frame.
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(false);
+
+/// A window coming to the front (and the first focus at start) checks the user dictionaries again: the
+/// missing-dictionary notice when it hasn't shown yet, else `dictionary.list` alone, which picks up files another
+/// session saved or deleted.
+pub(crate) fn note_window_focus(app: &mut DesignApp, focused: bool) {
+    let was = WINDOW_FOCUSED.swap(focused, Ordering::Relaxed);
+    if !focused || was {
+        return;
+    }
+    if MISSING_NOTICE_SHOWN.load(Ordering::Relaxed) {
+        let _ = app.session.execute("dictionary.list", &json!({}));
+    } else {
+        notice_missing_dictionaries(app);
+    }
+}
+
 /// After a document opens in the window: asks which word list composes it when its exceptions and the user
 /// dictionaries' hyphenate words differently (`file.open`'s `wordListConflicts`). Another dialog that opened with the
 /// document (import warnings) keeps the window, and the status line says where to choose.

@@ -25,7 +25,7 @@ use crate::DesignApp;
 mod dictionary;
 
 pub(crate) use dictionary::{
-    MISSING_DICTIONARIES, WORD_LIST_CHOICE, confirm_word_list_choice, dictionary_fields, notice_missing_dictionaries, offer_word_list_choice,
+    MISSING_DICTIONARIES, WORD_LIST_CHOICE, confirm_word_list_choice, dictionary_fields, note_window_focus, notice_missing_dictionaries, offer_word_list_choice,
 };
 
 /// Edit › Preferences. It opens as wide as the native window was, so the options pane has room beside the list.

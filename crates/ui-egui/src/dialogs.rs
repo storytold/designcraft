@@ -45,7 +45,7 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
-pub(crate) use preferences::{dictionary_fields, notice_missing_dictionaries, offer_word_list_choice};
+pub(crate) use preferences::{dictionary_fields, note_window_focus, notice_missing_dictionaries, offer_word_list_choice};
 pub(crate) use table_forms::open_alternating_fills;
 
 #[derive(Clone, Debug)]
