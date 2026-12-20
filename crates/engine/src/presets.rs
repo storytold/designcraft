@@ -10,6 +10,8 @@
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+#[cfg(test)]
+mod tests;
 mod transfer;
 
 use std::any::Any;
@@ -58,7 +60,9 @@ impl Default for Place {
 /// envelope uses them), and SHOULD be `#[serde(default)]` so files written before a field was
 /// added still read.
 pub trait PresetKind: Clone + PartialEq + Default + Serialize + DeserializeOwned + Send + Sync + 'static {
-    /// The kind id: the preset folder's name and the files' `format`.
+    /// The kind id: the preset folder's name and the files' `format`. Ids kept for kinds that
+    /// later packages register: `pdfExport`, `print`, `colorSettings`, `pageSize`, `motion` and
+    /// `textImport.spreadsheet`.
     const ID: &'static str;
     /// English, plural: "Document Presets".
     const LABEL: &'static str;
@@ -350,14 +354,9 @@ fn put_default(s: &mut Session, id: &str, name: Option<String>) -> std::result::
 
 // ---------- names and messages ----------
 
-/// `name` trimmed when it can be a preset name. craft-settings keeps its name check private, so
-/// the name is checked by a save into a throwaway in-memory folder.
+/// `name` trimmed when it can be a preset name.
 pub fn checked_name(name: &str) -> std::result::Result<String, String> {
-    let probe = PresetFolder::<Value>::in_settings(Arc::new(MemorySections::default()), "name");
-    match probe.save(name, &Value::Object(Default::default())) {
-        Ok(()) => Ok(name.trim().to_owned()),
-        Err(_) => Err(bad_name(name)),
-    }
+    craft_settings::presets::checked_name(name).map_err(|_| bad_name(name))
 }
 
 fn bad_name(name: &str) -> String {
@@ -373,10 +372,12 @@ fn bad_name(name: &str) -> String {
 
 /// `name` checked as the name of a user preset: also not a built-in's name (unless the kind lets
 /// user presets shadow built-ins) and not in square brackets, which built-ins such as `[Default]`
-/// use.
+/// use. A kind that lets user presets shadow built-ins also takes its own built-in's bracketed
+/// name, so print's `[Default]` can be edited.
 fn user_name<T: PresetKind>(name: &str) -> std::result::Result<String, String> {
     let name = checked_name(name)?;
-    if name.starts_with('[') && name.ends_with(']') {
+    let shadows = T::BUILTIN_OVERRIDE && builtin::<T>(&name).is_some();
+    if name.starts_with('[') && name.ends_with(']') && !shadows {
         return Err(format!("`{name}`: names in square brackets are kept for built-in presets"));
     }
     if !T::BUILTIN_OVERRIDE && builtin::<T>(&name).is_some() {
