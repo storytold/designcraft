@@ -54,7 +54,7 @@ pub fn specs() -> Vec<CommandSpec> {
             super::always,
             |s, p| {
                 // The enum preferences get a message naming their values, not serde's.
-                let one_of = |key: &str, values: &[&str]| p.get(key).is_none_or(|v| v.as_str().is_some_and(|v| values.iter().any(|w| *w == v)));
+                let one_of = |key: &str, values: &[&str]| p.get(key).is_none_or(|v| v.as_str().is_some_and(|v| values.contains(&v)));
                 if !one_of("relinkFolder", &["original", "recent", "document"]) {
                     return Err(bad("prefs.set", "relinkFolder must be original, recent or document"));
                 }
