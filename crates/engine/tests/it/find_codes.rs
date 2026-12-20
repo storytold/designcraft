@@ -1,5 +1,5 @@
 //! Find/Change codes: marker codes, the clipboard in Change to, and codes Change to refuses.
-use designcraft_doc::{Story, StoryId};
+use designcraft_doc::{CellAddr, Selection, Story, StoryId, TextSel};
 use designcraft_engine::Session;
 use serde_json::json;
 
@@ -80,4 +80,80 @@ fn change_to_refuses_find_only_codes_and_changes_nothing() {
         assert!(e.contains("can only be used in Find what"), "{change}: {e}");
     }
     assert_eq!(story(&s, sid).text, "a b");
+}
+
+fn tree_table_ids(st: &Story) -> Vec<u64> {
+    st.tables.values().flat_map(|t| std::iter::once(t.id).chain(t.cells.iter().flat_map(|c| tree_table_ids(&c.text)))).collect()
+}
+
+/// Copy a table whose first cell holds a nested table, then paste it into a new story. Returns
+/// that story and the pasted table.
+fn paste_a_copied_nested_table(s: &mut Session, host: StoryId) -> (StoryId, u64) {
+    s.execute("text.select", &json!({"story": host.0, "anchor": 4})).unwrap();
+    let src = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.selectTable", &json!({"table": src})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 320, 336, 760], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let outer = *story(s, sid).tables.keys().next().unwrap();
+    (sid, outer)
+}
+
+fn type_in_cell(s: &mut Session, sid: StoryId, table: u64, col: usize, text: &str) {
+    let text_sel = TextSel { cell: Some(CellAddr { table, row: 0, col }), ..TextSel::caret(sid, 0) };
+    s.doc_mut().unwrap().selection = Selection { text: Some(text_sel), ..Default::default() };
+    s.execute("text.insert", &json!({"text": text})).unwrap();
+}
+
+#[test]
+fn clipboard_tables_changed_into_sibling_cells_get_ids_of_their_own_in_the_tree() {
+    let (mut s, host) = session("Host");
+    let (sid, _) = paste_a_copied_nested_table(&mut s, host);
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // Each empty cell's own story would hand its copy the same ids.
+    type_in_cell(&mut s, sid, table, 0, "x");
+    type_in_cell(&mut s, sid, table, 1, "x");
+    let before = tree_table_ids(&story(&s, sid)).len();
+    let r = s.execute("find.change", &json!({"find": "x", "change": "^c"})).unwrap();
+    assert_eq!(r["count"], 2);
+
+    let mut ids = tree_table_ids(&story(&s, sid));
+    let all = ids.len();
+    assert_eq!(all, before + 4, "each copy went in with its nested table: {ids:?}");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "every table id in the story's tree is its own");
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn a_clipboard_change_that_would_nest_tables_too_deep_is_refused() {
+    let (mut s, host) = session("Host");
+    let (sid, _) = paste_a_copied_nested_table(&mut s, host);
+    // Each table goes into the first cell of the one before: chain[k] is k + 1 deep.
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+    let chain: Vec<u64> = (0..7).map(|_| s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap()).collect();
+    // The copy is two deep, so in a cell of a table 7 deep its nested table would be 9 deep.
+    type_in_cell(&mut s, sid, chain[6], 1, "x");
+    let before = serde_json::to_value(story(&s, sid)).unwrap();
+    let err = s.execute("find.change", &json!({"find": "x", "change": "^c"})).unwrap_err().to_string();
+    assert!(err.contains("tables nest at most 8 deep"), "{err}");
+    assert_eq!(serde_json::to_value(story(&s, sid)).unwrap(), before, "the refused change changed nothing");
+}
+
+#[test]
+fn a_clipboard_change_in_a_footnote_leaves_the_tables_out() {
+    let (mut s, host) = session("Host");
+    paste_a_copied_nested_table(&mut s, host);
+    s.execute("text.select", &json!({"story": host.0, "anchor": 2})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "x"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "x", "change": "^c"})).unwrap();
+    assert_eq!(r["count"], 1);
+    assert_eq!(r["clipboardObjectsLeftOut"], true, "{r}");
+    s.doc().unwrap().doc.check().unwrap();
+    let st = story(&s, host);
+    assert!(st.notes.iter().all(|n| n.text.tables.is_empty()), "footnote text holds no table");
 }

@@ -899,7 +899,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None)
     };
     let clip_len = clip.text().formatted_len.unwrap_or(0);
-    let ChangeClip { plain, slice, left_out } = clip;
+    let ChangeClip { plain, slice, mut left_out } = clip;
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let (count, changed, clipped) = s.edit(|d, sel| {
         let styles = d.styles.clone();
@@ -941,7 +941,20 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             {
                 super::edit::adopt_text(d, sl, &source);
             }
+            let clips_here = clips.iter().any(|c| !c.is_empty());
+            // As for a paste: footnote text takes no tables, and a cell takes them only up to the
+            // nesting limit.
+            let note_slice = match &slice {
+                Some((sl, _)) if clips_here && cell.is_some_and(|c| c.footnote_id().is_some()) => Some(super::edit::strip_objects(sl, true)),
+                Some((sl, _)) if clips_here => {
+                    super::edit::check_paste_depth(d, sid, cell, sl, "find.change")?;
+                    None
+                }
+                _ => None,
+            };
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
+            // The tables the clipboard copies bring in, renumbered once the edits are made.
+            let mut inserted = std::collections::HashSet::new();
             if !format_only {
                 let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_len);
                 let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
@@ -960,10 +973,22 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     st.replace(range.clone(), new);
                     let mut len = new.len();
                     if let Some((sl, _)) = &slice {
+                        let sl = match &note_slice {
+                            Some(stripped) => {
+                                left_out |= !clip_at.is_empty() && stripped.text.len() < sl.text.len();
+                                stripped
+                            }
+                            None => sl,
+                        };
+                        // Taken after the replace, which may free the id of a table it deletes.
+                        let pre = (!clip_at.is_empty()).then(|| super::edit::anchored_table_ids(st));
                         for &off in clip_at.iter().rev() {
                             let at = range.start + off;
                             len += st.insert_story(at, sl).saturating_sub(at);
                             clipped = true;
+                        }
+                        if let Some(pre) = pre {
+                            inserted.extend(super::edit::anchored_table_ids(st).difference(&pre).copied());
                         }
                     }
                     range.start..range.start + len
@@ -991,6 +1016,10 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
                 repair_selection(t, st);
+            }
+            if !inserted.is_empty() {
+                let kept = super::edit::anchored_table_ids(st).difference(&inserted).copied().collect();
+                super::edit::fresh_pasted_tables(d, sid, cell, &kept)?;
             }
             if cell.is_none() && !format_only {
                 for ((range, _), len) in edits.iter().zip(&new_lens).rev() {
