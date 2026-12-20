@@ -242,7 +242,7 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at
         let StrokeOwner::Cells(Some((story, table))) = owner_kind else {
             return None;
         };
-        let grid = app.session.active()?.doc.story(story)?.tables.get(&table)?;
+        let grid = app.session.active()?.doc.story(story)?.find_table(table)?;
         Some((story.0, table, 0, grid.rows.len().checked_sub(1)?, 0, grid.columns.len().checked_sub(1)?))
     });
     let edges = if id == "csp" {

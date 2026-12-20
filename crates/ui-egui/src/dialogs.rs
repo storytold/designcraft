@@ -3918,7 +3918,7 @@ pub fn cell_options_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog,
         (Some((r0, r1)), Some((c0, c1)), Some(sid), Some(tid)) => st
             .doc
             .story(designcraft_doc::StoryId(sid))
-            .and_then(|story| story.tables.get(&tid))
+            .and_then(|story| story.find_table(tid))
             .map_or(0, |t| t.selected_owners(designcraft_doc::CellRange { r0, c0, r1, c1 }).len()),
         _ => 0,
     };
@@ -4041,7 +4041,7 @@ fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
         return false;
     };
     let grid = |doc: &designcraft_doc::Document| {
-        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table)).map(|t| {
+        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.find_table(table)).map(|t| {
             let texts: Vec<Option<String>> = t.selected_owners(range).into_iter().map(|(r, c)| t.cell(r, c).map(|x| x.text.text.clone())).collect();
             (t.nrows(), t.ncols(), t.owners(), texts)
         })

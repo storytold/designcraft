@@ -715,7 +715,7 @@ fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelect
             .is_some_and(|r| r.contains(designcraft_doc::TABLE_ANCHOR))
     };
     let text = if let Some(sel) = after.cells.filter(|_| after.cells != before.cells) {
-        let n = d.doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
+        let n = d.doc.story(sel.story).and_then(|s| s.find_table(sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
         if n == 1 {
             crate::i18n::tr(lang, "1 cell selected").to_owned()
         } else {

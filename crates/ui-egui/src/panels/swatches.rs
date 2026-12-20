@@ -2055,7 +2055,7 @@ mod framework {
         // Cells (Formatting Affects Container): the first selected cell's fill. Cells have no gradient strokes, so
         // with the Stroke box in front the panel shows the fill and is disabled.
         let cell = st.selection.cells.filter(|_| cells).and_then(|c| {
-            let t = st.doc.story(c.story)?.tables.get(&c.table)?;
+            let t = st.doc.story(c.story)?.find_table(c.table)?;
             let &(r, col) = t.selected_owners(c.range).first()?;
             t.cell(r, col)
         });

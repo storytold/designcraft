@@ -585,7 +585,7 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
     let (document, contents) = (json!({"uid": st.uid, "epoch": st.identity_epoch}), st.doc.clone());
     let story = designcraft_doc::StoryId(table["story"].as_u64().ok_or("no table")?);
     let id = table["table"].as_u64().ok_or("no table")?;
-    let t = st.doc.story(story).and_then(|s| s.tables.get(&id)).ok_or("no table")?;
+    let t = st.doc.story(story).and_then(|s| s.find_table(id)).ok_or("no table")?;
     let o = &t.options;
     let repeat = |on: bool, at: designcraft_doc::Break| if on { json!(at) } else { json!("none") };
     let caption = json!({"paragraphs": table["caption"]["paragraphs"].as_array().map_or(0, Vec::len), "position": o.caption_position});

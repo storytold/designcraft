@@ -65,7 +65,7 @@ pub fn open(app: &mut DesignApp) {
 /// Each column's text in the first header row, on one line, when the table has header rows; empty strings otherwise.
 fn header_texts(app: &DesignApp, t: &Value, has_header: bool, nc: usize) -> Vec<String> {
     let (Some(sid), Some(tid)) = (t["story"].as_u64(), t["table"].as_u64()) else { return vec![String::new(); nc] };
-    let table = app.session.active().and_then(|st| st.doc.story(designcraft_doc::StoryId(sid))).and_then(|story| story.tables.get(&tid));
+    let table = app.session.active().and_then(|st| st.doc.story(designcraft_doc::StoryId(sid))).and_then(|story| story.find_table(tid));
     let Some(table) = table.filter(|_| has_header) else { return vec![String::new(); nc] };
     let owners = table.owners();
     (0..nc)

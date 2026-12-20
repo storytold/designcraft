@@ -135,7 +135,7 @@ fn current(app: &mut DesignApp, kind: Kind) -> Option<(Current, Target)> {
     let range = CellRange { r0: at("r0")?, c0: at("c0")?, r1: at("r1")?, c1: at("c1")? };
     let target = (story.0, id, range.r0, range.c0, range.r1, range.c1);
     let st = app.session.active()?;
-    let t = st.doc.story(story)?.tables.get(&id)?;
+    let t = st.doc.story(story)?.find_table(id)?;
     let table_style = if t.style.is_empty() { designcraft_doc::BASIC_TABLE } else { t.style.as_str() };
     if !kind.is_cell() {
         return Some((Current::Style { name: table_style.to_owned(), from_table: false }, target));

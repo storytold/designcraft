@@ -359,7 +359,7 @@ fn start_row_checked(app: &DesignApp, start: designcraft_doc::StartParagraph) ->
         },
         (None, None) => return None,
     };
-    let t = st.doc.story(story)?.tables.get(&table)?;
+    let t = st.doc.story(story)?.find_table(table)?;
     let (r0, r1) = rows.unwrap_or((0, t.rows.len().saturating_sub(1)));
     let groups = t.row_group_starts();
     let mut body = (r0..=r1)
@@ -411,5 +411,20 @@ mod tests {
         assert_eq!(checked(&app, "story.setDirection", &story("rightToLeft")), Some(true));
         assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(false));
         assert_eq!(checked(&app, "type.para", &json!({"attrs": {"align": "left"}})), None);
+    }
+
+    #[test]
+    fn start_row_is_checked_for_the_nested_table_it_changed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let sid = app.run("frame.create", json!({"rect": [72, 72, 372, 672], "content": "text", "caret": false})).unwrap()["story"].clone();
+        app.run("text.select", json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        // The caret is in the new table's first cell, so this table nests there and keeps the caret.
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        let next_frame = json!({"start": "nextFrame"});
+        assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(false));
+        app.run("table.setKeepOptions", next_frame.clone()).unwrap();
+        assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(true));
     }
 }

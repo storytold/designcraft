@@ -94,7 +94,7 @@ fn target_look(app: &DesignApp, cell: bool) -> Option<Value> {
             None => (t.story, doc.story(t.story)?.table_at(t.focus)?, None),
         }
     };
-    let t = doc.story(story)?.tables.get(&table)?;
+    let t = doc.story(story)?.find_table(table)?;
     if cell {
         // At a table anchor the whole table is the target, and its top-left cell gives the look.
         let (r, c) = at.unwrap_or((0, 0));
