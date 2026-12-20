@@ -13,6 +13,8 @@ mod combined_close_glyph;
 #[cfg(not(target_arch = "wasm32"))]
 mod compose_using;
 #[cfg(not(target_arch = "wasm32"))]
+mod dictionary_install;
+#[cfg(not(target_arch = "wasm32"))]
 mod distribute_locks;
 mod export_page_input;
 mod find_footnotes;
