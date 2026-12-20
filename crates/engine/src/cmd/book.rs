@@ -1053,7 +1053,7 @@ fn book_folder(b: &Book) -> Option<std::path::PathBuf> {
 
 /// How the book stores `path`, a document path as a command got it, where a relative path names a file in the
 /// working folder: an absolute path as given; a relative one relative to the book's folder when the file is inside
-/// it, else absolute. The book then names the file that was checked.
+/// it, else its real location (links resolved, so a `..` after a link names the file that was checked).
 #[cfg(not(target_arch = "wasm32"))]
 fn stored_member(b: &Book, path: &str) -> String {
     if std::path::Path::new(path).is_absolute() {
@@ -1062,7 +1062,7 @@ fn stored_member(b: &Book, path: &str) -> String {
     let Ok(absolute) = std::path::absolute(path) else {
         return path.to_string();
     };
-    inside_folder(book_folder(b).as_deref(), &absolute).unwrap_or_else(|| absolute.to_string_lossy().into_owned())
+    inside_folder(book_folder(b).as_deref(), &absolute).unwrap_or_else(|| real_location(&absolute).to_string_lossy().into_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
