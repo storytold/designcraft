@@ -3231,3 +3231,25 @@ fn rows_and_cells_holding_a_table_do_not_paste_past_the_nesting_limit() {
     check(&s);
     assert_eq!(depth(&s), doc::MAX_TABLE_NESTING, "nothing was pasted");
 }
+
+#[test]
+fn a_table_pasted_on_a_path_brings_the_text_of_the_tables_nested_in_it() {
+    let (mut s, sid, outer, inner) = nested_tables((1, 2), (1, 1));
+    s.edit(|d, _| {
+        let st = d.story_mut(doc::StoryId(sid)).unwrap();
+        st.find_table_mut(inner).unwrap().cell_mut(0, 0).unwrap().text.insert(0, "Inner");
+        st.find_table_mut(outer).unwrap().cell_mut(0, 1).unwrap().text.insert(0, "Outer");
+        Ok(())
+    })
+    .unwrap();
+    let a = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_anchor(outer).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    let path = doc::StoryId(s.execute("type.onPath", &json!({"id": line, "text": "On the line"})).unwrap()["story"].as_u64().unwrap());
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(path).unwrap();
+    assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
+    assert!(st.text.contains("Inner") && st.text.contains("Outer"), "{:?}", st.text);
+}

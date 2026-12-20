@@ -430,12 +430,27 @@ impl Story {
     /// Table to Text does; the text takes the format at the table's anchor, and the objects
     /// anchored in its cells stay anchored where their marks land. Returns each replacement in
     /// order as (anchor byte, length of its text), in the text as it was right before that
-    /// replacement, so byte ranges kept outside the story can follow.
+    /// replacement, so byte ranges kept outside the story can follow. Tables nested in the cells
+    /// become text first, so their text comes along.
     pub fn tables_to_text(&mut self) -> Vec<(usize, usize)> {
+        self.tables_to_text_at(1)
+    }
+
+    /// [`Story::tables_to_text`] for a story whose tables are `depth` deep. Tables nested deeper
+    /// than [`super::TABLE_LOOKUP_DEPTH`] are dropped with their text, as lookups don't reach them.
+    fn tables_to_text_at(&mut self, depth: usize) -> Vec<(usize, usize)> {
         let (mut from, mut done) = (0, Vec::new());
         while let Some(i) = self.text.get(from..).and_then(|rest| rest.find(TABLE_ANCHOR)) {
             let a = from + i;
-            let table = self.para_table(self.para_at(a)).cloned();
+            let mut table = self.para_table(self.para_at(a)).cloned();
+            if let Some(t) = table.as_mut().filter(|t| t.cells.iter().any(|c| !c.text.tables.is_empty())) {
+                for c in &mut Arc::make_mut(t).cells {
+                    if depth >= super::TABLE_LOOKUP_DEPTH {
+                        c.text.tables.clear();
+                    }
+                    c.text.tables_to_text_at(depth + 1);
+                }
+            }
             let text = table.as_ref().map(|t| t.text_with("\t", "\n")).unwrap_or_default();
             let k = self.text[..a].matches(crate::anchored::OBJECT_MARK).count();
             self.replace(a..a + TABLE_ANCHOR.len_utf8(), &text);
