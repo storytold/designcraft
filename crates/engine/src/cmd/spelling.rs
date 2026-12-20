@@ -48,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let entry = str_param(p, "word").map(str::trim).unwrap_or("");
                 let plain = list_word(command, &exception_word(entry))?;
                 // A leading `~` means never hyphenate for every reader of the list, a word without one only here.
-                let entry = if has_break_mark(entry) { entry.to_owned() } else { format!("~{entry}") };
+                let entry = if designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some() { entry.to_owned() } else { format!("~{entry}") };
                 s.edit(|d, _| {
                     d.hyphenation_exceptions.retain(|e| fold(&exception_word(e)) != fold(&plain));
                     d.hyphenation_exceptions.push(entry.clone());
@@ -290,19 +290,6 @@ pub fn exception_word(entry: &str) -> String {
         }
     }
     word
-}
-
-/// Does a hyphenation exception carry a `~` that isn't escaped as `\~`?
-fn has_break_mark(entry: &str) -> bool {
-    let mut escaped = false;
-    for c in entry.chars() {
-        match c {
-            '~' if !escaped => return true,
-            '\\' => escaped = !escaped,
-            _ => escaped = false,
-        }
-    }
-    false
 }
 
 /// The key of a per-language word list for a run's language (a document language name, a BCP-47

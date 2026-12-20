@@ -1158,8 +1158,9 @@ pub struct Document {
     /// and `user_words`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_words: Vec<String>,
-    /// User dictionary hyphenation exceptions: `ex~am~ple` (breaks only at `~`), or a word with
-    /// no `~` that never hyphenates.
+    /// Hyphenation exceptions: `ex~am~ple` breaks only at its tildes, `~` best, `~~` second
+    /// choice, `~~~` poor but acceptable. A leading `~` or no `~` at all means never hyphenate.
+    /// `\~` is a literal tilde in the word. See [`parse_hyphenation_exception`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyphenation_exceptions: Vec<String>,
     /// The generated tables of contents (Layout → Table of Contents), kept for Update. Files
