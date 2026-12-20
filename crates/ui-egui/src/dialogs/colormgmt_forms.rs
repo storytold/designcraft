@@ -104,7 +104,7 @@ fn intent_options(lang: &str, first: (&str, &str)) -> Vec<(String, String)> {
 fn status(ui: &mut Ui, d: &Dialog, lang: &str) {
     let status = d.s("status");
     if !status.is_empty() {
-        message(ui, &crate::i18n::tr(lang, &status));
+        message(ui, crate::i18n::tr(lang, &status));
     }
 }
 
