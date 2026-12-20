@@ -625,6 +625,34 @@ fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, mut text: Option<
     }
 
     caption(ui, "button_actions_caption", tr(app, "Actions:"));
+    draw_action_list(app, ui, v, editable, &mut edits);
+
+    let selected = v.selected.filter(|i| *i < v.rows.len());
+    draw_action_buttons(app, ui, v, editable, selected, &mut edits);
+
+    if let Some(i) = selected
+        && let Some(entry) = v.rows.get(i)
+    {
+        draw_action_settings(app, ui, v, editable, i, entry, text.as_deref_mut(), &mut edits);
+    }
+
+    if let Some(hidden) = v.hidden {
+        let mut on = hidden;
+        if check_at(ui, v.ids.hidden, &tr(app, "Hidden Until Triggered"), &mut on, true) {
+            edits.push(ActionEdit::Hidden(on));
+        }
+    }
+    caption(ui, "button_target_caption", tr(app, "Check actions for:"));
+    let options: Vec<String> = TARGETS.iter().map(|t| tr(app, t.1)).collect();
+    let current = TARGETS.iter().position(|t| t.0 == v.target).unwrap_or(0);
+    if let Some(pick) = select_at(ui, v.ids.target, &tr(app, "Check actions for"), current, &options, None) {
+        edits.push(ActionEdit::Target(TARGETS[pick].0));
+    }
+    edits
+}
+
+/// The action rows of the chosen event, with their switches, markers and drag reorder.
+fn draw_action_list(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: bool, edits: &mut Vec<ActionEdit>) {
     if v.rows.is_empty() {
         hint(ui, "button_actions_empty", tr(app, "No actions. Add one with +."));
     } else {
@@ -692,8 +720,10 @@ fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, mut text: Option<
             ui.data_mut(|d| d.insert_temp(v.ids.list_state, (out.response.id, out.response.has_focus())));
         }
     }
+}
 
-    let selected = v.selected.filter(|i| *i < v.rows.len());
+/// "+", "−", Move Up and Move Down, acting on the selected row.
+fn draw_action_buttons(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: bool, selected: Option<usize>, edits: &mut Vec<ActionEdit>) {
     let kinds = action_kinds();
     let short = target_short(v.target);
     Row::new().id_salt("button_action_buttons").fill_width().show(ui, |ui, _| {
@@ -714,7 +744,7 @@ fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, mut text: Option<
                     label = format!("{label} {}", tr(app, "(not in {format})").replace("{format}", short));
                 }
                 if MenuItem::new(label).id_salt(*kind).enabled(editable).show(ui).ran && editable {
-                    edits.push(if *kind == "openFile" { ActionEdit::ChooseFile(None) } else { ActionEdit::Add(*kind) });
+                    edits.push(if *kind == "openFile" { ActionEdit::ChooseFile(None) } else { ActionEdit::Add(kind) });
                 }
             }
         });
@@ -734,207 +764,202 @@ fn draw_actions(app: &DesignApp, ui: &mut Ui, v: &ActionsView, mut text: Option<
             edits.push(ActionEdit::Move(i, i + 1));
         }
     });
+}
 
-    if let Some(i) = selected
-        && let Some(entry) = v.rows.get(i)
-    {
-        if let Some(note) = support_note(app, v, i) {
-            hint(ui, "button_action_support", note);
-        }
-        let s = &v.settings;
-        let zoom_row = |ui: &mut Ui, zoom: Zoom| -> Option<Zoom> {
-            let options: Vec<String> = ZOOMS.iter().map(|(_, l)| tr(app, l)).collect();
-            let current = ZOOMS.iter().position(|(z, _)| *z == zoom).unwrap_or(0);
-            select_at(ui, s.id("zoom"), &tr(app, "Zoom"), current, &options, None).map(|i| ZOOMS[i].0)
-        };
-        match &entry.action {
-            B::GoToPage { page, zoom } => {
-                let total = v.doc.page_count().max(1);
-                Row::new().id_salt("button_page").fill_width().show(ui, |ui, _| {
-                    Text::new(tr(app, "Page")).id_salt("button_page_caption").show(ui);
-                    let out = NumberField::new(tr(app, "Button target page"), Bind::given(Some((page + 1) as f64)))
-                        .id(s.id("page"))
-                        .enabled(editable)
-                        .range(1.0..=(total as f64))
-                        .step(1.0)
-                        .snap_typed(true)
-                        .fixed_decimals(0)
-                        .commit_decimals(0)
-                        .sizing(Sizing::FillWidth)
-                        .show(ui);
-                    if editable
-                        && let Some(Some(n)) = out.edit.events.committed().copied()
-                        && n.is_finite()
-                    {
-                        let shown = (n.round().max(1.0) as usize).min(total);
-                        if shown != page + 1 {
-                            edits.push(ActionEdit::Change(i, B::GoToPage { page: shown - 1, zoom: *zoom }));
-                        }
+/// The settings of the selected action `entry`, row `i`.
+fn draw_action_settings(
+    app: &DesignApp,
+    ui: &mut Ui,
+    v: &ActionsView,
+    editable: bool,
+    i: usize,
+    entry: &ActionEntry,
+    mut text: Option<&mut InteractiveDraft<String>>,
+    edits: &mut Vec<ActionEdit>,
+) {
+    use ButtonAction as B;
+    if let Some(note) = support_note(app, v, i) {
+        hint(ui, "button_action_support", note);
+    }
+    let s = &v.settings;
+    let zoom_row = |ui: &mut Ui, zoom: Zoom| -> Option<Zoom> {
+        let options: Vec<String> = ZOOMS.iter().map(|(_, l)| tr(app, l)).collect();
+        let current = ZOOMS.iter().position(|(z, _)| *z == zoom).unwrap_or(0);
+        select_at(ui, s.id("zoom"), &tr(app, "Zoom"), current, &options, None).map(|i| ZOOMS[i].0)
+    };
+    match &entry.action {
+        B::GoToPage { page, zoom } => {
+            let total = v.doc.page_count().max(1);
+            Row::new().id_salt("button_page").fill_width().show(ui, |ui, _| {
+                Text::new(tr(app, "Page")).id_salt("button_page_caption").show(ui);
+                let out = NumberField::new(tr(app, "Button target page"), Bind::given(Some((page + 1) as f64)))
+                    .id(s.id("page"))
+                    .enabled(editable)
+                    .range(1.0..=(total as f64))
+                    .step(1.0)
+                    .snap_typed(true)
+                    .fixed_decimals(0)
+                    .commit_decimals(0)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                if editable
+                    && let Some(Some(n)) = out.edit.events.committed().copied()
+                    && n.is_finite()
+                {
+                    let shown = (n.round().max(1.0) as usize).min(total);
+                    if shown != page + 1 {
+                        edits.push(ActionEdit::Change(i, B::GoToPage { page: shown - 1, zoom: *zoom }));
                     }
-                });
-                if let Some(zoom) = zoom_row(ui, *zoom) {
-                    edits.push(ActionEdit::Change(i, B::GoToPage { page: *page, zoom }));
+                }
+            });
+            if let Some(zoom) = zoom_row(ui, *zoom) {
+                edits.push(ActionEdit::Change(i, B::GoToPage { page: *page, zoom }));
+            }
+        }
+        B::GoToFirstPage { zoom } | B::GoToLastPage { zoom } | B::GoToNextPage { zoom } | B::GoToPreviousPage { zoom } => {
+            if let Some(zoom) = zoom_row(ui, *zoom) {
+                let action = match &entry.action {
+                    B::GoToFirstPage { .. } => B::GoToFirstPage { zoom },
+                    B::GoToLastPage { .. } => B::GoToLastPage { zoom },
+                    B::GoToNextPage { .. } => B::GoToNextPage { zoom },
+                    _ => B::GoToPreviousPage { zoom },
+                };
+                edits.push(ActionEdit::Change(i, action));
+            }
+        }
+        B::GoToUrl { url } => {
+            if let Some(draft) = text.as_deref_mut()
+                && text_field(ui, s, "url", &tr(app, "Button URL"), &mut draft.value)
+                && draft.value != *url
+            {
+                edits.push(ActionEdit::Change(i, B::GoToUrl { url: draft.value.clone() }));
+            }
+        }
+        B::GoToDestination { anchor, document, anchor_name, zoom } => {
+            let mut docs: Vec<Option<String>> = vec![None];
+            docs.extend(v.documents.iter().cloned().map(Some));
+            if !document.is_empty() && !docs.iter().any(|d| d.as_deref() == Some(document.as_str())) {
+                docs.push(Some(document.clone()));
+            }
+            let mut labels: Vec<String> = docs.iter().map(|d| d.as_deref().map_or_else(|| tr(app, "This Document"), file_name)).collect();
+            labels.push(tr(app, "Choose…"));
+            let current = docs.iter().position(|d| d.as_deref().unwrap_or("") == document.as_str()).unwrap_or(0);
+            caption(ui, "button_destination_document", tr(app, "Document:"));
+            if let Some(pick) = select_at(ui, s.id("document"), &tr(app, "Destination document"), current, &labels, None) {
+                match docs.get(pick) {
+                    Some(None) => {
+                        let (first, _) = v.anchors.first().cloned().unwrap_or_default();
+                        edits.push(ActionEdit::Change(
+                            i,
+                            B::GoToDestination { anchor: first, document: String::new(), anchor_name: String::new(), zoom: *zoom },
+                        ));
+                    }
+                    Some(Some(path)) => edits.push(ActionEdit::Document(i, Some(path.clone()), *zoom)),
+                    None => edits.push(ActionEdit::Document(i, None, *zoom)),
                 }
             }
-            B::GoToFirstPage { zoom } | B::GoToLastPage { zoom } | B::GoToNextPage { zoom } | B::GoToPreviousPage { zoom } => {
-                if let Some(zoom) = zoom_row(ui, *zoom) {
-                    let action = match &entry.action {
-                        B::GoToFirstPage { .. } => B::GoToFirstPage { zoom },
-                        B::GoToLastPage { .. } => B::GoToLastPage { zoom },
-                        B::GoToNextPage { .. } => B::GoToNextPage { zoom },
-                        _ => B::GoToPreviousPage { zoom },
+            let this = document.is_empty();
+            let anchors = if this { &v.anchors } else { &v.other_anchors };
+            caption(ui, "button_destination_anchor", tr(app, "Anchor:"));
+            if anchors.is_empty() {
+                let entries = [Entry::new(0usize, tr(app, "No text anchors")).enabled(false)];
+                let _ = Select::new(tr(app, "Anchor"), Bind::given(0usize), &entries)
+                    .id(s.id("anchor"))
+                    .enabled(false)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+            } else {
+                let names: Vec<String> = anchors.iter().map(|(_, n)| n.clone()).collect();
+                let current = anchors.iter().position(|(id, n)| if this { id == anchor } else { n == anchor_name }).unwrap_or(usize::MAX);
+                let missing = (current == usize::MAX).then(|| tr(app, "(missing target)"));
+                if let Some(pick) = select_at(ui, s.id("anchor"), &tr(app, "Anchor"), current, &names, missing)
+                    && let Some((id, name)) = anchors.get(pick)
+                {
+                    let action = if this {
+                        B::GoToDestination { anchor: *id, document: String::new(), anchor_name: String::new(), zoom: *zoom }
+                    } else {
+                        B::GoToDestination { anchor: 0, document: document.clone(), anchor_name: name.clone(), zoom: *zoom }
                     };
                     edits.push(ActionEdit::Change(i, action));
                 }
             }
-            B::GoToUrl { url } => {
-                if let Some(draft) = text.as_deref_mut()
-                    && text_field(ui, s, "url", &tr(app, "Button URL"), &mut draft.value)
-                    && draft.value != *url
-                {
-                    edits.push(ActionEdit::Change(i, B::GoToUrl { url: draft.value.clone() }));
-                }
+            if let Some(zoom) = zoom_row(ui, *zoom) {
+                edits.push(ActionEdit::Change(
+                    i,
+                    B::GoToDestination { anchor: *anchor, document: document.clone(), anchor_name: anchor_name.clone(), zoom },
+                ));
             }
-            B::GoToDestination { anchor, document, anchor_name, zoom } => {
-                let mut docs: Vec<Option<String>> = vec![None];
-                docs.extend(v.documents.iter().cloned().map(Some));
-                if !document.is_empty() && !docs.iter().any(|d| d.as_deref() == Some(document.as_str())) {
-                    docs.push(Some(document.clone()));
-                }
-                let mut labels: Vec<String> = docs.iter().map(|d| d.as_deref().map_or_else(|| tr(app, "This Document"), file_name)).collect();
-                labels.push(tr(app, "Choose…"));
-                let current = docs.iter().position(|d| d.as_deref().unwrap_or("") == document.as_str()).unwrap_or(0);
-                caption(ui, "button_destination_document", tr(app, "Document:"));
-                if let Some(pick) = select_at(ui, s.id("document"), &tr(app, "Destination document"), current, &labels, None) {
-                    match docs.get(pick) {
-                        Some(None) => {
-                            let (first, _) = v.anchors.first().cloned().unwrap_or_default();
-                            edits.push(ActionEdit::Change(
-                                i,
-                                B::GoToDestination { anchor: first, document: String::new(), anchor_name: String::new(), zoom: *zoom },
-                            ));
+        }
+        B::ShowHide { targets } => {
+            if v.show_hide.is_empty() {
+                hint(ui, "button_showhide_empty", tr(app, "No other buttons or form fields."));
+            }
+            let words = [tr(app, "Show"), tr(app, "Hide"), tr(app, "No change")];
+            for (tid, label) in &v.show_hide {
+                let current = targets.iter().find(|t| t.id == *tid).map_or(2usize, |t| if t.show { 0 } else { 1 });
+                Text::new(label.clone()).id_salt(("button_showhide_name", tid.0)).show(ui);
+                let group = s.id("showhide").with(tid.0);
+                let name = tr(app, "{name} visibility").replace("{name}", label);
+                let out = RadioGroup::new(name, Bind::given(current)).id(group).enabled(editable).show(ui, |ui, _| {
+                    Row::new().id_salt(("button_showhide_row", tid.0)).show(ui, |ui, _| {
+                        for (value, word) in words.iter().enumerate() {
+                            Radio::new(value).id(group.with(value)).label(word.clone()).show(ui);
                         }
-                        Some(Some(path)) => edits.push(ActionEdit::Document(i, Some(path.clone()), *zoom)),
-                        None => edits.push(ActionEdit::Document(i, None, *zoom)),
-                    }
-                }
-                let this = document.is_empty();
-                let anchors = if this { &v.anchors } else { &v.other_anchors };
-                caption(ui, "button_destination_anchor", tr(app, "Anchor:"));
-                if anchors.is_empty() {
-                    let entries = [Entry::new(0usize, tr(app, "No text anchors")).enabled(false)];
-                    let _ = Select::new(tr(app, "Anchor"), Bind::given(0usize), &entries)
-                        .id(s.id("anchor"))
-                        .enabled(false)
-                        .sizing(Sizing::FillWidth)
-                        .show(ui);
-                } else {
-                    let names: Vec<String> = anchors.iter().map(|(_, n)| n.clone()).collect();
-                    let current = anchors.iter().position(|(id, n)| if this { id == anchor } else { n == anchor_name }).unwrap_or(usize::MAX);
-                    let missing = (current == usize::MAX).then(|| tr(app, "(missing target)"));
-                    if let Some(pick) = select_at(ui, s.id("anchor"), &tr(app, "Anchor"), current, &names, missing)
-                        && let Some((id, name)) = anchors.get(pick)
-                    {
-                        let action = if this {
-                            B::GoToDestination { anchor: *id, document: String::new(), anchor_name: String::new(), zoom: *zoom }
-                        } else {
-                            B::GoToDestination { anchor: 0, document: document.clone(), anchor_name: name.clone(), zoom: *zoom }
-                        };
-                        edits.push(ActionEdit::Change(i, action));
-                    }
-                }
-                if let Some(zoom) = zoom_row(ui, *zoom) {
-                    edits.push(ActionEdit::Change(
-                        i,
-                        B::GoToDestination { anchor: *anchor, document: document.clone(), anchor_name: anchor_name.clone(), zoom },
-                    ));
-                }
-            }
-            B::ShowHide { targets } => {
-                if v.show_hide.is_empty() {
-                    hint(ui, "button_showhide_empty", tr(app, "No other buttons or form fields."));
-                }
-                let words = [tr(app, "Show"), tr(app, "Hide"), tr(app, "No change")];
-                for (tid, label) in &v.show_hide {
-                    let current = targets.iter().find(|t| t.id == *tid).map_or(2usize, |t| if t.show { 0 } else { 1 });
-                    Text::new(label.clone()).id_salt(("button_showhide_name", tid.0)).show(ui);
-                    let group = s.id("showhide").with(tid.0);
-                    let name = tr(app, "{name} visibility").replace("{name}", label);
-                    let out = RadioGroup::new(name, Bind::given(current)).id(group).enabled(editable).show(ui, |ui, _| {
-                        Row::new().id_salt(("button_showhide_row", tid.0)).show(ui, |ui, _| {
-                            for (value, word) in words.iter().enumerate() {
-                                Radio::new(value).id(group.with(value)).label(word.clone()).show(ui);
-                            }
-                        });
                     });
-                    if let Some(pick) = out.output.events.committed().copied().filter(|p| editable && *p != current && *p < 3) {
-                        let mut next: Vec<VisibilityTarget> = targets.iter().filter(|t| t.id != *tid).copied().collect();
-                        if pick < 2 {
-                            next.push(VisibilityTarget { id: *tid, show: pick == 0 });
-                        }
-                        edits.push(ActionEdit::Change(i, B::ShowHide { targets: next }));
+                });
+                if let Some(pick) = out.output.events.committed().copied().filter(|p| editable && *p != current && *p < 3) {
+                    let mut next: Vec<VisibilityTarget> = targets.iter().filter(|t| t.id != *tid).copied().collect();
+                    if pick < 2 {
+                        next.push(VisibilityTarget { id: *tid, show: pick == 0 });
                     }
-                }
-            }
-            B::GoToState { object, state } => {
-                let at = v.multi.iter().position(|m| m.0 == *object);
-                if let Some(o) = object_row(app, ui, v, at) {
-                    edits.push(ActionEdit::Change(i, B::GoToState { object: v.multi[o].0, state: 0 }));
-                }
-                let states: Vec<String> = at.map(|o| v.multi[o].2.clone()).unwrap_or_default();
-                let current = if *state < states.len() { *state } else { usize::MAX };
-                let missing = (current == usize::MAX).then(|| tr(app, "(missing target)"));
-                if let Some(pick) = select_at(ui, s.id("state"), &tr(app, "State"), current, &states, missing) {
-                    edits.push(ActionEdit::Change(i, B::GoToState { object: *object, state: pick }));
-                }
-            }
-            B::GoToNextState { object, wrap } | B::GoToPreviousState { object, wrap } => {
-                let next = matches!(entry.action, B::GoToNextState { .. });
-                let make = |object: ItemId, wrap: bool| if next { B::GoToNextState { object, wrap } } else { B::GoToPreviousState { object, wrap } };
-                let at = v.multi.iter().position(|m| m.0 == *object);
-                if let Some(o) = object_row(app, ui, v, at) {
-                    edits.push(ActionEdit::Change(i, make(v.multi[o].0, *wrap)));
-                }
-                let mut looped = *wrap;
-                if check_at(ui, s.id("loop"), &tr(app, "Loop"), &mut looped, true) {
-                    edits.push(ActionEdit::Change(i, make(*object, looped)));
-                }
-            }
-            B::GoToPreviousView | B::GoToNextView => {}
-            B::OpenFile { path } => {
-                if let Some(draft) = text.as_deref_mut()
-                    && text_field(ui, s, "path", &tr(app, "File to open"), &mut draft.value)
-                    && draft.value != *path
-                {
-                    edits.push(ActionEdit::Change(i, B::OpenFile { path: draft.value.clone() }));
-                }
-                if action_button_at(ui, s.id("choose"), &tr(app, "Choose…"), None, true) {
-                    edits.push(ActionEdit::ChooseFile(Some(i)));
-                }
-            }
-            B::ViewZoom { view } => {
-                let options: Vec<String> = VIEWS.iter().map(|(_, l)| tr(app, l)).collect();
-                let current = VIEWS.iter().position(|(z, _)| z == view).unwrap_or(0);
-                if let Some(pick) = select_at(ui, s.id("view"), &tr(app, "View Zoom"), current, &options, None) {
-                    edits.push(ActionEdit::Change(i, B::ViewZoom { view: VIEWS[pick].0 }));
+                    edits.push(ActionEdit::Change(i, B::ShowHide { targets: next }));
                 }
             }
         }
-    }
-
-    if let Some(hidden) = v.hidden {
-        let mut on = hidden;
-        if check_at(ui, v.ids.hidden, &tr(app, "Hidden Until Triggered"), &mut on, true) {
-            edits.push(ActionEdit::Hidden(on));
+        B::GoToState { object, state } => {
+            let at = v.multi.iter().position(|m| m.0 == *object);
+            if let Some(o) = object_row(app, ui, v, at) {
+                edits.push(ActionEdit::Change(i, B::GoToState { object: v.multi[o].0, state: 0 }));
+            }
+            let states: Vec<String> = at.map(|o| v.multi[o].2.clone()).unwrap_or_default();
+            let current = if *state < states.len() { *state } else { usize::MAX };
+            let missing = (current == usize::MAX).then(|| tr(app, "(missing target)"));
+            if let Some(pick) = select_at(ui, s.id("state"), &tr(app, "State"), current, &states, missing) {
+                edits.push(ActionEdit::Change(i, B::GoToState { object: *object, state: pick }));
+            }
+        }
+        B::GoToNextState { object, wrap } | B::GoToPreviousState { object, wrap } => {
+            let next = matches!(entry.action, B::GoToNextState { .. });
+            let make = |object: ItemId, wrap: bool| if next { B::GoToNextState { object, wrap } } else { B::GoToPreviousState { object, wrap } };
+            let at = v.multi.iter().position(|m| m.0 == *object);
+            if let Some(o) = object_row(app, ui, v, at) {
+                edits.push(ActionEdit::Change(i, make(v.multi[o].0, *wrap)));
+            }
+            let mut looped = *wrap;
+            if check_at(ui, s.id("loop"), &tr(app, "Loop"), &mut looped, true) {
+                edits.push(ActionEdit::Change(i, make(*object, looped)));
+            }
+        }
+        B::GoToPreviousView | B::GoToNextView => {}
+        B::OpenFile { path } => {
+            if let Some(draft) = text
+                && text_field(ui, s, "path", &tr(app, "File to open"), &mut draft.value)
+                && draft.value != *path
+            {
+                edits.push(ActionEdit::Change(i, B::OpenFile { path: draft.value.clone() }));
+            }
+            if action_button_at(ui, s.id("choose"), &tr(app, "Choose…"), None, true) {
+                edits.push(ActionEdit::ChooseFile(Some(i)));
+            }
+        }
+        B::ViewZoom { view } => {
+            let options: Vec<String> = VIEWS.iter().map(|(_, l)| tr(app, l)).collect();
+            let current = VIEWS.iter().position(|(z, _)| z == view).unwrap_or(0);
+            if let Some(pick) = select_at(ui, s.id("view"), &tr(app, "View Zoom"), current, &options, None) {
+                edits.push(ActionEdit::Change(i, B::ViewZoom { view: VIEWS[pick].0 }));
+            }
         }
     }
-    caption(ui, "button_target_caption", tr(app, "Check actions for:"));
-    let options: Vec<String> = TARGETS.iter().map(|t| tr(app, t.1)).collect();
-    let current = TARGETS.iter().position(|t| t.0 == v.target).unwrap_or(0);
-    if let Some(pick) = select_at(ui, v.ids.target, &tr(app, "Check actions for"), current, &options, None) {
-        edits.push(ActionEdit::Target(TARGETS[pick].0));
-    }
-    edits
 }
 
 /// The Object menu of a state action: the multi-state object picked this pass, by its index in `v.multi`.

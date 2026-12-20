@@ -5,7 +5,7 @@ use designcraft_engine::Session;
 use serde_json::{Value, json};
 
 fn frame(s: &mut Session, x: f64) -> u64 {
-    s.execute("frame.create", &json!({"rect": [x, 72, x + 60, 120]})).unwrap()["id"].as_u64().unwrap()
+    s.execute("frame.create", &json!({"rect": [x, 72.0, x + 60.0, 120.0]})).unwrap()["id"].as_u64().unwrap()
 }
 
 fn preview(s: &mut Session) -> Value {
