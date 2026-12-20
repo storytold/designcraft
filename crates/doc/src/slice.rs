@@ -198,12 +198,6 @@ fn keep_ids<T: Clone>(list: &mut [Arc<T>], at: usize, ids: &[u64], id: impl Fn(&
     }
 }
 
-/// The payloads of the markers numbered `span` (in text order), as far as `list` holds them.
-fn marked<T: Clone>(list: &[T], span: std::ops::Range<usize>) -> Vec<T> {
-    let n = list.len();
-    list.get(span.start.min(n)..span.end.min(n)).map(<[T]>::to_vec).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
