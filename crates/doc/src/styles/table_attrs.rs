@@ -490,7 +490,11 @@ impl CellStyle {
         // hand-set tint never ends up on a colour the strip took away (or the reverse).
         let fill = [CellAttr::Fill, CellAttr::FillTint];
         if fill.iter().any(|a| overridden.contains(a)) {
-            overridden.extend(fill.into_iter().filter(|a| !overridden.contains(a)));
+            for a in fill {
+                if !overridden.contains(&a) {
+                    overridden.push(a);
+                }
+            }
         }
         let kept: [CellStrokeAttrs; 4] = std::array::from_fn(|i| effective.edge(i).differing_from(&cell.strokes[i]));
         let blank = Cell::default();
