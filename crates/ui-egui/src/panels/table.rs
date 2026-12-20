@@ -612,6 +612,23 @@ mod installed_action_tests {
         assert_eq!(table(&app, &made).nrows(), 2, "one Undo takes back the whole growth");
     }
 
+    /// A larger Columns count adds columns after the last one in reading order, whichever way the table runs.
+    #[test]
+    fn growing_columns_of_a_right_to_left_table_adds_them_after_the_last() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 1, "cols": 2})).unwrap();
+        let (story, id) = (made["story"].clone(), made["table"].clone());
+        app.run("table.options", json!({"story": story, "table": id, "direction": "rightToLeft"})).unwrap();
+        for col in 0..2 {
+            app.run("table.setCell", json!({"story": story, "table": id, "row": 0, "col": col, "text": format!("c{col}")})).unwrap();
+        }
+        set_track_count(&mut app, &story, &id, Axis::Columns, 2, 3);
+        let t = table(&app, &made);
+        let texts: Vec<String> = (0..t.ncols()).map(|c| t.cell(0, c).map(|c| c.text.text.to_string()).unwrap_or_default()).collect();
+        assert_eq!(texts.len(), 3, "a column was added: {}", app.ui.status);
+        assert_eq!(texts[..2], ["c0", "c1"], "the existing columns keep their order, the new one comes last: {texts:?}");
+    }
+
     #[test]
     fn installed_cell_alignment_preserves_repeated_selection_command_policy_and_localized_names() {
         let (mut app, made) = table_app();
