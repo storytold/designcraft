@@ -173,12 +173,24 @@ fn is_worksheet(entry: &craft_xlsx::SheetEntry) -> bool {
 
 /// File › Place of a workbook: the worksheet and cells `opts` choose.
 pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, ImportError> {
-    import_within(bytes, opts, MAX_PLACE_CELLS)
+    import_within(bytes, opts, Caps::PLACE)
 }
 
-/// [`import_with`], keeping at most `outside` cells outside the range while the read waits for
-/// the merges.
-fn import_within(bytes: &[u8], opts: &SheetImport, outside: usize) -> Result<Imported, ImportError> {
+/// The cell caps of a place read.
+#[derive(Clone, Copy)]
+struct Caps {
+    /// Cells placed.
+    cells: usize,
+    /// Cells kept outside the range while the read waits for the merges.
+    outside: usize,
+}
+
+impl Caps {
+    const PLACE: Caps = Caps { cells: MAX_PLACE_CELLS, outside: MAX_PLACE_CELLS };
+}
+
+/// [`import_with`] under `caps`.
+fn import_within(bytes: &[u8], opts: &SheetImport, caps: Caps) -> Result<Imported, ImportError> {
     let mut package = open(bytes)?;
     let workbook = package.workbook().map_err(corrupt)?;
     let sheets: Vec<SheetRef> = workbook.sheets.iter().map(|s| SheetRef { name: &s.name, worksheet: is_worksheet(s) }).collect();
@@ -186,7 +198,7 @@ fn import_within(bytes: &[u8], opts: &SheetImport, outside: usize) -> Result<Imp
         workbook.defined_names.iter().map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula }).collect();
     let (at, window) = sheet::resolve(opts, &sheets, &names)?;
     let entry = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
-    let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window, outside)?;
+    let data = read_sheet(&mut package, entry, workbook.date_1904, opts, window, caps)?;
     Ok(sheet::build(data, opts, window))
 }
 
@@ -218,7 +230,7 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
 
 /// The cells, looks, sizes, hidden rows and columns, merges and pictures of one worksheet, under
 /// the place caps; with a `window`, only its cells, so the caps count the range alone, and the
-/// top left cells outside it of the merges that reach into it. At most `outside_cap` cells
+/// top left cells outside it of the merges that reach into it. At most `caps.outside` cells
 /// outside the window wait for the merges; the origins a full list missed are read again.
 fn read_sheet(
     package: &mut craft_xlsx::Package,
@@ -226,7 +238,7 @@ fn read_sheet(
     date_1904: bool,
     opts: &SheetImport,
     window: Option<craft_xlsx::Range>,
-    outside_cap: usize,
+    caps: Caps,
 ) -> Result<SheetData, ImportError> {
     let strings = package.shared_strings().map_err(corrupt)?;
     let styles = package.styles().map_err(corrupt)?;
@@ -294,7 +306,7 @@ fn read_sheet(
             let (text, kind) = shown(cell.value, cell.style, has_picture);
             if !inside {
                 if kind != Kind::Empty || formatted {
-                    let fits = outside.len() < outside_cap && outside_bytes.saturating_add(text.len()) <= MAX_PLACE_TEXT_BYTES;
+                    let fits = outside.len() < caps.outside && outside_bytes.saturating_add(text.len()) <= MAX_PLACE_TEXT_BYTES;
                     if fits {
                         outside_bytes += text.len();
                         outside.push((cell.at, text, kind, cell.style));
@@ -315,7 +327,7 @@ fn read_sheet(
                 continue;
             }
             text_bytes = text_bytes.saturating_add(text.len());
-            if data.cells.len() >= MAX_PLACE_CELLS || text_bytes > MAX_PLACE_TEXT_BYTES {
+            if data.cells.len() >= caps.cells || text_bytes > MAX_PLACE_TEXT_BYTES {
                 cut = true;
                 return Err(craft_xlsx::Error::TooLarge("worksheet text or cell limit reached".into()));
             }
@@ -373,6 +385,12 @@ fn read_sheet(
                 _ => None,
             };
             if kind != Kind::Empty || look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints) {
+                // The origins count against the place caps like the cells inside the range.
+                text_bytes = text_bytes.saturating_add(text.len());
+                if data.cells.len() >= caps.cells || text_bytes > MAX_PLACE_TEXT_BYTES {
+                    data.cut = true;
+                    break;
+                }
                 data.cells.push((at, GridCell { text, kind, look }));
             }
         }
@@ -692,10 +710,26 @@ mod tests {
         ));
         let opts = SheetImport { range: Some("B7:C7".into()), ..SheetImport::default() };
         let text = |imp: &Imported| imp.story.tables.values().next().expect("a table").plain_text();
-        let roomy = import_within(&wb, &opts, MAX_PLACE_CELLS).unwrap();
+        let roomy = import_within(&wb, &opts, Caps::PLACE).unwrap();
         assert!(text(&roomy).contains("Heading"), "the merged cell shows its text: {:?}", text(&roomy));
-        let full = import_within(&wb, &opts, 2).unwrap();
+        let full = import_within(&wb, &opts, Caps { outside: 2, ..Caps::PLACE }).unwrap();
         assert_eq!(text(&full), text(&roomy), "a full list changes nothing");
+    }
+
+    /// The merge origins kept from outside the range count against the place caps like the
+    /// cells inside it.
+    #[test]
+    fn merge_origins_outside_the_range_stay_within_the_place_caps() {
+        let wb = workbook_with(
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Heading</t></is></c><c r="C1" t="inlineStr"><is><t>after</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>"#,
+        );
+        let opts = SheetImport { range: Some("B1:C1".into()), ..SheetImport::default() };
+        let text = |imp: &Imported| imp.story.tables.values().next().expect("a table").plain_text();
+        let roomy = import_within(&wb, &opts, Caps::PLACE).unwrap();
+        assert!(text(&roomy).contains("Heading") && text(&roomy).contains("after"), "{:?}", text(&roomy));
+        let tight = import_within(&wb, &opts, Caps { cells: 1, ..Caps::PLACE }).unwrap();
+        assert!(!(text(&tight).contains("Heading") && text(&tight).contains("after")), "one cell fits: {:?}", text(&tight));
+        assert!(tight.warnings.iter().any(|w| w.contains("not read")), "and the cut is reported: {:?}", tight.warnings);
     }
 
     fn sheets(parts: &[(&str, &str)]) -> Vec<u8> {
