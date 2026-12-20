@@ -157,7 +157,7 @@ fn announce_hidden_cell(app: &DesignApp, ctx: &egui::Context, story: designcraft
 }
 
 /// `painter` limited to `clip` (frame inner space, moved to the canvas by `m`); unchanged without one.
-fn clipped(painter: &egui::Painter, xf: &Xf, m: Affine, clip: Option<designcraft_geom::Rect>) -> egui::Painter {
+pub(super) fn clipped(painter: &egui::Painter, xf: &Xf, m: Affine, clip: Option<designcraft_geom::Rect>) -> egui::Painter {
     let Some(r) = clip else { return painter.clone() };
     let mut area = Rect::NOTHING;
     for p in [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)] {
@@ -178,14 +178,16 @@ fn draw_cell_selection(
     ts: designcraft_doc::TextSel,
     cell: designcraft_doc::CellAddr,
 ) {
-    // Footnote text or a cell: its composed story and where it sits in the frame.
+    // Footnote text or a cell: its composed story, where it sits in the frame, and where its table sits in the frame
+    // (a nested table's container cells place it; footnote carets come in frame space).
     let found = match cell.footnote_id() {
-        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone(), None, false)),
-        None => {
-            compose::find_cell_placed(cs, cell.table, cell.row, cell.col).map(|f| (f.frame, f.text_xf(), f.cell.text.clone(), f.clip, f.is_clipped()))
+        Some(id) => {
+            compose::find_note(cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), Affine::IDENTITY, n.text.clone(), None, false))
         }
+        None => compose::find_cell_placed(cs, cell.table, cell.row, cell.col)
+            .map(|f| (f.frame, f.text_xf(), f.xf, f.cell.text.clone(), f.clip, f.is_clipped())),
     };
-    let Some((fi, place, text, clip, hidden)) = found else { return };
+    let Some((fi, place, container, text, clip, hidden)) = found else { return };
     announce_hidden_cell(app, painter.ctx(), ts.story, cell, hidden);
     let Some(ft) = cs.frames.get(fi) else { return };
     let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { return };
@@ -211,7 +213,7 @@ fn draw_cell_selection(
             None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(_, _, pc)| pc.caret_line(ts.focus)),
         }
     {
-        let m = a * doc.text_xf(it);
+        let m = a * doc.text_xf(it) * container;
         let (p0, p1) = (xf.to_screen(m * top), xf.to_screen(m * bottom));
         if caret::visible(painter.ctx(), ts) {
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));

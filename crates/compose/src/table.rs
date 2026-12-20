@@ -70,8 +70,10 @@ impl PlacedCell {
         })
     }
 
-    /// The caret at byte `pos` of the cell's text as a line from its top to its bottom, in frame
-    /// inner space (across the turned line in turned text). A position that isn't composed
+    /// The caret at byte `pos` of the cell's text as a line from its top to its bottom, in its
+    /// table's space: frame inner space for a table in the frame's text, the container cell's text
+    /// space for a nested one ([`FoundCell::xf`] maps that into the frame). It runs across the
+    /// turned line in turned text. A position that isn't composed
     /// (overset) gets a caret at the text's start.
     pub fn caret_line(&self, pos: usize) -> (Point, Point) {
         let (x, bl, a, d) = text_caret(&self.text, pos);

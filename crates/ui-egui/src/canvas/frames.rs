@@ -159,15 +159,17 @@ fn any_overset_cell(ft: &compose::FrameText) -> bool {
     ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.overset || c.text.frames.first().is_some_and(any_overset_cell))
 }
 
-/// The overset dots of `ft`'s table cells and of the tables nested in them; `m` maps `ft`'s text
-/// space to the canvas.
+/// The overset dots of `ft`'s table cells and of the tables nested in them, each nested table's
+/// clipped to its container cell as the renderer clips the table; `m` maps `ft`'s text space to
+/// the canvas.
 fn overset_cell_dots(painter: &egui::Painter, xf: &Xf, ft: &compose::FrameText, m: Affine) {
     for c in ft.tables.iter().flat_map(|t| &t.cells) {
         if c.overset {
             painter.circle_filled(inside_corner(xf, m, c.rect), 2.5, super::marks::OVERSET);
         }
         if let Some(nested) = c.text.frames.first() {
-            overset_cell_dots(painter, xf, nested, m * c.text_xf());
+            let inside = super::text_overlay::clipped(painter, xf, m, Some(c.rect));
+            overset_cell_dots(&inside, xf, nested, m * c.text_xf());
         }
     }
 }
