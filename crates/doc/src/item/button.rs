@@ -1,0 +1,525 @@
+//! Buttons and Forms: the events of a button or form field, each with an ordered list of actions,
+//! and which of them each export format can carry.
+
+use std::collections::{HashMap, HashSet};
+
+use super::{Deserialize, Item, ItemId, Serialize};
+use crate::Document;
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+/// The actions of a button or form field, per event. `Some(Button { events: [] })` is a button
+/// with no actions; `Item::button == None` means not a button.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Button {
+    /// At most one entry per event, kept in [`ButtonEvent`] order. An entry whose list empties is
+    /// removed.
+    #[serde(default)]
+    pub events: Vec<EventActions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventActions {
+    pub event: ButtonEvent,
+    /// Run top to bottom; a disabled or broken action is skipped and the rest still run.
+    #[serde(default)]
+    pub actions: Vec<ActionEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionEntry {
+    pub action: ButtonAction,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+impl ActionEntry {
+    pub fn new(action: ButtonAction) -> Self {
+        ActionEntry { action, enabled: true }
+    }
+}
+
+/// What starts a button's actions. Declaration order is the order events are listed and stored in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ButtonEvent {
+    ReleaseOrTap,
+    Release,
+    Tap,
+    Click,
+    RollOver,
+    RollOff,
+    Focus,
+    Blur,
+}
+
+impl ButtonEvent {
+    /// Every event, in order.
+    pub const ALL: [ButtonEvent; 8] = [
+        ButtonEvent::ReleaseOrTap,
+        ButtonEvent::Release,
+        ButtonEvent::Tap,
+        ButtonEvent::Click,
+        ButtonEvent::RollOver,
+        ButtonEvent::RollOff,
+        ButtonEvent::Focus,
+        ButtonEvent::Blur,
+    ];
+
+    /// The serde id (`releaseOrTap`, …).
+    pub fn id(self) -> &'static str {
+        match self {
+            ButtonEvent::ReleaseOrTap => "releaseOrTap",
+            ButtonEvent::Release => "release",
+            ButtonEvent::Tap => "tap",
+            ButtonEvent::Click => "click",
+            ButtonEvent::RollOver => "rollOver",
+            ButtonEvent::RollOff => "rollOff",
+            ButtonEvent::Focus => "focus",
+            ButtonEvent::Blur => "blur",
+        }
+    }
+
+    /// The event for a serde id.
+    pub fn from_id(id: &str) -> Option<ButtonEvent> {
+        ButtonEvent::ALL.into_iter().find(|e| e.id() == id)
+    }
+
+    /// English label (the translation key).
+    pub fn label(self) -> &'static str {
+        match self {
+            ButtonEvent::ReleaseOrTap => "On Release or Tap",
+            ButtonEvent::Release => "On Release",
+            ButtonEvent::Tap => "On Tap",
+            ButtonEvent::Click => "On Click",
+            ButtonEvent::RollOver => "On Roll Over",
+            ButtonEvent::RollOff => "On Roll Off",
+            ButtonEvent::Focus => "On Focus",
+            ButtonEvent::Blur => "On Blur",
+        }
+    }
+
+    /// Whether `target` carries this event in this build.
+    pub fn supported(self, target: ExportTarget) -> bool {
+        use ExportTarget::{Pdf, Preview};
+        match self {
+            ButtonEvent::ReleaseOrTap | ButtonEvent::Release => matches!(target, Pdf | Preview),
+            ButtonEvent::Tap => matches!(target, Preview),
+            ButtonEvent::Click | ButtonEvent::RollOver | ButtonEvent::RollOff => matches!(target, Pdf | Preview),
+            ButtonEvent::Focus | ButtonEvent::Blur => matches!(target, Pdf),
+        }
+    }
+}
+
+/// Where a page jump leaves the viewer's zoom.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Zoom {
+    /// The viewer keeps its zoom.
+    #[default]
+    Inherit,
+    FitPage,
+    FitWidth,
+    FitHeight,
+    FitVisible,
+    ActualSize,
+}
+
+impl Zoom {
+    pub fn is_inherit(&self) -> bool {
+        *self == Zoom::Inherit
+    }
+}
+
+/// The View Zoom action's setting: a zoom, a page layout or a rotation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewZoom {
+    ActualSize,
+    #[default]
+    FitPage,
+    FitWidth,
+    FitVisible,
+    SinglePage,
+    SinglePageContinuous,
+    TwoUp,
+    TwoUpContinuous,
+    RotateClockwise,
+    RotateCounterclockwise,
+}
+
+impl ViewZoom {
+    /// A zoom, not a page layout or rotation.
+    pub fn is_zoom(self) -> bool {
+        matches!(self, ViewZoom::ActualSize | ViewZoom::FitPage | ViewZoom::FitWidth | ViewZoom::FitVisible)
+    }
+}
+
+/// One object a Show/Hide action shows or hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisibilityTarget {
+    pub id: ItemId,
+    pub show: bool,
+}
+
+/// One action of a button event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ButtonAction {
+    /// 0-based absolute page index.
+    GoToPage {
+        page: usize,
+        #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
+        zoom: Zoom,
+    },
+    GoToFirstPage {
+        #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
+        zoom: Zoom,
+    },
+    GoToLastPage {
+        #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
+        zoom: Zoom,
+    },
+    GoToNextPage {
+        #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
+        zoom: Zoom,
+    },
+    GoToPreviousPage {
+        #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
+        zoom: Zoom,
+    },
+    /// Must pass [`crate::is_safe_link_url`].
+    GoToUrl {
+        url: String,
+    },
+    /// A text anchor ([`crate::TextAnchor::id`]) of this document, or, with `document` set, the
+    /// destination `anchor_name` in that file (relative to this document's folder when both share
+    /// a root, else absolute); `anchor` is not resolved then.
+    GoToDestination {
+        #[serde(default)]
+        anchor: u64,
+        #[serde(default)]
+        document: String,
+        #[serde(default, rename = "anchorName")]
+        anchor_name: String,
+        #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
+        zoom: Zoom,
+    },
+    ShowHide {
+        #[serde(default)]
+        targets: Vec<VisibilityTarget>,
+    },
+    GoToState {
+        #[serde(default)]
+        object: ItemId,
+        #[serde(default)]
+        state: usize,
+    },
+    GoToNextState {
+        #[serde(default)]
+        object: ItemId,
+        /// "Loop": go round from the last state to the first.
+        #[serde(default)]
+        wrap: bool,
+    },
+    GoToPreviousState {
+        #[serde(default)]
+        object: ItemId,
+        #[serde(default)]
+        wrap: bool,
+    },
+    GoToPreviousView,
+    GoToNextView,
+    /// Must pass [`crate::is_safe_file_path`].
+    OpenFile {
+        #[serde(default)]
+        path: String,
+    },
+    ViewZoom {
+        #[serde(default)]
+        view: ViewZoom,
+    },
+}
+
+impl ButtonAction {
+    /// The serde `kind` (`goToPage`, …).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ButtonAction::GoToPage { .. } => "goToPage",
+            ButtonAction::GoToFirstPage { .. } => "goToFirstPage",
+            ButtonAction::GoToLastPage { .. } => "goToLastPage",
+            ButtonAction::GoToNextPage { .. } => "goToNextPage",
+            ButtonAction::GoToPreviousPage { .. } => "goToPreviousPage",
+            ButtonAction::GoToUrl { .. } => "goToUrl",
+            ButtonAction::GoToDestination { .. } => "goToDestination",
+            ButtonAction::ShowHide { .. } => "showHide",
+            ButtonAction::GoToState { .. } => "goToState",
+            ButtonAction::GoToNextState { .. } => "goToNextState",
+            ButtonAction::GoToPreviousState { .. } => "goToPreviousState",
+            ButtonAction::GoToPreviousView => "goToPreviousView",
+            ButtonAction::GoToNextView => "goToNextView",
+            ButtonAction::OpenFile { .. } => "openFile",
+            ButtonAction::ViewZoom { .. } => "viewZoom",
+        }
+    }
+
+    /// English label (the translation key).
+    pub fn label(&self) -> &'static str {
+        match self {
+            ButtonAction::GoToPage { .. } => "Go To Page",
+            ButtonAction::GoToFirstPage { .. } => "Go To First Page",
+            ButtonAction::GoToLastPage { .. } => "Go To Last Page",
+            ButtonAction::GoToNextPage { .. } => "Go To Next Page",
+            ButtonAction::GoToPreviousPage { .. } => "Go To Previous Page",
+            ButtonAction::GoToUrl { .. } => "Go To URL",
+            ButtonAction::GoToDestination { .. } => "Go To Destination",
+            ButtonAction::ShowHide { .. } => "Show/Hide Buttons and Forms",
+            ButtonAction::GoToState { .. } => "Go To State",
+            ButtonAction::GoToNextState { .. } => "Go To Next State",
+            ButtonAction::GoToPreviousState { .. } => "Go To Previous State",
+            ButtonAction::GoToPreviousView => "Go To Previous View",
+            ButtonAction::GoToNextView => "Go To Next View",
+            ButtonAction::OpenFile { .. } => "Open File",
+            ButtonAction::ViewZoom { .. } => "View Zoom",
+        }
+    }
+
+    /// The zoom of a page or destination action.
+    pub fn zoom(&self) -> Option<Zoom> {
+        match self {
+            ButtonAction::GoToPage { zoom, .. }
+            | ButtonAction::GoToFirstPage { zoom }
+            | ButtonAction::GoToLastPage { zoom }
+            | ButtonAction::GoToNextPage { zoom }
+            | ButtonAction::GoToPreviousPage { zoom }
+            | ButtonAction::GoToDestination { zoom, .. } => Some(*zoom),
+            _ => None,
+        }
+    }
+
+    /// Whether `target` carries this action kind in this build.
+    pub fn supported(&self, target: ExportTarget) -> bool {
+        use ExportTarget::{EpubFixed, Html, Pdf, Preview};
+        match self {
+            ButtonAction::GoToPage { .. }
+            | ButtonAction::GoToFirstPage { .. }
+            | ButtonAction::GoToLastPage { .. }
+            | ButtonAction::GoToNextPage { .. }
+            | ButtonAction::GoToPreviousPage { .. }
+            | ButtonAction::GoToUrl { .. } => matches!(target, Pdf | Preview),
+            ButtonAction::GoToDestination { document, .. } if document.is_empty() => matches!(target, Pdf | Preview),
+            ButtonAction::GoToDestination { .. } => matches!(target, Pdf),
+            ButtonAction::ShowHide { .. } => matches!(target, Pdf | Preview),
+            // PDF output of states comes with multi-state objects as PDF layers (EXP-P11).
+            ButtonAction::GoToState { .. } | ButtonAction::GoToNextState { .. } | ButtonAction::GoToPreviousState { .. } => {
+                matches!(target, Preview)
+            }
+            ButtonAction::GoToPreviousView | ButtonAction::GoToNextView => matches!(target, Pdf | Preview),
+            ButtonAction::OpenFile { .. } => matches!(target, Pdf),
+            ButtonAction::ViewZoom { view } => match target {
+                Pdf => true,
+                Preview => view.is_zoom(),
+                EpubFixed | Html => false,
+            },
+        }
+    }
+
+    /// The legacy single action this one is, if it is one of the six old kinds with no zoom.
+    pub fn to_legacy(&self) -> Option<LegacyButtonAction> {
+        Some(match self {
+            ButtonAction::GoToPage { page, zoom: Zoom::Inherit } => LegacyButtonAction::GoToPage { page: *page },
+            ButtonAction::GoToFirstPage { zoom: Zoom::Inherit } => LegacyButtonAction::GoToFirstPage,
+            ButtonAction::GoToLastPage { zoom: Zoom::Inherit } => LegacyButtonAction::GoToLastPage,
+            ButtonAction::GoToNextPage { zoom: Zoom::Inherit } => LegacyButtonAction::GoToNextPage,
+            ButtonAction::GoToPreviousPage { zoom: Zoom::Inherit } => LegacyButtonAction::GoToPreviousPage,
+            ButtonAction::GoToUrl { url } => LegacyButtonAction::GoToUrl { url: url.clone() },
+            _ => return None,
+        })
+    }
+}
+
+impl From<LegacyButtonAction> for ButtonAction {
+    fn from(a: LegacyButtonAction) -> Self {
+        let zoom = Zoom::Inherit;
+        match a {
+            LegacyButtonAction::GoToPage { page } => ButtonAction::GoToPage { page, zoom },
+            LegacyButtonAction::GoToFirstPage => ButtonAction::GoToFirstPage { zoom },
+            LegacyButtonAction::GoToLastPage => ButtonAction::GoToLastPage { zoom },
+            LegacyButtonAction::GoToNextPage => ButtonAction::GoToNextPage { zoom },
+            LegacyButtonAction::GoToPreviousPage => ButtonAction::GoToPreviousPage { zoom },
+            LegacyButtonAction::GoToUrl { url } => ButtonAction::GoToUrl { url },
+        }
+    }
+}
+
+/// A button's single On Release action as files stored it before events and action lists. It is
+/// read on load (then migrated) and written beside the new data when a button fits it, so older
+/// readers keep the action.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum LegacyButtonAction {
+    GoToPage { page: usize },
+    GoToFirstPage,
+    GoToLastPage,
+    GoToNextPage,
+    GoToPreviousPage,
+    GoToUrl { url: String },
+}
+
+impl Button {
+    /// A button with one action on one event.
+    pub fn single(event: ButtonEvent, action: ButtonAction) -> Self {
+        Button { events: vec![EventActions { event, actions: vec![ActionEntry::new(action)] }] }
+    }
+
+    /// The actions of `event` (empty when it has none).
+    pub fn actions(&self, event: ButtonEvent) -> &[ActionEntry] {
+        self.events.iter().find(|e| e.event == event).map_or(&[], |e| &e.actions)
+    }
+
+    /// Replaces the actions of `event`, keeping the events in order; an empty list removes the
+    /// event.
+    pub fn set_actions(&mut self, event: ButtonEvent, actions: Vec<ActionEntry>) {
+        self.events.retain(|e| e.event != event);
+        if !actions.is_empty() {
+            let at = self.events.partition_point(|e| e.event < event);
+            self.events.insert(at, EventActions { event, actions });
+        }
+    }
+
+    /// The enabled actions of On Release or Tap, then of On Release, in order: what a plain link
+    /// and older readers carry.
+    pub fn release_actions(&self) -> impl Iterator<Item = &ButtonAction> {
+        self.events
+            .iter()
+            .filter(|e| matches!(e.event, ButtonEvent::ReleaseOrTap | ButtonEvent::Release))
+            .flat_map(|e| &e.actions)
+            .filter(|a| a.enabled)
+            .map(|a| &a.action)
+    }
+
+    /// The legacy field for this button: when it is exactly one enabled action on On Release or
+    /// Tap or On Release, of one of the six old kinds with no zoom.
+    pub fn to_legacy(&self) -> Option<LegacyButtonAction> {
+        let mut all = self.events.iter().flat_map(|e| e.actions.iter().map(move |a| (e.event, a)));
+        let (event, only) = all.next()?;
+        if all.next().is_some() || !only.enabled || !matches!(event, ButtonEvent::ReleaseOrTap | ButtonEvent::Release) {
+            return None;
+        }
+        only.action.to_legacy()
+    }
+}
+
+/// An output that carries button events and actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportTarget {
+    Pdf,
+    EpubFixed,
+    Html,
+    Preview,
+}
+
+/// Why an action of [`button_issues`] won't run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueReason {
+    /// Its event or kind is not carried by the target.
+    Unsupported,
+    /// Its target is gone: a Show/Hide object, a state object (or no longer multi-state, or the
+    /// state index past its count) or a text anchor.
+    Broken,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ButtonIssue {
+    /// The button or form field.
+    pub id: ItemId,
+    pub event: ButtonEvent,
+    /// Index in the event's action list.
+    pub index: usize,
+    /// The action's serde kind ([`ButtonAction::kind`]).
+    pub kind: &'static str,
+    pub reason: IssueReason,
+}
+
+/// Every enabled button action that won't run in `target`, in page order, then event order, then
+/// list order. A broken action is reported as broken whether or not `target` carries it, so each
+/// action is listed once.
+pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
+    let mut items: Vec<&Item> = Vec::new();
+    for sp in doc.spreads.iter().chain(doc.parents.iter()) {
+        for it in &sp.items {
+            it.walk(&mut |i| items.push(i));
+        }
+    }
+    items.extend(doc.anchored_items().into_iter().map(|(_, i)| i));
+    let by_id: HashMap<ItemId, &Item> = items.iter().map(|i| (i.id, *i)).collect();
+    // Anchors resolve to a page only in top-level stories.
+    let anchors: HashSet<u64> = doc.stories.values().flat_map(|st| st.anchors.iter().map(|a| a.id)).collect();
+    let broken = |a: &ButtonAction| match a {
+        ButtonAction::GoToDestination { anchor, document, .. } => document.is_empty() && !anchors.contains(anchor),
+        ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.contains_key(&t.id)),
+        ButtonAction::GoToState { object, state } => by_id.get(object).is_none_or(|o| *state >= o.states.len()),
+        ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. } => {
+            by_id.get(object).is_none_or(|o| o.states.is_empty())
+        }
+        _ => false,
+    };
+    let mut out = Vec::new();
+    for it in items.iter().copied() {
+        let Some(b) = &it.button else { continue };
+        for e in &b.events {
+            for (index, a) in e.actions.iter().enumerate().filter(|(_, a)| a.enabled) {
+                let reason = if broken(&a.action) {
+                    IssueReason::Broken
+                } else if !e.event.supported(target) || !a.action.supported(target) {
+                    IssueReason::Unsupported
+                } else {
+                    continue;
+                };
+                out.push(ButtonIssue { id: it.id, event: e.event, index, kind: a.action.kind(), reason });
+            }
+        }
+    }
+    out
+}
+
+impl Document {
+    /// Turns each legacy `button` value read from a file into an On Release or Tap action. A
+    /// file that also has `buttonEvents` keeps those.
+    pub fn migrate_legacy_buttons(&mut self) {
+        self.update_items(
+            |it| it.legacy_button.is_some(),
+            |it| {
+                if let Some(old) = it.legacy_button.take()
+                    && it.button.is_none()
+                {
+                    it.button = Some(Button::single(ButtonEvent::ReleaseOrTap, old.into()));
+                }
+            },
+        );
+    }
+
+    /// Sets the legacy `button` field on every button that fits it, so older readers keep its
+    /// action. Only for the copy that is written.
+    pub fn write_legacy_buttons(&mut self) {
+        self.update_items(
+            |it| it.button.is_some(),
+            |it| {
+                it.legacy_button = it.button.as_ref().and_then(Button::to_legacy);
+            },
+        );
+    }
+}

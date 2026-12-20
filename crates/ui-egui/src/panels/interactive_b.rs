@@ -152,15 +152,19 @@ pub(super) fn buttons(app: &mut DesignApp, ui: &mut Ui) {
         Stack::new().id_salt("interactive_buttons_empty").fill_width().show(ui, |ui, _| hint(ui, "buttons_empty", empty.clone()));
         return;
     };
-    let cur = app.session.active().and_then(|d| d.doc.item(id)).and_then(|it| it.button.clone());
+    let cur = app
+        .session
+        .active()
+        .and_then(|d| d.doc.item(id))
+        .and_then(|it| it.button.as_ref()?.actions(designcraft_doc::ButtonEvent::ReleaseOrTap).first().map(|a| a.action.clone()));
     let (kind, page, url) = match &cur {
-        None => ("none", 0, String::new()),
-        Some(B::GoToPage { page }) => ("page", *page, String::new()),
-        Some(B::GoToFirstPage) => ("firstPage", 0, String::new()),
-        Some(B::GoToLastPage) => ("lastPage", 0, String::new()),
-        Some(B::GoToNextPage) => ("nextPage", 0, String::new()),
-        Some(B::GoToPreviousPage) => ("previousPage", 0, String::new()),
+        Some(B::GoToPage { page, .. }) => ("page", *page, String::new()),
+        Some(B::GoToFirstPage { .. }) => ("firstPage", 0, String::new()),
+        Some(B::GoToLastPage { .. }) => ("lastPage", 0, String::new()),
+        Some(B::GoToNextPage { .. }) => ("nextPage", 0, String::new()),
+        Some(B::GoToPreviousPage { .. }) => ("previousPage", 0, String::new()),
         Some(B::GoToUrl { url }) => ("url", 0, url.clone()),
+        _ => ("none", 0, String::new()),
     };
     let controls = InteractiveFields::new(app, ui, ("button", kind));
     let labels = [

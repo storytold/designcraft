@@ -1348,7 +1348,7 @@ mod ui223_interactive_actions_tests {
 mod ui223_object_states_forms_tests {
     use super::*;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
-    use designcraft_doc::{ButtonAction, FieldKind, FormField, ItemId};
+    use designcraft_doc::{ButtonAction, ButtonEvent, FieldKind, FormField, ItemId, Zoom};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
     use std::collections::HashSet;
@@ -1502,7 +1502,8 @@ mod ui223_object_states_forms_tests {
         h.state().app.session.active().unwrap().doc.item(id).unwrap().form_field.clone().unwrap()
     }
     fn action(h: &Harness<'_, Window>, id: ItemId) -> Option<ButtonAction> {
-        h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone()
+        let button = h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone()?;
+        button.actions(ButtonEvent::ReleaseOrTap).first().map(|a| a.action.clone())
     }
     fn no_replay(h: &mut Harness<'_, Window>) {
         let before = (journal(h), undo(h));
@@ -1778,7 +1779,7 @@ mod ui223_object_states_forms_tests {
         event(&mut h, Event::Text("3".to_owned()));
         key(&mut h, Key::Enter);
         last(&h, "button.set", json!({"action": "page", "page": 2}));
-        assert_eq!(action(&h, a), Some(ButtonAction::GoToPage { page: 2 }));
+        assert_eq!(action(&h, a), Some(ButtonAction::GoToPage { page: 2, zoom: Zoom::Inherit }));
         choose(&mut h, "On Release Action", "Go To URL");
         last(&h, "button.set", json!({"action": "url", "page": 2, "url": "https://"}));
         assert_eq!(action(&h, b), Some(ButtonAction::GoToUrl { url: "https://".to_owned() }));
@@ -2066,7 +2067,7 @@ mod ui223_object_states_forms_tests {
         let mut h = fixture(app, buttons);
         type_text(&mut h, "Button URL", "https://example.com/pending");
         choose(&mut h, "On Release Action", "Go To Next Page");
-        assert_eq!(action(&h, id), Some(ButtonAction::GoToNextPage));
+        assert_eq!(action(&h, id), Some(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }));
         assert_eq!(h.query_all_by_label("Button URL").count(), 0);
         no_replay(&mut h);
         type_text(&mut h, "Form field name", "Pending old kind");

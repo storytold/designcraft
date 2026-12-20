@@ -321,18 +321,6 @@ pub fn media_mime(name: &str) -> Option<&'static str> {
     })
 }
 
-/// A button's On Release action.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum ButtonAction {
-    GoToPage { page: usize },
-    GoToFirstPage,
-    GoToLastPage,
-    GoToNextPage,
-    GoToPreviousPage,
-    GoToUrl { url: String },
-}
-
 impl Graphic {
     /// The part of the graphic its frame shows, in the frame's inner space (bounding boxes);
     /// None when nothing shows.

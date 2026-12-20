@@ -287,7 +287,20 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
         sp.pages.iter().position(|p| p.bounds().intersect(sh.trim).area() > 0.0).map(|i| first + i)
     });
     for (xf, it) in crate::export::exported_items(doc, sh.spread) {
-        let Some(action) = &it.button else { continue };
+        use designcraft_doc::ButtonAction as B;
+        // A plain link carries the first enabled page or URL action of On Release (or Tap), with no zoom.
+        let link = |a: &&B| {
+            matches!(
+                a,
+                B::GoToUrl { .. }
+                    | B::GoToPage { .. }
+                    | B::GoToFirstPage { .. }
+                    | B::GoToLastPage { .. }
+                    | B::GoToNextPage { .. }
+                    | B::GoToPreviousPage { .. }
+            )
+        };
+        let Some(action) = it.button.as_ref().and_then(|b| b.release_actions().find(link)) else { continue };
         let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,
@@ -296,7 +309,6 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
             (r.y1 - sh.media.y0) as f32,
         );
         let Some(rect) = rect.filter(|_| r.width() > 0.0 && r.height() > 0.0) else { continue };
-        use designcraft_doc::ButtonAction as B;
         let total = doc.page_count();
         let page = match action {
             B::GoToUrl { url } => {
@@ -307,11 +319,12 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
                 ));
                 continue;
             }
-            B::GoToPage { page } => Some(page.to_owned()),
-            B::GoToFirstPage => Some(0),
-            B::GoToLastPage => total.checked_sub(1),
-            B::GoToNextPage => here.map(|h| h + 1).filter(|p| *p < total),
-            B::GoToPreviousPage => here.and_then(|h| h.checked_sub(1)),
+            B::GoToPage { page, .. } => Some(page.to_owned()),
+            B::GoToFirstPage { .. } => Some(0),
+            B::GoToLastPage { .. } => total.checked_sub(1),
+            B::GoToNextPage { .. } => here.map(|h| h + 1).filter(|p| *p < total),
+            B::GoToPreviousPage { .. } => here.and_then(|h| h.checked_sub(1)),
+            _ => continue,
         };
         let Some(i) = page.and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
         let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());

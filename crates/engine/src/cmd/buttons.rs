@@ -1,7 +1,7 @@
 //! Window › Interactive › Buttons and Forms: objects that act when clicked in an interactive PDF
 //! (go to a page, the next / previous / first / last page, or a URL).
 
-use designcraft_doc::ButtonAction;
+use designcraft_doc::{ActionEntry, Button, ButtonAction, ButtonEvent, Zoom};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_selection, targets};
@@ -13,11 +13,12 @@ fn parse(p: &Value) -> Result<Option<ButtonAction>> {
         "none" => return Ok(None),
         "page" => ButtonAction::GoToPage {
             page: p.get("page").and_then(Value::as_u64).ok_or_else(|| bad("button.set", "`page` (0-based) required"))? as usize,
+            zoom: Zoom::Inherit,
         },
-        "firstPage" => ButtonAction::GoToFirstPage,
-        "lastPage" => ButtonAction::GoToLastPage,
-        "nextPage" => ButtonAction::GoToNextPage,
-        "previousPage" => ButtonAction::GoToPreviousPage,
+        "firstPage" => ButtonAction::GoToFirstPage { zoom: Zoom::Inherit },
+        "lastPage" => ButtonAction::GoToLastPage { zoom: Zoom::Inherit },
+        "nextPage" => ButtonAction::GoToNextPage { zoom: Zoom::Inherit },
+        "previousPage" => ButtonAction::GoToPreviousPage { zoom: Zoom::Inherit },
         "url" => {
             let url = p.get("url").and_then(Value::as_str).ok_or_else(|| bad("button.set", "`url` required"))?;
             if !designcraft_doc::is_safe_link_url(url) {
@@ -43,8 +44,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 let action = parse(p)?;
                 s.edit(|d, _| {
                     for id in &ids {
-                        if let Some(it) = d.item_mut(*id) {
-                            it.button = action.clone();
+                        let Some(it) = d.item_mut(*id) else { continue };
+                        // The action replaces On Release or Tap's; the other events stay.
+                        match &action {
+                            Some(a) => it
+                                .button
+                                .get_or_insert_with(Button::default)
+                                .set_actions(ButtonEvent::ReleaseOrTap, vec![ActionEntry::new(a.clone())]),
+                            None => it.button = None,
                         }
                     }
                     Ok(json!({"buttons": ids.len()}))
@@ -143,7 +150,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut out = Vec::new();
             for it in d.all_items().into_iter().filter_map(|id| d.item(id)) {
                 if let Some(b) = &it.button {
-                    out.push(json!({"id": it.id.0, "name": it.name, "action": b}));
+                    out.push(json!({"id": it.id.0, "name": it.name, "action": b.release_actions().next()}));
                 }
             }
             Ok(Value::Array(out))

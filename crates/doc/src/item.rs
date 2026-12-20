@@ -9,20 +9,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AssetId, ItemId, LayerId, StoryId};
 
+mod button;
 mod content;
 mod effects;
 mod graphic;
 mod paint;
 mod text_frame;
 
+pub use button::{
+    ActionEntry, Button, ButtonAction, ButtonEvent, ButtonIssue, EventActions, ExportTarget, IssueReason, LegacyButtonAction, ViewZoom,
+    VisibilityTarget, Zoom, button_issues,
+};
 pub use content::{Content, Shape};
 pub use effects::{
     Bevel, DirectionalFeather, DropShadow, Effects, FeatherCorners, FeatherOptions, GlowTechnique, GradientFeather, InnerGlow, InnerShadow,
     OuterGlow, Satin,
 };
 pub use graphic::{
-    ButtonAction, ClippingKind, ClippingPath, ExportOptions, FieldKind, Fitting, FormField, GRAPHIC_LAYER_RENDERING_WARNING, Graphic,
-    GraphicLayerOptions, LiveCaption, MAX_CLIP_ANCHORS, MediaOptions, ObjectLiquid, media_kind, media_mime,
+    ClippingKind, ClippingPath, ExportOptions, FieldKind, Fitting, FormField, GRAPHIC_LAYER_RENDERING_WARNING, Graphic, GraphicLayerOptions,
+    LiveCaption, MAX_CLIP_ANCHORS, MediaOptions, ObjectLiquid, media_kind, media_mime,
 };
 pub use paint::{
     Arrowhead, Cap, Fill, Join, MAX_DASH, MAX_DASH_ENTRIES, MAX_DASH_PERIODS, MIN_DASH, Stroke, StrokeAlign, StrokeStyleDef, StrokeType,
@@ -111,9 +116,19 @@ pub struct Item {
     /// Window › Interactive › Media: options of a placed video or sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaOptions>,
-    /// Buttons and Forms: what clicking this object does in an interactive PDF.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub button: Option<ButtonAction>,
+    /// Buttons and Forms: the actions of this button, or of this form field's events. `None`: not
+    /// a button. An item is a button when this is set and `form_field` is not.
+    #[serde(default, rename = "buttonEvents", skip_serializing_if = "Option::is_none")]
+    pub button: Option<Button>,
+    /// The single action files stored before events and action lists, under `"button"`. Set only
+    /// on load before [`Document::migrate_legacy_buttons`](crate::Document::migrate_legacy_buttons)
+    /// and on the copy the writer saves ([`Document::write_legacy_buttons`](crate::Document::write_legacy_buttons)).
+    #[serde(default, rename = "button", skip_serializing_if = "Option::is_none")]
+    pub legacy_button: Option<LegacyButtonAction>,
+    /// Buttons, form fields and multi-state objects: hidden in interactive PDF and preview until a
+    /// Show/Hide action shows it. The layout, print and non-interactive PDF still draw it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_until_triggered: bool,
     /// Object States: a group whose children are states (named here); only `active_state` shows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
@@ -179,6 +194,8 @@ impl Item {
             alt_text: String::new(),
             xml_tag: String::new(),
             button: None,
+            legacy_button: None,
+            hidden_until_triggered: false,
             pdf_hidden_layers: Vec::new(),
             pdf_layer_override: false,
             live_caption: None,

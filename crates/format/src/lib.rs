@@ -39,6 +39,7 @@ pub fn write<W: std::io::Write + std::io::Seek>(out: &mut W, doc: &Document, pre
     }
     let mut compact = doc.clone();
     compact.compact_assets();
+    compact.write_legacy_buttons();
     check_document_readable(&compact)?;
     let mut owned_assets = Vec::new();
     let mut owned_proxies = Vec::new();
@@ -126,6 +127,7 @@ pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
     doc.mark_differing_margins_local();
     doc.renumber_duplicate_items();
     doc.drop_dangling_story_frames();
+    doc.migrate_legacy_buttons();
     doc.check().map_err(|error| FormatError::NotOurs(error.to_string()))?;
     normalize_story_revisions_on_load(&mut doc);
     Ok(doc)

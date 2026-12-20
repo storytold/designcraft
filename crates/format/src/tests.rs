@@ -1095,3 +1095,46 @@ fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
         assert_eq!(roundtrip.stories[&toc_story].frames, vec![repaired]);
     }
 }
+
+/// A button saved as one On Release action opens as one On Release or Tap action, and a save
+/// keeps the old field for older readers while the button fits it.
+#[test]
+fn legacy_buttons_open_on_release_or_tap_and_stay_readable_by_older_versions() {
+    use designcraft_doc::geom::shapes;
+    use designcraft_doc::{ActionEntry, Button, ButtonAction, ButtonEvent, EventActions, Item, ItemId, LegacyButtonAction, Shape, Zoom};
+    fn add(d: &mut Document, y: f64) -> ItemId {
+        let id = ItemId(d.alloc());
+        let it = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(72.0, y, 200.0, y + 40.0)));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        id
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let old = add(&mut d, 72.0);
+    let two = add(&mut d, 150.0);
+    d.item_mut(two).unwrap().button = Some(Button {
+        events: vec![EventActions {
+            event: ButtonEvent::ReleaseOrTap,
+            actions: vec![
+                ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }),
+                ActionEntry::new(ButtonAction::GoToUrl { url: "https://example.com".into() }),
+            ],
+        }],
+    });
+    let mut v = serde_json::to_value(&d).unwrap();
+    item_json(&mut v, old.0).unwrap()["button"] = json!({"kind": "goToNextPage"});
+    let back = load(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let migrated = back.item(old).unwrap();
+    assert_eq!(migrated.button, Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToNextPage { zoom: Zoom::Inherit })));
+    assert!(migrated.legacy_button.is_none());
+
+    let saved = save(&back).unwrap();
+    let mut json = String::new();
+    zip::ZipArchive::new(Cursor::new(&saved)).unwrap().by_name("document.json").unwrap().read_to_string(&mut json).unwrap();
+    let mut saved_v: Value = serde_json::from_str(&json).unwrap();
+    let old_field = item_json(&mut saved_v, old.0).unwrap().get("button").cloned().expect("a single action keeps the old field");
+    assert_eq!(serde_json::from_value::<LegacyButtonAction>(old_field).unwrap(), LegacyButtonAction::GoToNextPage);
+    assert!(item_json(&mut saved_v, two.0).unwrap().get("button").is_none(), "two actions don't fit the old field");
+    let again = load(&saved).unwrap();
+    assert_eq!(again.item(old).unwrap().button, migrated.button);
+    assert_eq!(again.item(two).unwrap().button, d.item(two).unwrap().button);
+}
