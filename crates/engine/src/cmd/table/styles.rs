@@ -1120,6 +1120,8 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
                 |t| {
                     if strip {
                         strip_table_style(&gone, &before.cell, t);
+                    } else {
+                        clear_region_names(&before, t);
                     }
                     t.style.clear();
                 },
@@ -1127,6 +1129,23 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Cells whose `style` is the name of their winning region style under `t`'s style in `styles`
+/// lose that name, keeping their values: once the table has no style the name would read as a
+/// direct cell style. Cells with a direct style, and unlinked cells, keep theirs.
+fn clear_region_names(styles: &designcraft_doc::Styles, t: &mut Table) {
+    let nc = t.columns.len();
+    let region_only: Vec<usize> = (0..t.cells.len())
+        .filter(|&i| {
+            nc > 0 && t.cells.get(i).is_some_and(|c| !c.unlinked) && designcraft_doc::CellChain::of_cell(styles, t, i / nc, i % nc).direct.is_none()
+        })
+        .collect();
+    for i in region_only {
+        if let Some(cell) = t.cells.get_mut(i) {
+            cell.style.clear();
+        }
+    }
 }
 
 /// `style.table.setDefault`: the table style `table.insert` and `table.convertFromText` apply when
