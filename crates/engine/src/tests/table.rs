@@ -3035,6 +3035,39 @@ fn pasting_a_table_at_a_captioned_table_edge_keeps_the_caption() {
 }
 
 #[test]
+fn a_copy_that_starts_with_a_before_caption_keeps_it_in_a_new_text_frame() {
+    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    let (mut s, sid, _) = session_with_frame();
+    // A table before it, so the captioned table's id is not the first one a new story gives out.
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    let len = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().len();
+    s.execute("text.select", &json!({"story": sid, "anchor": len})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session, sid: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s, sid);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+
+    // Copy from the caption through the table, and paste with no insertion point: a new text frame.
+    let st = story(&s, sid);
+    let (start, a) = (st.para_ranges()[st.caption_paras(tid)[0]].start, st.table_anchor(tid).unwrap());
+    s.execute("text.select", &json!({"story": sid, "anchor": start, "focus": a + n})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let plain = s.text_clipboard.as_ref().unwrap().1.clone();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let pasted = s.execute("edit.paste", &json!({"text": plain})).unwrap()["story"].as_u64().unwrap();
+
+    let st = story(&s, pasted);
+    let &copy = st.tables.keys().next().expect("the table was pasted");
+    let ranges = st.para_ranges();
+    let caption: Vec<&str> = st.caption_paras(copy).iter().map(|&i| &st.text[ranges[i].clone()]).collect();
+    assert_eq!(caption, ["Cap"], "the pasted table keeps its caption: {:?}", st.paras.iter().map(|p| p.caption_of).collect::<Vec<_>>());
+    check(&s);
+}
+
+#[test]
 fn merging_cells_keeps_a_nested_table() {
     let (mut s, sid, _) = session_with_frame();
     let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
@@ -3108,6 +3141,29 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
     assert_eq!(&st.text[cap.clone()], "X");
     let caret = s.doc().unwrap().selection.text.unwrap();
     assert_eq!((caret.anchor, caret.focus), (cap.end, cap.end), "the caret stays at the end of the caption's text");
+    check(&s);
+}
+
+#[test]
+fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Held"})).unwrap();
+    // A later footnote outside the caption, so a new id differs from the moved one.
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Other"})).unwrap();
+    let held = |s: &Session| story(s).notes.iter().find(|n| n.text.text.contains("Held")).map(|n| n.id);
+    let before = held(&s);
+    assert!(before.is_some());
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    assert_eq!(story(&s).caption_paras(tid).len(), 1, "the caption moved");
+    assert_eq!(held(&s), before, "a selection on the footnote still finds it");
     check(&s);
 }
 
@@ -3445,6 +3501,68 @@ fn a_combined_resize_that_ends_within_the_cell_limit_is_not_refused_for_its_orde
     check(&s);
     let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
     assert_eq!((t.nrows(), t.ncols()), (500, 200));
+}
+
+#[test]
+fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // Longer and wider than Table Options' caps, as an imported table can be, within the table limits.
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 597);
+        t.insert_cols(0, 247, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    let size = |s: &Session| {
+        let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+        (t.body_rows().len(), t.ncols())
+    };
+    let (rows, cols) = size(&s);
+    assert!(rows > crate::cmd::table::MAX_BODY_ROWS as usize && cols > crate::cmd::table::MAX_COLUMNS as usize);
+    s.execute("table.options", &json!({"table": tid, "bodyRows": rows, "columns": cols})).unwrap();
+    assert_eq!(size(&s), (rows, cols), "the table's own counts remove nothing");
+    s.execute("table.options", &json!({"table": tid, "bodyRows": rows - 10, "columns": cols - 10})).unwrap();
+    assert_eq!(size(&s), (rows - 10, cols - 10), "a shrink removes only what was asked");
+    let before = size(&s);
+    assert!(s.execute("table.options", &json!({"table": tid, "columns": cols + 10})).is_err(), "a count past the cap and the table is refused");
+    assert_eq!(size(&s), before);
+}
+
+#[test]
+fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    // 250 rows of 1000 columns fill the cell limit; at one column a header row fits.
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 247);
+        t.insert_cols(0, 997, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!(t.nrows() * t.ncols(), designcraft_doc::MAX_TABLE_CELLS);
+    s.execute("table.options", &json!({"table": tid, "columns": 1, "headerRows": 1})).unwrap();
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!((t.ncols(), t.header_rows()), (1, 1));
+    assert!(t.nrows() > 250, "the header row was added");
+
+    // 2500 rows of 100 columns, halved in width: 125,050 cells at the end.
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        t.insert_rows(0, 2497);
+        t.insert_cols(0, 97, 10.0);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": 50})).unwrap();
+    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
+    assert_eq!((t.ncols(), t.header_rows()), (50, 1));
+    assert!(t.nrows() > 2500, "the header row was added");
 }
 
 #[test]

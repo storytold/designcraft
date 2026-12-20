@@ -48,7 +48,8 @@ fn table_styles(app: &DesignApp) -> Vec<String> {
 
 /// Opens Insert Table or Convert Text to Table (`id`) with the fields `params` gives, as [`default_style_dialog`] makes it.
 pub(crate) fn open_with_default_style(app: &mut DesignApp, id: &str, params: &Value) {
-    app.ui.dialog = Some(default_style_dialog(app, id, params));
+    let d = default_style_dialog(app, id, params);
+    super::replace_dialog(app, d);
 }
 
 /// Insert Table or Convert Text to Table (`id`) with the fields `params` gives. The Table Style starts on the
@@ -232,7 +233,7 @@ pub(crate) fn open_create_table(app: &mut DesignApp, p: &Value) -> Result<Value,
     }
     let mut d = default_style_dialog(app, "insertTable", p);
     d.fields.insert("create".into(), json!(true));
-    app.ui.dialog = Some(d);
+    super::replace_dialog(app, d);
     Ok(Value::Null)
 }
 
@@ -1256,6 +1257,36 @@ mod tests {
         assert!(kit::journal(&h, "table.insert").is_empty());
         assert_eq!(h.state().session.doc().unwrap().doc, before);
         assert_eq!(kit::undo_steps(&h), undo);
+    }
+
+    /// Create Table (a selected frame) and Insert Table (a caret), opened over Text Frame Options with its preview on,
+    /// end that preview: the frame goes back to its own options.
+    #[test]
+    fn create_and_insert_table_end_an_open_text_frame_options_preview() {
+        for caret in [false, true] {
+            let mut app = kit::app(1, false);
+            let r = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello"})).unwrap();
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            if caret {
+                app.run("text.select", json!({"story": r["story"], "anchor": 2})).unwrap();
+            } else {
+                app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+            }
+            let columns = |app: &DesignApp| app.session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.columns;
+            let before = columns(&app);
+            let mut d = Dialog::new("textFrameOptions", json!({}));
+            super::super::seed_text_frame_options(&app, &mut d);
+            d.fields.insert("columns".into(), json!((before + 2).to_string()));
+            d.fields.insert("preview".into(), json!(true));
+            super::super::text_frame_preview(&mut app, &mut d);
+            assert_ne!(columns(&app), before, "caret={caret}: the preview shows on the page");
+            app.ui.dialog = Some(d);
+            let cmd = if caret { "app.insertTableDialog" } else { "app.createTableDialog" };
+            app.run(cmd, json!({})).unwrap();
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("insertTable"), "{cmd} opens its dialog");
+            assert_eq!(columns(&app), before, "{cmd}: the preview ended with the dialog it replaced");
+            assert!(app.session.active().unwrap().interaction.is_none(), "{cmd}: no preview interaction is left open");
+        }
     }
 
     /// Guards Convert Text to Table: Number of Columns follows the separators as the native form did (dim until both are

@@ -6340,3 +6340,23 @@ fn a_clicked_tables_frame_fits_the_default_table_styles_insets() {
     assert!(table.cells.iter().all(|c| c.insets[0] >= 30.0), "the table takes the default style's insets");
     assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
 }
+
+/// A clicked table's frame holds its rows when the table style's cell style sets a large paragraph style: the frame's
+/// height counts a line of the paragraph style the cells take, not the default paragraph style's.
+#[test]
+fn a_clicked_tables_frame_fits_the_table_styles_cell_paragraph_style() {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Big", "chars": {"size": 48}})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Big", "paragraphStyle": "Big"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Big", "body": "Big"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2, "tableStyle": "Big"});
+    let row = table_cursor::click_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2);
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2, "tableStyle": "Big"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let table = &doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()];
+    assert!(table.cells.iter().all(|c| c.text.paras[0].style == "Big"), "the cells take the cell style's paragraph style");
+    assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}

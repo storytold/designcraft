@@ -175,16 +175,23 @@ impl Story {
 
     /// [`Story::insert_story`] for text moved inside this story: `src` was extracted from it and
     /// its range deleted. Its text anchors keep their ids, so cross-references and hyperlinks to
-    /// them still resolve.
+    /// them still resolve; its footnotes, endnotes and editorial notes keep theirs where no other
+    /// note holds them, so a selection in a note still finds it.
     pub fn insert_moved(&mut self, pos: usize, src: &Story) -> usize {
         let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        let before = self.text[..pos].matches(ANCHOR_MARK).count();
+        let first = |m: char| self.text[..pos].matches(m).count();
+        let (before, nf, ne, nn) = (first(ANCHOR_MARK), first(FOOTNOTE_REF), first(ENDNOTE_REF), first(NOTE_MARK));
         let end = self.insert_story(pos, src);
         for (k, a) in src.anchors.iter().take(src.text.matches(ANCHOR_MARK).count()).enumerate() {
             if let Some(slot) = self.anchors.get_mut(before + k) {
                 *slot = a.clone();
             }
         }
+        let moved = |list: &[Arc<crate::notes::Footnote>], m: char| list.iter().take(src.text.matches(m).count()).map(|n| n.id).collect::<Vec<_>>();
+        keep_ids(&mut self.notes, nf, &moved(&src.notes, FOOTNOTE_REF), |n| n.id, |n, id| n.id = id);
+        keep_ids(&mut self.endnotes, ne, &moved(&src.endnotes, ENDNOTE_REF), |n| n.id, |n, id| n.id = id);
+        let editorial: Vec<u64> = src.editorial.iter().take(src.text.matches(NOTE_MARK).count()).map(|n| n.id).collect();
+        keep_ids(&mut self.editorial, nn, &editorial, |n| n.id, |n, id| n.id = id);
         end
     }
 
@@ -251,6 +258,17 @@ impl Story {
         self.index_refs.extend(other.index_refs);
         self.objects.extend(other.objects);
         self.rev = self.rev.saturating_add(1);
+    }
+}
+
+/// Give entries `at..` of `list` the ids `ids`, in order, each where no other entry holds it.
+fn keep_ids<T: Clone>(list: &mut [Arc<T>], at: usize, ids: &[u64], id: impl Fn(&T) -> u64, set: impl Fn(&mut T, u64)) {
+    for (k, &old) in ids.iter().enumerate() {
+        let i = at + k;
+        if i >= list.len() || list.iter().enumerate().any(|(j, n)| j != i && id(n) == old) {
+            continue;
+        }
+        set(Arc::make_mut(&mut list[i]), old);
     }
 }
 

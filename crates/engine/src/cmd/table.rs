@@ -45,7 +45,7 @@ pub(crate) use selection::{GRAPHIC_CELL_HOLDS_NO_TEXT, is_graphic_cell, one_sele
 pub(crate) use sizing::composed_row_heights;
 pub(crate) use sizing::start_caret_row;
 pub use sizing::{MAX_TRACK, MIN_TRACK};
-pub use structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_CONVERTED_CELLS, MAX_HEADER_FOOTER_ROWS, insert_row_insets};
+pub use structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_CONVERTED_CELLS, MAX_HEADER_FOOTER_ROWS, insert_row_height};
 pub(crate) use styles::{change_document_tables, check_renames_no_loop, rename_cell_style, rename_table_style};
 pub(crate) use tracks::gesture_change;
 pub use tracks::{TableGesture, duplicated_tracks, selected_table_size};

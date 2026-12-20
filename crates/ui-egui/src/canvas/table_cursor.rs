@@ -13,18 +13,12 @@ const CLICK_PX: f32 = 4.0;
 const CLICK_COLUMN_PT: f64 = 72.0;
 const CLICK_ROW_PT: f64 = 18.0;
 
-/// A clicked table's row height: at least [`CLICK_ROW_PT`], and enough for the largest top and bottom insets of the
-/// cells `table.insert` makes with `params` (under the table style they take) and one line of the default paragraph
-/// style (the new frame's text), so the rows fit the frame made for them.
+/// A clicked table's row height: at least [`CLICK_ROW_PT`], and enough for the top and bottom insets and one line of the
+/// paragraph style of each cell `table.insert` makes with `params` (under the table style they take), so the rows fit
+/// the frame made for them.
 pub(super) fn click_row_height(doc: &designcraft_doc::Document, params: &Value, header: usize, footer: usize, cols: usize) -> f64 {
-    let (pp, cp) = doc.styles.resolve_para_style(&doc.styles.default_paragraph);
-    let line = match cp.leading {
-        designcraft_doc::Leading::Auto => cp.size * pp.auto_leading,
-        designcraft_doc::Leading::Points(v) => v,
-    };
-    let insets = designcraft_engine::cmd::table::insert_row_insets(doc, params, header, footer, cols);
     // A point to spare, so rounding in composition never pushes the last row out.
-    let row = insets + line.max(cp.size) + 1.0;
+    let row = designcraft_engine::cmd::table::insert_row_height(doc, params, header, footer, cols) + 1.0;
     if row.is_finite() { row.ceil().max(CLICK_ROW_PT) } else { CLICK_ROW_PT }
 }
 
