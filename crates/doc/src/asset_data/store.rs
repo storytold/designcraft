@@ -43,6 +43,18 @@ pub trait Loader: Send + Sync {
     fn holds(&self, _source: &LinkedSource, _trusted: Option<Fingerprint>, _kept: &[u8]) -> Result<Option<Fingerprint>, Unavailable> {
         Ok(None)
     }
+
+    /// Whether the file roots in force now allow reading `source`'s file. A loader that doesn't
+    /// confine reads allows every source.
+    fn permits(&self, _source: &LinkedSource) -> bool {
+        true
+    }
+
+    /// A number naming the read scope in force now (for instance the folder roots): a refusal
+    /// remembered in one scope is not held against another. Loaders without scopes return 0.
+    fn scope(&self) -> u64 {
+        0
+    }
 }
 
 static LOADER: RwLock<Option<Arc<dyn Loader>>> = RwLock::new(None);
@@ -54,6 +66,11 @@ pub fn install_loader(loader: Arc<dyn Loader>) {
 
 pub(super) fn installed() -> Option<Arc<dyn Loader>> {
     LOADER.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// A number naming the read scope the installed loader applies now (0 without a scoped loader).
+pub(super) fn scope() -> u64 {
+    installed().map_or(0, |loader| loader.scope())
 }
 
 pub(super) fn global() -> &'static Store {

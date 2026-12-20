@@ -17,6 +17,17 @@ mod store;
 
 pub use store::{Loaded, Loader, MAX_LINKED_BYTES, STORE_BUDGET, install_loader};
 
+/// A number naming the current read scope ([`Loader::scope`]): cached refusals apply only
+/// within the scope they were recorded in.
+pub fn read_scope() -> u64 {
+    store::scope()
+}
+
+/// Whether the installed loader allows reading `l`'s linked file in the current scope.
+fn linked_readable(l: &Linked) -> bool {
+    store::installed().is_none_or(|loader| loader.permits(&l.source))
+}
+
 /// Names one version of an asset's bytes. Every [`AssetData`] made from new bytes gets a key no
 /// other value in this process has had; clones share it. Keys are never reused, so a cache
 /// entry under a key can't be mistaken for different bytes allocated later. Counting starts at
@@ -169,12 +180,26 @@ impl AssetData {
         }
     }
 
+    /// Whether the current file roots allow reading this asset's linked file (always true for
+    /// embedded bytes, and when no loader confines reads).
+    pub fn readable(&self) -> bool {
+        match &self.repr {
+            Repr::Embedded(_) => true,
+            Repr::Linked(l) => linked_readable(l),
+        }
+    }
+
     /// The bytes: embedded ones, or the linked file's (read once by the installed [`Loader`],
     /// and kept while the store's budget allows). Concurrent loads of one value read it once.
     pub fn load(&self) -> Result<Arc<Vec<u8>>, Unavailable> {
         match &self.repr {
             Repr::Embedded(b) => Ok(Arc::clone(b)),
-            Repr::Linked(l) => store::global().load(self.key, l, store::installed().as_deref()),
+            Repr::Linked(l) => {
+                if !linked_readable(l) {
+                    return Err(Unavailable::Denied);
+                }
+                store::global().load(self.key, l, store::installed().as_deref())
+            }
         }
     }
 
@@ -183,6 +208,11 @@ impl AssetData {
     /// used only while the file still holds them ([`Loader::holds`]): output goes by the file as
     /// it is now.
     pub fn load_for_output(&self) -> Result<(Arc<Vec<u8>>, bool), Unavailable> {
+        if let Repr::Linked(l) = &self.repr
+            && !linked_readable(l)
+        {
+            return Err(Unavailable::Denied);
+        }
         if let Repr::Linked(l) = &self.repr
             && let Some(kept) = store::global().resident(self.key)
             && let Some(loader) = store::installed()
@@ -214,11 +244,12 @@ impl AssetData {
         }
     }
 
-    /// The bytes without reading anything: embedded ones, or linked ones the store holds.
+    /// The bytes without reading anything: embedded ones, or linked ones the store holds in the
+    /// current read scope ([`Self::readable`]).
     pub fn resident(&self) -> Option<Arc<Vec<u8>>> {
         match &self.repr {
             Repr::Embedded(b) => Some(Arc::clone(b)),
-            Repr::Linked(_) => store::global().resident(self.key),
+            Repr::Linked(l) => linked_readable(l).then(|| store::global().resident(self.key)).flatten(),
         }
     }
 

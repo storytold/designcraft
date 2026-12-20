@@ -131,6 +131,40 @@ mod tests {
         }
     }
 
+    /// A restricted render does not draw linked pixels an earlier unrestricted render cached.
+    #[test]
+    fn a_restricted_render_does_not_draw_pixels_cached_by_an_allowed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let red = [255u8, 0, 0, 255];
+        let path = dir.path().join("cached.png");
+        std::fs::write(&path, designcraft_render::Rendered { width: 8, height: 8, pixels: red.repeat(64) }.to_png()).unwrap();
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 200, "height": 100})).unwrap();
+        app.run("file.place", json!({"path": path.to_string_lossy(), "x": 10, "y": 10, "width": 50})).unwrap();
+        let st = app.session.active().unwrap();
+        for asset in st.doc.assets.values() {
+            asset.data.evict();
+        }
+        designcraft_render::images::clear();
+        let job = |roots| Job {
+            token: 1,
+            doc: Arc::clone(&st.doc),
+            cache: Arc::clone(&app.session.cache),
+            placed: vec![Placed { spread: designcraft_doc::SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            w: 200,
+            h: 100,
+            view: Affine::IDENTITY,
+            opts: RenderOptions::default(),
+            roots,
+        };
+        let mut renderer = designcraft_render::Renderer::new();
+        let allowed_roots = designcraft_engine::file_access::AutomationRoots::new(&[dir.path()], &[]).unwrap().unwrap();
+        let warm = render_confined(&mut renderer, &job(Some(Arc::clone(&allowed_roots))));
+        assert_eq!(warm.pixel(30, 30), red, "the allowed render warms the caches");
+        let restricted = render_confined(&mut renderer, &job(Some(designcraft_engine::file_access::AutomationRoots::none())));
+        assert_ne!(restricted.pixel(30, 30), red, "cached linked pixels are not drawn under roots that refuse the file");
+    }
+
     /// A refused render does not remember the link as missing for a later render that may read it.
     #[test]
     fn a_denied_render_does_not_hide_the_image_from_a_later_allowed_render() {

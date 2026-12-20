@@ -41,7 +41,7 @@ pub enum Access {
 }
 
 /// The folders automation may read and write; a kind with no root grants no access of its kind.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct AutomationRoots {
     read: Vec<Root>,
     write: Vec<Root>,
@@ -49,7 +49,7 @@ pub struct AutomationRoots {
     no_write: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 struct Root {
     /// The folder made absolute, links followed: what paths are compared with.
     resolved: PathBuf,

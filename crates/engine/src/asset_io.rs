@@ -31,6 +31,17 @@ impl Loader for FileLoader {
     fn holds(&self, source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[u8]) -> Result<Option<Fingerprint>, Unavailable> {
         still_holds(source, trusted, kept)
     }
+
+    fn permits(&self, source: &LinkedSource) -> bool {
+        candidates(source).iter().any(|path| crate::file_access::check_read(path).is_ok())
+    }
+
+    fn scope(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        crate::file_access::current().hash(&mut h);
+        h.finish()
+    }
 }
 
 /// Whether a candidate file ([`candidates`]) still holds `kept`, the bytes read for `source`
@@ -39,8 +50,16 @@ impl Loader for FileLoader {
 /// hash whose bytes are `kept`. → the fingerprint of a file that was read to tell.
 pub fn still_holds(source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[u8]) -> Result<Option<Fingerprint>, Unavailable> {
     let mut seen = false;
+    let mut denied = false;
     for path in candidates(source) {
-        let Some(meta) = crate::io::file_metadata(&path) else { continue };
+        let meta = match candidate_metadata(&path) {
+            Ok(m) => m,
+            Err(Miss::Denied) => {
+                denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         seen = true;
         let found = fingerprint_from(&meta);
         if found.size != source.len {
@@ -49,7 +68,14 @@ pub fn still_holds(source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[
         if has_time(&found) && (Some(found) == source.fingerprint || Some(found) == trusted) {
             return Ok(None);
         }
-        let Ok(bytes) = crate::io::read_capped(&path, source.len) else { continue };
+        let bytes = match crate::io::read_capped(&path, source.len) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         let same = match &source.hash {
             Some(hash) => *hash == content_hash(&bytes),
             None => bytes == kept,
@@ -58,22 +84,35 @@ pub fn still_holds(source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[
             return Ok(has_time(&found).then_some(found));
         }
     }
+    if denied {
+        return Err(Unavailable::Denied);
+    }
     Err(if seen { Unavailable::Modified } else { Unavailable::Missing })
 }
 
 /// The bytes of the first candidate file that exists, whatever they are (no fingerprint or hash
 /// check): what an export uses for a link whose file has changed.
 pub fn read_current(source: &LinkedSource) -> Result<Vec<u8>, Unavailable> {
+    let mut denied = false;
     for path in candidates(source) {
-        let Some(meta) = crate::io::file_metadata(&path) else { continue };
+        let meta = match candidate_metadata(&path) {
+            Ok(m) => m,
+            Err(Miss::Denied) => {
+                denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         if meta.len() > MAX_LINKED_BYTES {
             return Err(Unavailable::TooLarge);
         }
-        if let Ok(bytes) = crate::io::read_capped(&path, MAX_LINKED_BYTES) {
-            return Ok(bytes);
+        match crate::io::read_capped(&path, MAX_LINKED_BYTES) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
+            Err(_) => {}
         }
     }
-    Err(Unavailable::Missing)
+    Err(if denied { Unavailable::Denied } else { Unavailable::Missing })
 }
 
 /// `sha256:` and the hex digits of the SHA-256 of `bytes` ([`designcraft_doc::Asset::link_hash`]).
@@ -163,12 +202,18 @@ pub fn read_linked(source: &LinkedSource, trusted: Option<Fingerprint>) -> Resul
     })
 }
 
+/// [`crate::io::regular_file_metadata`] of one candidate: `Miss::Denied` when the roots or the
+/// file system refuse it, `Miss::Absent` for any other error.
+fn candidate_metadata(path: &Path) -> Result<crate::io::Metadata, Miss> {
+    match crate::io::regular_file_metadata(path) {
+        Ok(m) => Ok(m),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Miss::Denied),
+        Err(_) => Err(Miss::Absent),
+    }
+}
+
 fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprint>) -> Result<Loaded, Miss> {
-    let meta = match crate::io::regular_file_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(Miss::Denied),
-        Err(_) => return Err(Miss::Absent),
-    };
+    let meta = candidate_metadata(path)?;
     let found = fingerprint_from(&meta);
     if found.size > MAX_LINKED_BYTES {
         return Err(Miss::TooLarge);
@@ -275,6 +320,23 @@ mod tests {
         let denied = AssetData::linked(denied_source);
         let err = crate::file_access::confine(Some(&crate::file_access::AutomationRoots::none()), || denied.load_for_output()).err();
         assert_eq!(err, Some(Unavailable::Denied), "a wholly denied link keeps its denial");
+    }
+
+    #[test]
+    fn a_resident_linked_file_is_refused_under_roots_that_do_not_allow_it() {
+        install();
+        let dir = Dir::new("resident-denied");
+        let path = dir.0.join("a.png");
+        std::fs::write(&path, b"original").unwrap();
+        let data = AssetData::linked(source_of(&path));
+        assert!(data.load().is_ok(), "without roots the file reads and stays resident");
+        assert!(data.resident().is_some());
+        let none = crate::file_access::AutomationRoots::none();
+        let (resident, load, output) =
+            crate::file_access::confine(Some(&none), || (data.resident(), data.load().err(), data.load_for_output().err()));
+        assert!(resident.is_none(), "the resident bytes are not handed out under the roots");
+        assert_eq!(load, Some(Unavailable::Denied));
+        assert_eq!(output, Some(Unavailable::Denied), "holds keeps the denial for resident bytes");
     }
 
     #[test]

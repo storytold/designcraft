@@ -144,7 +144,9 @@ impl Preview {
     fn insert(&mut self, key: Key, sheet: Result<Arc<Sheet>, String>) {
         self.pending.retain(|k| *k != key);
         let frame = self.frame;
-        match self.entries.iter_mut().find(|e| e.key.spread == key.spread) {
+        // A sheet separated under other roots is kept under its own key: another scope neither
+        // replaces nor draws it.
+        match self.entries.iter_mut().find(|e| e.key.spread == key.spread && e.key.roots == key.roots) {
             Some(e) => *e = Entry { key, sheet, texture: None, used: frame },
             None => self.entries.push(Entry { key, sheet, texture: None, used: frame }),
         }
@@ -212,10 +214,11 @@ impl Preview {
         self.insert(done.key, done.sheet.map(Arc::new));
     }
 
-    /// The newest sheet of spread `si` (it may be of an earlier revision while the current one
-    /// is being separated).
+    /// The newest sheet of spread `si` in the current read scope (it may be of an earlier
+    /// revision while the current one is being separated).
     pub fn sheet(&self, si: usize) -> Option<&Result<Arc<Sheet>, String>> {
-        self.entries.iter().find(|e| e.key.spread == si).map(|e| &e.sheet)
+        let roots = designcraft_engine::file_access::current();
+        self.entries.iter().find(|e| e.key.spread == si && e.key.roots == roots).map(|e| &e.sheet)
     }
 }
 
@@ -299,12 +302,13 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
 pub fn inspect(app: &DesignApp) -> serde_json::Value {
     let Some(view) = &app.ui.separations else { return serde_json::Value::Null };
     let revision = app.session.active().map(|st| (st.uid, st.revision));
+    let roots = designcraft_engine::file_access::current();
     let preview = &app.canvas.separations;
     let sheets: Vec<serde_json::Value> = preview
         .entries
         .iter()
         .map(|e| {
-            let mut v = serde_json::json!({"spread": e.key.spread, "dpi": e.key.dpi, "current": revision == Some((e.key.uid, e.key.revision))});
+            let mut v = serde_json::json!({"spread": e.key.spread, "dpi": e.key.dpi, "current": revision == Some((e.key.uid, e.key.revision)) && e.key.roots == roots});
             match &e.sheet {
                 Ok(sheet) => v["inks"] = sheet.inks().into_iter().map(|(name, spot)| serde_json::json!({"name": name, "spot": spot})).collect(),
                 Err(err) => v["error"] = serde_json::json!(err),
@@ -357,10 +361,11 @@ pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, 
                 app.canvas.separations.pointer = Some((si, p));
             }
         }
+        let roots = designcraft_engine::file_access::current();
         if let Some((_, job)) = key(app, si, dpi) {
             app.canvas.separations.request(ctx, job);
         }
-        let Some(entry) = app.canvas.separations.entries.iter_mut().find(|e| e.key.spread == si) else { continue };
+        let Some(entry) = app.canvas.separations.entries.iter_mut().find(|e| e.key.spread == si && e.key.roots == roots) else { continue };
         entry.used = frame;
         let Ok(sheet) = &entry.sheet else { continue };
         let texture = match &entry.texture {
@@ -514,5 +519,14 @@ mod tests {
         assert_eq!(key.roots, job.roots, "the sheet's key names the roots too");
         let free = super::key(&app, 0, 72.0).expect("a document").0;
         assert_ne!(key, free, "another scope does not reuse the sheet");
+        // A completion of another scope neither replaces the shown sheet nor shows in it.
+        let mut preview = super::Preview::default();
+        preview.insert(free.clone(), Err("free".into()));
+        preview.insert(key.clone(), Err("restricted".into()));
+        assert_eq!(preview.entries.len(), 2, "each scope keeps its own sheet");
+        assert_eq!(preview.sheet(0).and_then(|s| s.as_ref().err()).map(String::as_str), Some("free"));
+        designcraft_engine::file_access::confine(Some(&roots), || {
+            assert_eq!(preview.sheet(0).and_then(|s| s.as_ref().err()).map(String::as_str), Some("restricted"));
+        });
     }
 }

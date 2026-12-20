@@ -366,6 +366,9 @@ fn make(key: Key, bytes: &[u8]) -> Option<AssetData> {
 /// linked file that can't be had isn't asked for again until the links change
 /// ([`crate::images::unavailable`]).
 pub(crate) fn layered(data: &AssetData, hidden: &[String], wait: bool, covered: impl Fn(SourceKey) -> bool) -> Layered {
+    if !data.readable() {
+        return Layered::Failed;
+    }
     let key = (data.key(), hidden.to_vec());
     let gone = match find(&key) {
         Found::Ready(v) => return Layered::Ready(v),

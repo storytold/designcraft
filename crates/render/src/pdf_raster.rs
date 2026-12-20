@@ -358,6 +358,9 @@ fn content_box(
     recorded: Option<[f64; 4]>,
     wait: bool,
 ) -> Prepared<[f64; 4]> {
+    if !data.readable() {
+        return Prepared::Failed;
+    }
     let key = (data.key(), page, crop, recorded.map(|b| b.map(f64::to_bits)));
     let known = |b: Option<[f64; 4]>| b.map_or(Prepared::Failed, Prepared::Ready);
     if let Some(b) = known_content_box(&key) {

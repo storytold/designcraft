@@ -70,8 +70,9 @@ struct Cache {
     epoch: u64,
     /// Full decodes kept for a zoom-in ([`KEEP_FULL`]), oldest first; at most [`MAX_KEPT_FULL`].
     kept_full: std::collections::VecDeque<(SourceKey, u32)>,
-    /// Linked bytes that couldn't be loaded: why, the link generation then, and a stamp.
-    unavailable: HashMap<SourceKey, (Unavailable, u64, u64)>,
+    /// Linked bytes that couldn't be loaded: why, the link generation then, a stamp, and the
+    /// read scope (a refusal in one scope is not held against another).
+    unavailable: HashMap<SourceKey, (Unavailable, u64, u64, u64)>,
 }
 
 impl Cache {
@@ -85,15 +86,16 @@ impl Cache {
         }
     }
 
-    /// Remember that the bytes `id` names can't be had, as of link generation `generation`.
-    fn mark_unavailable(&mut self, id: SourceKey, why: Unavailable, generation: u64) {
+    /// Remember that the bytes `id` names can't be had, as of link generation `generation` in
+    /// read scope `scope`.
+    fn mark_unavailable(&mut self, id: SourceKey, why: Unavailable, generation: u64, scope: u64) {
         self.clock += 1;
-        self.unavailable.insert(id, (why, generation, self.clock));
+        self.unavailable.insert(id, (why, generation, self.clock, scope));
         if self.unavailable.len() > MAX_UNAVAILABLE {
-            self.unavailable.retain(|_, (_, g, _)| *g == generation);
+            self.unavailable.retain(|_, (_, g, _, _)| *g == generation);
         }
         while self.unavailable.len() > MAX_UNAVAILABLE {
-            let Some(oldest) = self.unavailable.iter().min_by_key(|(_, (_, _, stamp))| *stamp).map(|(k, _)| *k) else { break };
+            let Some(oldest) = self.unavailable.iter().min_by_key(|(_, (_, _, stamp, _))| *stamp).map(|(k, _)| *k) else { break };
             self.unavailable.remove(&oldest);
         }
     }
@@ -155,13 +157,20 @@ fn is_bad(id: SourceKey, page: u32) -> bool {
 /// changed.
 fn unavailable_now(id: SourceKey) -> Option<Unavailable> {
     let generation = designcraft_doc::asset_data::link_generation();
-    with(|c| c.unavailable.get(&id).filter(|(_, g, _)| *g == generation).map(|(why, ..)| *why))
+    let scope = designcraft_doc::asset_data::read_scope();
+    with(|c| c.unavailable.get(&id).filter(|(why, g, _, s)| *g == generation && (*why != Unavailable::Denied || *s == scope)).map(|(why, ..)| *why))
 }
 
 /// Why `data` couldn't be loaded for a decode, when it couldn't (since the links last changed):
 /// it is drawn from its proxy meanwhile.
 pub fn unavailable(data: &AssetData) -> Option<Unavailable> {
-    if data.is_linked() { unavailable_now(data.key()) } else { None }
+    if !data.is_linked() {
+        None
+    } else if !data.readable() {
+        Some(Unavailable::Denied)
+    } else {
+        unavailable_now(data.key())
+    }
 }
 
 /// The bytes of `data` to decode. Linked bytes the store doesn't hold are loaded, `gate`d at
@@ -171,14 +180,14 @@ pub(crate) fn load_bytes(data: &AssetData, gate: bool) -> Option<Arc<Vec<u8>>> {
         return Some(bytes);
     }
     let generation = designcraft_doc::asset_data::link_generation();
+    let scope = designcraft_doc::asset_data::read_scope();
     let fits = data.len() <= designcraft_doc::asset_data::MAX_LINKED_BYTES;
     let _reserved = (gate && fits).then(|| reserve(usize::try_from(data.len()).unwrap_or(usize::MAX), data.key(), None));
     match data.load() {
         Ok(bytes) => Some(bytes),
-        // A refusal is the caller's thread scope, not the link's state: another scope may read it.
-        Err(Unavailable::Denied) => None,
         Err(why) => {
-            with(|c| c.mark_unavailable(data.key(), why, generation));
+            // A refusal belongs to the scope it was refused in: another scope may read the file.
+            with(|c| c.mark_unavailable(data.key(), why, generation, scope));
             None
         }
     }
@@ -259,6 +268,9 @@ fn dims_from(id: SourceKey, bytes: &[u8], page: u32) -> Option<(u32, u32)> {
 
 /// The full-resolution pixel size of `data` (loading it if need be: a failure is remembered).
 fn dims_of(data: &AssetData, page: u32) -> Option<(u32, u32)> {
+    if !data.readable() {
+        return None;
+    }
     match known_dims(data.key(), page) {
         Some(size) => Some(size),
         None if unavailable_now(data.key()).is_some() => None,
@@ -268,6 +280,9 @@ fn dims_of(data: &AssetData, page: u32) -> Option<(u32, u32)> {
 
 /// [`dims_of`] without loading anything: `None` for linked bytes not in memory.
 fn dims_now(data: &AssetData, page: u32) -> Option<(u32, u32)> {
+    if !data.readable() {
+        return None;
+    }
     match known_dims(data.key(), page) {
         Some(size) => Some(size),
         None => dims_from(data.key(), &data.resident()?, page),
@@ -318,6 +333,9 @@ fn fault(_: SourceKey) {}
 
 /// Full-resolution decode of `data` (cached).
 pub fn decoded(data: &AssetData, page: u32) -> Option<Arc<Pixmap>> {
+    if !data.readable() {
+        return None;
+    }
     let id = data.key();
     let colour = designcraft_color::cms::generation();
     if let Some(pm) = lookup((id, page, 0)) {
@@ -414,6 +432,9 @@ pub(crate) fn mip_with_bitmap(data: &AssetData, page: u32, width_pt: f64, on_scr
 /// when the store didn't keep them (two reservations one after the other, never one inside the
 /// other: a decode holding one while waiting for another could wait for itself).
 fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: bool) -> Option<(Arc<Pixmap>, bool)> {
+    if !data.readable() {
+        return None;
+    }
     let id = data.key();
     if is_bad(id, page) || unavailable_now(id).is_some() {
         return None;
@@ -513,6 +534,9 @@ pub fn mip_now(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> Mi
 
 /// [`mip_now`], returning the 1-bit bitmap flag recorded with the cached pixels.
 pub(crate) fn mip_now_entry(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> MipEntry {
+    if !data.readable() {
+        return MipEntry::Failed;
+    }
     let id = data.key();
     if is_bad(id, page) || unavailable_now(id).is_some() {
         return MipEntry::Failed;
@@ -1057,9 +1081,9 @@ fn drawn_cached(c: &Cache, k: &(SourceKey, u32), levels: &DrawnLevels) -> bool {
 }
 
 /// Whether `k` failed to decode, or its linked bytes couldn't be had under the links of
-/// `generation`.
-fn failed(c: &Cache, k: &(SourceKey, u32), generation: u64) -> bool {
-    c.bad.contains_key(k) || c.unavailable.get(&k.0).is_some_and(|(_, g, _)| *g == generation)
+/// `generation` in read scope `scope`.
+fn failed(c: &Cache, k: &(SourceKey, u32), generation: u64, scope: u64) -> bool {
+    c.bad.contains_key(k) || c.unavailable.get(&k.0).is_some_and(|(why, g, _, s)| *g == generation && (*why != Unavailable::Denied || *s == scope))
 }
 
 /// What decoding the drawings `wanted` of the asset `key` adds to the cache and holds at its
@@ -1096,6 +1120,7 @@ fn held_in_view(
     levels: &DrawnLevels,
     reduced: &HashSet<(SourceKey, u32)>,
     generation: u64,
+    scope: u64,
 ) -> (HashMap<(SourceKey, u32), usize>, usize) {
     let cached: HashSet<(SourceKey, u32)> = index.keys().filter(|k| drawn_cached(c, k, levels)).copied().collect();
     let covered = |k: &(SourceKey, u32), level: u8| {
@@ -1125,7 +1150,7 @@ fn held_in_view(
         }
     }
     for k in index.keys() {
-        if failed(c, k, generation) {
+        if failed(c, k, generation, scope) {
             held.entry(*k).or_default();
         }
     }
@@ -1158,9 +1183,10 @@ fn plan(wants: Vec<Want>) -> Vec<(usize, Vec<Want>)> {
         })
         .collect();
     let generation = designcraft_doc::asset_data::link_generation();
+    let scope = designcraft_doc::asset_data::read_scope();
     // The assets that are neither cached nor failed.
     let to_decode: HashSet<(SourceKey, u32)> =
-        with(|c| index.keys().filter(|k| !failed(c, k, generation) && !drawn_cached(c, k, &levels)).copied().collect());
+        with(|c| index.keys().filter(|k| !failed(c, k, generation, scope) && !drawn_cached(c, k, &levels)).copied().collect());
     // One image to decode gains nothing from threads (and is not worth sizing).
     if to_decode.len() < 2 {
         return Vec::new();
@@ -1170,7 +1196,7 @@ fn plan(wants: Vec<Want>) -> Vec<(usize, Vec<Want>)> {
     let reduced: HashSet<(SourceKey, u32)> = estimates.iter().filter(|(_, e)| e.2).map(|(k, _)| *k).collect();
     // Another render may have stored or evicted levels since: an asset evicted in between is sized
     // below, and its cached levels count as a full decode's.
-    let (held, others) = with(|c| held_in_view(c, &index, &levels, &reduced, generation));
+    let (held, others) = with(|c| held_in_view(c, &index, &levels, &reduced, generation, scope));
     if assets.iter().filter(|(key, _)| !held.contains_key(key)).count() < 2 {
         return Vec::new();
     }
@@ -1529,17 +1555,17 @@ pub(crate) mod tests {
         let index = HashMap::from([((id, 0), 0)]);
         let levels = HashMap::from([((id, 0), ((256, 256), vec![3, 5]))]);
         let reduced = HashSet::from([(id, 0)]);
-        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0);
+        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0, 0);
         assert!(held.is_empty(), "level 3 has nothing to halve, so the JPEG is decoded");
         // Its reduced estimate counts levels 3 to 5, so level 4 counts with it; level 6 stays
         // cached beside it.
         assert_eq!(others, 8 * 8 * 4 + 4 * 4 * 4);
         // A full decode keeps only the levels drawn: level 4 stays with the other images too.
-        let (_, others) = held_in_view(&mut c, &index, &levels, &HashSet::new(), 0);
+        let (_, others) = held_in_view(&mut c, &index, &levels, &HashSet::new(), 0, 0);
         assert_eq!(others, 8 * 8 * 4 + 16 * 16 * 4 + 4 * 4 * 4);
         // With level 3 cached, every drawing finds its level and the JPEG is held with all three.
         put(&mut c, (id, 0, 3), 32);
-        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0);
+        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0, 0);
         assert_eq!((held.get(&(id, 0)).copied(), others), (Some(32 * 32 * 4 + 16 * 16 * 4 + 4 * 4 * 4), 8 * 8 * 4));
     }
 
