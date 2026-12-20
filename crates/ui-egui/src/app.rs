@@ -13,6 +13,7 @@ use super::{
 pub(crate) mod clipboard;
 mod commands;
 mod control;
+pub(crate) mod control_clipboard;
 pub(crate) mod file_dialogs;
 mod files;
 mod frame;
@@ -144,6 +145,7 @@ impl DesignApp {
             host_order_frame: None,
             control_input_frame: Default::default(),
             clipboard_guard_installed: false,
+            control_clipboard: Default::default(),
             story_editor: None,
             spelling_context: None,
             control_rx: None,
