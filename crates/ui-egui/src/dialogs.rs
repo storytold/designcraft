@@ -4034,9 +4034,11 @@ fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
     let (Some(story), Some(table), Some(before)) = (id("story"), id("table"), d.contents.as_ref()) else {
         return false;
     };
-    let table_of = |doc: &designcraft_doc::Document| doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table));
-    let now = app.session.active().and_then(|st| table_of(&st.doc));
-    now.is_some() && now == table_of(before)
+    fn table_of(doc: &designcraft_doc::Document, story: u64, table: u64) -> Option<&designcraft_doc::Table> {
+        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.tables.get(&table)).map(|t| &**t)
+    }
+    let now = app.session.active().and_then(|st| table_of(&st.doc, story, table));
+    now.is_some() && now == table_of(before, story, table)
 }
 
 /// Whether a refused Cell Options stays open to be corrected: its document is open and its cells are still there.
