@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Anchors",
             [],
             None,
-            "{path?: a .designcraft file whose anchors to list, read without opening it (default the active document)} → [{id, name, story, pos, page}]",
+            "{path?: a .designcraft file whose anchors to list (read without opening it; default the active document)} → [{id, name, story, pos, page}]",
             super::always,
             list_anchors
         ),

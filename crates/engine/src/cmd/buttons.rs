@@ -590,7 +590,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Button Action",
             [],
             None,
-            "{id, event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set, over the action's current values (stored Show/Hide targets that are gone drop out)} → {action}; with nothing to change, no edit",
+            "{id, event?: default releaseOrTap, index: place in the event's list, action?: a new kind (it keeps `enabled`), enabled?: bool, page?, zoom?, url?, anchor?, document?, anchorName?, targets?, object?, state?, wrap?, path?, view?: each as button.set and laid over the action's current values (stored Show/Hide targets that are gone drop out)} → {action}; with nothing to change, no edit",
             super::has_doc,
             edit_action
         ),
