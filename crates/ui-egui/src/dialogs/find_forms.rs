@@ -8,6 +8,7 @@ use super::text_forms::pick_list;
 use super::{CHANGE_FORMAT, CharFields, Dialog, FIND_FORMAT, FORMAT_EDIT, FORMAT_SECTIONS};
 use super::{char_sections, framework::Form};
 use crate::DesignApp;
+use crate::panels::DialogFontPick;
 use craft_ui_panels::dialog::Dialog as FrameworkDialog;
 use craft_ui_panels::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui_widgets::buttons::{Button, IconButton};
@@ -801,8 +802,6 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let missing = |f: &Value| f["missing"] == true || f["styleMissing"] == true;
-    let english = app.session.prefs.show_font_names_in_english;
-    let families: Vec<(String, String)> = crate::panels::font_menu(app).iter().map(|f| (f.family.clone(), f.label(english).to_owned())).collect();
     let style_options: Vec<(String, String)> = styles.iter().map(|s| (s.clone(), s.clone())).collect();
     let missing_count = fonts.iter().filter(|f| missing(f)).count();
     let at = fonts.iter().position(|f| f["family"] == d.s("family") && f["style"] == d.s("style")).unwrap_or(0);
@@ -854,11 +853,13 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         GroupBox::new(tr("Replace With"), None).id_salt("find_font_replace_box").show(ui, |ui, _| {
             FieldGroup::new(tr("Replace With")).id_salt("find_font_replace").show(ui, |ui, _| {
                 field(ui, &tr("Font Family:"), "to_family", |ui| {
-                    if let Some(family) = picker(ui, "toFamily", &tr("Font Family:"), &d.s("toFamily"), &families, true) {
-                        let styles = crate::panels::fonts(app).styles(&family);
-                        let style = if styles.iter().any(|s| s == "Regular") { Some("Regular".to_owned()) } else { styles.first().cloned() };
-                        d.fields.insert("toFamily".into(), json!(family));
-                        d.fields.insert("toStyle".into(), json!(style.unwrap_or_default()));
+                    let label = tr("Font Family:");
+                    if let Some(DialogFontPick::Family(pick)) =
+                        crate::panels::dialog_font_field(app, ui, "toFamily", &label, &d.s("toFamily"), (&[], None), true)
+                    {
+                        let style = crate::panels::pick_style(app, &pick);
+                        d.fields.insert("toFamily".into(), json!(pick.family));
+                        d.fields.insert("toStyle".into(), json!(style));
                     }
                 });
                 field(ui, &tr("Font Style:"), "to_style", |ui| {
@@ -870,6 +871,7 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         });
         message(ui, &tr("Replace All updates this font throughout text and styles. Done keeps remaining fallback fonts."));
     });
+    crate::panels::flush_font_settings(app, ui.ctx());
     None
 }
 

@@ -178,10 +178,10 @@ fn paragraph_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                     "keep" => paragraph_forms::keep_options(lang, ui, d, &attrs),
                     "span" => paragraph_forms::span_columns(lang, ui, d, &attrs, &doc),
                     "bullets" => {
-                        let (char_styles, families, fonts, _) = crate::dialogs::list_parts(app);
+                        let (char_styles, fonts, _) = crate::dialogs::list_parts(app);
                         let bullets = paragraph_forms::Bullets {
+                            app: &*app,
                             char_styles: &char_styles,
-                            families: &families,
                             fonts: &fonts,
                             family: &cp.font_family,
                             style: &cp.font_style,
