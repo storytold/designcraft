@@ -43,14 +43,14 @@ impl Exporter<'_> {
         }
     }
 
-    /// A spread or parent item, inside its structure tag when tagging.
+    /// A spread or parent item, or a child of a plain group, inside its structure tag when tagging.
     fn top_item(&mut self, s: &mut Surface, it: &Item, parent: Affine, page: Option<usize>, on_parent: bool) {
         if !self.opts.tagged || !item_exported(it) {
             return self.item(s, it, parent, page);
         }
         let story = it.text_frame().map(|t| t.story);
         let figure = !it.alt_text.is_empty() || matches!(it.content, Content::Graphic(_)) || it.has_nested_items();
-        if !on_parent && !figure && !it.export_options.artifact && it.is_group() {
+        if !on_parent && !figure && !it.export_options.artifact && it.is_group() && !it.children().is_empty() {
             // A plain group only gathers objects: its text stays readable and its graphics stay
             // figures, each tagged as if it stood on the spread.
             let outer = std::mem::replace(&mut self.tag_through, true);
