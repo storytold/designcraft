@@ -92,11 +92,12 @@ fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: O
     let differs = |r: usize, row: &Row| {
         row.kind == RowKind::Body && (start_at(r).is_some_and(|v| row.start != v) || keep.is_some_and(|v| row.keep_with_next != v))
     };
-    let (body, applies, changed) = {
+    let (body, applies, changed, starts) = {
         let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
         let rows = || (r0..=r1).zip(&t.rows[r0..=r1]).filter(|(_, row)| row.kind == RowKind::Body);
         let applies = rows().filter(|&(r, _)| keep.is_some() || start_at(r).is_some()).count();
-        (rows().count(), applies, rows().filter(|&(r, row)| differs(r, row)).count())
+        let starts = rows().any(|(r, _)| start_at(r).is_some());
+        (rows().count(), applies, rows().filter(|&(r, row)| differs(r, row)).count(), starts)
     };
     if body == 0 {
         return Err(bad(cmd, "Start Row applies to body rows"));
@@ -120,7 +121,12 @@ fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: O
             Ok(())
         })?;
     }
-    Ok(json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - applies}))
+    let mut out = json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - applies});
+    // The Start Row that took effect: none when every target row is inside cells merged across rows.
+    if starts {
+        out["start"] = json!(start);
+    }
+    Ok(out)
 }
 
 pub(super) fn set_col_width(s: &mut Session, p: &Value) -> Result<Value> {

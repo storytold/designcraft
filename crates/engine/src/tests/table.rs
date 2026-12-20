@@ -1702,6 +1702,21 @@ fn header_rows_take_no_start_option() {
     assert!(s.execute("table.setKeepOptions", &json!({"row": 0, "start": "nextFrame"})).is_err());
 }
 
+/// A row inside cells merged across rows takes Keep with Next but no Start Row, and the result
+/// says no Start Row was set (the window announces one only when it was).
+#[test]
+fn a_row_inside_a_row_merge_takes_keep_with_next_but_no_start_row() {
+    let (mut s, sid, tid, _) = selected_merged_table(false);
+    let r = s.execute("table.setKeepOptions", &json!({"row": 1, "start": "nextPage", "keepWithNext": true})).unwrap();
+    assert!(r["changed"].as_u64().unwrap() > 0, "{r}");
+    assert!(r.get("start").is_none(), "{r}");
+    let t = table_for(&s, sid, tid);
+    assert!(t.rows[1].keep_with_next);
+    assert_eq!(t.rows[1].start, doc::StartParagraph::Anywhere);
+    let r = s.execute("table.setKeepOptions", &json!({"row": 0, "start": "nextPage"})).unwrap();
+    assert_eq!(r["start"], "nextPage", "{r}");
+}
+
 #[test]
 fn keep_options_refuse_junk() {
     let (mut s, sid, _) = session_with_frame();

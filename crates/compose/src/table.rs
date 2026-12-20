@@ -1045,7 +1045,7 @@ pub(crate) fn place_table(
         if move_on(cur, forced.take(), met_here.then(|| table.rows[r].start), (cols, frames, doc)) {
             started = Some(r);
         }
-        if !skip_path_frames(cur, frames) {
+        if !land(cur, started.filter(|&s| s == r).map(|_| table.rows[r].start), frames, doc) {
             // Overset: the last footer rows shown are the ones to edit.
             unrepeat_at(out, last_footer, body_end..nr);
             return false;
@@ -1103,6 +1103,22 @@ fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
         cur.next_frame();
     }
     cur.fi < frames.len()
+}
+
+/// [`skip_path_frames`] for a row whose start was met (`met`, that option): past a path frame it
+/// still has to start on a page of the asked parity, so the two moves repeat until both hold.
+fn land(cur: &mut Cursor, met: Option<StartParagraph>, frames: &[FrameSpec], doc: &Document) -> bool {
+    loop {
+        if !skip_path_frames(cur, frames) {
+            return false;
+        }
+        let Some(start) = met else { return true };
+        let at = cur.fi;
+        cur.start_at_top(start, frames, doc);
+        if cur.fi == at {
+            return true;
+        }
+    }
 }
 
 /// Moves on from a column the next row didn't fit: as its start option asks (`forced`), else to
