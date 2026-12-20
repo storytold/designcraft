@@ -92,7 +92,9 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
             }
             // The group takes the room once, after its last glyph, and every glyph moves by the
             // same half of it: they turn about one centre, which stays in the middle of the cell.
-            let aki = aki.max(-0.9 * unit);
+            // A negative aki may close cells up, never turn an advance backwards: not the em's,
+            // and not what tracking has left of the advance that takes it.
+            let aki = aki.max(-0.9 * unit.min(cluster[end - start - 1].adv.max(0.0)));
             for g in cluster.iter_mut() {
                 g.moji.grid_aki = aki;
                 g.dx += aki / 2.0;
@@ -101,14 +103,18 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
             cluster[0].moji.body += aki;
             continue;
         }
-        for g in cluster.iter_mut().filter(|g| eligible(g) && crate::upright_in_vertical(g.ch)) {
+        for i in 0..cluster.len() {
+            let g = &mut cluster[i];
             let unit = em(g);
-            if !(unit > 0.0 && unit.is_finite()) {
+            if !(eligible(g) && crate::upright_in_vertical(g.ch) && unit > 0.0 && unit.is_finite()) {
                 continue;
             }
-            // A negative aki may close cells up, never turn an advance backwards.
-            let aki = aki.max(-0.9 * unit);
-            let extra = aki * own_width(g, letter_space) / unit;
+            // A negative aki may close cells up, never turn an advance backwards: not the em's,
+            // and not what tracking has left of the advance. The em grows by what the width does.
+            let own = own_width(g, letter_space);
+            let least = -0.9 * unit.min(if own > 0.0 { g.adv * unit / own } else { 0.0 });
+            let aki = aki.max(least);
+            let extra = aki * own / unit;
             if !extra.is_finite() {
                 continue;
             }
@@ -116,6 +122,12 @@ pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
             g.adv += extra;
             g.dx += extra / 2.0;
             g.moji.body += extra;
+            // The marks on it stay on it, and are measured in its em where they carry the
+            // cluster's boundary ([`apply`] puts the trailing gap on the cluster's last glyph).
+            for mark in cluster[i + 1..].iter_mut().take_while(|m| m.adv == 0.0) {
+                mark.dx -= extra / 2.0;
+                mark.moji.grid_aki = aki;
+            }
         }
     }
 }

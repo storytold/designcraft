@@ -620,4 +620,32 @@ mod grid_tracking {
         assert_eq!(marked.len(), 1, "{:?}", marked.iter().map(Vec::len).collect::<Vec<_>>());
         assert_eq!(marked[0].iter().filter(|g| g.adv > 0.0).count(), 5);
     }
+
+    /// The room is the character's, so a mark on it stays where it is on its base (noted in
+    /// review).
+    #[test]
+    fn a_mark_keeps_its_place_on_a_tracked_character() {
+        for vertical in [false, true] {
+            let on_base = |on: bool| {
+                let l = line("漢字\u{301}漢", 300.0, true, on, "Nothing", vertical).remove(0);
+                // The mark is the glyph without an advance, in its base's cluster.
+                let mark = l.iter().find(|g| g.adv == 0.0).unwrap();
+                let base = l.iter().find(|g| g.byte == mark.byte && g.adv > 0.0).unwrap();
+                mark.x - base.x
+            };
+            assert!(close(on_base(true), on_base(false)), "vertical {vertical}: {} {}", on_base(true), on_base(false));
+        }
+    }
+
+    /// A negative aki closes the cells up and never turns a character backwards, however little
+    /// negative tracking has left of its advance (noted in review).
+    #[test]
+    fn a_negative_aki_leaves_a_tightly_tracked_line_running_forwards() {
+        let l = line_with("漢字漢字", Rect::new(0.0, 0.0, 300.0, 400.0), true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -2.0, ..Default::default() });
+            st.format_chars(0..12, |f| f.over.tracking = Some(-900.0));
+        });
+        let x = xs(&l[0]);
+        assert!(x.windows(2).all(|w| w[1] > w[0]), "{x:?}");
+    }
 }
