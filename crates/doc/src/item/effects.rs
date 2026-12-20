@@ -285,11 +285,13 @@ impl GradientFeather {
         if (m - 0.5).abs() < 1e-3 {
             return vec![(0.0, self.start), (1.0, self.end)];
         }
+        // Even steps in opacity, not in position: each segment moves the ramp by 1/32, so a steep
+        // curve is sampled densely and the midpoint itself is a stop (i = 16 gives t = m).
         let n = 0.5f64.ln() / m.ln();
         (0..=32)
             .map(|i| {
-                let t = f64::from(i) / 32.0;
-                (t as f32, self.start + (self.end - self.start) * t.powf(n) as f32)
+                let v = f64::from(i) / 32.0;
+                (v.powf(1.0 / n) as f32, self.start + (self.end - self.start) * v as f32)
             })
             .collect()
     }
@@ -395,6 +397,11 @@ mod gradient_feather_tests {
         let at = s.iter().find(|(o, _)| (*o - 0.875).abs() < 1e-6).expect("a sample at 0.875");
         assert!((at.1 - 0.5).abs() < 1e-3, "{at:?}");
         assert_eq!((s[0], *s.last().unwrap()), ((0.0, 1.0), (1.0, 0.0)));
+        // A steep curve still has its midpoint as a stop and no segment jumps more than 1/32.
+        let steep = GradientFeather { on: true, start: 1.0, end: 0.0, midpoint: 0.01, ..Default::default() };
+        let s = steep.stops();
+        assert!(s.iter().any(|(o, a)| (*o - 0.01).abs() < 1e-4 && (*a - 0.5).abs() < 1e-4), "{s:?}");
+        assert!(s.windows(2).all(|w| w[1].0 >= w[0].0 && (w[1].1 - w[0].1).abs() <= 1.0 / 32.0 + 1e-6));
         let straight = GradientFeather { on: true, ..Default::default() };
         assert_eq!(straight.stops(), vec![(0.0, 1.0), (1.0, 0.0)]);
     }
