@@ -401,26 +401,32 @@ pub fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
 
 /// [`decode_rgba`] with the source profile and intent of a placed image's Image Color Settings.
 pub fn decode_rgba_as(bytes: &[u8], read: &colour::ReadAs) -> Option<image::RgbaImage> {
+    decode_rgba_in(bytes, read, &colour::DisplayColour::active())
+}
+
+/// [`decode_rgba_as`] with the colour context `display` (an exported document's) in place of the
+/// active one.
+pub fn decode_rgba_in(bytes: &[u8], read: &colour::ReadAs, display: &colour::DisplayColour) -> Option<image::RgbaImage> {
     use colour::Pixels;
     if too_large_to_decode(bytes) {
         return None;
     }
     if is_psd(bytes) {
-        return psd::decode(bytes, read);
+        return psd::decode(bytes, read, display);
     }
     // An EPS is drawn as its proxy (preview, simple PostScript or placeholder); the document
     // keeps the EPS itself.
     if is_eps(bytes) {
-        return decode_rgba_as(&eps_proxy(bytes)?.0, read);
+        return decode_rgba_in(&eps_proxy(bytes)?.0, read, display);
     }
     let decoded = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
     if decoded.layout().is_cmyk() {
         let raster = cmyk_raster(&decoded)?;
-        return read.display(Pixels::Cmyk(raster), decoded.icc.as_deref());
+        return read.display_in(Pixels::Cmyk(raster), decoded.icc.as_deref(), display);
     }
     let rgba = image::RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8())?;
     let px = if decoded.layout().is_gray() { Pixels::Gray(rgba) } else { Pixels::Rgb(rgba) };
-    read.display(px, decoded.icc.as_deref())
+    read.display_in(px, decoded.icc.as_deref(), display)
 }
 
 /// Straight RGBA8 of an RGB raster decoded under the normal RGBA budget and strictly converted

@@ -106,7 +106,12 @@ impl ReadAs {
 
     /// [`to_display_rgba_as`] with these choices and the active display colour.
     pub fn display(&self, px: Pixels, embedded_icc: Option<&[u8]>) -> Option<RgbaImage> {
-        to_display_rgba_as(px, embedded_icc, &self.choice, &DisplayColour::active(), self.intent)
+        self.display_in(px, embedded_icc, &DisplayColour::active())
+    }
+
+    /// [`to_display_rgba_as`] with these choices and `display` (a document's colour context).
+    pub fn display_in(&self, px: Pixels, embedded_icc: Option<&[u8]>, display: &DisplayColour) -> Option<RgbaImage> {
+        to_display_rgba_as(px, embedded_icc, &self.choice, display, self.intent)
     }
 }
 

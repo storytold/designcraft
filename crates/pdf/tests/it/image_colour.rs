@@ -7,13 +7,27 @@ use designcraft_color::cms::{self, Intent};
 use designcraft_compose::Cache;
 use designcraft_doc::{Asset, AssetId, Content, Document, Graphic, ImageColor, ImageProfile, Item, ItemId, Shape, SpreadRef};
 use designcraft_geom::{Affine, Rect, shapes};
-use designcraft_pdf::{ColorConversion, OutputSettings, PdfOptions, export_pdf, export_pdf_with_report};
+use designcraft_pdf::{
+    ColorConversion, CompressionSettings, ImageCodec, ImageCompression, OutputSettings, PdfOptions, export_pdf, export_pdf_with_report,
+};
 
 fn untagged_png() -> Vec<u8> {
     let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 60, 30, 255]));
     let mut bytes = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
     bytes
+}
+
+fn rgb_jpeg() -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([200, 60, 30])))
+        .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .unwrap();
+    jpeg
+}
+
+fn named(profile: &str) -> ImageColor {
+    ImageColor { profile: ImageProfile::Named(profile.into()), intent: None }
 }
 
 fn doc_with_image(color: ImageColor) -> Document {
@@ -35,13 +49,19 @@ fn doc_with(data: Vec<u8>, name: &str, mime: &str, color: Option<ImageColor>) ->
             ..Default::default()
         }),
     );
+    place(&mut d, aid, 36.0, color);
+    d
+}
+
+/// Places asset `aid` 100 pt wide at `x`, with Image Color Settings `color`.
+fn place(d: &mut Document, aid: AssetId, x: f64, color: Option<ImageColor>) {
     let id = ItemId(d.alloc());
-    let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(36.0, 36.0, 136.0, 136.0)));
+    let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(x, 36.0, x + 100.0, 136.0)));
     item.content = Content::Graphic(Graphic {
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
-        xf: Affine::translate((36.0, 36.0)),
+        xf: Affine::translate((x, 36.0)),
         clip: None,
         auto_fit: Default::default(),
         fit_align: 4,
@@ -51,7 +71,6 @@ fn doc_with(data: Vec<u8>, name: &str, mime: &str, color: Option<ImageColor>) ->
         color,
     });
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
-    d
 }
 
 /// The `/Filter` of each image XObject ("none" without one).
@@ -62,6 +81,17 @@ fn image_filters(bytes: &[u8]) -> Vec<String> {
         .filter_map(|o| o.into_stream())
         .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
         .map(|s| s.dict().get::<Name>("Filter").map_or("none".into(), |n| n.as_str().to_string()))
+        .collect()
+}
+
+/// The decoded samples of each image XObject.
+fn image_samples(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    pdf.objects()
+        .into_iter()
+        .filter_map(|o| o.into_stream())
+        .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+        .map(|s| s.decoded().expect("decode").into_owned())
         .collect()
 }
 
@@ -123,11 +153,7 @@ fn document_default_writes_a_grey_image_without_its_embedded_profile() {
 /// tagged with the document RGB profile.
 #[test]
 fn an_untagged_jpeg_passes_through_tagged_with_the_document_rgb_profile() {
-    let mut jpeg = Vec::new();
-    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([200, 60, 30])))
-        .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
-        .unwrap();
-    let mut d = doc_with(jpeg, "photo.jpg", "image/jpeg", None);
+    let mut d = doc_with(rgb_jpeg(), "photo.jpg", "image/jpeg", None);
     d.color_profiles.rgb = Some(cms::DocProfile { name: cms::ADOBE_RGB.into(), asset: None });
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
     assert_eq!(image_filters(&bytes), ["DCTDecode"]);
@@ -159,4 +185,42 @@ fn pdf_x_conversion_of_an_images_own_profile_uses_its_intent() {
     let opts = PdfOptions { standard: designcraft_pdf::Standard::PdfX4, ..Default::default() };
     let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
     assert!(!r.warnings.iter().any(|w| w.contains("own rendering intent")), "{:?}", r.warnings);
+}
+
+/// An image with Image Color Settings is read in the exported document's colour context, not the
+/// shown document's: that document's CMYK profile gives a CMYK image its RGB in PDF/A.
+#[test]
+fn an_image_with_its_own_settings_is_read_in_the_exported_documents_colour_context() {
+    let export = |cmyk: Option<&str>| {
+        let color = ImageColor { profile: ImageProfile::DocumentDefault, intent: Some(Intent::Perceptual) };
+        let mut d = doc_with(crate::image_fixtures::cmyk_tiff(None, false), "inks.tif", "image/tiff", Some(color));
+        d.color_profiles.cmyk = cmyk.map(|name| cms::DocProfile { name: name.into(), asset: None });
+        let opts = PdfOptions { compress: false, standard: designcraft_pdf::Standard::PdfA2b, ..Default::default() };
+        image_samples(&export_pdf(&d, &Cache::new(), &opts).unwrap())
+    };
+    let (working, device) = (export(None), export(Some(cms::DEVICE_CMYK)));
+    assert_eq!(working.len(), 1, "one image");
+    assert_ne!(working, device, "the exported document's CMYK profile reads the inks");
+}
+
+/// Compression's JPEG codec applies to images with a profile of their own (a JPEG passes
+/// through), and two placements of one file with different profiles stay two images, each with
+/// its profile.
+#[test]
+fn images_with_their_own_profiles_take_the_jpeg_codec_and_stay_apart() {
+    let jpeg_codec = ImageCompression { compression: ImageCodec::Jpeg, ..Default::default() };
+    let compression = CompressionSettings { color: jpeg_codec.clone(), gray: jpeg_codec, ..Default::default() };
+    for (data, name, mime) in [(untagged_png(), "photo.png", "image/png"), (rgb_jpeg(), "photo.jpg", "image/jpeg")] {
+        let mut d = doc_with(data, name, mime, Some(named(cms::ADOBE_RGB)));
+        let aid = *d.assets.keys().next().unwrap();
+        place(&mut d, aid, 160.0, Some(named(cms::DISPLAY_P3)));
+        let opts = PdfOptions { compress: false, compression: compression.clone(), ..Default::default() };
+        let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+        assert_eq!(image_filters(&bytes), ["DCTDecode", "DCTDecode"], "{name}");
+        let written = image_profiles(&bytes);
+        for profile in [cms::ADOBE_RGB, cms::DISPLAY_P3] {
+            let want = cms::profile_icc(profile).unwrap();
+            assert!(written.iter().any(|w| craft_cms::Profile::parse(w).unwrap().same_colors(&want)), "{name}: {profile}");
+        }
+    }
 }

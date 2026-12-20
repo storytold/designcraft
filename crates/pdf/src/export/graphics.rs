@@ -191,7 +191,7 @@ impl Exporter<'_> {
             // An image past the decoding budget can't take its Image Color Settings: it goes in
             // as stored, as it did before them.
             _ if !stored && !designcraft_images::too_large_to_decode(data) => {
-                let (img, converted) = with_own_profile(data, mode, &compression, colour);
+                let (img, converted) = with_own_profile(data, mode, &compression, colour, &self.cms);
                 if img.is_some() && colour.intent.is_some() && !converted {
                     self.count_own_intent();
                 }
