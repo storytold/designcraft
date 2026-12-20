@@ -1443,3 +1443,113 @@ fn update_right_after_opening_reads_a_changed_file() {
     assert_ne!(a.pixels, Some((10, 10)), "the graphic takes the changed file");
     assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
 }
+
+/// A small bitmap placed from disk is kept in the document and still follows its file: listed
+/// `ok`, then `modified` when the file changes, and Update reads the new bytes in. A file over the
+/// limit links as before.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_small_bitmap_placed_from_disk_is_kept_in_the_document_and_follows_its_file() {
+    use designcraft_doc::Storage;
+    let dir = TempDir::new("auto-embed");
+    let (first, _) = same_size_pngs();
+    let small = dir.0.join("small.png");
+    std::fs::write(&small, &first).unwrap();
+    set_age(&small, 60);
+    let big = dir.0.join("big.png");
+    std::fs::write(&big, crate::tests::past_auto_embed(&first)).unwrap();
+    set_age(&big, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+
+    let id = placed(&mut s, json!({"path": small.to_string_lossy()}));
+    let a = asset_of(&s, id);
+    assert_eq!(a.storage, Storage::Embedded);
+    assert_eq!(a.link.as_deref(), small.to_str(), "the link record stays");
+    let (_, stored) = bundle_version(&designcraft_format::save(&s.doc().unwrap().doc).unwrap());
+    assert!(!stored.is_empty(), "a save writes the bytes into the document");
+    let r = row(&mut s, id);
+    assert_eq!((r["storage"].as_str(), r["autoEmbedded"].as_bool(), r["status"].as_str()), (Some("embedded"), Some(true), Some("ok")));
+
+    let changed = png(12, 12);
+    std::fs::write(&small, &changed).unwrap();
+    set_age(&small, 30);
+    assert_eq!(row(&mut s, id)["status"], "modified");
+    assert_eq!(s.execute("links.update", &json!({"asset": id.0})).unwrap()["updated"], 1);
+    let a = asset_of(&s, id);
+    assert_eq!(a.data.embedded_bytes().map(|b| b.as_slice()), Some(changed.as_slice()), "Update reads the file again");
+    assert!(a.auto_embedded, "still small: still kept in the document");
+    assert_eq!(row(&mut s, id)["status"], "ok");
+
+    let b = placed(&mut s, json!({"path": big.to_string_lossy(), "x": 200}));
+    assert_eq!(asset_of(&s, b).storage, Storage::Linked);
+    assert!(row(&mut s, b)["autoEmbedded"].is_null());
+}
+
+/// Unlink makes a linked graphic the document's own: one whose file is there keeps its bytes and
+/// draws once the file is gone; one whose file is missing keeps its preview, with a warning. Undo
+/// links it again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn unlink_keeps_the_bytes_or_the_preview_of_a_missing_file() {
+    use designcraft_doc::Storage;
+    let dir = TempDir::new("unlink");
+    let (first, _) = same_size_pngs();
+    let bytes = crate::tests::past_auto_embed(&first);
+    let there = dir.0.join("there.png");
+    let gone = dir.0.join("gone.png");
+    std::fs::write(&there, &bytes).unwrap();
+    std::fs::write(&gone, crate::tests::past_auto_embed(&png(40, 10))).unwrap();
+    set_age(&there, 60);
+    set_age(&gone, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = placed(&mut s, json!({"path": there.to_string_lossy()}));
+    let m = placed(&mut s, json!({"path": gone.to_string_lossy(), "x": 200}));
+    assert_eq!(asset_of(&s, a).storage, Storage::Linked);
+
+    let r = s.execute("links.unlink", &json!({"asset": a.0})).unwrap();
+    assert!(r["warning"].is_null(), "{r}");
+    std::fs::remove_file(&there).unwrap();
+    let un = asset_of(&s, a);
+    assert!(un.link.is_none() && un.link_hash.is_none(), "no link record left");
+    assert_eq!(un.data.load().ok().as_deref(), Some(&bytes), "drawn from the document's copy with the file gone");
+    assert_eq!(row(&mut s, a)["status"], "embedded");
+
+    std::fs::remove_file(&gone).unwrap();
+    let preview = asset_of(&s, m).proxy.clone().expect("a linked graphic has a preview");
+    let r = s.execute("links.unlink", &json!({"asset": m.0})).unwrap();
+    assert!(r["warning"].as_str().is_some_and(|w| w.contains("missing")), "{r}");
+    let un = asset_of(&s, m);
+    assert_eq!((un.storage, un.pixels), (Storage::Embedded, Some(preview.pixels)));
+    assert_eq!(un.data.load().ok(), preview.data.load().ok(), "the preview became the graphic's bytes");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back = asset_of(&s, m);
+    assert_eq!((back.storage, back.link.as_deref()), (Storage::Linked, gone.to_str()));
+    assert_eq!(row(&mut s, m)["status"], "missing");
+}
+
+/// `links.summary` lists a linked graphic whose file is missing and leaves out an auto-embedded
+/// one, whose bytes the document has.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn links_summary_leaves_out_a_missing_auto_embedded_graphic() {
+    let dir = TempDir::new("summary");
+    let (first, _) = same_size_pngs();
+    let linked = dir.0.join("linked.png");
+    let small = dir.0.join("small.png");
+    std::fs::write(&linked, crate::tests::past_auto_embed(&first)).unwrap();
+    std::fs::write(&small, &first).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let l = placed(&mut s, json!({"path": linked.to_string_lossy()}));
+    let a = placed(&mut s, json!({"path": small.to_string_lossy(), "x": 200}));
+    std::fs::remove_file(&linked).unwrap();
+    std::fs::remove_file(&small).unwrap();
+
+    let summary = s.execute("links.summary", &json!({})).unwrap();
+    let missing: Vec<u64> = summary["missing"].as_array().unwrap().iter().filter_map(|m| m["asset"].as_u64()).collect();
+    assert_eq!(missing, vec![l.0]);
+    assert_eq!(row(&mut s, a)["status"], "missing", "the Links panel still shows its file missing");
+}

@@ -445,24 +445,45 @@ pub(super) fn proxy_of(a: &Asset, bytes: &[u8]) -> Option<designcraft_doc::Proxy
     Some(designcraft_doc::Proxy { mime: p.mime.into(), pixels: p.pixels, data: AssetData::embedded(p.data) })
 }
 
+/// The largest file of a small bitmap that is kept in the document while it stays linked
+/// ([`auto_embeds`]): 48 KiB.
+pub(crate) const AUTO_EMBED_MAX_BYTES: usize = 48 * 1024;
+
+/// Does a file of these bytes, placed or relinked from disk, go into the document as an
+/// auto-embedded copy ([`Asset::auto_embedded`]) instead of a link? A PNG, JPEG, GIF, WebP, BMP
+/// or TIFF of at most [`AUTO_EMBED_MAX_BYTES`], by the type read from its bytes. Never on the web,
+/// which embeds everything.
+fn auto_embeds(bytes: &[u8]) -> bool {
+    cfg!(not(target_arch = "wasm32"))
+        && bytes.len() <= AUTO_EMBED_MAX_BYTES
+        && matches!(designcraft_render::image_mime(bytes), "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/tiff")
+}
+
 /// Give `a` the bytes of a graphic being placed, relinked or updated (its `mime` and `page` set).
 /// Bytes read from a file (`file`) link to it ([`link_to_file`]), unless `embed` or on the web,
-/// where they are embedded with the link record kept. Other bytes (pasted, dropped, base64) are
-/// embedded without a link.
+/// where they are embedded with the link record kept, or a small bitmap ([`auto_embeds`]), which
+/// is embedded with the link record kept and still follows its file. Other bytes (pasted,
+/// dropped, base64) are embedded without a link.
 pub(crate) fn give_bytes(a: &mut Asset, bytes: impl Into<Arc<Vec<u8>>>, file: Option<FileLink>, embed: bool, document: Option<&Path>) {
     let bytes: Arc<Vec<u8>> = bytes.into();
     a.proxy = None;
+    a.auto_embedded = false;
     let Some(file) = file else {
-        a.set_link(None, None);
-        a.link_relative = None;
-        a.link_hash = None;
+        a.clear_link();
         a.storage = Storage::Embedded;
         a.data = AssetData::embedded(bytes);
         return;
     };
-    if embed || cfg!(target_arch = "wasm32") {
+    let auto = !embed && auto_embeds(&bytes);
+    if embed || auto || cfg!(target_arch = "wasm32") {
         record_file(a, &bytes, file, document);
         a.link_hash = Some(crate::asset_io::content_hash(&bytes));
+        if auto {
+            // Its status is the file's ([`linked_status`]), which needs a recorded size: an
+            // unverified time is hash-checked once, then replaced by the file's.
+            a.link_fingerprint = Some(a.link_fingerprint.unwrap_or(Fingerprint { size: bytes.len() as u64, mtime: UNVERIFIED_MTIME }));
+            a.auto_embedded = true;
+        }
         a.storage = Storage::Embedded;
         a.data = AssetData::embedded(bytes);
         return;
@@ -475,8 +496,8 @@ pub(crate) fn give_bytes(a: &mut Asset, bytes: impl Into<Arc<Vec<u8>>>, file: Op
 /// A reliable size and time can identify those bytes until the worker makes the hash. If
 /// there is no reliable time, record a hash of the bytes already read before the link can
 /// be saved. The worker still makes any deferred hash and the proxy ([`super::native_links::prepare`];
-/// [`add_prepared`] adds the results). Embedded placements, bytes without a file and the web
-/// (no threads) are [`give_bytes`].
+/// [`add_prepared`] adds the results). Embedded and auto-embedded placements, bytes without a
+/// file and the web (no threads) are [`give_bytes`].
 #[must_use = "the hash and proxy are made only once the returned work is queued"]
 pub(crate) fn give_placed(
     a: &mut Asset,
@@ -487,7 +508,7 @@ pub(crate) fn give_placed(
 ) -> Option<super::native_links::Pending> {
     let bytes: Arc<Vec<u8>> = bytes.into();
     let file = match file {
-        Some(file) if !embed && cfg!(not(target_arch = "wasm32")) => file,
+        Some(file) if !embed && cfg!(not(target_arch = "wasm32")) && !auto_embeds(&bytes) => file,
         file => {
             give_bytes(a, bytes, file, embed, document);
             return None;
@@ -705,9 +726,9 @@ fn may_read_link(a: &Asset, document: Option<&Path>) -> bool {
 
 /// Whether `a`'s bytes are the document's own copy, with no file to compare them with: embedded
 /// with no link, or with the link record Embed keeps (it has a hash; a copy saved before linked
-/// storage has none, and is compared with its file).
+/// storage has none, and is compared with its file). An auto-embedded copy follows its file.
 fn embedded_copy(a: &Asset) -> bool {
-    a.storage == Storage::Embedded && (a.link.is_none() || a.link_hash.is_some())
+    a.storage == Storage::Embedded && !a.auto_embedded && (a.link.is_none() || a.link_hash.is_some())
 }
 
 /// [`status_cached`], and the file's size and time when a read found the asset's bytes in it
@@ -724,6 +745,10 @@ fn image_status(
 ) -> (&'static str, Option<Fingerprint>) {
     if embedded_copy(a) {
         return ("embedded", None);
+    }
+    // A small file, checked as it is now rather than waiting for the open check.
+    if a.auto_embedded {
+        return linked_status(a, document, checks);
     }
     if a.storage == Storage::Linked {
         if open.is_some_and(|o| o.checking() && o.status(a) == Some(super::native_links::LinkStatus::Checking)) {
@@ -1081,6 +1106,17 @@ pub fn remember_link_files(s: &mut Session, doc: &Arc<Document>, files: &[(Asset
     fresh.len()
 }
 
+/// The rows of `links.list` for the session's document, with the files this session has read
+/// and the open check of the document.
+fn session_rows(s: &mut Session) -> Result<Vec<Value>> {
+    // Taken out for the call so the document needn't be cloned on every poll.
+    let mut checks = std::mem::take(&mut s.link_checks);
+    let links =
+        s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
+    s.link_checks = checks;
+    links
+}
+
 /// `links.list`: every used placed graphic, then every linked text file, each with its status.
 /// `files` is what was read this session (a poll reads nothing unchanged); without it no file is
 /// looked at and a status that needs one is `checking` ([`preview_document_links`]). `None` when
@@ -1184,7 +1220,11 @@ fn list(
                 Storage::Linked => "linked",
                 Storage::Embedded => "embedded",
             };
-            Some(json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "pdfPage": pdf_page, "uses": uses}))
+            let mut row = json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "pdfPage": pdf_page, "uses": uses});
+            if a.auto_embedded {
+                row["autoEmbedded"] = Value::Bool(true);
+            }
+            Some(row)
         })
         .chain(texts)
         .collect()
@@ -1301,6 +1341,7 @@ fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Res
     a.proxy = None;
     a.link_hash = Some(crate::asset_io::content_hash(&bytes));
     a.storage = Storage::Embedded;
+    a.auto_embedded = false;
     a.data = AssetData::embedded(Arc::new(bytes));
     Ok(Arc::new(a))
 }
@@ -1346,10 +1387,10 @@ fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label
     Ok(a)
 }
 
-/// The file Update reads `a`'s bytes from: the first of a linked graphic's paths that holds a
-/// file, or where the link of an embedded copy resolves.
+/// The file Update reads `a`'s bytes from: the first of a linked or auto-embedded graphic's paths
+/// that holds a file, or where the link of an embedded copy resolves.
 fn update_source(a: &Asset, document: Option<&Path>) -> Option<std::path::PathBuf> {
-    if a.storage == Storage::Linked {
+    if a.storage == Storage::Linked || a.auto_embedded {
         let source = LinkedSource::of(a, document)?;
         return crate::asset_io::candidates(&source).into_iter().find(|p| crate::io::is_file(p));
     }
@@ -1750,6 +1791,7 @@ fn embed(s: &mut Session, p: &Value) -> Result<Value> {
         // The same bytes: what was decoded from them stays usable.
         a.data = AssetData::embedded_under(key, bytes);
         a.storage = Storage::Embedded;
+        a.auto_embedded = false;
         a.proxy = None;
         a.link_hash = hash;
         Ok(Value::Null)
@@ -1847,7 +1889,9 @@ fn unembed(s: &mut Session, p: &Value) -> Result<Value> {
         let file = FileLink::of(&target, before);
         let key = a.data.key();
         let mut linked = (**a).clone();
-        give_bytes(&mut linked, Arc::clone(&bytes), Some(file), false, document);
+        // Linked whatever its size: the user asked for a link, so it isn't auto-embedded again.
+        linked.auto_embedded = false;
+        link_to_file(&mut linked, Arc::clone(&bytes), file, document, None);
         // The same bytes: what was decoded from them stays usable.
         if let Some(source) = linked.data.linked_source().cloned() {
             linked.data = AssetData::linked_under(key, source);
