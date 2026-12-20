@@ -1208,6 +1208,13 @@ mod tests {
         let pasted = run(&mut app, "edit.paste", json!({"text": "typed"}));
         let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
         assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped", "{pasted}");
+        // Empty text is no text: with another app's copy on the clipboard there is nothing to paste.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "new"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.paste", "params": {"text": ""}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped");
     }
 }
 
