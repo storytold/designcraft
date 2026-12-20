@@ -7412,3 +7412,43 @@ fn gradient_feather_export_writes_midpoint_attribute() {
     let (_, style_warnings) = export_idml_report(&d, &ExportOptions::default());
     assert!(style_warnings.iter().any(|w| w.contains("FeatherStyle") && w.contains("Gradient Feather")), "{style_warnings:?}");
 }
+
+#[test]
+fn object_style_import_warns_when_gradient_feather_is_dropped_from_reusable_style() {
+    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <RootObjectStyleGroup Self="RootObjectStyleGroup">
+    <ObjectStyle Self="ObjectStyle/FeatherBox" Name="FeatherBox">
+      <TransparencySetting>
+        <GradientFeatherSetting Applied="true" Type="Linear" Angle="90" Length="100" GradientStart="10 120">
+          <OpacityGradientStop Self="s0" Opacity="100" Location="0" Midpoint="50"/>
+          <OpacityGradientStop Self="s1" Opacity="0" Location="100" Midpoint="87"/>
+        </GradientFeatherSetting>
+      </TransparencySetting>
+    </ObjectStyle>
+  </RootObjectStyleGroup>
+</idPkg:Styles>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="ub6">
+    <Page Self="ub7" GeometricBounds="0 0 800 600"/>
+    <Rectangle Self="r1" AppliedObjectStyle="ObjectStyle/FeatherBox">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="10 20" LeftDirection="10 20" RightDirection="10 20"/>
+        <PathPointType Anchor="110 20" LeftDirection="110 20" RightDirection="110 20"/>
+        <PathPointType Anchor="110 120" LeftDirection="110 120" RightDirection="110 120"/>
+        <PathPointType Anchor="10 120" LeftDirection="10 120" RightDirection="10 120"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+    </Rectangle>
+  </Spread>
+</idPkg:Spread>"#;
+    let dm = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Style src="Resources/Styles.xml"/>
+  <idPkg:Spread src="Spreads/Spread_ub6.xml"/>
+</Document>"#;
+    let zip = zip_files(&[("designmap.xml", dm), ("Resources/Styles.xml", styles), ("Spreads/Spread_ub6.xml", spread)]);
+    let report = import_idml_report(&zip, &|_| None).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("FeatherBox") && w.contains("Gradient Feather")), "{:?}", report.warnings);
+    assert!(report.document.spreads[0].items[0].effects.gradient_feather.on);
+}

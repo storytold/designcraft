@@ -239,6 +239,7 @@ impl<'r> Importer<'r> {
                 ("Inner Glow", s.inner_glow.is_some_and(|v| v.applied)),
                 ("Bevel and Emboss", s.bevel_and_emboss.is_some_and(|v| v.applied)),
                 ("Satin", s.satin.is_some_and(|v| v.applied)),
+                ("Gradient Feather", s.gradient_feather.as_ref().is_some_and(|v| v.applied)),
             ];
             let lost: Vec<&str> = applied.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
             if !lost.is_empty() {
