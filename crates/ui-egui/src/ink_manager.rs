@@ -416,7 +416,8 @@ impl craft_behavior::ItemSource<usize> for Rows {
 }
 
 /// The ink table: one row per ink, its print toggle, type, name and density field. The table is one Tab stop: Up and
-/// Down move between rows, Right moves from the row into its toggle and then its density field, and Tab leaves it.
+/// Down move between rows, Space flips the selected row's print toggle, Right moves from the row into its density
+/// field, and Tab leaves it.
 fn table(lang: &str, ui: &mut Ui, state: &mut State) {
     use columns::{DENSITY, NAME, PRINT, TYPE};
     use craft_behavior::{ColumnWidth, IconId, Selection, SelectionChange};
@@ -433,7 +434,8 @@ fn table(lang: &str, ui: &mut Ui, state: &mut State) {
 
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let columns = vec![
-        ColumnSpec::toggle(PRINT, tr("Print"), ToggleColumn::sweepable()),
+        // The toggle cells are no focus stops, so Space on the row is their keyboard path.
+        ColumnSpec::toggle(PRINT, tr("Print"), ToggleColumn::sweepable().key(craft_keymap::Chord::plain(craft_keymap::Key::Space))),
         ColumnSpec::new(TYPE, tr("Type"), ColumnWidth::Content),
         ColumnSpec::new(NAME, tr("Name"), ColumnWidth::fill(1.0)),
         ColumnSpec::new(DENSITY, tr("Neutral Density"), ColumnWidth::Content),
@@ -570,8 +572,8 @@ mod tests {
         }
     }
 
-    /// The keyboard reaches a row's print toggle and density field: Right from the row moves into them in turn, and
-    /// Tab from the field leaves the table, so it traps nothing.
+    /// The keyboard reaches a row's print toggle and density field: Space on the row flips its print, Right moves from
+    /// the row into its density field, and Tab from the field leaves the table, so it traps nothing.
     #[test]
     fn keyboard_reaches_a_rows_toggle_and_density() {
         use egui::{Event, Key, Modifiers};
@@ -631,10 +633,13 @@ mod tests {
             assert!(tabs < 12, "Tab reaches the first row");
             key(&mut h, Key::Tab);
         }
+        let print = |h: &Harness<'_, Fixture>| State::of(&h.state().draft).expect("the draft reads").edits[0].print;
+        let before = print(&h);
+        key(&mut h, Key::Space);
+        assert_ne!(print(&h), before, "Space on the row flips its print");
+        assert!(focused(&h, |name| name == "Cyan"), "the row keeps focus after the flip");
         key(&mut h, Key::ArrowRight);
-        assert!(focused(&h, |name| name == "Print plate: Cyan"), "Right moves from the row into its toggle");
-        key(&mut h, Key::ArrowRight);
-        assert!(focused(&h, |name| name == "Neutral Density: Cyan"), "Right moves on into its density field");
+        assert!(focused(&h, |name| name == "Neutral Density: Cyan"), "Right moves from the row into its density field");
         key(&mut h, Key::Tab);
         assert!(focused(&h, |name| !name.contains("Cyan") && !name.contains("Gold")), "Tab leaves the table from the field for a control under it");
     }
