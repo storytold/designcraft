@@ -2219,6 +2219,32 @@ fn replace_range_refuses_bad_cell_addresses() {
     }
 }
 
+/// A `story.replaceRange` that deletes the nested table holding the caret puts the caret at the edit point.
+#[test]
+fn replace_range_deleting_the_caret_s_nested_table_moves_the_caret_to_the_edit() {
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in the nested table's cell, past the typed text.
+    s.execute("text.insert", &json!({"text": "Nested"})).unwrap();
+    let cell = doc::CellAddr { table: outer, row: 0, col: 0 };
+    let len = s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().text.len();
+    let at = s.doc().unwrap().selection.text.unwrap();
+    assert!(at.cell.is_some_and(|c| c.table == inner) && at.focus > 0, "the caret starts inside the nested table's text");
+
+    s.execute(
+        "story.replaceRange",
+        &json!({"story": sid, "cell": {"table": outer, "row": 0, "col": 0}, "start": 0, "end": len, "text": "Plain text"}),
+    )
+    .unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+    assert!(st.find_table(inner).is_none(), "the edit deleted the nested table");
+    let t = s.doc().unwrap().selection.text.unwrap();
+    assert_eq!(t.cell, Some(cell), "the caret moves to the edited cell");
+    assert_eq!((t.anchor, t.focus), (0, 0), "at the edit's start");
+}
+
 #[test]
 fn merging_cells_keeps_a_nested_table() {
     let (mut s, sid, _) = session_with_frame();
