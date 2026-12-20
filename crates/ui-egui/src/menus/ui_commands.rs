@@ -188,7 +188,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{types?: [paragraphStyles|characterStyles|objectStyles|tableStyles|cellStyles|commands]} or {type, on?} — the kinds of item Quick Apply lists; {type} alone toggles one; at least one stays listed; answers {types}",
     ),
-    ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
+    ("app.preferences", "Preferences…", Some("Cmd+K"), "{section?: id} — opens on that page (General when it isn't listed)"),
     (
         "app.agentSettings",
         "Agent Settings",
@@ -635,6 +635,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{open?: true, tab?: \"about\"|\"contributors\"|\"models\"} — the About window: splash with community links, contributor and model credits (open: false closes it)",
     ),
     ("help.checkForUpdates", "Check for Updates…", None, "{} — checks for newer releases and offers to update"),
+    (
+        "window.preferences",
+        "Interface Preferences",
+        None,
+        "{dynamicSpelling?: bool, storyEditorSize?: 8–36 (pt), autoCollapseIconicPanels?: bool} → {dynamicSpelling, storyEditorSize, autoCollapseIconicPanels}; {} reads",
+    ),
     ("window.toolsDoubleColumn", "Tools: Double Column", None, "{on?: bool (default: toggle)} → whether the Tools panel has two columns"),
     (
         "window.workspace",

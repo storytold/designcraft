@@ -72,6 +72,7 @@ use serde_json::{Value, json};
 
 pub use control::{ControlRequest, ControlResponse};
 pub use prefs::ReadPreferences;
+pub use prefs::sync::PrefsSync;
 
 mod app;
 mod clock;

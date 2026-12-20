@@ -468,6 +468,8 @@ const NOT_SEARCHED: &[&str] = &[
     "app.deleteStyleGroup",
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
+    // The interface keys Preferences sets; without a value it only reads them.
+    "window.preferences",
     // The Special Characters panel's view, which its menu sets.
     "window.specialCharactersView",
     // A Story Editor table block's view, which its header row and context menu set.

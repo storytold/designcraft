@@ -48,7 +48,7 @@ bound.
 
 Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 2 no (window 2, os 0, engine-gap 0), 0 partial, 276 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 1 no (window 1, os 0, engine-gap 0), 1 partial, 276 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -69,7 +69,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Application shell & workspace | Menu customization | P2 | D |
 | Application shell & workspace | Show Full Menus | P2 | D |
 | Application shell & workspace | Recovery / autosave | P0 | D |
-| Application shell & workspace | Preferences | P0 | D |
+| Application shell & workspace | Preferences | P0 | D | partial (window) |
 | Application shell & workspace | Localization | P2 | P |
 | Application shell & workspace | Scripting (own API: commands, scripts, MCP) | P2 | D |
 | Documents, pages, spreads | New Document dialog | P0 | D |
