@@ -1,5 +1,5 @@
 //! `story.marks` reads the markers of one table cell of a story.
-use designcraft_doc::{ANCHOR_MARK, CellAddr, FOOTNOTE_REF, INDEX_MARK, ParaFormat, Story, StoryId, Table, XREF_MARK};
+use designcraft_doc::{ANCHOR_MARK, CellAddr, CellRange, FOOTNOTE_REF, INDEX_MARK, ParaFormat, Story, StoryId, Table, XREF_MARK};
 use designcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -68,4 +68,27 @@ fn story_marks_reads_a_cell_of_a_table_nested_in_a_cell() {
 
     let r = s.execute("story.marks", &json!({"story": sid.0, "table": inner_id, "row": 0, "col": 0})).unwrap();
     assert_eq!(kinds(&r), ["xref"], "the nested cell's markers: {r}");
+}
+
+#[test]
+fn story_marks_on_a_position_a_merged_cell_covers_reads_the_merged_cell() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Host"})).unwrap();
+    let sid = StoryId(frame["story"].as_u64().unwrap());
+    let table = s
+        .edit(|d, _| {
+            let id = d.alloc();
+            let mut table = Table::new(id, 2, 2, 0, 0, 200.0);
+            table.cell_mut(0, 0).unwrap().text = Story::with_text(StoryId(0), &format!("Merged{XREF_MARK}"), ParaFormat::default());
+            table.merge(CellRange { r0: 0, c0: 0, r1: 0, c1: 1 }).unwrap();
+            let st = d.story_mut(sid).unwrap();
+            let end = st.len();
+            st.insert_table(end, table);
+            Ok(id)
+        })
+        .unwrap();
+
+    let covered = s.execute("story.marks", &json!({"story": sid.0, "table": table, "row": 0, "col": 1})).unwrap();
+    assert_eq!(kinds(&covered), ["xref"], "the merged cell's markers: {covered}");
 }

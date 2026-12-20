@@ -2,7 +2,7 @@
 //! or one of its table cells.
 
 use designcraft_doc::marks::point_kind_name;
-use designcraft_doc::{ANCHOR_MARK, CellAddr, ENDNOTE_REF, FOOTNOTE_REF, NOTE_MARK, OBJECT_MARK, PointAt, Story, StoryId, XREF_MARK};
+use designcraft_doc::{ANCHOR_MARK, CellAddr, ENDNOTE_REF, FOOTNOTE_REF, FOOTNOTE_TABLE, NOTE_MARK, OBJECT_MARK, PointAt, Story, StoryId, XREF_MARK};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc};
@@ -46,7 +46,16 @@ fn marks(s: &mut Session, p: &Value) -> Result<Value> {
     let st = match [uint(p, "table")?, uint(p, "row")?, uint(p, "col")?] {
         [None, None, None] => host,
         [Some(table), Some(row), Some(col)] => {
-            d.doc.text_story(sid, Some(CellAddr { table, row: offset(row), col: offset(col) })).ok_or_else(|| bad(ID, "no such cell"))?
+            let (mut row, mut col) = (offset(row), offset(col));
+            // A position a merged cell covers names its owner; `owner` reads a flat grid, so a
+            // column past the last one would land in the next row.
+            if let Some(t) = host.find_table(table).filter(|_| table != FOOTNOTE_TABLE) {
+                if row >= t.nrows() || col >= t.ncols() {
+                    return Err(bad(ID, "no such cell"));
+                }
+                (row, col) = t.owner(row, col);
+            }
+            d.doc.text_story(sid, Some(CellAddr { table, row, col })).ok_or_else(|| bad(ID, "no such cell"))?
         }
         _ => return Err(bad(ID, "give table, row and col together")),
     };
