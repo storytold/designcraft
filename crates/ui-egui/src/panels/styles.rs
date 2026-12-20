@@ -1952,4 +1952,20 @@ mod tests {
         let list = h.get_by_label("Paragraph Styles").rect();
         assert!(list.bottom() <= menu.top(), "the list ends above the footer: {list:?}, {menu:?}");
     }
+
+    /// The current style's row tells a screen reader it is current (AccessKit `aria-current`), apart from the selection;
+    /// another row does not.
+    #[test]
+    fn the_current_style_row_reports_itself_current() {
+        use egui::accesskit::{AriaCurrent, Role};
+        let h = text_style_harness(grouped_styles_app(&["Body", "Other"], "Body"), true, true);
+        let current = |name: &str| {
+            h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|label| names_row(&label, name)))
+                .accesskit_node()
+                .aria_current()
+        };
+        assert!(current("Body").is_some_and(|state| state != AriaCurrent::False), "the current style's row is current");
+        assert!(current("Other").is_none_or(|state| state == AriaCurrent::False), "another row is not");
+        assert!(picked_paragraph_styles(&h).is_empty(), "though no row is selected");
+    }
 }
