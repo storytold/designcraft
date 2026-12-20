@@ -29,11 +29,11 @@ pub use paint::{
     Arrowhead, Cap, Fill, Join, MAX_DASH, MAX_DASH_ENTRIES, MAX_DASH_PERIODS, MIN_DASH, Stroke, StrokeAlign, StrokeStyleDef, StrokeType,
     path_length_bound,
 };
-pub use transparency::{Level, Levels, Transparency};
 pub use text_frame::{
     AutoSize, ColumnsKind, ContourType, DEFAULT_ALPHA_THRESHOLD, FirstBaseline, FrameBaselineGrid, FrameGridRelative, PathAlign, PathType, TextFrame,
     TextFrameOptions, TextWrap, VerticalJustification, WrapMode, WrapSide, vertical_text_xf,
 };
+pub use transparency::{Level, Levels, Transparency};
 
 fn is_zero_usize(v: &usize) -> bool {
     *v == 0

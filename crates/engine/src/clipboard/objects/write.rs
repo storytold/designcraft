@@ -16,7 +16,9 @@ use std::sync::Arc;
 use craft_objects::model as co;
 use designcraft_color::swatch::{Swatch, SwatchValue};
 use designcraft_color::{BlendMode, Color, ColorType, GradientKind};
-use designcraft_doc::{Content, Document, Fill, Item, ItemId, Transparency, Page, Spread, SpreadRef, StoryId, StrokeType, Table, TextFrame, TextFrameOptions};
+use designcraft_doc::{
+    Content, Document, Fill, Item, ItemId, Page, Spread, SpreadRef, StoryId, StrokeType, Table, TextFrame, TextFrameOptions, Transparency,
+};
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect, Shape as _, Size, Vec2};
 
 use super::super::ClipSnapshot;

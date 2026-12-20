@@ -27,7 +27,8 @@ fn a_direct_selected_graphic_keeps_its_graphic_level_through_paste_into() {
     let target = frame(&mut s, [300.0, 100.0, 400.0, 200.0]);
     s.execute("selection.set", &json!({"ids": [source], "content": true})).unwrap();
     s.execute("object.effects", &json!({"level": "graphic", "effects": {"dropShadow": {"on": true}}})).unwrap();
-    let shadowed = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().graphic().is_some_and(|g| g.transparency.effects.drop_shadow.on);
+    let shadowed =
+        |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().graphic().is_some_and(|g| g.transparency.effects.drop_shadow.on);
     assert!(shadowed(&s, source), "the graphic level has the shadow before the copy");
 
     s.execute("edit.copy", &json!({})).unwrap();
