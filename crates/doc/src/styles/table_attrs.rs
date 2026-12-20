@@ -977,6 +977,31 @@ impl CellStyle {
 }
 
 impl TableStyle {
+    /// `over` laid on this style's table options: what `over` sets wins, the rest stays. Borders
+    /// and row fills end as per-part values (`borders`, `row_fills`).
+    pub(super) fn layer(&mut self, over: &TableStyle) {
+        let borders: [CellStrokeAttrs; 4] = std::array::from_fn(|i| {
+            let mut edge = self.border_edge(i);
+            edge.merge(&over.border_edge(i));
+            edge
+        });
+        self.border = None;
+        self.borders = borders;
+        let mut rows = self.row_fill_attrs();
+        rows.merge(&over.row_fill_attrs());
+        self.alt_rows = None;
+        self.row_fills = rows;
+        self.column_fills.merge(&over.column_fills);
+        self.row_strokes.merge(&over.row_strokes);
+        self.column_strokes.merge(&over.column_strokes);
+        if over.space_before.is_some() {
+            self.space_before = over.space_before;
+        }
+        if over.space_after.is_some() {
+            self.space_after = over.space_after;
+        }
+    }
+
     /// [`CellStyle::keeping_overrides`] for table options: for a border side or a fill or stroke
     /// pattern `t` overrides, this style and `new` without the attributes `t` holds its own
     /// values for. `None` for the space before and after, or when nothing is left to move.

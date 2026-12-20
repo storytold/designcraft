@@ -65,3 +65,31 @@ fn a_table_option_is_an_override_only_where_the_table_style_sets_it() {
     assert_eq!(cleared.space_after, 20.0, "an option the style leaves open stays");
     assert_eq!(overrides(&mut s), json!([]));
 }
+
+#[test]
+fn own_formatting_on_an_unstyled_cell_or_table_survives_a_plain_apply() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let made = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+    let sid = StoryId(made["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let cell = |s: &Session, r: usize, c: usize| -> Cell { s.doc().unwrap().doc.story(sid).unwrap().tables[&table].cell(r, c).unwrap().clone() };
+    let space_after = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().tables[&table].options.space_after;
+
+    // No style defined these values before, yet they are the cell's and the table's own.
+    s.execute("style.cell.create", &json!({"name": "Roomy", "insets": 9})).unwrap();
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "insets": 3})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Roomy", "table": table})).unwrap();
+    assert_ne!(cell(&s, 0, 0).insets, cell(&s, 1, 1).insets, "a plain apply keeps the cell's own insets");
+    s.execute("style.cell.apply", &json!({"name": "Roomy", "table": table, "clearOverrides": true})).unwrap();
+    assert_eq!(cell(&s, 0, 0).insets, cell(&s, 1, 1).insets, "clearOverrides gives the cell the style's insets");
+
+    s.execute("table.options", &json!({"table": table, "spaceAfter": 20})).unwrap();
+    let own = space_after(&s);
+    s.execute("style.table.create", &json!({"name": "Airy", "spaceAfter": 6})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Airy", "table": table})).unwrap();
+    assert_eq!(space_after(&s), own, "a plain apply keeps the table's own Space After");
+    s.execute("style.table.apply", &json!({"name": "Airy", "table": table, "clearOverrides": true})).unwrap();
+    assert_ne!(space_after(&s), own, "clearOverrides gives the table the style's Space After");
+}

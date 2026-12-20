@@ -83,17 +83,19 @@ impl CellChain {
     }
 }
 
-/// Moves `cell` from `old` to `new`. Overrides are the cell's overrides under `old` when `keep`,
-/// else none. Every attribute `old` or `new` defines that is not an override takes its expected
+/// Moves `cell` from `old` to `new`. Overrides are, when `keep`, the attributes `old` or `new`
+/// defines where the cell holds another value than under `old` (a new cell's value for what `old`
+/// leaves open), else none: own formatting on an unstyled attribute stays too. Every attribute `old` or `new` defines that is not an override takes its expected
 /// value under `new` (a new cell's value when `new` leaves it open); overrides keep the cell's
 /// value. On an overridden edge only the stroke attributes the cell holds its own values for
 /// keep them; the rest move. Paragraph styles are set per paragraph; character and paragraph
 /// overrides inside the text stay. `cell.style` and `cell.unlinked` are left to the caller. True
 /// when a value changed.
 pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: bool) -> bool {
-    let (from, to) = (old.layered(), new.layered());
-    let overrides = if keep { from.differs(cell) } else { Vec::new() };
     let blank = Cell::default();
+    let to = new.layered();
+    let from = cell_base(&old.layered(), &to, &blank);
+    let overrides = if keep { from.differs(cell) } else { Vec::new() };
     let mut changed = false;
     for a in CellAttr::ALL {
         if !(from.sets(a) || to.sets(a)) {
@@ -108,6 +110,27 @@ pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: boo
     changed
 }
 
+/// `old` with each attribute `new` defines and `old` leaves open set to `blank`'s value: what a
+/// cell under `old` holds without own formatting, so own values on those attributes read as
+/// overrides. The paragraph style is left out: a cell's paragraphs carry one from typing, which
+/// is not cell formatting.
+fn cell_base(old: &CellStyle, new: &CellStyle, blank: &Cell) -> CellStyle {
+    let attrs: Vec<CellAttr> = CellAttr::ALL.into_iter().filter(|&a| a != CellAttr::ParagraphStyle).collect();
+    let mut base = CellStyle::default();
+    base.redefine_from(new, blank, &attrs);
+    base.layer(old);
+    base
+}
+
+/// [`cell_base`] for table options.
+fn table_base(old: &TableStyle, new: &TableStyle, blank: &TableOptions) -> TableStyle {
+    let t = Table { id: 0, rows: Vec::new(), columns: Vec::new(), cells: Vec::new(), options: blank.clone(), style: String::new() };
+    let mut base = TableStyle::default();
+    base.redefine_from(new, &t, &TableAttr::ALL);
+    base.layer(old);
+    base
+}
+
 /// The table options the resolved table style `ts` defines where `t` holds another value than
 /// `TableOptions::default()` with `ts` applied, in vocabulary order.
 pub fn table_overrides(ts: &TableStyle, t: &Table) -> Vec<TableAttr> {
@@ -118,8 +141,9 @@ pub fn table_overrides(ts: &TableStyle, t: &Table) -> Vec<TableAttr> {
 /// On an overridden border side or fill or stroke pattern only the attributes `t` holds its own
 /// values for keep them. Cells and `t.style` are left as they are. True when a value changed.
 pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bool) -> bool {
-    let overrides = if keep { old.differs(t) } else { Vec::new() };
     let blank = TableOptions::default();
+    let old = &table_base(old, new, &blank);
+    let overrides = if keep { old.differs(t) } else { Vec::new() };
     let mut changed = false;
     for a in TableAttr::ALL {
         if !(old.sets(a) || new.sets(a)) {
