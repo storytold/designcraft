@@ -1,6 +1,8 @@
 //! Object › Image Color Settings: the source profile and rendering intent of placed raster
 //! images, and the same choice as `file.place` params.
 
+use std::sync::Arc;
+
 use designcraft_color::cms::{self, Intent, ProfileKind};
 use designcraft_doc::{Content, Document, ImageColor, ImageProfile, ItemId};
 use designcraft_images::colour::{ImageKind, embedded_profile_name, image_kind};
@@ -107,7 +109,7 @@ fn named(kind: ImageKind, name: &str) -> std::result::Result<String, String> {
 fn raster(doc: &Document, id: ItemId) -> Option<(ImageInfo, Option<ImageColor>)> {
     let Content::Graphic(g) = &doc.item(id)?.content else { return None };
     let bytes = doc.assets.get(&g.asset)?.data.load().ok()?;
-    Some((probe(&bytes)?, g.color.clone()))
+    Some((probe(&bytes)?, g.color.as_deref().cloned()))
 }
 
 /// Whether `id` looks like a placed raster graphic, without loading linked bytes: by its header
@@ -198,7 +200,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                     if let Some(it) = d.item_mut(id)
                         && let Content::Graphic(g) = &mut it.content
                     {
-                        g.color = c;
+                        g.color = c.map(Arc::new);
                     }
                 }
                 Ok(())

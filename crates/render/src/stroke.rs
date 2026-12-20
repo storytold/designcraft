@@ -69,7 +69,7 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
             .filter(|p| f.opts.proxies && g.fill.is_none() && g.color.is_none() && f64::from(p.pixels.0) >= page_w * on_screen)
         {
             Some(p) => Source::Want(images::Want { bytes: p.data.clone(), page: 0, width_pt: page_w, on_screen, look: images::Look::display() }),
-            None => want(asset.data.clone(), images::Look::of(g.color.as_ref())),
+            None => want(asset.data.clone(), images::Look::of(g.color.as_deref())),
         },
     };
     Some((source, page, page_h))
@@ -406,7 +406,7 @@ impl Renderer {
             page: asset.page,
             width_pt: want.width_pt,
             on_screen: want.on_screen,
-            look: images::Look::of(g.color.as_ref()),
+            look: images::Look::of(g.color.as_deref()),
         };
         if matches!(drawn, Drawn::Nothing)
             && want.bytes.key() != asset.data.key()

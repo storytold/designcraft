@@ -101,7 +101,7 @@ pub struct Graphic {
     /// `None`: the file's embedded profile when it has a usable one, else the document default,
     /// with the document's image intent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<ImageColor>,
+    pub color: Option<Arc<ImageColor>>,
 }
 
 /// A placed raster image's own colour settings.

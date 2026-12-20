@@ -113,7 +113,7 @@ impl Exporter<'_> {
             return ImageColour::STORED;
         }
         match self.asset_bytes(g.asset) {
-            Some((bytes, _)) => ImageColour::of(&bytes, g.color.as_ref(), &cms),
+            Some((bytes, _)) => ImageColour::of(&bytes, g.color.as_deref(), &cms),
             None => ImageColour::STORED,
         }
     }
