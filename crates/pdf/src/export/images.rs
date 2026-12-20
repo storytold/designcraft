@@ -1080,8 +1080,10 @@ pub(super) fn with_own_profile(
             // Unconverted pixels take the Compression class they fall in, as on the stored path
             // (neutral RGB pixels keep their RGB profile, with the grey settings): resampled and
             // at the JPEG quality of that class. A JPEG passes through without being decoded when
-            // no class leaves the size it has.
-            let unchanged_in_any_class = [Class::Color, Class::Gray, Class::Mono].into_iter().all(|k| jpeg_at_its_size(data, k, c));
+            // no class leaves the size it has. The probe notes no skipped downsampling: only the
+            // class the image goes in under can warn about it.
+            let unchanged_in_any_class = jpeg_upright_px(data)
+                .is_some_and(|px| [Class::Color, Class::Gray, Class::Mono].into_iter().all(|k| c.sized_plan(k, px, true).0.size.is_none()));
             let classed = || {
                 let img = image::DynamicImage::ImageRgba8(raw()?);
                 let class = classify(&img);
@@ -1187,13 +1189,17 @@ fn jpeg_marked(bytes: &[u8], icc: Option<&[u8]>) -> Option<Vec<u8>> {
 
 /// Whether `data` is a JPEG that Compression leaves at its size in `class`.
 fn jpeg_at_its_size(data: &[u8], class: Class, c: &Compression) -> bool {
+    jpeg_upright_px(data).is_some_and(|px| c.plan(class, px, true).size.is_none())
+}
+
+/// The pixel size of JPEG `data` as placed (upright); `None` for other data or an unreadable header.
+fn jpeg_upright_px(data: &[u8]) -> Option<(u32, u32)> {
     if craft_image_codecs::detect(data) != Some(craft_image_codecs::Format::Jpeg) {
-        return false;
+        return None;
     }
-    let Some(info) = craft_image_codecs::inspect_raster(data).ok().flatten() else { return false };
+    let info = craft_image_codecs::inspect_raster(data).ok().flatten()?;
     // The header gives the stored size; the placement shows it upright.
-    let px = if (5..=8).contains(&designcraft_images::orientation(data)) { (info.height, info.width) } else { (info.width, info.height) };
-    c.plan(class, px, true).size.is_none()
+    Some(if (5..=8).contains(&designcraft_images::orientation(data)) { (info.height, info.width) } else { (info.width, info.height) })
 }
 
 /// An untagged RGB JPEG passed through as it is, tagged with `icc`, when Compression leaves it at
@@ -1827,6 +1833,30 @@ mod recompress_tests {
         // 8 px over 4 pt: 144 ppi.
         let c = compression(&settings, 4.0);
         assert!(raster(&Arc::new(jpg), Some(craft_image_codecs::Format::Jpeg), mode, &c).is_some());
+    }
+
+    /// Regression: a JPEG passed through in the colour class gives no memory-limit warning for
+    /// another class whose downsampling it would have needed too much scratch memory for.
+    #[test]
+    fn a_passed_jpeg_warns_of_no_downsampling_skipped_in_a_class_it_is_not_in() {
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+        let mut jpg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        // 10 000 x 20 000 px in the frame header: the pass-through reads only the headers.
+        let sof = jpg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        jpg[sof + 5..sof + 9].copy_from_slice(&[0x4E, 0x20, 0x27, 0x10]);
+        let px = jpeg_upright_px(&jpg).unwrap();
+        assert_eq!(px, (10_000, 20_000));
+        let gray = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 300.0, above_ppi: 450.0, ..Default::default() };
+        let settings = crate::CompressionSettings { gray, ..Default::default() };
+        // 10 000 px over 1 200 pt: 600 ppi, which Gray would downsample past the scratch limit.
+        let c = compression(&settings, 1_200.0);
+        assert!(c.sized_plan(Class::Gray, px, true).1, "Gray would skip downsampling");
+        let colour = ImageColour { own: OwnProfile::Untagged, intent: None };
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        let (img, _) = with_own_profile(&Arc::new(jpg), mode, &c, &colour, &designcraft_color::cms::Cms::default());
+        assert!(img.is_some(), "passed through");
+        assert!(!c.downsample_skipped.get(), "no warning for the grey class");
     }
 
     /// A downsampled image keeps at least its class's resolution when the exact size isn't a
