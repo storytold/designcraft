@@ -3180,12 +3180,20 @@ How to read an entry:
 
 ## prefs
 
+### `prefs.documentDefaults`
+
+**New Document Defaults**
+
+```text
+{} → the settings a new document starts with (Preferences with no document open), every document.preferences key
+```
+
 ### `prefs.set`
 
 **Preferences**
 
 ```text
-{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents)} → all application preferences
+{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), documentDefaults?: {baselineGrid?, grid?, pasteboard?, marginColor?, columnColor?, bleedColor?, slugColor?, advancedType?, overprintBlack?, glyphFallback?} (what new documents start with, in document.preferences form; objects merge one level deep; null restores the factory value)} → all application preferences
 ```
 
 ## script
