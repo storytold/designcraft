@@ -338,7 +338,9 @@ pub(crate) fn build(mut data: SheetData, opts: &SheetImport, window: Option<Rang
             cell.text = crate::drop_story_markers(&cell.text);
         }
     }
-    if merges.is_empty() && grid.iter().all(|c| c.text.is_empty()) && !data.pictures.iter().any(|p| place(p.at).is_some()) {
+    // A formatted table shows the fills and borders of cells without text.
+    let painted = opts.table.formatted() && grid.iter().any(|c| c.look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints));
+    if merges.is_empty() && !painted && grid.iter().all(|c| c.text.is_empty()) && !data.pictures.iter().any(|p| place(p.at).is_some()) {
         return empty(opts, &data, warnings);
     }
 
@@ -406,9 +408,9 @@ fn empty(opts: &SheetImport, data: &SheetData, mut warnings: Vec<String>) -> Imp
 }
 
 /// The merges as table spans (row, column, row span, column span), shrunk to the rows and
-/// columns placed; a merge left with one cell is none. Covered cells lose their text. A kept
-/// merge whose own top left cell was not placed goes into `moved`: that cell, and the grid slot
-/// of the merge's new top left cell.
+/// columns placed; a merge left with one cell gets no span. Covered cells lose their text. A
+/// merge whose own top left cell was not placed goes into `moved`, one left with a single cell
+/// too: that cell, and the grid slot of the merge's new top left cell.
 fn clip_merges(
     merges: &[Range],
     (rows, cols): (&[u32], &[u32]),
@@ -424,7 +426,16 @@ fn clip_merges(
         let (r0, r1) = (rows.partition_point(|&r| r < m.first.row), rows.partition_point(|&r| r <= m.last.row));
         let (c0, c1) = (cols.partition_point(|&c| c < m.first.col), cols.partition_point(|&c| c <= m.last.col));
         let (rs, cs) = (r1.saturating_sub(r0), c1.saturating_sub(c0));
-        if rs == 0 || cs == 0 || rs * cs == 1 {
+        if rs == 0 || cs == 0 {
+            continue;
+        }
+        let origin_placed = rows.get(r0) == Some(&m.first.row) && cols.get(c0) == Some(&m.first.col);
+        if rs * cs == 1 {
+            // The one cell left shows the merged cell's text and look.
+            if !origin_placed && !taken[r0 * nc + c0] {
+                taken[r0 * nc + c0] = true;
+                moved.insert(m.first, r0 * nc + c0);
+            }
             continue;
         }
         if (r0..r1).any(|r| (c0..c1).any(|c| taken[r * nc + c])) {
@@ -439,7 +450,7 @@ fn clip_merges(
                 }
             }
         }
-        if rows.get(r0) != Some(&m.first.row) || cols.get(c0) != Some(&m.first.col) {
+        if !origin_placed {
             moved.insert(m.first, r0 * nc + c0);
         }
         let span = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -790,6 +801,50 @@ mod tests {
         let t = table(&plain);
         assert!(!t.cell(0, 0).unwrap().has_fill() && plain.colors.is_empty());
         assert!(!bold(t));
+    }
+
+    /// A range of cells that hold only a fill is a table when placed formatted, and empty when
+    /// the fills aren't placed.
+    #[test]
+    fn a_range_of_filled_cells_without_text_is_placed_formatted() {
+        let styles = r#"<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill></fills><cellXfs count="2"><xf numFmtId="0" fillId="0"/><xf numFmtId="0" fillId="2" applyFill="1"/></cellXfs>"#;
+        let body = r#"<sheetData><row r="1"><c r="A1" s="1"/><c r="B1" s="1"/></row></sheetData>"#;
+        let book = xlsx(&[("S", body)], "", styles);
+        let empty = |imp: &Imported| imp.warnings.iter().any(|w| w.contains("empty"));
+        let place = |table| {
+            crate::import_with(
+                "b.xlsx",
+                &book,
+                &with(|o| {
+                    o.table = table;
+                    o.range = Some("A1:B1".into());
+                }),
+            )
+            .unwrap()
+        };
+        let formatted = place(SheetTable::Formatted);
+        assert!(!empty(&formatted), "{:?}", formatted.warnings);
+        let t = table(&formatted);
+        assert!(t.ncols() > 1 && t.cell(0, 0).unwrap().has_fill(), "the filled range is a filled table");
+        let plain = place(SheetTable::Unformatted);
+        assert!(empty(&plain), "without its fills the range is empty: {:?}", plain.warnings);
+    }
+
+    /// A range that starts inside a merge shows the merged cell's text, whose top left cell lies
+    /// outside the range: in the part of the merge it keeps, or in the one cell left of it.
+    #[test]
+    fn a_range_inside_a_merge_shows_the_merged_text() {
+        let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Heading</t></is></c><c r="D1" t="inlineStr"><is><t>after</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>"#;
+        let book = xlsx(&[("S", body)], "", "");
+        let part = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some("B1:D1".into()))).unwrap();
+        let t = table(&part);
+        assert_eq!(text(t, 0, 0), "Heading", "the merge's text, in what's left of it");
+        assert!(t.cell(0, 0).unwrap().col_span > 1, "and still a merge");
+        assert_eq!(text(t, 0, t.ncols() - 1), "after");
+        let one = crate::import_with("b.xlsx", &book, &with(|o| o.range = Some("C1".into()))).unwrap();
+        let t = table(&one);
+        assert_eq!(text(t, 0, 0), "Heading", "the one cell left of the merge shows its text");
+        assert_eq!(t.cell(0, 0).unwrap().col_span, 1);
     }
 
     /// Hostile ranges and range names: each fails with an error or stays within the cell cap.

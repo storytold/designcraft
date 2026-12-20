@@ -245,6 +245,22 @@ mod tests {
         assert_eq!(t.cell(1, 1).unwrap().text.text, "");
     }
 
+    /// A range of one cell of a merge whose top left cell lies outside it shows the merge's text.
+    #[test]
+    fn one_cell_of_a_merge_shows_the_merged_text() {
+        let book = raw_single_sheet(
+            &[],
+            &[
+                (0x0205, vec![0, 0, 0, 0, 0, 0, 1, 0]),       // A1 = TRUE
+                (0x00E5, vec![1, 0, 0, 0, 0, 0, 0, 0, 1, 0]), // MergeCells: A1:B1
+            ],
+        );
+        let opts = SheetImport { range: Some("B1".into()), ..SheetImport::default() };
+        let imp = import_with(&book, &opts).unwrap();
+        let t = imp.story.tables.values().next().expect("a table");
+        assert_eq!(t.cell(0, 0).unwrap().text.text, "TRUE", "{:?}", imp.warnings);
+    }
+
     #[test]
     fn malformed_and_unsupported_workbooks_return_errors() {
         for bad in [b"".as_slice(), b"not a workbook", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"] {

@@ -880,3 +880,40 @@ fn placing_with_a_caret_in_a_cell_fills_that_cell() {
     assert_eq!(d.story(sid).unwrap().tables.len(), 1, "the target table is still the story's only table");
     d.check().unwrap();
 }
+
+/// Text placed into a cell picked with `table.select` leaves the caret after it: the next
+/// keystroke goes in there instead of replacing the cell's text as a selected cell would.
+#[test]
+fn typing_after_placing_into_a_selected_cell_keeps_the_placed_text() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+    let b64 = super::super::file::base64_encode(b"Placed");
+    s.execute("file.place", &json!({"base64": b64, "name": "a.txt"})).unwrap();
+    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
+    let text = &s.doc().unwrap().doc.text_story(sid, Some(cell)).unwrap().text;
+    assert!(text.contains("Placed") && text.contains('!'), "the placed text stays and the typed one joins it: {text:?}");
+}
+
+/// Update Link of a Formatted on First Import table turned from tall and narrow to short and
+/// wide takes the file's shape and texts.
+#[test]
+fn a_refreshed_table_takes_the_new_shape_when_rows_go_and_columns_come() {
+    fn sheet(rows: usize, cols: usize) -> Story {
+        let data: Vec<Vec<String>> = (0..rows).map(|r| (0..cols).map(|c| format!("{r}.{c}")).collect()).collect();
+        let mut story = Story::with_text(StoryId(1), "", ParaFormat::default());
+        story.insert_table(0, designcraft_doc::Table::from_strings(1, &data, 200.0, &ParaFormat::default(), &Default::default()));
+        story
+    }
+    let (mut story, from) = (sheet(6, 2), sheet(2, 5));
+    let (_, replaced) = super::refresh::refresh(&mut story, &from).unwrap();
+    let (t, f) = (&story.tables[&1], &from.tables[&1]);
+    assert_eq!((t.nrows(), t.ncols()), (f.nrows(), f.ncols()), "the file's shape");
+    let last = |t: &designcraft_doc::Table| t.cell(t.nrows() - 1, t.ncols() - 1).unwrap().text.text.clone();
+    assert_eq!(last(t), last(f), "the far corner holds the file's text");
+    assert!(replaced, "rows went");
+    story.check().unwrap();
+}
