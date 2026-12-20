@@ -268,8 +268,8 @@ impl Targets<'_> {
                 .collect(),
             // Object states aren't in the PDF yet (`supported` leaves these out).
             A::GoToState { .. } | A::GoToNextState { .. } | A::GoToPreviousState { .. } => Vec::new(),
-            A::GoToPreviousView { .. } => named("GoBack"),
-            A::GoToNextView { .. } => named("GoForward"),
+            A::GoToPreviousView => named("GoBack"),
+            A::GoToNextView => named("GoForward"),
             A::OpenFile { path } if designcraft_doc::is_safe_file_path(path) => {
                 if path.to_ascii_lowercase().ends_with(".pdf") {
                     let first = Object::Array(vec![Object::Int(0), Object::name("XYZ"), Object::Null, Object::Null, Object::Null]);

@@ -225,6 +225,48 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     export_with_form_fields(doc, cache, opts, cms, true)
 }
 
+/// The optional content groups of the items buttons show or hide, made before the pages draw them,
+/// and every text anchor as a named destination, so jumps from other files resolve; where names
+/// repeat, the earliest page wins.
+fn add_button_targets(
+    pdf: &mut krilla::Document,
+    doc: &Document,
+    cache: &Cache,
+    sheets: &[Sheet],
+) -> HashMap<designcraft_doc::ItemId, krilla::optional_content::OcgId> {
+    let mut groups = HashMap::new();
+    for (id, visible) in crate::forms::actions::show_groups(doc, sheets) {
+        groups.insert(id, pdf.add_optional_content_group(crate::forms::actions::show_group_name(id), visible));
+    }
+    let index = cache.xref_index(doc);
+    let mut anchors: Vec<(usize, &str)> = doc
+        .stories
+        .values()
+        .flat_map(|st| st.anchors.iter())
+        .filter(|a| !a.name.is_empty())
+        .filter_map(|a| Some((crate::links::sheet_of_page(doc, sheets, index.page_index(a.id)?)?, a.name.as_str())))
+        .collect();
+    anchors.sort_by_key(|(i, _)| *i);
+    for (i, name) in anchors {
+        let dest = krilla::destination::XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0));
+        // A repeated name keeps its first destination.
+        let _ = pdf.register_named_destination(krilla::destination::NamedDestination::new(name.to_string(), dest));
+    }
+    groups
+}
+
+/// The warning for the button actions a PDF that isn't interactive leaves out, if any.
+fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions) -> Option<String> {
+    let n = crate::forms::actions::left_out(doc, sheets);
+    (n > 0).then(|| {
+        if form_fields_exported(opts.standard) {
+            format!("{n} button actions were left out: only an interactive PDF carries them")
+        } else {
+            format!("{}: {n} button actions were left out", opts.standard.label())
+        }
+    })
+}
+
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
 /// instead when the fields can't be added (the export is redone once without this).
 fn export_with_form_fields(
@@ -352,27 +394,7 @@ fn export_with_form_fields(
     }
     let interactive = buttons_interactive(opts);
     if interactive {
-        // Items buttons show or hide get their layer before the pages draw them.
-        for (id, visible) in crate::forms::actions::show_groups(doc, &sheets) {
-            let group = pdf.add_optional_content_group(crate::forms::actions::show_group_name(id), visible);
-            ex.show_groups.insert(id, group);
-        }
-        // Text anchors as named destinations, so jumps from other files resolve; where names
-        // repeat, the earliest page wins.
-        let index = cache.xref_index(doc);
-        let mut anchors: Vec<(usize, &str)> = doc
-            .stories
-            .values()
-            .flat_map(|st| st.anchors.iter())
-            .filter(|a| !a.name.is_empty())
-            .filter_map(|a| Some((crate::links::sheet_of_page(doc, &sheets, index.page_index(a.id)?)?, a.name.as_str())))
-            .collect();
-        anchors.sort_by_key(|(i, _)| *i);
-        for (i, name) in anchors {
-            let dest = krilla::destination::XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0));
-            // A repeated name keeps its first destination.
-            let _ = pdf.register_named_destination(krilla::destination::NamedDestination::new(name.to_string(), dest));
-        }
+        ex.show_groups = add_button_targets(pdf, doc, cache, &sheets);
     }
     // Link annotations on tagged text by (story, paragraph), for the structure tree.
     let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
@@ -434,14 +456,7 @@ fn export_with_form_fields(
     }
     let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts);
     if !interactive {
-        let n = crate::forms::actions::left_out(doc, &sheets);
-        if n > 0 {
-            warnings.push(if form_fields_exported(opts.standard) {
-                format!("{n} button actions were left out: only an interactive PDF carries them")
-            } else {
-                format!("{}: {n} button actions were left out", opts.standard.label())
-            });
-        }
+        warnings.extend(left_out_warning(doc, &sheets, opts));
     }
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
