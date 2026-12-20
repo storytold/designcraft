@@ -1117,7 +1117,18 @@ mod style_control_tests {
         let resolved = designcraft_doc::resolve_cell_style(&before.document.styles.cell, CELL_STYLE);
         for row in 1..=2 {
             for col in 1..=2 {
-                resolved.apply_to(expected.cell_mut(row, col).unwrap());
+                // A plain apply keeps the cell's own values: those that differ from a new cell's.
+                let cell = expected.cell_mut(row, col).unwrap();
+                let (own, blank) = (cell.clone(), designcraft_doc::Cell::default());
+                resolved.apply_to(cell);
+                for i in 0..4 {
+                    if own.insets[i] != blank.insets[i] {
+                        cell.insets[i] = own.insets[i];
+                    }
+                }
+                if own.vj != blank.vj {
+                    cell.vj = own.vj;
+                }
             }
         }
         assert_eq!(table(h.state(), &made), expected);
