@@ -64,7 +64,7 @@ const GRID_BUTTONS: [(&str, &str, bool, &str); 2] =
 /// The Paragraph panel, laid out as InDesign's: the alignment buttons in groups of 3, 4 and 2;
 /// indents, spacing and drop cap fields by their icons in two columns; Shading and Border with
 /// their colours; Hyphenate and the baseline grid buttons. The rest (composer, grid and ragged
-/// lines options, the paragraph dialogs) is in the panel menu.
+/// lines options, the paragraph dialogs) is in the panel menu on the panel's tab strip ([`paragraph_menu_rows`]).
 pub fn paragraph_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::paragraph_panel(app, ui)
 }
@@ -78,8 +78,10 @@ enum ParagraphAction {
     Direction(&'static str),
     /// The menu command with this id.
     Command(&'static str),
-    /// Nothing (a row the app does not do yet).
+    /// Nothing: the row stands for what the paragraph already has (the current direction).
     Nothing,
+    /// A row the app does not do yet.
+    Unsupported,
 }
 
 /// A Paragraph panel menu row: its label, check, whether it can run, its shortcut text and what it does.
@@ -142,7 +144,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     let lists = vec![
         row("Bullets and Numbering…", None, true, ParagraphAction::Command("app.bulletsNumberingDialog")),
         row(restart, None, numbered, ParagraphAction::Attrs(json!({"startAt": if restarts { Value::Null } else { json!(1) }}))),
-        row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Nothing),
+        row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Unsupported),
         row("Define Lists…", None, true, ParagraphAction::Command("list.define")),
     ];
     // Paragraph Direction (World-Ready): switching also mirrors each selected paragraph's alignment.
@@ -157,18 +159,134 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     vec![composers, options, dialogs, lists, direction]
 }
 
-/// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog.
-fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) {
+/// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog. A UI command's dialog opens
+/// by running it, which gives its refusal back (`select text or a text frame`); an engine command's dialog (Define
+/// Lists…) opens through the menus' activation.
+fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) -> Result<Value, String> {
     match action {
-        ParagraphAction::Attrs(attrs) => {
-            let _ = app.run("type.para", json!({"attrs": attrs}));
+        ParagraphAction::Attrs(attrs) => app.run("type.para", json!({"attrs": attrs})),
+        ParagraphAction::Direction(dir) => app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true})),
+        ParagraphAction::Command(id) if crate::menus::ui_label(id).is_some() => app.run(id, json!({})),
+        ParagraphAction::Command(id) => {
+            crate::menus::activate(app, id, &Value::Null);
+            Ok(Value::Null)
         }
-        ParagraphAction::Direction(dir) => {
-            let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
-        }
-        ParagraphAction::Command(id) => crate::menus::activate(app, id, &Value::Null),
-        ParagraphAction::Nothing => {}
+        ParagraphAction::Nothing => Ok(Value::Null),
+        ParagraphAction::Unsupported => Err("not supported yet".into()),
     }
+}
+
+/// The UI command a Paragraph panel menu row fires: `{row}` runs the row whose English label is `row`. The dock's menu
+/// on the panel's tab strip shows the rows of [`paragraph_menu_rows`] as this command, one parameter per row.
+pub const MENU_COMMAND: &str = "window.paragraphMenu";
+
+/// A Paragraph panel menu row as the dock's menu shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuEntry {
+    /// The English label: the row's `row` parameter.
+    pub(crate) row: &'static str,
+    /// The label in the interface language.
+    pub(crate) title: String,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) shortcut: Option<String>,
+}
+
+impl MenuEntry {
+    fn command(&self) -> craft_keymap::CommandRef {
+        craft_keymap::CommandRef::with_params(MENU_COMMAND, json!({ "row": self.row }))
+    }
+}
+
+/// The Paragraph panel menu rows for the selection. A dialog row can run when its command can in the menus. Without
+/// text, a row that sets paragraph attributes has nothing to act on: it shows no check and is disabled.
+fn menu_rows_for_selection(app: &mut DesignApp) -> Vec<Vec<ParagraphRow>> {
+    let attrs = text_attrs(app);
+    let p = attrs.as_ref().map_or(Value::Null, |a| a["para"].clone());
+    let mut groups = paragraph_menu_rows(app, &p);
+    for row in groups.iter_mut().flatten() {
+        match row.action {
+            ParagraphAction::Command(id) => row.enabled &= crate::menus::menu_enabled(app, id),
+            _ if attrs.is_none() => {
+                row.checked = None;
+                row.enabled = false;
+            }
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// The Paragraph panel menu for the selection, labelled in the interface language, in its groups.
+pub fn panel_menu(app: &mut DesignApp) -> Vec<Vec<MenuEntry>> {
+    let groups = menu_rows_for_selection(app);
+    let lang = app.ui.language.clone();
+    groups
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .map(|r| MenuEntry {
+                    row: r.label,
+                    title: crate::i18n::tr(&lang, r.label).to_owned(),
+                    checked: r.checked,
+                    enabled: r.enabled,
+                    shortcut: r.shortcut,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The dock menu rows of `menu`: a command row each, with the shortcut of the dialog a row opens, and a separator
+/// between groups.
+pub fn panel_menu_rows(menu: &[Vec<MenuEntry>]) -> Vec<craft_ui_widgets::menu::PanelRow> {
+    use craft_ui_widgets::menu::PanelRow;
+    let mut rows = Vec::new();
+    for group in menu.iter().filter(|g| !g.is_empty()) {
+        if !rows.is_empty() {
+            rows.push(PanelRow::Separator);
+        }
+        rows.extend(group.iter().map(|entry| match &entry.shortcut {
+            Some(keys) => PanelRow::Shortcut(entry.command(), keys.clone().into()),
+            None => PanelRow::Command(entry.command()),
+        }));
+    }
+    rows
+}
+
+/// Puts each row of `menu` on the board's command states: its label, check and enabled state.
+pub fn set_menu_states(menu: &[Vec<MenuEntry>], states: &mut craft_ui_widgets::runtime::commands::CommandStates) {
+    use craft_ui_widgets::runtime::commands::CommandState;
+    for entry in menu.iter().flatten() {
+        let state = CommandState::new().enabled(entry.enabled).title(entry.title.as_str());
+        states.set(entry.command(), entry.checked.map_or(state.clone(), |on| state.checked(on)));
+    }
+}
+
+/// The board's definition of [`MENU_COMMAND`], labelled in `lang`; the app runs it when a row fires it.
+pub fn menu_command_def(lang: &str) -> craft_keymap::CommandDef {
+    use craft_keymap::{CommandDef, CommandRef, Dispatch, Scope};
+    CommandDef::new(CommandRef::new(MENU_COMMAND), crate::i18n::tr(lang, "Paragraph Panel Menu"), Scope::app()).with_dispatch(Dispatch::App)
+}
+
+/// Runs [`MENU_COMMAND`]: the row of the Paragraph panel menu whose English label is `params.row`, as the selection
+/// has it now. A row that is disabled, or one the menu does not have, is refused; a row the app does not do yet says so.
+pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String> {
+    let Some(label) = params.get("row").and_then(Value::as_str) else {
+        return Err("`row` must name a row of the Paragraph panel menu".into());
+    };
+    let groups = menu_rows_for_selection(app);
+    let Some(row) = groups.into_iter().flatten().find(|r| r.label == label) else {
+        return Err(format!("the Paragraph panel menu has no row {label:?} now"));
+    };
+    if row.action == ParagraphAction::Unsupported {
+        return Err(format!("{label} is not supported yet"));
+    }
+    if !row.enabled {
+        return Err(format!("{label} is not available for the selection"));
+    }
+    run_paragraph_action(app, row.action)
 }
 
 /// The axes a slider can show: a malformed font's axis whose minimum lies above its maximum (or
@@ -296,20 +414,18 @@ pub(crate) fn no_drop_cap_chars(app: &DesignApp) -> bool {
 /// The Character and Paragraph panels on the craft UI framework: every control a framework component over the engine commands.
 mod framework {
     use super::{
-        Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_icon, full_width, json, para_field_min,
-        paragraph_menu_rows, run_paragraph_action, set_drop_cap, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
+        Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, SAME_STYLE_SPACING, Ui,
+        Value, axis_step, block, caption_width, digit_label, direction_icon, full_width, json, para_field_min, set_drop_cap, show_typography_panel,
+        sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
-        Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button, menu,
-        number_field, swatch_select,
+        Letters, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button, number_field,
+        swatch_select,
     };
     use crate::panels::properties::text::framework::{kerning_field, language_select};
     use craft_behavior::EditEvent;
-    use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
     use craft_ui_widgets::controls::disclosure::Disclosure;
-    use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::value_drag::Slider;
 
     /// The type sizes the Leading list offers.
@@ -612,10 +728,10 @@ mod framework {
         let fw = full_width(ui);
         let half = (fw - 10.0) / 2.0;
         let field_w = half - 24.0;
-        // Alignment in groups of 3, 4 and 2, and the panel menu at the right.
+        // Alignment in groups of 3, 4 and 2.
         let cur: Align = serde_json::from_value(p["align"].clone()).unwrap_or_default();
         const GAP: f32 = 8.0;
-        let pitch = ((fw - 24.0 - 2.0 * GAP) / 9.0).clamp(16.0, 24.0);
+        let pitch = ((fw - 2.0 * GAP) / 9.0).clamp(16.0, 24.0);
         let b = block(ui, 21.0);
         let mut x = 0.0;
         for (i, (al, artwork)) in PARA_ALIGNS.into_iter().enumerate() {
@@ -628,15 +744,6 @@ mod framework {
             }
             x += pitch;
         }
-        let id = cid(ui, "paragraph-menu");
-        let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
-            .id(id)
-            .label(tr("Paragraph"))
-            .tooltip(tr("Paragraph"))
-            .popup(craft_ui_widgets::contract::PopupKind::Menu)
-            .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
-            .show_at(ui, crate::icons::small_button_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0)));
-        paragraph_menu(app, ui, &opener, &p);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
         // paragraph or one with right-to-left text (the panel menu has it either way).
         let rtl = p["direction"] == "rightToLeft";
@@ -738,27 +845,6 @@ mod framework {
         }
         ui.add_space(4.0);
     }
-
-    /// The Paragraph panel menu hung from `opener`, its rows those of [`paragraph_menu_rows`].
-    fn paragraph_menu(app: &mut DesignApp, ui: &mut Ui, opener: &craft_ui_widgets::buttons::ButtonOutput, p: &Value) {
-        let lang = app.ui.language.clone();
-        let groups = paragraph_menu_rows(app, p);
-        let labels: Vec<Vec<String>> = groups.iter().map(|g| g.iter().map(|r| crate::i18n::tr(&lang, r.label).to_owned()).collect()).collect();
-        let rows: Vec<Vec<MenuRow<'_, ParagraphAction>>> = groups
-            .iter()
-            .zip(&labels)
-            .map(|(g, l)| {
-                g.iter()
-                    .zip(l)
-                    .map(|(r, label)| MenuRow { key: r.action.clone(), label, checked: r.checked, enabled: r.enabled, shortcut: r.shortcut.clone() })
-                    .collect()
-            })
-            .collect();
-        let id = cid(ui, "paragraph-menu-rows");
-        if let Some(action) = menu(ui, id, crate::i18n::tr(&lang, "Paragraph"), opener, &rows) {
-            run_paragraph_action(app, action);
-        }
-    }
 }
 
 /// The Character and Paragraph panels on the framework, driven with real pointer and key events.
@@ -792,9 +878,7 @@ mod framework_tests {
         // Picas: the field reads the app's own spelling.
         type_into(&mut h, "Left Indent", "1p0");
         assert_eq!(text_attrs(&mut h)["para"]["leftIndent"].as_f64(), Some(12.0));
-        click(&mut h, Role::Button, "Paragraph");
-        let at = h.query_all_by_label("Balance Ragged Lines").last().expect("the panel menu lists Balance Ragged Lines").rect().center();
-        click_at(&mut h, at);
+        crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Balance Ragged Lines"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"balanceRagged": true}})));
     }
 
@@ -803,10 +887,27 @@ mod framework_tests {
         let mut app = document();
         text_frame(&mut app, "Hello");
         let mut h = open(app, crate::panels::properties::paragraph_panel);
-        click(&mut h, Role::Button, "Paragraph");
-        let at = h.query_all_by_label("Right to Left").last().expect("the panel menu lists Right to Left").rect().center();
-        click_at(&mut h, at);
+        crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Right to Left"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})));
+    }
+
+    #[test]
+    fn the_paragraph_menus_dialog_rows_refuse_without_text() {
+        let mut app = document();
+        let menu = super::panel_menu(&mut app);
+        let row = menu.iter().flatten().find(|e| e.row == "Hyphenation…").expect("the menu has Hyphenation…");
+        assert!(!row.enabled, "Hyphenation… has no text to act on");
+        let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Hyphenation…"})).expect("a UI command");
+        assert!(ran.is_err() && app.ui.dialog.is_none(), "the row is refused: {ran:?}");
+        // A dialog the menus offer without text gives back its refusal.
+        let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Keep Options…"})).expect("a UI command");
+        assert!(ran.is_err() && app.ui.dialog.is_none(), "Keep Options… opens nothing without text: {ran:?}");
+        // A row the app does not do yet says so; the current direction is only unavailable without text.
+        let run = |app: &mut crate::DesignApp, row: &str| {
+            crate::menus::run_ui(app, super::MENU_COMMAND, &json!({"row": row})).expect("a UI command").expect_err("refused without text")
+        };
+        assert!(run(&mut app, "Convert Bullets and Numbering to Text").contains("not supported"));
+        assert!(!run(&mut app, "Left to Right").contains("not supported"));
     }
 
     #[test]

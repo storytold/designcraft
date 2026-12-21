@@ -1170,6 +1170,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
+        "window.paragraphMenu" => crate::panels::properties::paragraph_menu::run_menu_row(app, p),
         "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
             Some(grid) => {
                 app.ui.special_characters_grid = grid;
