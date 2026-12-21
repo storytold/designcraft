@@ -1170,7 +1170,7 @@ mod framework {
         let lists = &mut app.ui.lists;
         let picked = lists.layers.of(panel.identity);
         let base = lists.layer_picks.entry(panel.identity).or_default();
-        if !picked.is_empty() && (base.over != over || base.active.is_some_and(|active| active != panel.active)) {
+        if !picked.is_empty() && !base.holds(&over, panel.active) {
             picked.clear();
         }
         picked.settle(|id| panel.doc.layer(*id).is_some());
@@ -1748,7 +1748,7 @@ mod framework_tests {
     /// The layer rows `ui.inspect` reports selected in the Layers list.
     fn picked_layers(h: &Window) -> Vec<LayerId> {
         let st = h.state().session.active().unwrap();
-        let report = h.state().ui.lists.report(Some(((st.uid, st.identity_epoch), &*st.doc)));
+        let report = h.state().ui.lists.report(Some(st));
         report["layers"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).map(LayerId).collect()
     }
 
@@ -1798,6 +1798,7 @@ mod framework_tests {
         steps(&mut h, 3);
         pick_both(&mut h);
         let fresh = LayerId(h.state_mut().run("layer.new", json!({"name": "Fresh"})).unwrap()["id"].as_u64().unwrap());
+        assert!(picked_layers(&h).is_empty(), "ui.inspect drops the picked rows before the list draws again");
         steps(&mut h, 3);
         assert!(picked_layers(&h).is_empty(), "a change of the active layer drops the picked rows");
         let at = center(&h, "Delete Layer");

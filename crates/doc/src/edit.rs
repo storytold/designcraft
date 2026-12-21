@@ -255,7 +255,8 @@ impl Document {
 
     /// Remove an item (and its descendants) from its spread or group, leaving text frames in
     /// their stories' threads. Anchoring a text frame needs its story to stay threaded to it
-    /// after the frame is no longer a spread item.
+    /// after the frame is no longer a spread item. A state of a multi-state object takes its
+    /// state name with it, and the shown state stays on the same child where that child is left.
     pub fn take_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
         let loc = self.find(id).ok_or(DocError::NoItem(id))?;
         let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
@@ -267,7 +268,14 @@ impl Document {
             it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
         }
         let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
-        Ok(it.children_mut().ok_or(DocError::NoItem(id))?.remove(last))
+        let taken = it.children_mut().ok_or(DocError::NoItem(id))?.remove(last);
+        if last < it.states.len() {
+            it.states.remove(last);
+            if it.active_state > last || it.active_state >= it.states.len() {
+                it.active_state = it.active_state.saturating_sub(1);
+            }
+        }
+        Ok(taken)
     }
 
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;

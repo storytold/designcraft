@@ -212,7 +212,7 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         // The Opacity row's rects: the field, the chevron and the slider.
         "frameworkOpacity": framework_opacity(app),
         // The rows selected in the list panels for the active document, in pick order.
-        "listSelections": app.ui.lists.report(app.session.active().map(|st| ((st.uid, st.identity_epoch), &*st.doc))),
+        "listSelections": app.ui.lists.report(app.session.active()),
     })
 }
 
