@@ -14,8 +14,8 @@ use serde_json::{Map, Value};
 
 use super::same_value;
 use crate::Result;
+use crate::cmd::bad;
 use crate::cmd::object::{check_stroke_kind, known_swatch};
-use crate::cmd::{bad, str_param};
 
 /// Item fields an `attrs` path may start with.
 const ROOTS: [(&str, Root); 8] = [
@@ -134,15 +134,18 @@ impl Root {
     }
 
     /// The field's typed default with every sub-object the serializer leaves out at its default
-    /// present, and an optional vector as zeros, so a path below one starts from its default.
-    fn template(self) -> Value {
+    /// present, so a path below one starts from its default. An optional vector is zeros only for
+    /// a `path` into it: Gradient Feather draws from its vector instead of its angle when it has one.
+    fn template(self, path: &[String]) -> Value {
         match self {
             Root::Fill => to_json(&Fill { gradient_vector: Some([0.0; 4]), ..Fill::default() }),
             Root::Stroke => to_json(&Stroke { gradient_vector: Some([0.0; 4]), ..Stroke::default() }),
             Root::Corners => to_json(&CornerOptions::default()),
             Root::Effects => {
                 let mut fx = Effects::default();
-                fx.gradient_feather.vector = Some([0.0; 4]);
+                if path.starts_with(&["gradientFeather".to_string(), "vector".to_string()]) {
+                    fx.gradient_feather.vector = Some([0.0; 4]);
+                }
                 let mut v = to_json(&fx);
                 if let Some(m) = v.as_object_mut() {
                     for (k, sub) in [
@@ -234,15 +237,21 @@ fn value_at<'a>(v: &'a Value, segs: &[String]) -> Option<&'a Value> {
     })
 }
 
-/// `segs` with each index past the end of an array of the probe `v` as its first element, so a
-/// path into a list (a dash pattern's third length) is checked against the list's element type;
-/// whether the index exists is checked on each object.
+/// The lists whose length varies per object (a dash pattern, a stripe stroke's bands); every
+/// other array of the probes has a fixed length (four offsets, four corners, a vector).
+const VARIABLE_LISTS: [&str; 2] = ["pattern", "bands"];
+
+/// `segs` with each index past the end of a variable-length list of the probe `v` as its first
+/// element, so a path into one (a dash pattern's third length) is checked against the list's
+/// element type; whether the index exists is checked on each object. An index past a fixed-length
+/// array stays, so the path is refused.
 fn element_path(v: &Value, segs: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(segs.len());
+    let mut out: Vec<String> = Vec::with_capacity(segs.len());
     let mut at = Some(v);
     for seg in segs {
+        let variable = out.last().is_some_and(|key| VARIABLE_LISTS.contains(&key.as_str()));
         let seg = match (at, seg.parse::<usize>()) {
-            (Some(Value::Array(a)), Ok(i)) if i >= a.len() => "0".to_string(),
+            (Some(Value::Array(a)), Ok(i)) if variable && i >= a.len() => "0".to_string(),
             _ => seg.clone(),
         };
         at = at.and_then(|v| value_at(v, std::slice::from_ref(&seg)));
@@ -332,7 +341,7 @@ impl Attr {
 
     /// Sets this value's path in `v`, the field as serialized.
     fn set(&self, v: &mut Value) -> bool {
-        fill_missing(v, &self.root.template(), &self.path);
+        fill_missing(v, &self.root.template(&self.path), &self.path);
         // A field of a tagged type (a dashed stroke's pattern) belongs only to the kinds that have it,
         // wherever it lies along the path.
         let foreign = (0..self.path.len()).any(|i| {
@@ -453,6 +462,24 @@ fn set_effect_on(fx: &mut Effects, name: &str, on: bool) {
     }
 }
 
+/// The string `p[key]`, absent or null as `None`. Any other value is refused: dropped, it would
+/// leave the criterion out and match every object.
+fn text_param<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<Option<&'a str>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(v) => Err(bad(cmd, format!("`{key}` is a name (a string), not {v}"))),
+    }
+}
+
+/// The number `p[key]`, absent or null as `None`; any other value is refused.
+fn number_param(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is a number, not {v}"))),
+    }
+}
+
 /// The kinds [`Criteria::kind_of`] tells apart.
 const KINDS: [&str; 5] = ["text", "graphic", "shape", "line", "group"];
 
@@ -473,25 +500,26 @@ pub(super) struct Criteria {
 
 impl Criteria {
     pub(super) fn parse(d: &Document, p: &Value, cmd: &str) -> Result<Criteria> {
-        let owned = |k: &str| str_param(p, k).map(str::to_string);
+        let text = |k: &str| text_param(p, k, cmd);
+        let owned = |k: &str| text(k).map(|v| v.map(str::to_string));
         // Kinds are a fixed list, so an unknown one is a mistake; a layer or object style the
         // document lacks just matches nothing.
-        if let Some(kind) = str_param(p, "kind")
+        if let Some(kind) = text("kind")?
             && !KINDS.contains(&kind)
         {
             return Err(bad(cmd, format!("kind `{kind}` isn't an object kind; use {}", KINDS.join(", "))));
         }
         Ok(Criteria {
-            fill: owned("fill"),
-            stroke: owned("stroke"),
-            weight: p.get("strokeWeight").and_then(Value::as_f64),
-            opacity: p.get("opacity").and_then(Value::as_f64),
-            kind: owned("kind"),
-            layer: str_param(p, "layer").map(|n| d.layers.iter().find(|l| l.name == n).map(|l| l.id)),
-            label: owned("label"),
+            fill: owned("fill")?,
+            stroke: owned("stroke")?,
+            weight: number_param(p, "strokeWeight", cmd)?,
+            opacity: number_param(p, "opacity", cmd)?,
+            kind: owned("kind")?,
+            layer: text("layer")?.map(|n| d.layers.iter().find(|l| l.name == n).map(|l| l.id)),
+            label: owned("label")?,
             attrs: parse_attrs(p.get("attrs"), cmd, "attrs")?,
             effects_on: parse_effects_on(p.get("effectsOn"), cmd, "effectsOn")?,
-            object_style: owned("objectStyle"),
+            object_style: owned("objectStyle")?,
         })
     }
 
@@ -553,8 +581,10 @@ impl Change {
         }
         let attrs = parse_attrs(ch.get("attrs"), cmd, "change.attrs")?;
         let effects_on = parse_effects_on(ch.get("effectsOn"), cmd, "change.effectsOn")?;
-        for key in ["fill", "stroke"] {
-            if let Some(name) = str_param(ch, key) {
+        let fill = text_param(ch, "fill", cmd)?;
+        let stroke = text_param(ch, "stroke", cmd)?;
+        for (key, name) in [("fill", fill), ("stroke", stroke)] {
+            if let Some(name) = name {
                 known_swatch(d, name, cmd, &format!("change.{key}"))?;
             }
         }
@@ -572,10 +602,10 @@ impl Change {
             }
         }
         Ok(Change {
-            fill: str_param(ch, "fill").map(str::to_string),
-            stroke: str_param(ch, "stroke").map(str::to_string),
-            weight: ch.get("strokeWeight").and_then(Value::as_f64),
-            opacity: ch.get("opacity").and_then(Value::as_f64),
+            fill: fill.map(str::to_string),
+            stroke: stroke.map(str::to_string),
+            weight: number_param(ch, "strokeWeight", cmd)?,
+            opacity: number_param(ch, "opacity", cmd)?,
             attrs,
             effects_on,
         })

@@ -4,7 +4,9 @@
 use designcraft_doc::Document;
 use serde_json::{Value, json};
 
-use super::{Domain, Search, bad, change_clipboard, change_request, check_clip_depths, document_targets, glyph, replacement, search, target_text};
+use super::{
+    Domain, Search, bad, change_clipboard, change_request, check_document_change, document_targets, glyph, replacement, search, target_text,
+};
 use crate::{Result, Session};
 
 /// Whether `p` searches all open documents.
@@ -87,7 +89,7 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("find.change", format!("`{}` has an unfinished edit; finish or cancel it first", st.title())));
             }
             change_request(&st.doc, p)?;
-            check_clip_depths(&st.doc, p, &clip)?;
+            check_document_change(&st.doc, p, &clip)?;
             todo.push(st.uid);
             // `first` changes only this document, so the others needn't take the request.
             if first_only {

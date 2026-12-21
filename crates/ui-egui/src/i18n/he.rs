@@ -98,8 +98,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Select All Guides", "בחירת כל קווי העזר"),
     ("Ruler Guide", "קו עזר של סרגל"),
     ("Find/Change…", "חיפוש/החלפה…"),
-    ("Load Selected Glyph In Find", "טעינת הגליף הנבחר בחיפוש"),
-    ("Load Glyph In Find", "טעינת הגליף בחיפוש"),
     ("Check Spelling…", "בדיקת איות…"),
     ("Preferences…", "העדפות…"),
     ("Settings…", "הגדרות…"),

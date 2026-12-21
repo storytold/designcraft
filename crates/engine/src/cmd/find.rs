@@ -848,25 +848,52 @@ fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
     Ok(rewritten)
 }
 
-/// Refuses a Change in `d` whose formatted clipboard copy in `clip` would nest tables too deep in
-/// a target it goes into, before `d` is edited: the check [`change`] makes target by target, run
-/// for every document of an All Documents Change before the first one changes.
-fn check_clip_depths(d: &Document, p: &Value, clip: &ChangeClip) -> Result<()> {
-    let Some((slice, _)) = clip.slice.as_ref().filter(|(sl, _)| sl.table_tree_depth() > 0) else { return Ok(()) };
+/// Refuses a Change All in `d` that [`change`] would refuse partway, before `d` is edited: one
+/// whose replacements pass the Change All limit, or whose formatted clipboard copy would nest
+/// tables too deep in a target it goes into. Run for every document of an All Documents Change
+/// before the first one changes, with the same accounting as [`change`].
+fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<()> {
     let rewritten = glyph::params(d, p, true)?;
     let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, d)?;
     let grep = bool_or(p, "grep", false) && re.re.is_some();
     let rep = replacement(p, re.re.is_some())?;
     let first_only = bool_or(p, "first", false);
+    let format_only = format_only(p)?;
+    let deep = clip.slice.as_ref().map(|(sl, _)| sl).filter(|sl| sl.table_tree_depth() > 0);
+    let clip_len = clip.text().formatted_len.unwrap_or(0);
+    let mut built = 0usize;
     for (sid, cell, r) in document_targets(d) {
         let text = target_text(d, sid, cell, &r)?;
-        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, MAX_CHANGE_BYTES)?;
-        if edits.iter().any(|(_, e)| !e.clip_at.is_empty()) {
+        let budget = MAX_CHANGE_BYTES.saturating_sub(built);
+        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget)?;
+        let clips = edits.iter().map(|(_, e)| e.clip_at.len()).sum::<usize>();
+        if let Some(slice) = deep
+            && clips > 0
+        {
             super::edit::check_paste_depth(d, sid, cell, slice, "find.change")?;
+        }
+        if !format_only && !edits.is_empty() {
+            let Some(story) = d.text_story(sid, cell) else { continue };
+            let mut shifted: Vec<(Range<usize>, String)> = edits.into_iter().map(|(m, e)| (r.start + m.start..r.start + m.end, e.text)).collect();
+            shifted.sort_by_key(|(range, _)| range.start);
+            let clip_bytes = clips.saturating_mul(clip_len);
+            let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
+            built = built.saturating_add(check_normalized_budget(&story.text, &shifted, room)?).saturating_add(clip_bytes);
         }
     }
     Ok(())
+}
+
+/// Whether a Change only formats the found text: a Change Format with nothing in Change to, as
+/// InDesign does.
+fn format_only(p: &Value) -> Result<bool> {
+    let attrs = p.get("attrs");
+    let formats = !char_overrides(attrs)?.is_empty()
+        || attrs.and_then(Value::as_object).is_some_and(|o| o.values().any(Value::is_null))
+        || str_param(p, "charStyle").is_some()
+        || str_param(p, "paraStyle").is_some();
+    Ok(str_param(p, "change").unwrap_or("").is_empty() && formats)
 }
 
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
@@ -893,9 +920,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or_default();
     let char_style = str_param(p, "charStyle").map(str::to_string);
     let para_style = str_param(p, "paraStyle").map(str::to_string);
-    // InDesign: with a Change Format and nothing in Change to, the found text is only formatted.
-    let format_only =
-        str_param(p, "change").unwrap_or("").is_empty() && (char_style.is_some() || para_style.is_some() || !over.is_empty() || !cleared.is_empty());
+    let format_only = format_only(p)?;
     let context = scope(s, p)?;
     let targets = context.targets.clone();
     // Change: only the text Find Next found, the selection, while it is still a match (as Find

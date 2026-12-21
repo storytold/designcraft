@@ -75,6 +75,18 @@ fn bad_object_criteria_and_changes_are_refused_without_a_change() {
         let typo = s.execute("find.changeObjects", &json!({"change": {key: "Typo"}})).unwrap_err().to_string();
         assert!(typo.contains("Typo"), "{typo}");
     }
+    // A criterion or change of the wrong type is refused, not dropped (which would match every object).
+    for (p, named) in [
+        (json!({"kind": 1, "change": {"opacity": 0.5}}), "kind"),
+        (json!({"fill": 3, "change": {"opacity": 0.5}}), "fill"),
+        (json!({"strokeWeight": "thin", "change": {"opacity": 0.5}}), "strokeWeight"),
+        (json!({"change": {"opacity": "half"}}), "opacity"),
+        // The wrap has four offsets, so a fifth is no field.
+        (json!({"attrs": {"wrap.offsets.4": 12}, "change": {"opacity": 0.5}}), "wrap.offsets.4"),
+    ] {
+        let e = s.execute("find.changeObjects", &p).unwrap_err().to_string();
+        assert!(e.contains(named), "{p}: {e}");
+    }
 
     assert_eq!(*s.doc().unwrap().doc, before, "nothing changed");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step");
@@ -96,4 +108,20 @@ fn stroke_type_fields_are_found_and_changed() {
     s.execute("object.stroke", &json!({"type": {"kind": "dashed", "pattern": [4, 1, 5, 2]}})).unwrap();
     assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern.2": 5}})), vec![frames[0].clone()]);
     assert_eq!(found(&mut s, json!({"attrs": {"stroke.type.pattern.0": 4}})), vec![frames[0].clone()], "solid strokes have no pattern");
+}
+
+/// Gradient Feather's angle is found on objects at the default angle, and a change to it adds no vector, which would
+/// take the angle's place when the feather is drawn.
+#[test]
+fn gradient_feather_angle_is_found_and_changed_without_a_vector() {
+    let (mut s, _, _) = shadowed();
+    let all = found(&mut s, json!({}));
+    assert!(!all.is_empty());
+    assert_eq!(found(&mut s, json!({"attrs": {"effects.gradientFeather.angle": 0}})), all, "every object has the default angle");
+    s.execute("find.changeObjects", &json!({"change": {"attrs": {"effects.gradientFeather.angle": 30}}})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    for id in &all {
+        let feather = &d.item(ItemId(id.as_u64().unwrap())).unwrap().effects.gradient_feather;
+        assert!(feather.angle != 0.0 && feather.vector.is_none(), "{id}: {feather:?}");
+    }
 }

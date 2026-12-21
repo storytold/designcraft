@@ -206,13 +206,14 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
     });
     let style = get(d, key, "style");
     let face = db.exact_face(&family, &style);
-    // A new family or style draws the character with another glyph, or with none when no face resolves.
+    // A new family or style draws the character with another glyph. With no face, or no character
+    // to look up (a glyph picked by ID alone), the old font's ID names nothing here, so it clears.
     if shown_face != (family.clone(), style.clone()) {
-        match (typed_glyph(&get(d, key, "char")), face.as_ref()) {
-            (Some(c), Some(face)) => set(d, key, "gid", json!(face.glyph_for(c))),
-            (_, None) => set(d, key, "gid", Value::Null),
-            (None, Some(_)) => {}
-        }
+        let gid = match (typed_glyph(&get(d, key, "char")), face.as_ref()) {
+            (Some(c), Some(face)) => json!(face.glyph_for(c)),
+            _ => Value::Null,
+        };
+        set(d, key, "gid", gid);
     }
     let glyph = get(d, key, "char");
     let shown = glyph.chars().next().filter(|_| glyph.chars().count() == 1);
