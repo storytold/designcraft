@@ -38,8 +38,8 @@ struct Ink {
     /// The typed density, else the default.
     neutral_density: Option<f64>,
     default_neutral_density: Option<f64>,
-    /// The spot whose plate it prints on, which may itself be aliased or converted.
-    alias: Option<String>,
+    /// The spot swatch its alias chain ends at, as the plates follow it, when that isn't itself.
+    alias_end: Option<String>,
     to_process: bool,
     /// The inks of the same ink `ink.list` lists, at most a few of them.
     duplicates: Vec<Duplicate>,
@@ -197,20 +197,15 @@ impl State {
         match ink.kind.as_str() {
             "process" => (tr("Process"), false),
             "spot" => {
-                // As the plates print: the alias chain first, then the conversion of the ink at its end. The plates
-                // ignore an alias to anything but a spot, so the chain ends at the last spot it reached.
-                let mut end = at;
-                for _ in 0..self.inks.len() {
-                    let Some(alias) = &self.inks[end].alias else { break };
-                    let Some(next) = self.inks.iter().position(|o| &o.name == alias && o.kind == "spot") else { break };
-                    end = next;
-                }
-                if self.all || self.edits.get(end).is_some_and(|e| e.to_process) {
+                // As the plates print: the end of the alias chain, then the draft's conversion of the spot there.
+                let end = ink.alias_end.as_deref().unwrap_or(&ink.name);
+                let row = self.inks.iter().position(|o| o.name == end && o.spot());
+                if self.all || row.and_then(|r| self.edits.get(r)).is_some_and(|e| e.to_process) {
                     (tr("Prints as process"), true)
-                } else if end == at {
+                } else if ink.alias_end.is_none() {
                     (tr("Spot"), false)
                 } else {
-                    (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(&self.inks[end].name)), true)
+                    (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(end)), true)
                 }
             }
             _ => (tr("Placed"), false),
@@ -566,18 +561,34 @@ mod tests {
         }
     }
 
-    /// An alias to an ink the list lacks, or to one that isn't a spot, is ignored as the plates ignore it; a chain
-    /// through such an alias ends at the last spot it reached.
+    /// The type column follows the alias chain as the plates do: an alias to a missing swatch is ignored, a chain
+    /// stops at the last spot it reached, a spot named as a process ink takes its plate, and of two aliases making a
+    /// loop the first holds.
     #[test]
-    fn an_alias_to_no_spot_prints_on_the_last_spot_of_the_chain() {
-        let aliased = |name: &str, to: &str| Ink { alias: Some(to.into()), ..ink(name, "spot", None, Some(0.5)) };
-        let inks = vec![ink("Cyan", "process", None, Some(0.61)), aliased("Gold", "Bronze"), aliased("Navy", "Gold"), aliased("Teal", "Cyan")];
-        let edits: Vec<Edit> = inks.iter().map(Ink::edit).collect();
-        let state = State { inks, all_before: false, edits, all: false, selected: 0 };
-        assert_eq!(state.type_text("en", 1), state.type_text("en", 3), "Gold and Teal each print on their own plate");
-        assert!(!state.type_text("en", 1).1, "{:?}", state.type_text("en", 1));
-        let navy = state.type_text("en", 2);
-        assert!(navy.1 && navy.0.contains("Gold"), "{navy:?}");
+    fn the_type_column_names_the_plate_the_alias_chain_ends_on() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["Gold", "Navy", "Teal", "Cyan", "Alpha", "Beta"] {
+            app.run("swatch.create", json!({"name": name, "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+        }
+        let aliases = [("Gold", "Bronze"), ("Navy", "Gold"), ("Teal", "Cyan"), ("Alpha", "Beta"), ("Beta", "Alpha")];
+        app.session
+            .edit(|d, _| {
+                d.inks.aliases = aliases.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+                Ok(())
+            })
+            .unwrap();
+        open(&mut app).unwrap();
+        let state = State::of(app.ui.dialog.as_ref().unwrap()).unwrap();
+        let text = |name: &str| state.type_text("en", state.inks.iter().position(|i| i.name == name).unwrap());
+        let note_on = |name: &str, target: &str| {
+            let (text, note) = text(name);
+            assert!(note && text.contains(target), "{name}: {text}");
+        };
+        assert!(!text("Gold").1 && !text("Beta").1, "{:?} {:?}", text("Gold"), text("Beta"));
+        note_on("Navy", "Gold");
+        note_on("Teal", "Cyan");
+        note_on("Alpha", "Beta");
     }
 
     /// OK applies the draft only to the inks it was made from: a spot deleted and made again under its name since
