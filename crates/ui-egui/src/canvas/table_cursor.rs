@@ -106,7 +106,7 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
     match app.run("table.insert", params) {
         Ok(_) => app.ui.table_cursor = None,
         // Still armed: the next drag tries again, Esc gives up.
-        Err(e) => app.status(e),
+        Err(e) => app.status_announced(e),
     }
     true
 }
