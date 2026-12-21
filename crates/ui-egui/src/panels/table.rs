@@ -269,14 +269,16 @@ mod framework {
                 if let Some(mode) = place(ui, rule_at, |ui| table_committed_choice(app, ui, &info, &choice)) {
                     run("table.setRowHeight", json!({"mode": mode}), false);
                 }
-                let field = Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused();
+                let field =
+                    Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused().steps_outside();
                 if let Some(Some(h)) = number_field(ui, Some(grid.cell(b, 3).1), fid("row-height"), field) {
                     run("table.setRowHeight", json!({"height": h}), false);
                 }
                 let width_label = tr("Column Width");
                 let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit))
                     .range(0.0, 15552.0)
-                    .revert_refused();
+                    .revert_refused()
+                    .steps_outside();
                 let (icon_at, field_at) = grid.cell(b, 4);
                 if let Some(Some(w)) = icon_number(ui, icon_at, field_at, fid("column-width"), "column-width", field) {
                     run("table.setColumnWidth", json!({"width": w}), false);
@@ -313,7 +315,8 @@ mod framework {
                 let linked = target && ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
                 for (n, (i, side, icon, tip, k)) in INSET_FIELDS.into_iter().enumerate() {
                     let label = tr(tip);
-                    let field = Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0).revert_refused();
+                    let field =
+                        Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0).revert_refused().steps_outside();
                     let (icon_at, field_at) = grid.cell(b, if grid.two { k } else { n });
                     if let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(icon), icon, field) {
                         // Linked, all four sides take the value; else only this side changes, so the target cells keep
@@ -594,9 +597,11 @@ mod installed_action_tests {
     #[test]
     fn the_fields_share_a_grid_that_follows_the_panel_width() {
         let mut field_widths = Vec::new();
-        // The least width of a docked panel, the dock's default column width and a wide dock.
-        for width in [220.0, 260.0, 420.0] {
-            let (app, _) = table_app();
+        // The least width of a docked panel, the dock's default column width and a wide dock, in picas, whose length
+        // fields are the app's own text fields, and once in inches, whose length fields are the framework's.
+        for (width, units) in [(220.0, "picas"), (260.0, "picas"), (420.0, "picas"), (260.0, "inches")] {
+            let (mut app, _) = table_app();
+            app.run("document.preferences", json!({"horizontalUnits": units})).unwrap();
             let h = harness_at(app, width);
             let rect = |label: &str| control_box(&h, label);
             // Each field with its step halves fills its cell: the cells of a column share their left edge and all cells
@@ -650,7 +655,9 @@ mod installed_action_tests {
                 let text_w = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE).size().x);
                 assert!(node.rect().width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
             }
-            field_widths.push(first[0].width());
+            if units == "picas" {
+                field_widths.push(first[0].width());
+            }
         }
         assert!(field_widths[2] > field_widths[1], "a wider panel gives wider fields: {field_widths:?}");
     }

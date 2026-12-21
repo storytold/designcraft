@@ -300,8 +300,9 @@ impl<'a> Number<'a> {
         self
     }
 
-    /// A placed plain-number field draws its up and down step halves before its box, as a measure field does, so the
-    /// boxes and arrows of the two kinds line up in a column. A half steps by the field's step (1 when unset).
+    /// A placed field draws its up and down step halves before its box, as a measure field always does, so the boxes
+    /// and arrows of a column of fields line up whatever kind each is. A half steps as an arrow press does: by the
+    /// field's step, else the unit's step for a length and 1 for anything else.
     pub(crate) fn steps_outside(mut self) -> Self {
         self.steps_outside = true;
         self
@@ -481,17 +482,21 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         Quantity::Plain { decimals } => NumberField::new(label.to_owned(), Bind::given(value)).commit_decimals(decimals),
     };
     // The up and down step halves at the field's start, as the app's spinners had: inside its box, or before it.
-    let outside = steps_outside && matches!(quantity, Quantity::Plain { .. });
     let mut stepped = None;
     let at = match at {
-        Some(at) if outside => {
+        Some(at) if steps_outside => {
             let halves = Rect::from_min_size(at.min, vec2(STEP_W, at.height()));
-            stepped = step_halves(ui, halves, id, label, step.unwrap_or(1.0), enabled);
+            // The value is in points for a length, whose step is in the shown unit.
+            let by = match quantity {
+                Quantity::Length(unit) => step.map_or(crate::widgets::NumKind::Measure(unit).step(), |s| s * unit.points()),
+                _ => step.unwrap_or(1.0),
+            };
+            stepped = step_halves(ui, halves, id, label, by, enabled);
             Some(Rect::from_min_max(egui::pos2(halves.max.x, at.min.y), at.max))
         }
         at => at,
     };
-    let arrows = if outside && at.is_some() { StepArrows::Hidden } else { StepArrows::Leading };
+    let arrows = if steps_outside && at.is_some() { StepArrows::Hidden } else { StepArrows::Leading };
     let mut field = field.id(id).enabled(enabled).derived(derived).step_arrows(arrows);
     if let Some(owner) = edit_target {
         field = field.edit_target(owner);
