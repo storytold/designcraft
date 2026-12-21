@@ -94,8 +94,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Select All", "Markera allt"),
     ("Deselect All", "Avmarkera alla"),
     ("Find/Change…", "Sök/ändra…"),
-    ("Load Selected Glyph In Find", "Läs in markerat tecken i Sök"),
-    ("Load Glyph In Find", "Läs in tecknet i Sök"),
     ("Find/Change", "Sök/ändra"),
     ("Check Spelling…", "Kontrollera stavning…"),
     ("Preferences…", "Inställningar…"),
