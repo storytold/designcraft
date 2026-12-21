@@ -79,7 +79,9 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
     fn retain_docs(&mut self, live: &[DocKey]) {
         self.kept.retain(|(doc, ..)| live.contains(doc));
         if self.doc.is_some_and(|doc| !live.contains(&doc)) {
-            *self = Self::default();
+            self.doc = None;
+            self.selection = Selection::default();
+            self.order.clear();
         }
     }
 
@@ -553,5 +555,10 @@ mod tests {
         list.settle(|_| true);
         assert!(list.of(A).contains(&"b"), "a pick in another document leaves this one's");
         assert!(list.of(B).contains(&"x"), "and each document keeps its own");
+
+        // Closing the shown document forgets its picks and keeps the open one's.
+        list.retain_docs(&[A]);
+        assert!(list.keys_of(Some(B)).is_empty(), "a closed document's picks go");
+        assert!(list.of(A).contains(&"b"), "an open document's picks stay");
     }
 }
