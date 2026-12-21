@@ -7,6 +7,8 @@ use super::{DesignApp, Item};
 pub enum ContextMenu {
     /// The selected objects.
     Object,
+    /// A graphic anchored in text.
+    AnchoredImage,
     /// The text being edited with the Type tool.
     Text,
     /// The page or pasteboard, where nothing was hit.
@@ -115,6 +117,7 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
             }
             v
         }
+        ContextMenu::AnchoredImage => vec!["ui:fit.contentProportionally", "ui:fit.frameToContent"],
         ContextMenu::Text => CONTEXT_TEXT.to_vec(),
         ContextMenu::Canvas => CONTEXT_CANVAS.to_vec(),
     }
@@ -162,6 +165,7 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
         &lang,
         match kind {
             ContextMenu::Object => "Object",
+            ContextMenu::AnchoredImage => "Image",
             ContextMenu::Text => "Type",
             ContextMenu::Canvas => "View",
         },

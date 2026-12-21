@@ -378,6 +378,56 @@ pub(super) fn fit_graphic(s: &mut Session, anchor: AnchoredSel) -> Result<Value>
     })
 }
 
+/// Close the frame around the part of its graphic already showing.
+pub(super) fn fit_frame_to_graphic(s: &mut Session, anchor: AnchoredSel, width: bool, height: bool) -> Result<Value> {
+    use designcraft_geom::{Rect, Shape, pathfinder, shapes};
+
+    const CMD: &str = "object.fit";
+    check_unlocked(s, anchor.story, anchor.index, CMD)?;
+    let object =
+        s.doc()?.doc.story(anchor.story).and_then(|story| story.objects.get(anchor.index)).ok_or_else(|| bad(CMD, "no such anchored object"))?;
+    let item = &object.item;
+    let graphic = item.graphic().ok_or_else(|| bad(CMD, "the anchored object is not a graphic"))?;
+    let frame = item.inner_bounds();
+    let Some(mut shown) = graphic.shown_bounds(frame) else { return super::ok() };
+    if let Some((clip, false)) = graphic.clip_region() {
+        shown = shown.intersect(clip.bounding_box());
+    }
+    if !shown.is_finite() || shown.width() <= 0.0 || shown.height() <= 0.0 {
+        return super::ok();
+    }
+    let target = Rect::new(
+        if width { shown.x0 } else { frame.x0 },
+        if height { shown.y0 } else { frame.y0 },
+        if width { shown.x1 } else { frame.x1 },
+        if height { shown.y1 } else { frame.y1 },
+    );
+    let unchanged = (target.origin() - frame.origin()).hypot() < 1e-8
+        && (designcraft_geom::Point::new(target.x1, target.y1) - designcraft_geom::Point::new(frame.x1, frame.y1)).hypot() < 1e-8;
+    if unchanged {
+        return super::ok();
+    }
+
+    let trim = shapes::rectangle(target);
+    let path = if item.path == shapes::rectangle(frame) {
+        trim
+    } else {
+        let Some(path) = pathfinder::combine(pathfinder::Op::Intersect, &[item.path.clone(), trim]) else { return super::ok() };
+        path
+    };
+    s.edit(|d, _| {
+        let story = d.story_mut(anchor.story).ok_or(designcraft_doc::DocError::NoStory(anchor.story))?;
+        let object = story.objects.get_mut(anchor.index).ok_or_else(|| bad(CMD, "no such anchored object"))?;
+        let item = &mut Arc::make_mut(object).item;
+        item.path = path;
+        // Match a manual anchored resize: composition uses the frame's new top-left.
+        let bounds = item.bounds();
+        item.xf = Affine::translate((-bounds.x0, -bounds.y0)) * item.xf;
+        story.rev = story.rev.wrapping_add(1);
+        super::ok()
+    })
+}
+
 /// `{story, index}`, else the selected anchored object, else the one at (or just before) the text
 /// insertion point.
 fn object_ref(s: &Session, p: &Value, cmd: &str) -> Result<(StoryId, usize)> {
