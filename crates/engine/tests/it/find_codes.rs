@@ -485,3 +485,15 @@ fn text_a_change_puts_beside_a_table_anchor_starts_a_paragraph() {
         assert!(st.tables.len() == 1 && st.text.contains('x'), "{find}: {:?}", st.text);
     }
 }
+
+/// A Change that deletes a table and the returns on both sides of it joins the text around it:
+/// no return is kept for an anchor that the same Change deletes.
+#[test]
+fn a_change_that_deletes_a_table_and_its_returns_joins_the_text() {
+    let (mut s, sid) = body_with_marker("table");
+    let r = s.execute("find.change", &json!({"find": r"\x{E009}|\r", "grep": true, "change": ""})).unwrap();
+    assert_eq!(r["count"], 3, "{r}");
+    let st = story(&s, sid);
+    assert!(st.tables.is_empty() && !st.text.contains('\n'), "{:?}", st.text);
+    s.doc().unwrap().doc.check().unwrap();
+}

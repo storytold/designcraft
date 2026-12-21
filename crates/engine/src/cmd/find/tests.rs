@@ -1239,3 +1239,19 @@ fn change_refuses_params_of_the_wrong_type() {
         .execute("find.change", &json!({"find": "cat", "change": "dog", "wholeWord": true, "caseSensitive": true, "story": sid.0, "scope": "story"}));
     assert_eq!(r.unwrap()["count"], 1);
 }
+
+/// The Change All limit counts the returns a table anchor next to a replacement may get.
+#[test]
+fn the_change_budget_counts_returns_beside_table_anchors() {
+    let a = designcraft_doc::TABLE_ANCHOR;
+    let text = format!("A\n{a}\nB");
+    let after_anchor = 2 + a.len_utf8();
+    // Text put in right after the anchor gets a return before it: two bytes, not one.
+    let edits = vec![(after_anchor..after_anchor, "y".to_string())];
+    assert!(super::check_normalized_budget(&text, &edits, 1).is_err());
+    assert!(super::check_normalized_budget(&text, &edits, 2).is_ok());
+    // A kept anchor with text before it: the anchor, the text and a return.
+    let kept = format!("x{a}");
+    let edits = vec![(2..after_anchor, kept.clone())];
+    assert!(super::check_normalized_budget(&text, &edits, kept.len()).is_err());
+}

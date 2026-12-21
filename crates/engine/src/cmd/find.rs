@@ -445,14 +445,21 @@ fn normalized_break_len(text: &str, next: Option<char>) -> usize {
 
 /// Refuse a sorted, non-overlapping batch of replacements for `story_text` whose post-normalization
 /// byte count would exceed `max_bytes`, before mutating the story. Returns the total byte count.
+/// It counts the returns that end a paragraph after each break, and the most returns
+/// [`isolate_table_anchors`] can add: one on each side of every table anchor in the new text or
+/// right beside the replaced range.
 fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], max_bytes: usize) -> Result<usize> {
+    use designcraft_doc::TABLE_ANCHOR;
     let mut total = 0usize;
     let mut tail_start = story_text.len();
     let mut tail_first = None;
     for (range, new) in edits.iter().rev() {
         let next = if range.end < tail_start { story_text.get(range.end..tail_start).and_then(|t| t.chars().next()) } else { tail_first };
+        let prev = story_text.get(..range.start).and_then(|t| t.chars().next_back());
+        let beside = usize::from(prev == Some(TABLE_ANCHOR)) + usize::from(next == Some(TABLE_ANCHOR));
+        let returns = new.matches(TABLE_ANCHOR).count().saturating_mul(2).saturating_add(beside);
         let len = if new.contains(designcraft_doc::is_break_char) { normalized_break_len(new, next) } else { new.len() };
-        total = total.saturating_add(len);
+        total = total.saturating_add(len).saturating_add(returns);
         if total > max_bytes {
             return Err(over_budget("the replacements", max_bytes));
         }
@@ -925,6 +932,26 @@ fn isolate_table_anchors(new: &str, prev: Option<char>, next: Option<char>, clip
     out
 }
 
+/// For each of the sorted, non-overlapping `edits` of `text`, the character just before its
+/// range once all of them are made. Edits are made back to front, so the story still holds the
+/// old character there; an edit that ends where this one starts decides it instead: its last
+/// character, the end of a formatted clipboard copy (`clip`) at its end, or, when it puts in
+/// nothing, the character before it.
+fn chars_before(text: &str, edits: &[(Range<usize>, String)], clips: &[Vec<usize>], clip: Option<&str>) -> Vec<Option<char>> {
+    let mut out = Vec::with_capacity(edits.len());
+    let mut last: Option<(usize, Option<char>)> = None;
+    for (k, (range, new)) in edits.iter().enumerate() {
+        let before = match last {
+            Some((end, c)) if end == range.start => c,
+            _ => text.get(..range.start).and_then(|t| t.chars().next_back()),
+        };
+        out.push(before);
+        let clip_end = clip.and_then(|c| c.chars().next_back()).filter(|_| clips.get(k).is_some_and(|at| at.contains(&new.len())));
+        last = Some((range.end, clip_end.or_else(|| new.chars().next_back()).or(before)));
+    }
+    out
+}
+
 /// `e` with its kept markers' offsets moved from its target's text (which starts at byte `start`
 /// of the story) to the story's.
 fn in_story(mut e: Expanded, start: usize) -> Expanded {
@@ -1319,6 +1346,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // The length each edit's new text ends up with, clipboard copies included.
             let mut new_lens = vec![0usize; edits.len()];
+            let prevs = chars_before(&st.text, &edits, &clips, clip_text);
             for (k, (((range, new), clip_at), kept)) in edits.iter_mut().zip(clips.iter_mut()).zip(keeps.iter_mut()).enumerate().rev() {
                 let changed = if format_only {
                     range.clone()
@@ -1327,7 +1355,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     if new.contains(designcraft_doc::is_break_char) {
                         *new = end_paragraphs(new, next, clip_at, kept);
                     }
-                    let prev = st.text.get(..range.start).and_then(|t| t.chars().next_back());
+                    let prev = prevs.get(k).copied().flatten();
                     if !kept.is_empty() || prev == Some(designcraft_doc::TABLE_ANCHOR) || next == Some(designcraft_doc::TABLE_ANCHOR) {
                         *new = isolate_table_anchors(new, prev, next, clip_text, clip_at, kept);
                     }
