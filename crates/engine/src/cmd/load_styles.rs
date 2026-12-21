@@ -247,7 +247,13 @@ fn char_swatches(c: &CharAttrs) -> impl Iterator<Item = &String> {
 }
 
 fn para_swatches(p: &ParaAttrs) -> impl Iterator<Item = &String> {
-    p.rule_above.iter().chain(&p.rule_below).flat_map(|r| [&r.color, &r.gap_color]).chain(&p.shading_color).chain(&p.border_color)
+    p.rule_above
+        .iter()
+        .chain(&p.rule_below)
+        .flat_map(|r| [&r.color, &r.gap_color])
+        .chain(&p.shading_color)
+        .chain(&p.border_color)
+        .chain(&p.border_gap_color)
 }
 
 /// The stroke style of the document a stroke type names, if it names one.
