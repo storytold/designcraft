@@ -242,7 +242,7 @@ mod framework {
             .map(|&(menu, ref entries)| {
                 let label = crate::i18n::tr(&lang, menu).to_owned();
                 MenuTitle::new(label, move |ui: &mut egui::Ui| {
-                    let hidden = rows(app, ui, &entries, menu, asks);
+                    let hidden = rows(app, ui, entries, menu, asks);
                     if hidden > 0 && !app.ui.show_full_menus {
                         Divider::horizontal().show(ui);
                         if MenuItem::new(crate::i18n::tr(&app.ui.language, "Show All Menu Items").to_owned()).id_salt("show_all").show(ui).ran {
