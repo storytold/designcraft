@@ -235,10 +235,11 @@ fn is_stroke(a: CellAttr) -> bool {
 }
 
 /// The stroke attributes `edge` sets go back to `blank`'s on edge `i` of `cell`. The cell's other
-/// attributes on the edge stay, and the edge stays formatted while any of them differ from `blank`'s.
-fn reset_edge(edge: &CellStrokeAttrs, cell: &mut Cell, i: usize, blank: &Cell) {
+/// attributes on the edge stay, and the edge stays formatted while any of them differ from `blank`'s,
+/// or while `own` (the cell keeps a value of its own on the edge, even one equal to `blank`'s).
+fn reset_edge(edge: &CellStrokeAttrs, cell: &mut Cell, i: usize, blank: &Cell, own: bool) {
     edge.taken_from(&blank.strokes[i]).apply_to(&mut cell.strokes[i]);
-    if same_stroke(&cell.strokes[i], &blank.strokes[i]) {
+    if !own && same_stroke(&cell.strokes[i], &blank.strokes[i]) {
         cell.border_overrides[i] = blank.border_overrides[i];
         cell.stroke_defined[i] = blank.stroke_defined[i];
         cell.stroke_priorities[i] = blank.stroke_priorities[i];
@@ -589,7 +590,7 @@ impl CellStyle {
                 CellAttr::FirstBaseline => cell.first_baseline = blank.first_baseline,
                 CellAttr::FirstBaselineMin => cell.first_baseline_min = blank.first_baseline_min,
                 CellAttr::StrokeTop | CellAttr::StrokeLeft | CellAttr::StrokeBottom | CellAttr::StrokeRight => {
-                    reset_edge(&self.edge(a.side()), cell, a.side(), &blank);
+                    reset_edge(&self.edge(a.side()), cell, a.side(), &blank, false);
                 }
                 CellAttr::ParagraphStyle => {}
             }
@@ -601,7 +602,8 @@ impl CellStyle {
     /// the value the chain gave it; the cell keeps its style name. Overrides count against the
     /// chain's winning values before anything is reset, so a lower style whose value equals the
     /// cell's own doesn't reset what the cell set over a higher one. A stroke edge goes field by
-    /// field: the fields the cell overrides stay and the edge's other fields the chain sets reset.
+    /// field: the fields the cell overrides stay, and keep the edge against the table border, and
+    /// the edge's other fields the chain sets reset.
     pub fn reset_chain(chain: &[CellStyle], cell: &mut Cell) {
         let mut effective = CellStyle::default();
         for style in chain {
@@ -626,7 +628,7 @@ impl CellStyle {
             for (i, kept) in kept.iter().enumerate() {
                 let edge = style.edge(i).without(kept);
                 if !edge.is_empty() {
-                    reset_edge(&edge, cell, i, &blank);
+                    reset_edge(&edge, cell, i, &blank, !kept.is_empty());
                 }
             }
         }
