@@ -38,8 +38,6 @@ pub(crate) const INSERT_TRACKS: Form = Form::new(insert_tracks).width(380.0);
 pub(crate) const INSERT_ROWS_ID: &str = "insertRows";
 /// The Insert Columns dialog's id.
 pub(crate) const INSERT_COLUMNS_ID: &str = "insertColumns";
-/// The most rows or columns one insert adds (`table.insertRow`'s and `table.insertColumn`'s `count`).
-const MAX_INSERTED_TRACKS: f64 = 1000.0;
 
 /// The names of the document's table styles.
 fn table_styles(app: &DesignApp) -> Vec<String> {
@@ -289,7 +287,9 @@ fn insert_tracks(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
     Stack::new().id_salt(("insert_tracks_form", rows)).fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).id_salt(("insert_tracks_fields", rows)).show(ui, |ui, _| {
             Field::new(number.clone()).id_salt(("insert_tracks_count", rows)).show(ui, |ui, _| {
-                count_field(ui, d, "count", &number, 1.0, MAX_INSERTED_TRACKS);
+                // `table.insertRow` and `table.insertColumn` take a `count` up to the table's limit on that axis.
+                let limit = if rows { designcraft_doc::MAX_TABLE_ROWS } else { designcraft_doc::MAX_TABLE_COLS };
+                count_field(ui, d, "count", &number, 1.0, limit as f64);
             });
             Field::new(insert.clone()).id_salt(("insert_tracks_where", rows)).show(ui, |ui, _| {
                 let before = d.s("where");
