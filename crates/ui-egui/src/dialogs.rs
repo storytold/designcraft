@@ -3104,8 +3104,6 @@ fn text_frame_targets(app: &DesignApp, d: &Dialog) -> Result<Option<Value>, &'st
 /// In a native batch's `pdfImport` dialog: the paths chosen after its PDF, placed once it is confirmed.
 pub(crate) const PDF_IMPORT_REST: &str = "rest";
 
-/// File › Document Setup, filled from the document.
-/// The active document's ruler unit (picas without a document).
 /// The Preferences dialog over `fields`. A bare number in one of its measures is read in the horizontal unit it opens
 /// with: the draft's `horizontalUnits`, else the document's, else the one new documents start with.
 pub(crate) fn preferences_dialog(app: &DesignApp, fields: Value) -> Dialog {
@@ -3119,6 +3117,8 @@ pub(crate) fn preferences_dialog(app: &DesignApp, fields: Value) -> Dialog {
     d
 }
 
+/// File › Document Setup, filled from the document.
+/// The active document's ruler unit (picas without a document).
 fn doc_unit(app: &DesignApp) -> Unit {
     app.session.active().map(|s| s.doc.settings.horizontal_units).unwrap_or(Unit::Picas)
 }
