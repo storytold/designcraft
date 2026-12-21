@@ -703,6 +703,24 @@ fn preferences_form_with_no_document_sets_the_grids_and_guide_colours_of_new_doc
     assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "the new document starts with them");
 }
 
+/// With no document open and inch rulers for new documents, a bare number typed into a Grids measure is read in
+/// inches, the unit the page shows its measures in.
+#[test]
+fn preferences_with_no_document_read_a_bare_measure_in_the_default_unit() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("prefs.set", json!({"defaultUnits": {"horizontalUnits": "inches"}})).unwrap();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grid.horizontal".into(), json!("2"));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.horizontal, 2.0 * 72.0, "2 in, not 2 pc");
+}
+
 /// A no-document Preferences draft that names only some fields (as `ui.dialog.open` makes one) saves those and keeps
 /// the other saved new-document defaults: a Subdivisions change keeps a saved grid colour, and a Start change alone is
 /// taken without the Relative To it doesn't name.

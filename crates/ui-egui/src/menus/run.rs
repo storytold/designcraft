@@ -933,7 +933,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             f.insert("section".into(), json!(section));
             // A Preferences dialog this replaces is neither cancelled nor accepted: its unsaved theme pick goes.
             app.appearance.drop_draft();
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", Value::Object(f)));
+            app.ui.dialog = Some(crate::dialogs::preferences_dialog(app, Value::Object(f)));
             Ok(Value::Null)
         }
         _ => return None,

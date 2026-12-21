@@ -420,8 +420,8 @@ struct WebShell {
     prefs_sync: PrefsSync,
     /// Writes the interface preferences to local storage when they change.
     ui_sync: PrefsSync,
-    /// The stored interface preferences couldn't be read in full: the first check after a drawn pass takes the
-    /// interface as it is for what is stored, without writing it.
+    /// The stored interface preferences couldn't be read in full: the first pass after one has drawn, with no
+    /// Preferences window open, takes the interface as it is for what is stored, without writing it.
     ui_baseline_due: bool,
     /// A UI pass has run.
     drawn: bool,
@@ -470,6 +470,15 @@ impl eframe::App for WebShell {
             self.app.status(error);
         }
         let _ = graphics.run_if_healthy(|| self.app.logic(ctx));
+        // The baseline is taken in the first pass after one has drawn, before a Preferences window opened later can
+        // put its live preview into it.
+        let previewing = self.app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences");
+        if self.ui_baseline_due && self.drawn && !previewing {
+            self.ui_baseline_due = false;
+            if let Some(json) = self.ui_sync.changed(&self.app.ui) {
+                self.ui_sync.stored(json);
+            }
+        }
         // Changed preferences go to local storage, so they survive a reload.
         let now = ctx.input(|i| i.time);
         if let Some(wait) = self.prefs_sync.wait(now) {
@@ -492,11 +501,10 @@ impl eframe::App for WebShell {
             // what OK kept.
             let previewing = self.app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences");
             if !previewing
-                && (self.drawn || !self.ui_baseline_due)
+                && !self.ui_baseline_due
                 && let Some(json) = self.ui_sync.changed(&self.app.ui)
             {
-                // The baseline is counted as stored without a write.
-                if std::mem::take(&mut self.ui_baseline_due) || write_local(prefs_store::UI_KEY, &json, "interface preferences") {
+                if write_local(prefs_store::UI_KEY, &json, "interface preferences") {
                     self.ui_sync.stored(json);
                 } else {
                     pending = true;
