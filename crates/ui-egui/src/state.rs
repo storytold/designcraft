@@ -452,6 +452,8 @@ pub struct UiState {
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
     pub special_characters_grid: bool,
+    /// Order of the Glyphs panel's grid (Unicode, GID, CID or glyph name).
+    pub glyphs_sort: panels::glyphs::GlyphSort,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -716,6 +718,7 @@ impl Default for UiState {
             pages_selection: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
+            glyphs_sort: Default::default(),
             color_settings: None,
             color_profiles: Vec::new(),
             proof_colors: false,

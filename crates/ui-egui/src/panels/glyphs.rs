@@ -11,13 +11,89 @@ const CELL: f32 = 30.0;
 /// Characters shown at most (the rest via the search field).
 const MAX: usize = 1200;
 
+/// The command that switches the Glyphs panel's sort order: `{sort: "unicode" | "gid" | "cid" | "name"}`.
+pub const SORT_COMMAND: &str = "window.glyphsSort";
+
+/// Order of the Glyphs panel's grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GlyphSort {
+    /// By Unicode code point (the default).
+    #[default]
+    Unicode,
+    /// By Glyph ID (font glyph order).
+    Gid,
+    /// By Character ID for CID-keyed fonts (falls back to GID order on non-CID fonts).
+    Cid,
+    /// Alphabetically by glyph name (PostScript name from `post`/CFF, else Unicode character name).
+    Name,
+}
+
+impl GlyphSort {
+    pub const ALL: [GlyphSort; 4] = [GlyphSort::Unicode, GlyphSort::Gid, GlyphSort::Cid, GlyphSort::Name];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            GlyphSort::Unicode => "unicode",
+            GlyphSort::Gid => "gid",
+            GlyphSort::Cid => "cid",
+            GlyphSort::Name => "name",
+        }
+    }
+
+    pub fn from_params(params: &serde_json::Value) -> Option<Self> {
+        match params.get("sort").and_then(serde_json::Value::as_str)? {
+            "unicode" => Some(GlyphSort::Unicode),
+            "gid" => Some(GlyphSort::Gid),
+            "cid" => Some(GlyphSort::Cid),
+            "name" => Some(GlyphSort::Name),
+            _ => None,
+        }
+    }
+
+    const fn menu_label(self) -> &'static str {
+        match self {
+            GlyphSort::Unicode => "By Unicode",
+            GlyphSort::Gid => "By GID",
+            GlyphSort::Cid => "By CID",
+            GlyphSort::Name => "By Glyph Name",
+        }
+    }
+}
+
+/// The panel menu's rows: a Sort Glyphs submenu with radio rows for each [`GlyphSort`].
+pub fn menu_rows(lang: &str) -> Vec<craft_ui_widgets::menu::PanelRow> {
+    use craft_keymap::CommandRef;
+    use craft_ui_widgets::menu::PanelRow;
+    let items: Vec<PanelRow> =
+        GlyphSort::ALL.into_iter().map(|sort| PanelRow::Command(CommandRef::with_params(SORT_COMMAND, json!({ "sort": sort.as_str() })))).collect();
+    vec![PanelRow::Submenu(crate::i18n::tr(lang, "Sort Glyphs").into(), items)]
+}
+
+/// The command definitions for the framework board, labelled in `lang`.
+pub fn sort_defs(lang: &str) -> Vec<craft_keymap::CommandDef> {
+    use craft_keymap::{CommandDef, CommandKind, CommandRef, Dispatch, Scope};
+    GlyphSort::ALL
+        .into_iter()
+        .map(|sort| {
+            CommandDef::new(
+                CommandRef::with_params(SORT_COMMAND, json!({ "sort": sort.as_str() })),
+                crate::i18n::tr(lang, sort.menu_label()),
+                Scope::app(),
+            )
+            .with_kind(CommandKind::Radio { group: Some("glyphsSort".into()) })
+            .with_dispatch(Dispatch::App)
+        })
+        .collect()
+}
+
 #[derive(Clone, Default)]
 struct State {
     family: String,
     style: String,
     query: String,
     recent: Vec<char>,
-    /// The character last clicked: the info line shows its name and code point.
+    /// The character last clicked: the info line shows its name, code point, and GID/CID.
     selected: Option<char>,
 }
 
@@ -46,12 +122,43 @@ pub(crate) fn glyph_name(c: char) -> String {
     out
 }
 
-/// "Name — U+0041" for the tooltip and the info line (the code point alone when the character has no name).
-fn glyph_label(language: &str, c: char) -> String {
-    match glyph_name(c) {
-        n if n.is_empty() => format!("U+{:04X}", u32::from(c)),
-        n => crate::i18n::tr(language, "{name} — U+{code}").replace("{name}", &n).replace("{code}", &format!("{:04X}", u32::from(c))),
+/// "Name — U+0041 · GID 36 [· CID 34] [· ps_name]" for tooltips and the info line. Uses the font's
+/// PostScript glyph name as the title when the character has no Unicode name (e.g. PUA).
+fn glyph_label(language: &str, c: char, gid: Option<u32>, cid: Option<u16>, ps_name: Option<&str>) -> String {
+    let unicode_name = glyph_name(c);
+    let ps = ps_name.filter(|s| !s.is_empty());
+    let (title, extra_ps) = if !unicode_name.is_empty() {
+        (unicode_name, ps)
+    } else if let Some(ps) = ps {
+        (ps.to_owned(), None)
+    } else {
+        (String::new(), None)
+    };
+    let mut out = if title.is_empty() {
+        format!("U+{:04X}", u32::from(c))
+    } else {
+        crate::i18n::tr(language, "{name} — U+{code}").replace("{name}", &title).replace("{code}", &format!("{:04X}", u32::from(c)))
+    };
+    if let Some(gid) = gid {
+        out.push_str(" · ");
+        out.push_str(&crate::i18n::tr(language, "GID {gid}").replace("{gid}", &gid.to_string()));
     }
+    if let Some(cid) = cid {
+        out.push_str(" · ");
+        out.push_str(&crate::i18n::tr(language, "CID {cid}").replace("{cid}", &cid.to_string()));
+    }
+    if let Some(ps) = extra_ps {
+        out.push_str(" · ");
+        out.push_str(ps);
+    }
+    out
+}
+
+fn glyph_label_for_face(language: &str, face: &designcraft_fonts::FontFace, c: char) -> String {
+    let gid = face.covers(c).then(|| face.glyph_for(c));
+    let cid = gid.and_then(|g| face.glyph_cid(g));
+    let ps = gid.and_then(|g| face.glyph_name(g));
+    glyph_label(language, c, gid, cid, ps.as_deref())
 }
 
 // Only this panel's style, query and recent action faces. The exported grid and shared family
@@ -88,14 +195,14 @@ fn recent_name(language: &str, c: char) -> String {
     format!("{}: {c} (U+{:04X})", crate::i18n::tr(language, "Insert"), u32::from(c))
 }
 
-fn panel_recent(ui: &mut egui::Ui, language: &str, target: &Option<String>, c: char) -> bool {
+fn panel_recent(ui: &mut egui::Ui, language: &str, face: &designcraft_fonts::FontFace, target: &Option<String>, c: char) -> bool {
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::contract::{Props as _, Show as _};
 
     Button::new(recent_name(language, c))
         .painted(c.to_string())
-        .tooltip(glyph_label(language, c))
+        .tooltip(glyph_label_for_face(language, face, c))
         .id_salt(("glyph_recent", target, c))
         .size(ControlSize::Sm)
         .show(ui)
@@ -122,6 +229,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
     let mut st: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     default_font(app, &mut st);
     let lang = app.ui.language.clone();
+    let sort = app.ui.glyphs_sort;
     let (db, scope) = (super::fonts(app), super::font_scope(app));
     let mut insert: Option<char> = None;
     let mut count = 0;
@@ -135,29 +243,39 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
         });
         panel_query(ui, &lang, &mut st.query);
         let q = st.query.trim().to_string();
+        let face_ref = db.face(&st.family, &st.style);
         if !st.recent.is_empty() {
             Row::new().id_salt("glyph_recent").wrap(true).show(ui, |ui, _| {
                 Text::new(crate::i18n::tr(&lang, "Recently Used").to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 for c in st.recent.clone() {
-                    if panel_recent(ui, &lang, &target, c) {
+                    if panel_recent(ui, &lang, &face_ref, &target, c) {
                         insert = Some(c);
                         st.selected = Some(c);
                     }
                 }
             });
         }
-        let face = FaceQuery { family: &st.family, style: &st.style, query: &q };
+        let face = FaceQuery { family: &st.family, style: &st.style, query: &q, sort };
         let (picked, shown) = framework_grid(ui, &lang, &db, scope, face, 320.0);
         insert = insert.or(picked);
         count = shown;
         if picked.is_some() {
             st.selected = picked;
         }
-        let info =
-            st.selected.map_or_else(|| crate::i18n::tr(&lang, "Click a glyph to see its name and code point").to_owned(), |c| glyph_label(&lang, c));
+        let info = st.selected.map_or_else(
+            || crate::i18n::tr(&lang, "Click a glyph to see its name, code point, and GID/CID").to_owned(),
+            |c| glyph_label_for_face(&lang, &face_ref, c),
+        );
         let info = Text::new(info).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
         // A change of the selected glyph is announced.
         ui.ctx().accesskit_node_builder(info.id, |b| b.set_live(egui::accesskit::Live::Polite));
+        if sort == GlyphSort::Cid && !face_ref.is_cid_keyed() {
+            Text::new(crate::i18n::tr(&lang, "Not a CID-keyed font — showing GID order").to_owned())
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
         Text::new(crate::i18n::tr(&lang, "{count} glyphs — click to insert at the text cursor").replace("{count}", &shown.to_string()))
             .role(TypeRole::Caption)
             .shade(Shade::Muted)
@@ -192,6 +310,98 @@ fn default_font(app: &mut DesignApp, st: &mut State) {
     }
 }
 
+/// Compare glyph names by `(is_empty, ascii_lowercase, exact)` without allocating.
+fn cmp_glyph_name(a: &str, b: &str) -> std::cmp::Ordering {
+    if std::ptr::eq(a.as_ptr(), b.as_ptr()) && a.len() == b.len() {
+        return std::cmp::Ordering::Equal;
+    }
+    a.is_empty()
+        .cmp(&b.is_empty())
+        .then_with(|| a.bytes().map(|x| x.to_ascii_lowercase()).cmp(b.bytes().map(|x| x.to_ascii_lowercase())))
+        .then_with(|| a.cmp(b))
+}
+
+/// Characters of `face` matching `query`, ordered by `sort` and capped at [`MAX`].
+pub(crate) fn sorted_chars(face: &designcraft_fonts::FontFace, query: &str, sort: GlyphSort) -> Vec<char> {
+    let q = query.trim();
+    let code = q.strip_prefix("U+").or_else(|| q.strip_prefix("u+")).and_then(|h| u32::from_str_radix(h, 16).ok());
+    let q_upper = (!q.is_empty()).then(|| q.to_ascii_uppercase());
+    let mut entries: Vec<(char, u32)> = face
+        .chars()
+        .into_iter()
+        .filter(|&(c, _)| {
+            !c.is_control() && q_upper.as_ref().is_none_or(|qu| Some(c as u32) == code || q.contains(c) || format!("{:04X}", c as u32).contains(qu))
+        })
+        .collect();
+    match sort {
+        GlyphSort::Unicode => {}
+        GlyphSort::Gid => entries.sort_unstable_by_key(|&(c, gid)| (gid, c)),
+        GlyphSort::Cid => {
+            if let Some(cids) = face.glyph_cids() {
+                entries.sort_unstable_by_key(|&(c, gid)| {
+                    let cid = cids.get(gid as usize).copied().flatten();
+                    (cid.is_none(), cid.unwrap_or(u16::MAX), gid, c)
+                });
+            } else {
+                entries.sort_unstable_by_key(|&(c, gid)| (gid, c));
+            }
+        }
+        GlyphSort::Name => {
+            use std::borrow::Cow;
+            use std::collections::BinaryHeap;
+
+            struct NameKey<'a> {
+                name: Cow<'a, str>,
+                gid: u32,
+                ch: char,
+            }
+            impl PartialEq for NameKey<'_> {
+                fn eq(&self, other: &Self) -> bool {
+                    self.cmp(other) == std::cmp::Ordering::Equal
+                }
+            }
+            impl Eq for NameKey<'_> {}
+            impl PartialOrd for NameKey<'_> {
+                fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                    Some(self.cmp(other))
+                }
+            }
+            impl Ord for NameKey<'_> {
+                fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                    cmp_glyph_name(&self.name, &other.name).then_with(|| (self.gid, self.ch).cmp(&(other.gid, other.ch)))
+                }
+            }
+
+            let ps_names = face.glyph_names();
+            // Keep only the smallest MAX keys in memory so large fonts never retain a full name table.
+            let mut heap: BinaryHeap<NameKey<'_>> = BinaryHeap::with_capacity(MAX.min(entries.len()));
+            for (ch, gid) in entries {
+                let name = match ps_names.get(gid) {
+                    Some(ps) => Cow::Borrowed(ps),
+                    None => {
+                        // Once the heap holds MAX named entries, unnamed characters cannot displace them.
+                        if heap.len() == MAX && heap.peek().is_some_and(|top| !top.name.is_empty()) && unicode_names2::name(ch).is_none() {
+                            continue;
+                        }
+                        Cow::Owned(glyph_name(ch))
+                    }
+                };
+                let key = NameKey { name, gid, ch };
+                if heap.len() < MAX {
+                    heap.push(key);
+                } else if let Some(mut top) = heap.peek_mut()
+                    && key < *top
+                {
+                    *top = key;
+                }
+            }
+            return heap.into_sorted_vec().into_iter().map(|k| k.ch).collect();
+        }
+    }
+    entries.truncate(MAX);
+    entries.into_iter().map(|(c, _)| c).collect()
+}
+
 /// What a grid shows: the characters, their columns, and the one texture they are drawn into.
 struct GridModel {
     chars: Vec<char>,
@@ -199,19 +409,28 @@ struct GridModel {
     tex: egui::TextureHandle,
 }
 
-/// The characters of font `family` `style` matching `query`, in as many columns as fit `ui`, and their texture.
-fn grid_model(ui: &mut egui::Ui, db: &designcraft_fonts::ScopedFonts<'_>, scope: u32, family: &str, style: &str, query: &str) -> GridModel {
+/// The characters of font `family` `style` matching `query`, ordered by `sort`, in as many columns as fit `ui`, and their texture.
+fn grid_model(
+    ui: &mut egui::Ui,
+    db: &designcraft_fonts::ScopedFonts<'_>,
+    scope: u32,
+    family: &str,
+    style: &str,
+    query: &str,
+    sort: GlyphSort,
+) -> GridModel {
     let t = Tokens::get(ui.ctx());
     let face = db.face(family, style);
     let q = query.trim();
-    let code = q.strip_prefix("U+").or_else(|| q.strip_prefix("u+")).and_then(|h| u32::from_str_radix(h, 16).ok());
-    let mut chars: Vec<char> = face.chars().into_iter().map(|(c, _)| c).filter(|c| !c.is_control()).collect();
-    chars.sort();
-    chars.dedup();
-    if !q.is_empty() {
-        chars.retain(|c| Some(*c as u32) == code || q.contains(*c) || format!("{:04X}", *c as u32).contains(&q.to_ascii_uppercase()));
-    }
-    chars.truncate(MAX);
+    let chars_key = egui::Id::unique(("glyph_chars", face.id(), scope, sort, q));
+    let mut chars: Vec<char> = match ui.data(|d| d.get_temp::<std::sync::Arc<Vec<char>>>(chars_key)) {
+        Some(cached) => (*cached).clone(),
+        None => {
+            let computed = sorted_chars(&face, q, sort);
+            ui.data_mut(|d| d.insert_temp(chars_key, std::sync::Arc::new(computed.clone())));
+            computed
+        }
+    };
     // The scroll bar floats over the grid's right edge: leave it room.
     let scroll = &ui.spacing().scroll;
     let bar = scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin;
@@ -223,7 +442,7 @@ fn grid_model(ui: &mut egui::Ui, db: &designcraft_fonts::ScopedFonts<'_>, scope:
     let max_rows = (ui.ctx().input(|i| i.max_texture_side) as u32 / cell_px).max(1);
     chars.truncate((max_rows * cols) as usize);
     let ink = t.text_strong;
-    let key = egui::Id::unique(("glyph_grid", family, style, scope, q, cols, cell_px, ink.to_array()));
+    let key = egui::Id::unique(("glyph_grid", face.id(), scope, sort, q, cols, cell_px, ink.to_array()));
     let tex: egui::TextureHandle = match ui.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
         Some(t) => t,
         None => {
@@ -248,9 +467,10 @@ pub fn grid(
     face: FaceQuery<'_>,
     max_height: f32,
 ) -> (Option<char>, usize) {
-    let FaceQuery { family, style, query } = face;
+    let FaceQuery { family, style, query, sort } = face;
     let t = Tokens::get(ui.ctx());
-    let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
+    let font_face = db.face(family, style);
+    let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query, sort);
     let rows = (chars.len() as u32).div_ceil(cols);
     let mut picked = None;
     egui::ScrollArea::vertical().id_salt(("glyph_scroll", family, style)).max_height(max_height).show(ui, |ui| {
@@ -276,7 +496,7 @@ pub fn grid(
             let (cx, cy) = (((p.x - r.min.x) / CELL).floor(), ((p.y - r.min.y) / CELL).floor());
             let cr = egui::Rect::from_min_size(r.min + vec2(cx * CELL, cy * CELL), vec2(CELL, CELL));
             ui.painter().rect_stroke(cr, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(glyph_label(language, c));
+            resp.clone().on_hover_text(glyph_label_for_face(language, &font_face, c));
         }
         if resp.clicked()
             && let Some(c) = resp.interact_pointer_pos().and_then(cell_at)
@@ -287,12 +507,13 @@ pub fn grid(
     (picked, chars.len())
 }
 
-/// The face a glyph grid shows and the characters it keeps: the family and style, and the query the search holds.
+/// The face a glyph grid shows, the characters it keeps, and their sort order.
 #[derive(Clone, Copy)]
 pub struct FaceQuery<'a> {
     family: &'a str,
     style: &'a str,
     query: &'a str,
+    sort: GlyphSort,
 }
 
 /// The same grid as a framework component in a framework scroll area, for the panels that show the framework: the
@@ -308,17 +529,18 @@ pub(crate) fn framework_grid(
     use craft_ui_widgets::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
     use craft_ui_widgets::layout_components::Stack;
 
-    let FaceQuery { family, style, query } = face;
-    let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
+    let FaceQuery { family, style, query, sort } = face;
+    let font_face = db.face(family, style);
+    let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query, sort);
     let count = chars.len();
     let height = ((count as u32).div_ceil(cols) as f32 * CELL).min(max_height);
     let mut picked = None;
     Stack::new().id_salt(("glyph_scroll", family, style)).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
         let out = glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
-            .id_salt("glyph_grid")
+            .id_salt(("glyph_grid", sort))
             .show(ui);
         if let Some(c) = out.hovered {
-            out.response.clone().on_hover_text(glyph_label(language, c));
+            out.response.clone().on_hover_text(glyph_label_for_face(language, &font_face, c));
         }
         picked = picked.or(out.picked);
     });
@@ -506,6 +728,110 @@ mod tests {
             assert!(grid.right() <= panel.right() - bar + 0.5, "{width}: the grid {grid:?} runs under the scroll bar of {panel:?}");
             assert!(grid.right() > panel.right() - bar - CELL, "{width}: no column is left out ({grid:?})");
         }
+    }
+
+    #[test]
+    fn sorted_chars_distinguishes_unicode_gid_cid_and_glyph_name_orders() {
+        use designcraft_fonts::testing::{font_mapping, with_cid_cff, with_name_cff};
+
+        // Pick three source glyphs whose GIDs in the font_mapping base (Source Sans 3) are
+        // strictly increasing, then map characters in a different Unicode order so Unicode != GID
+        // != CID != Glyph Name.
+        let probe_db = designcraft_fonts::FontDb::with_font_dirs(vec![]);
+        probe_db.add_font(font_mapping("SortProbe", &[('A', 'A'), ('B', 'B'), ('C', 'C')]).unwrap());
+        let ss3 = probe_db.face("SortProbe", "Regular");
+        let (g_low, g_mid, g_high) = (ss3.glyph_for('A'), ss3.glyph_for('B'), ss3.glyph_for('C'));
+        assert!(g_low < g_mid && g_mid < g_high, "synthetic base GIDs are increasing");
+
+        // Unicode order: 'a' < 'b' < 'c'
+        // GID order:     'c' (g_low) < 'a' (g_mid) < 'b' (g_high)
+        let mapping = [('a', 'B'), ('b', 'C'), ('c', 'A')];
+        let name_bytes = with_name_cff(
+            &font_mapping("SortNameTest", &mapping).unwrap(),
+            // Name order: 'b' ("alpha") < 'c' ("middle") < 'a' ("zeta")
+            &[(g_low as u16, "middle"), (g_mid as u16, "zeta"), (g_high as u16, "alpha")],
+        )
+        .unwrap();
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![]);
+        db.add_font(name_bytes);
+        let name_face = db.face("SortNameTest", "Regular");
+        assert_eq!(sorted_chars(&name_face, "", GlyphSort::Unicode), vec!['a', 'b', 'c']);
+        assert_eq!(sorted_chars(&name_face, "", GlyphSort::Gid), vec!['c', 'a', 'b']);
+        assert_eq!(sorted_chars(&name_face, "", GlyphSort::Name), vec!['b', 'c', 'a']);
+        // Non-CID font falls back to GID order when CID sort is requested.
+        assert_eq!(sorted_chars(&name_face, "", GlyphSort::Cid), vec!['c', 'a', 'b']);
+
+        // CID-keyed font: CID order 'a' (100) < 'b' (200) < 'c' (300) differs from GID ('c', 'a', 'b').
+        let cid_bytes =
+            with_cid_cff(&font_mapping("SortCidTest", &mapping).unwrap(), &[(g_low as u16, 300), (g_mid as u16, 100), (g_high as u16, 200)]).unwrap();
+        db.add_font(cid_bytes);
+        let cid_face = db.face("SortCidTest", "Regular");
+        assert!(cid_face.is_cid_keyed());
+        assert_eq!(sorted_chars(&cid_face, "", GlyphSort::Unicode), vec!['a', 'b', 'c']);
+        assert_eq!(sorted_chars(&cid_face, "", GlyphSort::Gid), vec!['c', 'a', 'b']);
+        assert_eq!(sorted_chars(&cid_face, "", GlyphSort::Cid), vec!['a', 'b', 'c']);
+
+        // GID and CID appear in glyph_label_for_face; PostScript names appear on named fonts.
+        let named_label = glyph_label_for_face("", &name_face, 'b');
+        assert!(named_label.contains(&format!("GID {g_high}")), "missing GID in {named_label}");
+        assert!(named_label.contains("alpha"), "missing glyph name in {named_label}");
+        assert!(!named_label.contains("CID"), "non-CID font must not show CID: {named_label}");
+
+        let cid_label = glyph_label_for_face("", &cid_face, 'c');
+        assert!(cid_label.contains(&format!("GID {g_low}")), "missing GID in {cid_label}");
+        assert!(cid_label.contains("CID 300"), "missing CID in {cid_label}");
+    }
+
+    #[test]
+    fn bounded_name_sort_matches_full_sort_above_max() {
+        use designcraft_fonts::testing::font_mapping;
+
+        // Build > MAX chars sharing two GIDs ("Z" for early code points, "A" for late code points)
+        // so the heap must evict early entries and place late-code-point "A" glyphs first.
+        let mut mapping: Vec<(char, char)> = Vec::with_capacity(MAX + 20);
+        for i in 0..(MAX + 10) {
+            let c = char::from_u32(0xE000 + i as u32).unwrap();
+            mapping.push((c, 'Z'));
+        }
+        let early_names: Vec<char> = (0..10).map(|i| char::from_u32(0xF000 + i as u32).unwrap()).collect();
+        for &c in &early_names {
+            mapping.push((c, 'A'));
+        }
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![]);
+        db.add_font(font_mapping("BoundedNameTest", &mapping).unwrap());
+        let face = db.face("BoundedNameTest", "Regular");
+        let got = sorted_chars(&face, "", GlyphSort::Name);
+        assert_eq!(got.len(), MAX);
+        assert_eq!(&got[..early_names.len()], early_names.as_slice(), "late code points with earlier glyph names must sort first");
+
+        // Verify the bounded heap agrees exactly with a reference full sort on the bundled face.
+        let bundled = designcraft_fonts::FontDb::global().face(designcraft_fonts::DEFAULT_FAMILY, "Regular");
+        let mut reference: Vec<(bool, String, String, u32, char)> = bundled
+            .chars()
+            .into_iter()
+            .filter(|&(c, _)| !c.is_control())
+            .map(|(c, gid)| {
+                let name = bundled.glyph_name(gid).unwrap_or_else(|| glyph_name(c));
+                let lower = name.to_ascii_lowercase();
+                (name.is_empty(), lower, name, gid, c)
+            })
+            .collect();
+        reference.sort_unstable();
+        let expected: Vec<char> = reference.into_iter().take(MAX).map(|(_, _, _, _, c)| c).collect();
+        assert_eq!(sorted_chars(&bundled, "", GlyphSort::Name), expected);
+    }
+
+    #[test]
+    fn glyphs_sort_command_updates_state_and_rejects_unknown_value() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert_eq!(app.ui.glyphs_sort, GlyphSort::Unicode);
+        for (raw, expected) in [("gid", GlyphSort::Gid), ("cid", GlyphSort::Cid), ("name", GlyphSort::Name), ("unicode", GlyphSort::Unicode)] {
+            crate::menus::run_ui(&mut app, SORT_COMMAND, &json!({"sort": raw})).unwrap().unwrap();
+            assert_eq!(app.ui.glyphs_sort, expected);
+        }
+        let err = crate::menus::run_ui(&mut app, SORT_COMMAND, &json!({"sort": "bogus"})).unwrap();
+        assert!(err.is_err(), "unknown sort mode must be rejected");
+        assert_eq!(app.ui.glyphs_sort, GlyphSort::Unicode);
     }
 }
 
@@ -1352,6 +1678,31 @@ mod framework_actions_tests {
             assert!(calls(&h, start).is_empty());
             assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &before));
         }
+    }
+
+    #[test]
+    fn installed_info_line_shows_gid_and_cid_sort_notes_non_cid_font() {
+        let (app, _, _) = text_app();
+        let mut h = harness(app);
+        let face = super::super::fonts(&h.state().app).face(designcraft_fonts::DEFAULT_FAMILY, "Regular");
+        let gid = face.glyph_for('A');
+        grid_pick(&mut h, 'A');
+        let expected_gid = format!("GID {gid}");
+        assert!(
+            h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|v| v.contains(&expected_gid))).is_some(),
+            "info line must display {expected_gid} after clicking A"
+        );
+        let fallback_note = label(&h, "Not a CID-keyed font — showing GID order");
+        assert!(
+            h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(fallback_note.as_str())).is_none(),
+            "Unicode sort must not show the non-CID fallback note"
+        );
+        crate::menus::run_ui(&mut h.state_mut().app, SORT_COMMAND, &json!({"sort": "cid"})).unwrap().unwrap();
+        steps(&mut h, 2);
+        assert!(
+            h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(fallback_note.as_str())).is_some(),
+            "CID sort on a non-CID font must tell the user it is showing GID order"
+        );
     }
 }
 

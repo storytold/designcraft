@@ -85,7 +85,8 @@ impl DesignApp {
                 && APP_DISPATCHED.contains(&f.command.id.as_str())
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
             {
-                self.status_error("Special Characters", e);
+                let source = if f.command.id == crate::panels::glyphs::SORT_COMMAND { "Glyphs" } else { "Special Characters" };
+                self.status_error(source, e);
             }
         }
     }
@@ -367,22 +368,26 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
 }
 
 /// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command.
-const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND];
+const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND, crate::panels::glyphs::SORT_COMMAND];
 
-/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked.
-/// The same `Tracked` every frame while the view holds, so the framework reads the states again only when the view changes.
+/// Runs `with` on the state of the board's commands for this frame: the active Special Characters view and Glyphs
+/// sort order are checked. The same `Tracked` every frame while both hold, so the framework reads the states again
+/// only when either changes.
 fn with_framework_command_states<R>(
     ui: &crate::state::UiState,
     with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
 ) -> R {
+    use crate::panels::glyphs::GlyphSort;
     use craft_keymap::CommandRef;
     use craft_ui_widgets::contract::Tracked;
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
     use std::sync::{Mutex, PoisonError};
-    static HELD: Mutex<Option<(bool, Tracked<CommandStates>)>> = Mutex::new(None);
+    type Key = (bool, GlyphSort);
+    static HELD: Mutex<Option<(Key, Tracked<CommandStates>)>> = Mutex::new(None);
+    let key = (ui.special_characters_grid, ui.glyphs_sort);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((grid, states)) = held.as_ref()
-        && *grid == ui.special_characters_grid
+    if let Some((cached, states)) = held.as_ref()
+        && *cached == key
     {
         return with(states);
     }
@@ -391,6 +396,10 @@ fn with_framework_command_states<R>(
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
         states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
     }
-    let (_, states) = held.insert((ui.special_characters_grid, Tracked::new(states)));
+    for sort in GlyphSort::ALL {
+        let command = CommandRef::with_params(crate::panels::glyphs::SORT_COMMAND, serde_json::json!({ "sort": sort.as_str() }));
+        states.set(command, CommandState::new().checked(ui.glyphs_sort == sort));
+    }
+    let (_, states) = held.insert((key, Tracked::new(states)));
     with(states)
 }

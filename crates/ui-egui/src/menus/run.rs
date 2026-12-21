@@ -1166,6 +1166,13 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             None => Err("`view` must be \"list\" or \"grid\"".into()),
         },
+        "window.glyphsSort" => match crate::panels::glyphs::GlyphSort::from_params(p) {
+            Some(sort) => {
+                app.ui.glyphs_sort = sort;
+                Ok(Value::Null)
+            }
+            None => Err("`sort` must be \"unicode\", \"gid\", \"cid\" or \"name\"".into()),
+        },
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
         "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {

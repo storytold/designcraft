@@ -464,6 +464,8 @@ const NOT_SEARCHED: &[&str] = &[
     "app.agentSettings",
     // The Special Characters panel's view, which its menu sets.
     "window.specialCharactersView",
+    // The Glyphs panel's sort order, which its menu sets.
+    "window.glyphsSort",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",
