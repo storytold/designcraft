@@ -454,9 +454,9 @@ mod framework {
         let c = &a["chars"];
         let row = FIELD_H + 5.0;
         let col = (full_width(ui) - 10.0) / 2.0;
-        // Two to a row when each field keeps the room the Properties panel's Character section gives the same fields
-        // in the default dock column (automatic leading reads "(14.4 pt)", kerning "Optical").
-        let two = col - ICON_W >= 70.0;
+        // Two to a row while a field keeps 80 pt, where its longest values ("(14.4 pt)", "Optical", "1000%",
+        // "-1234.5 pt") still show whole beside its step arrows and list button; the default dock column gives about 86.
+        let two = col - ICON_W >= 80.0;
         let rows = if two { 4.0 } else { 8.0 };
         let b = block(ui, rows * row + GROUP_GAP);
         let field_w = if two { col - ICON_W } else { (b.width() - ICON_W).clamp(40.0, 160.0) };
@@ -495,14 +495,20 @@ mod framework {
             (6, "baselineShift", "baseline-shift", Number::new(baseline_l, c["baselineShift"].as_f64(), Quantity::Points).range(-5000.0, 5000.0)),
             (7, "skew", "skew", Number::new(skew_l, c["skew"].as_f64(), Quantity::Degrees).range(-85.0, 85.0)),
         ];
+        // Kerning, the one field of its own kind, is drawn in its place among the others, so Tab and assistive
+        // technology meet the fields in reading order.
+        const KERNING: usize = 2;
+        let kerning = |app: &mut DesignApp, ui: &mut Ui| {
+            let (icon_at, field_at) = at(KERNING);
+            icon_tip(ui, icon_at, "kerning", &tr("Kerning"), true);
+            let id = cid(ui, "kerning");
+            kerning_field(app, ui, Some(field_at), id, &c["kerning"], target);
+        };
+        let mut kerning_drawn = false;
         for (k, key, artwork, n) in fields {
-            // Kerning, the one field of its own kind, is drawn in its place so Tab and assistive technology meet the
-            // fields in reading order.
-            if k == 3 {
-                let (icon_at, field_at) = at(2);
-                icon_tip(ui, icon_at, "kerning", &tr("Kerning"), true);
-                let id = cid(ui, "kerning");
-                kerning_field(app, ui, Some(field_at), id, &c["kerning"], target);
+            if k > KERNING && !kerning_drawn {
+                kerning(app, ui);
+                kerning_drawn = true;
             }
             let (icon_at, field_at) = at(k);
             let id = cid(ui, ("char-field", key, key == "leading" && auto));
@@ -513,6 +519,9 @@ mod framework {
                 _ => json!(v),
             };
             let _ = app.run("type.char", json!({"attrs": {key: v}}));
+        }
+        if !kerning_drawn {
+            kerning(app, ui);
         }
     }
 
