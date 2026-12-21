@@ -1787,6 +1787,30 @@ fn a_nested_table_takes_no_start_row() {
     assert_eq!(r["start"], "nextFrame", "{r}");
 }
 
+/// A start stored on a nested table's row (from an old file) can be cleared, by both commands
+/// that set it; any other start stays refused.
+#[test]
+fn a_stored_start_on_a_nested_table_can_be_cleared() {
+    let (mut s, sid, _, inner) = nested_table_in_threaded_frames();
+    let store = |s: &mut Session| {
+        let st = s.active_mut().unwrap();
+        let mut d = (*st.doc).clone();
+        d.story_mut(doc::StoryId(sid)).unwrap().find_table_mut(inner).unwrap().rows[1].start = doc::StartParagraph::NextFrame;
+        st.doc = std::sync::Arc::new(d);
+        st.bump_revision();
+    };
+    for (id, p) in [
+        ("table.setKeepOptions", json!({"story": sid, "table": inner, "row": 1, "start": "anywhere"})),
+        ("table.setCell", json!({"story": sid, "table": inner, "row": 1, "rowOptions": {"start": "anywhere"}})),
+    ] {
+        store(&mut s);
+        assert!(s.execute("table.setKeepOptions", &json!({"story": sid, "table": inner, "row": 1, "start": "nextPage"})).is_err());
+        assert_eq!(nested_table(&s, sid, inner).rows[1].start, doc::StartParagraph::NextFrame);
+        s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(nested_table(&s, sid, inner).rows[1].start, doc::StartParagraph::Anywhere, "{id}");
+    }
+}
+
 #[test]
 fn header_rows_take_no_start_option() {
     let (mut s, sid, _) = session_with_frame();
