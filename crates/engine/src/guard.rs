@@ -185,6 +185,9 @@ impl Session {
         let active = self.active;
         let journal = self.journal.len();
         let in_undo_step = self.in_undo_step;
+        // A successful child leaves its pushes pending for the outermost commit.
+        // On rollback only the pushes pending before this frame survive.
+        let history_pushed = self.history_pushed;
         self.guard_history.push(GuardFrame::new(&self.docs));
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
             Ok(r) => {
@@ -201,9 +204,7 @@ impl Session {
             Err(payload) => {
                 let msg = panic_message(payload.as_ref());
                 let frame = self.guard_history.pop();
-                if self.guard_history.is_empty() {
-                    self.history_pushed = false;
-                }
+                self.history_pushed = history_pushed;
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(frame) = &frame {
                     for doc in &mut docs {

@@ -501,3 +501,86 @@ fn asking_whether_history_was_trimmed_does_not_change_what_is_trimmed() {
     };
     assert_eq!(run(false), run(true));
 }
+
+/// Only the inactive document has evictable steps. Lower the budget after setup so
+/// even a single spurious check would release them.
+fn over_budget_pair() -> (Session, StoryId) {
+    let mut s = Session::new();
+    open(&mut s, 5);
+    type_keys(&mut s, 4);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let sid = open(&mut s, 5);
+    s.history_budget = 1;
+    assert!(s.history_bytes() > s.history_budget);
+    (s, sid)
+}
+
+fn assert_pair_unchanged(s: &mut Session, sid: StoryId, before: &str) {
+    assert_eq!(text(s, sid), before);
+    assert_eq!(undo_depth(s), 0);
+    assert_eq!(s.docs[0].history.undo.len(), 3);
+    assert_eq!(s.docs[0].history.redo.len(), 1);
+    assert!(!s.take_history_trimmed());
+}
+
+#[test]
+fn nested_rollback_keeps_the_other_documents_history() {
+    let (mut s, sid) = over_budget_pair();
+    let before = text(&s, sid);
+    s.guarded("test.outer", |s| {
+        let err = s
+            .guarded("test.inner", |s| {
+                s.execute("text.insert", &json!({"text": "y"}))?;
+                panic!("inner rollback");
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("inner rollback"));
+        Ok(Value::Null)
+    })
+    .unwrap();
+    assert_pair_unchanged(&mut s, sid, &before);
+
+    // Conversely, a push before the failed child still needs a trim at commit.
+    s.guarded("test.outer", |s| {
+        type_keys(s, 1);
+        s.guarded("test.inner", |s| {
+            type_keys(s, 1);
+            panic!("inner rollback");
+        })
+        .unwrap_err();
+        assert_eq!(s.docs[0].history.undo.len(), 3);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    assert_eq!(undo_depth(&s), 1);
+    assert_eq!(s.docs[0].history.undo.len(), 1);
+    assert!(s.take_history_trimmed());
+}
+
+#[test]
+fn nested_rollback_discards_a_successful_childs_push_at_each_level() {
+    for caught in [true, false] {
+        let (mut s, sid) = over_budget_pair();
+        let before = text(&s, sid);
+        let outer = |s: &mut Session| {
+            s.guarded("test.inner", |s| {
+                type_keys(s, 2);
+                Ok(Value::Null)
+            })?;
+            assert_eq!(undo_depth(s), 2);
+            panic!("outer rollback");
+        };
+        if caught {
+            s.guarded("test.top", |s| {
+                let err = s.guarded("test.outer", outer).unwrap_err();
+                assert!(err.to_string().contains("outer rollback"));
+                Ok(Value::Null)
+            })
+            .unwrap();
+        } else {
+            let err = s.guarded("test.outer", outer).unwrap_err();
+            assert!(err.to_string().contains("outer rollback"));
+        }
+        assert_pair_unchanged(&mut s, sid, &before);
+    }
+}
