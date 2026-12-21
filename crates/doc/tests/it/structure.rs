@@ -55,3 +55,15 @@ fn an_explicit_p_export_tag_wins_over_a_heading_story() {
     d.styles_mut().export_tags.insert("p:Body".into(), ExportTag { tag: "p".into(), ..Default::default() });
     assert_eq!(pdf_para_role(&d, "Body", heading), ParaRole::P);
 }
+
+#[test]
+fn an_artifact_frame_further_down_a_thread_does_not_make_its_story_an_artifact() {
+    let mut d = doc();
+    let (a, _) = tagged_frame(&mut d, 72.0, "Runs on");
+    let (b, _) = tagged_frame(&mut d, 400.0, "");
+    d.thread(a, b).unwrap();
+    d.item_mut(a).unwrap().xml_tag.clear();
+    d.item_mut(b).unwrap().xml_tag = "Artifact".into();
+    let nodes = d.structure();
+    assert_eq!((nodes.len(), nodes[0].role), (1, StructRole::Story), "{:?}", nodes[0].tag);
+}

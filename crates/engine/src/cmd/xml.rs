@@ -24,6 +24,14 @@ fn safe_name(n: &str, fallback: &str) -> String {
     if valid_name(n) { n.to_string() } else { fallback.to_string() }
 }
 
+/// The name the XML export writes for a structure node.
+fn written_tag(n: &StructNode) -> String {
+    match n.content {
+        XmlContent::Story { .. } | XmlContent::Item { .. } => safe_name(&n.tag, "Object"),
+        XmlContent::None | XmlContent::Unknown => safe_name(&n.tag, "Element"),
+    }
+}
+
 /// The XML 1.0 (5th ed.) `Name` production, without `:` (no namespaces).
 fn valid_name(n: &str) -> bool {
     let mut c = n.chars();
@@ -157,7 +165,7 @@ fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
     match n.content {
         XmlContent::Story { story } => {
             let Some(st) = d.story(story) else { return };
-            let tag = safe_name(&n.tag, "Object");
+            let tag = written_tag(n);
             let attrs = attrs_xml(&[], &n.attrs);
             let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| safe_name(t, "Paragraph"));
             // Paragraph text with inline tags already escaped.
@@ -184,7 +192,7 @@ fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
         }
         XmlContent::Item { item } => {
             let Some(it) = d.item(item) else { return };
-            let tag = safe_name(&n.tag, "Object");
+            let tag = written_tag(n);
             let generated = match &it.content {
                 Content::Graphic(g) => {
                     let name = d.assets.get(&g.asset).map(|a| a.link.clone().unwrap_or_else(|| a.name.clone())).unwrap_or_default();
@@ -195,7 +203,7 @@ fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
             out.push_str(&format!("{pad}<{tag}{}/>\n", attrs_xml(&generated, &n.attrs)));
         }
         XmlContent::None | XmlContent::Unknown => {
-            let tag = safe_name(&n.tag, "Element");
+            let tag = written_tag(n);
             let attrs = attrs_xml(&[], &n.attrs);
             if n.children.iter().all(|c| c.derived) {
                 out.push_str(&format!("{pad}<{tag}{attrs}/>\n"));
@@ -1060,25 +1068,53 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let text = text_or_path(p, ID)?;
     let elements = parse(&text).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     let d = &s.doc()?.doc;
-    // Every story in the structure, at any depth, by tag, in structure order; each element
-    // under the root takes the next free one.
+    // Each element under the root takes the next free slot with its name, in structure order:
+    // a story at any depth, or an element at the root. An element at the root takes the stories
+    // inside it with it (`parse` reads only the root's children), so a later element never fills
+    // them. It is matched only by an element holding one of its direct children's tags, or by
+    // an empty element when it has no children, so flat text still fills a story inside a
+    // same-named wrapper. (While the wrapper is untaken, an element whose paragraphs or inline
+    // runs carry those tags reads as it.) Tags are compared as the export writes them.
+    struct Slot {
+        tag: String,
+        story: Option<StoryId>,
+        root: usize,
+        used: bool,
+        inner: Vec<String>,
+    }
     let structure = d.structure();
-    let mut slots: Vec<(String, StoryId, bool)> = leaves(&structure)
-        .into_iter()
-        .filter_map(|n| match n.content {
-            XmlContent::Story { story } => Some((n.tag.clone(), story, false)),
-            _ => None,
-        })
-        .collect();
+    let mut slots = Vec::new();
+    for (root, n) in structure.iter().enumerate() {
+        if matches!(n.content, XmlContent::None | XmlContent::Unknown) {
+            let inner = n.children.iter().filter(|c| !c.derived).map(written_tag).collect();
+            slots.push(Slot { tag: written_tag(n), story: None, root, used: false, inner });
+        }
+        for leaf in leaves(std::slice::from_ref(n)) {
+            if let XmlContent::Story { story } = leaf.content {
+                slots.push(Slot { tag: written_tag(leaf), story: Some(story), root, used: false, inner: Vec::new() });
+            }
+        }
+    }
     let reverse: Vec<(String, String)> = d.xml.style_map.iter().map(|(st, t)| (t.clone(), st.clone())).collect();
     let mut fills: Vec<(StoryId, Vec<(Option<String>, String)>)> = Vec::new();
     let mut unmatched = 0;
     for el in elements {
-        let Some(slot) = slots.iter_mut().find(|(t, _, used)| *t == el.name && !used) else {
+        let takes = |s: &Slot| match s.story {
+            Some(_) => true,
+            None if s.inner.is_empty() => el.children.is_empty() && el.text.trim().is_empty(),
+            None => el.children.iter().any(|(t, _)| s.inner.contains(t)),
+        };
+        let Some(i) = slots.iter().position(|s| s.tag == el.name && !s.used && takes(s)) else {
             unmatched += 1;
             continue;
         };
-        slot.2 = true;
+        slots[i].used = true;
+        let Some(story) = slots[i].story else {
+            let root = slots[i].root;
+            slots.iter_mut().filter(|s| s.root == root).for_each(|s| s.used = true);
+            unmatched += 1;
+            continue;
+        };
         let paras: Vec<(Option<String>, String)> = if el.children.is_empty() {
             el.text.trim().split('\n').map(|l| (None, l.trim().to_string())).collect()
         } else {
@@ -1087,7 +1123,7 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
                 .map(|(t, txt)| (reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone()), txt.trim().to_string()))
                 .collect()
         };
-        fills.push((slot.1, paras));
+        fills.push((story, paras));
     }
     let placed = fills.len();
     s.edit(|d, _| {

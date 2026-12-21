@@ -1120,7 +1120,7 @@ fn a_numbered_paragraph_mapped_to_a_heading_is_a_heading_not_list_content() {
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
     let tree = structure(&bytes);
     let (h2, list) = (tree.find("H2(").expect("an H2 element"), tree.find("L(").expect("the rest stays a list"));
-    assert!(h2 < list && !tree[list..].contains("Alpha"), "{tree}");
+    assert!(h2 < list && tree[h2..list].contains("Alpha") && tree[list..].contains("Beta") && !tree[list..].contains("Alpha"), "{tree}");
 }
 
 #[test]
