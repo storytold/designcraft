@@ -679,6 +679,9 @@ mod installed_action_tests {
         let hint = h.get_by_label(crate::i18n::tr(&h.state().app.ui.language, "Place the insertion point in a table, or create one.")).rect();
         let margin = control_box(&h, "More").left();
         assert!(hint.left() >= margin - 0.5 && hint.right() <= width - margin + 0.5, "the hint runs past the panel: {hint:?}");
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let line = h.ctx.fonts_mut(|f| f.layout_no_wrap("Place".into(), font, egui::Color32::WHITE).size().y);
+        assert!(hint.height() > 1.5 * line, "the hint wraps to more lines, not cut to one: {hint:?}");
         assert!(!control(&h, "Create Table…").accesskit_node().is_disabled());
         for label in FIELDS.iter().chain(&TOGGLES) {
             let node = control(&h, label);
