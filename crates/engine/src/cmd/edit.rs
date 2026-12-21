@@ -432,14 +432,32 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
 
 /// Paste at the insertion point with another application's HTML flavour beside the text: markup
 /// holding a table pastes as formatted text (tables, merged cells, emphasis); other markup leaves
-/// the plain text to paste as [`paste_text`] does. The HTML is not read in a table cell, for the
-/// text copied here (it pastes as copied) or with Clipboard Handling set to text only.
+/// the plain text to paste as [`paste_text`] does. Markup that can't be imported (its tables hold
+/// more cells than one import builds) leaves the plain text too, with a warning. The HTML is not
+/// read in a table cell, for the text copied here (it pastes as copied) or with Clipboard Handling
+/// set to text only.
 fn paste_text_or_html(s: &mut Session, text: Option<&str>, html: Option<&str>) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     let own = s.text_clipboard.as_ref().is_some_and(|(_, p, _)| text.is_none_or(|x| x.replace("\r\n", "\n") == *p));
     let html = html.filter(|_| t.cell.is_none() && !own && s.prefs.paste_from_other_apps == crate::PasteFrom::Formatted);
     let Some(html) = html else { return paste_text(s, text.map(str::to_string), true) };
-    let imp = designcraft_textimport::import_html(html);
+    let imp = match designcraft_textimport::import_html(html) {
+        Ok(imp) => imp,
+        Err(e) => {
+            use designcraft_textimport::ImportError::{Corrupt, TooLarge, Unsupported};
+            let (TooLarge(reason) | Corrupt(reason) | Unsupported(reason)) = e;
+            let mut r = paste_text(s, text.map(str::to_string), true)?;
+            if r.is_null() {
+                r = json!({});
+            }
+            if let Some(o) = r.as_object_mut()
+                && let Some(w) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
+            {
+                w.push(json!(format!("the copied formatting could not be read ({reason}); pasted as text")));
+            }
+            return Ok(r);
+        }
+    };
     if imp.story.tables.is_empty() {
         return paste_text(s, text.map(str::to_string), true);
     }
