@@ -337,11 +337,15 @@ impl DesignApp {
         self.injected_text_now.iter_mut().find(|(sent, _)| sent == text).and_then(|(_, injected)| injected.pop_front()).unwrap_or(false)
     }
 
-    /// Which of a pass's texts injected batches sent, and the injected text still on its way
-    /// after the pass. Of the occurrences of one text, a held one stands where it was held: after
-    /// the equal texts held ahead of it and the injected ones before it. One that joined this
-    /// frame with no press ahead of it is among the last. One behind a press is not here: it is
-    /// held from now on.
+    /// Which of the texts of a frame's first pass injected batches sent, and the injected text
+    /// still on its way after it. Of the occurrences of one text, a held one stands where it was
+    /// held: after the equal texts held ahead of it and the injected ones before it. One that
+    /// joined this frame with no press ahead of it is among the last. One behind a press is not
+    /// here: it is held from now on.
+    ///
+    /// Held events lead the next frame up to its first press. A held text that is not in a pass
+    /// is behind that press, less the equal texts the pass had; in a pass with no press it was
+    /// dropped on the way, and is forgotten.
     pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<(String, std::collections::VecDeque<bool>)>, Vec<crate::InjectedText>) {
         use crate::InjectedArrival::{BehindPress, Held, Last};
         let mut now: Vec<(String, std::collections::VecDeque<bool>)> = Vec::new();
@@ -353,26 +357,23 @@ impl DesignApp {
                 }
             }
         }
+        let press = events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
         let mut waiting = Vec::new();
-        let mut held_before: Vec<(&str, usize)> = Vec::new();
         for sent in &self.injected_text {
-            let place = now.iter_mut().find(|(seen, _)| *seen == sent.text).and_then(|(_, injected)| match sent.arrival {
+            let occurrences = now.iter_mut().find(|(seen, _)| *seen == sent.text).map(|(_, injected)| injected);
+            match sent.arrival {
                 Held(ahead) => {
-                    let before = held_before.iter().find(|(text, _)| *text == sent.text).map_or(0, |(_, count)| *count);
-                    injected.get_mut(ahead + before)
-                }
-                Last | BehindPress(_) => None,
-            });
-            match (place, sent.arrival) {
-                (Some(place), _) => {
-                    *place = true;
-                    match held_before.iter_mut().find(|(text, _)| *text == sent.text) {
-                        Some((_, count)) => *count += 1,
-                        None => held_before.push((&sent.text, 1)),
+                    // The injected ones placed before it stand between the texts ahead of it and it.
+                    let before = occurrences.as_ref().map_or(0, |injected| injected.iter().filter(|taken| **taken).count());
+                    let users = occurrences.as_ref().map_or(0, |injected| injected.len() - before);
+                    match occurrences.and_then(|injected| injected.get_mut(ahead + before)) {
+                        Some(place) => *place = true,
+                        None if press => waiting.push(crate::InjectedText { text: sent.text.clone(), arrival: Held(ahead.saturating_sub(users)) }),
+                        None => {}
                     }
                 }
-                (None, BehindPress(ahead)) => waiting.push(crate::InjectedText { text: sent.text.clone(), arrival: Held(ahead) }),
-                (None, _) => waiting.push(sent.clone()),
+                BehindPress(ahead) => waiting.push(crate::InjectedText { text: sent.text.clone(), arrival: Held(ahead) }),
+                Last => waiting.push(sent.clone()),
             }
         }
         // Those that joined this frame end it: the last occurrences no held one stands at.
