@@ -1207,7 +1207,8 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
     let origin = spread.map_or(0.0, paste_origin);
     let clip = Arc::new(clip);
-    s.clip_origin = Some(crate::clipboard::ClipOrigin::new(&clip, st.uid, st.path.clone(), super::object::anchor_names(&st.doc)));
+    s.clip_origin =
+        Some(crate::clipboard::ClipOrigin::new(&clip, st.uid, st.path.clone(), super::object::anchor_names(&st.doc), st.saved_doc.clone()));
     s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: clip, origin });
     Ok(())
 }
