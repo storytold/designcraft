@@ -473,7 +473,7 @@ How to read an entry:
 **Button Action Issues**
 
 ```text
-{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)
+{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken|placement}] — the enabled actions that won't run there: unsupported by the target, broken (what they act on is gone), or placement (PDF: the button, or an object it shows or hides, is on a parent page or anchored in text)
 ```
 
 ### `button.list`

@@ -67,6 +67,45 @@ fn button_actions_are_event_actions_in_interactive_pdf_and_a_link_in_pdfx() {
     assert!(x4.warnings.iter().any(|w| w.contains("button actions")), "the left-out actions are reported: {:?}", x4.warnings);
 }
 
+/// A button anchored in text that starts hidden, shown by a button on the page, and a button on a
+/// parent page: each either goes into the interactive PDF (the anchored one behind its show/hide
+/// group, the parent one as a field) or the PDF issues list its actions.
+#[test]
+fn an_anchored_hidden_until_triggered_button_is_hidden_or_reported() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ExportTarget, ParaFormat, button_issues};
+    let mut d = Document::new(&NewDocument { pages: 2, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 300.0, 400.0, 500.0), lid, "Host text", ParaFormat::default()).unwrap();
+    let on = |action| ActionEntry { action, enabled: true };
+    let release = |actions| vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }];
+    let (pop, go, back) = (ItemId(d.alloc()), ItemId(d.alloc()), ItemId(d.alloc()));
+
+    let mut it = Item::new(pop, lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 30.0)));
+    it.name = "Pop".into();
+    it.button = Some(Button { events: release(vec![on(ButtonAction::GoToUrl { url: "https://example.com/pop".into() })]) });
+    it.hidden_until_triggered = true;
+    d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 }));
+
+    let mut it = Item::new(go, lid, Shape::Rectangle, shapes::rectangle(Rect::new(72.0, 72.0, 200.0, 120.0)));
+    it.name = "Go".into();
+    it.button = Some(Button { events: release(vec![on(ButtonAction::ShowHide { targets: vec![VisibilityTarget { id: pop, show: true }] })]) });
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let mut it = Item::new(back, lid, Shape::Rectangle, shapes::rectangle(Rect::new(72.0, 600.0, 200.0, 640.0)));
+    it.name = "Back".into();
+    it.button = Some(Button { events: release(vec![on(ButtonAction::GoToFirstPage { zoom: Zoom::Inherit })]) });
+    d.insert_item(SpreadRef::Parent(0), it, None).unwrap();
+    assert!(d.anchored_item(pop).is_some() && d.parents.first().is_some_and(|p| p.items.iter().any(|i| i.id == back)), "the setup places them");
+
+    let (_, text) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
+    let issues = button_issues(&d, ExportTarget::Pdf);
+    let reported = |id: ItemId, kind: &str| issues.iter().any(|i| i.id == id && i.kind == kind);
+    let pop_hidden = text.contains(&format!("dc-show:{pop}"));
+    assert!(pop_hidden || reported(go, "showHide"), "the show/hide of an anchored button is written or reported: {issues:?}");
+    assert!(pop_hidden || reported(pop, "goToUrl"), "the anchored button is in the PDF, hidden, or its actions are reported: {issues:?}");
+    assert!(text.contains("(Back)") || reported(back, "goToFirstPage"), "the parent-page button is in the PDF or reported: {issues:?}");
+}
+
 /// A Show/Hide with one target gone is skipped whole, as the preview skips it and as the export
 /// warning says.
 #[test]

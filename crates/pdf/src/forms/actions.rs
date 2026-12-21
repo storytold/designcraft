@@ -92,8 +92,8 @@ pub(crate) fn link_action<'b>(doc: &Document, sheets: &[Sheet], sheet: usize, bu
 
 /// The enabled button actions of the exported pages a non-interactive PDF leaves out: all but
 /// the one each button keeps as a link (where it is first drawn). Those
-/// [`designcraft_doc::button_issues`] lists for PDF (unsupported or broken) are not counted: the
-/// export reports each of them on its own.
+/// [`designcraft_doc::button_issues`] lists for PDF (unsupported, broken, or on a parent page or
+/// anchored in text) are not counted: the export reports each of them on its own.
 pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
     let issues = reported(doc);
     let mut seen = HashSet::new();

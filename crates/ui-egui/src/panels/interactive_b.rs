@@ -574,7 +574,7 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView>
             .map(|x| x.reason)
             .or_else(|| (!entry.enabled && (!event.supported(target) || !entry.action.supported(target))).then_some(IssueReason::Unsupported));
         let (marker, suffix) = match reason {
-            Some(IssueReason::Unsupported) => (
+            Some(IssueReason::Unsupported | IssueReason::Placement) => (
                 Some(tr(app, "(not in {format})").replace("{format}", short)),
                 format!(", {}", tr(app, "not in {format}").replace("{format}", short)),
             ),
@@ -594,8 +594,15 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView>
 /// The formats the selected action works in, or why it doesn't run.
 fn support_note(app: &DesignApp, v: &ActionsView, i: usize) -> Option<String> {
     let entry = v.rows.get(i)?;
-    if v.reasons.get(i).copied().flatten() == Some(IssueReason::Broken) {
-        return Some(tr(app, "Its target is missing, so it is skipped."));
+    match v.reasons.get(i).copied().flatten() {
+        Some(IssueReason::Broken) => return Some(tr(app, "Its target is missing, so it is skipped.")),
+        Some(IssueReason::Placement) => {
+            return Some(tr(
+                app,
+                "The button, or an object it shows or hides, is on a parent page or anchored in text, which PDF export leaves out.",
+            ));
+        }
+        _ => {}
     }
     let formats: Vec<String> = TARGETS.iter().filter(|t| v.event.supported(t.0) && entry.action.supported(t.0)).map(|t| tr(app, t.1)).collect();
     Some(if formats.is_empty() {

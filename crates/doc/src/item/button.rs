@@ -1,7 +1,7 @@
 //! Buttons and Forms: the events of a button or form field, each with an ordered list of actions,
 //! and which of them each export format can carry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{Deserialize, Item, ItemId, Serialize};
 use crate::{Document, StoryId};
@@ -446,6 +446,9 @@ pub enum IssueReason {
     /// [`Document::destination_anchor`]), or another document named by a path that is not a
     /// relative or local one ([`crate::is_safe_file_path`]).
     Broken,
+    /// PDF only: its button, or an object it shows or hides, is on a parent page or anchored in
+    /// text. The PDF gives such items no widget, link or show/hide group.
+    Placement,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -489,6 +492,18 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         })
         .collect();
     buttons.sort_by_key(|(page, _)| *page);
+    let mut unplaced: HashSet<ItemId> = HashSet::new();
+    if target == ExportTarget::Pdf {
+        unplaced.extend(owners.keys());
+        for it in doc.parents.iter().flat_map(|sp| &sp.items) {
+            it.walk(&mut |i| {
+                unplaced.insert(i.id);
+            });
+        }
+    }
+    let left_out = |it: &Item, a: &ButtonAction| {
+        unplaced.contains(&it.id) || matches!(a, ButtonAction::ShowHide { targets } if targets.iter().any(|t| unplaced.contains(&t.id)))
+    };
     // `page`: the button's own page (`usize::MAX` for none), which Next and Previous Page count from.
     let broken = |page: usize, a: &ButtonAction| match a {
         ButtonAction::GoToDestination { anchor, document, anchor_name, .. } => {
@@ -519,6 +534,8 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
                     IssueReason::Broken
                 } else if !e.event.supported(target) || !a.action.supported(target) {
                     IssueReason::Unsupported
+                } else if left_out(it, &a.action) {
+                    IssueReason::Placement
                 } else {
                     continue;
                 };

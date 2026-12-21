@@ -663,6 +663,7 @@ pub(crate) fn export_warnings(d: &Document, target: ExportTarget) -> Vec<String>
             let why = match i.reason {
                 IssueReason::Unsupported => "",
                 IssueReason::Broken => ": what it acts on is missing",
+                IssueReason::Placement => ": the button, or an object it shows or hides, is on a parent page or anchored in text",
             };
             format!("{who}: {} › {label} is not exported to {format}{why}", i.event.label())
         })
@@ -845,7 +846,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Button Action Issues",
             [],
             None,
-            "{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)",
+            "{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken|placement}] — the enabled actions that won't run there: unsupported by the target, broken (what they act on is gone), or placement (PDF: the button, or an object it shows or hides, is on a parent page or anchored in text)",
             super::has_doc,
             list_issues
         ),
