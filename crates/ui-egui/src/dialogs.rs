@@ -5178,10 +5178,9 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 return Err(message);
             }
             // Missing or modified links are said before the file is asked for, not after the export.
-            let d = match link_forms::hold_output(app, d) {
-                Ok(d) => d,
-                Err(held) => return held,
-            };
+            if let Err(held) = link_forms::hold_output(app, d) {
+                return held;
+            }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
             } else if let Some(remembered) = app.pdf_export_name() {
