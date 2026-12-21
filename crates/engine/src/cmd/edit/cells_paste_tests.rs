@@ -447,12 +447,10 @@ fn a_byte_order_mark_is_dropped_and_blank_cells_clear_the_cells_they_land_on() {
     };
     fill(&mut s);
     let undo = s.doc().unwrap().history.undo.len();
-    for text in ["\u{FEFF}"] {
-        select(&mut s, 0, 0);
-        let refused = s.execute("edit.paste", &json!({"text": text})).unwrap_err();
-        assert!(refused.to_string().contains("holds no text"), "{text:?}: {refused}");
-        assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "{text:?}");
-    }
+    select(&mut s, 0, 0);
+    let refused = s.execute("edit.paste", &json!({"text": "\u{FEFF}"})).unwrap_err();
+    assert!(refused.to_string().contains("holds no text"), "a mark alone: {refused}");
+    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "a mark alone empties no cell");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "a refused paste makes no undo step");
     for (text, left) in [
         ("\r\n", [["", "b"], ["c", "d"]]),
