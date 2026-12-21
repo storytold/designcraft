@@ -2007,11 +2007,11 @@ fn an_auto_embedded_graphic_stays_apart_from_an_embedded_copy_and_embed_checks_i
     assert!(asset_of(&s, auto).auto_embedded, "a refused Embed leaves it following its file");
 }
 
-/// Relink to Folder over every graphic (`missingOnly: false`): a link that already names the file
-/// there is left alone, relative or not, a graphic whose file moved there is relinked, and so is
-/// one nothing was read from whose link names the file there (an import that didn't find it). Of
-/// the graphics with no file there only the one the open found missing is named not found, not
-/// the OK one linked elsewhere.
+/// Relink to Folder: a graphic whose file moved there is relinked, and so is one nothing was read
+/// from whose link names the file there (an import that didn't find it). Over every graphic
+/// (`missingOnly: false`) a link that already names the file there is left alone, relative or
+/// not, and of the graphics with no file there only the one the open found missing is named not
+/// found, not the OK one linked elsewhere.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_folder_over_every_graphic_leaves_links_there_alone_and_names_only_missing_ones() {
@@ -2049,11 +2049,16 @@ fn relink_folder_over_every_graphic_leaves_links_there_alone_and_names_only_miss
     })
     .unwrap();
 
-    let r = s.execute("links.relinkFolder", &json!({"dir": folder.to_string_lossy(), "missingOnly": false})).unwrap();
+    let r = s.execute("links.relinkFolder", &json!({"dir": folder.to_string_lossy()})).unwrap();
     assert_eq!(r["relinked"], 2, "{r}");
     assert_eq!(r["notFound"], json!(["gone.svg"]), "{r}");
     assert_eq!(asset_of(&s, moved).link.as_deref(), folder.join("moved.svg").to_str());
     assert!(!asset_of(&s, unread).data.is_empty(), "the unread graphic is read from the file its link names");
+
+    // Every graphic, the folder named through `..`: the links there already name their files.
+    let r = s.execute("links.relinkFolder", &json!({"dir": folder.join("..").join("folder").to_string_lossy(), "missingOnly": false})).unwrap();
+    assert_eq!(r["relinked"], 0, "{r}");
+    assert_eq!(r["notFound"], json!(["gone.svg"]), "{r}");
     assert_eq!(asset_of(&s, relative).link.as_deref(), Some("folder/relative.svg"), "left alone");
     assert_eq!(asset_of(&s, there).link.as_deref(), folder.join("there.svg").to_str());
     assert_eq!(asset_of(&s, ok).link.as_deref(), elsewhere.join("ok.svg").to_str());

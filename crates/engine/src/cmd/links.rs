@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink to Folder…",
             ["Window", "Links"],
             None,
-            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`), preserveDimensions?: bool (as in links.relink)} → {relinked, notFound: [names]: the graphics in `assets`, or missing (with `missingOnly` false, only those known missing without a look at their stored path: never read, or found missing when the document was opened), that have no such file, failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, placements take the new file's size, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
+            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`), preserveDimensions?: bool (as in links.relink)} → {relinked, notFound: [names]: the graphics in `assets`, or missing (with `extension`, every graphic without the renamed file; otherwise, with `missingOnly` false, only those known missing without a look at their stored path: never read, or found missing when the document was opened), that have no such file, failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, placements take the new file's size, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
             has_doc,
             relink_folder
         ),
@@ -1769,7 +1769,8 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
             // a relative link resolved against the document, without a look at the disk: a relink to
             // a folder reads nothing outside that folder.
             let unread = a.storage != Storage::Linked && !embedded_copy(a) && a.data.is_empty();
-            let already = !unread && a.link.as_deref().and_then(|l| crate::io::document_path(l, document).ok()).is_some_and(|l| l == cand);
+            let cand_path = crate::io::document_path(&cand.to_string_lossy(), None).ok();
+            let already = !unread && a.link.as_deref().and_then(|l| crate::io::document_path(l, document).ok()).is_some_and(|l| Some(l) == cand_path);
             if !already {
                 todo.push((a.id, cand));
             }
