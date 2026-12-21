@@ -1133,7 +1133,7 @@ How to read an entry:
 **Delete Export Preset**
 
 ```text
-{name} — a saved export preset (also `preset.*` with kind `exportJob`)
+{name} → {warning?} — a saved export preset; `warning` says when a default or old name naming it could not be cleared, after it is deleted (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.deletePreset`
@@ -1141,7 +1141,7 @@ How to read an entry:
 **Delete Document Preset**
 
 ```text
-{name} — a saved document preset (also `preset.*` with kind `document`)
+{name} → {warning?} — a saved document preset; `warning` says when a default or old name naming it could not be cleared, after it is deleted (also `preset.*` with kind `document`)
 ```
 
 ### `file.exportBatch`
@@ -3439,7 +3439,7 @@ How to read an entry:
 **Delete Presets**
 
 ```text
-{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in; a default naming one is cleared (an error naming the deleted presets says when it could not be)
+{kind, names: [string], source?: user|document = user} → {deleted, warning?}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in; a default or old name naming one is cleared; `warning` says when one could not be, after the presets are deleted. An error after some were deleted names them
 ```
 
 ### `preset.duplicate`
@@ -3503,7 +3503,7 @@ How to read an entry:
 **Rename Preset**
 
 ```text
-{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows (an error after the rename says when it could not)
+{kind, name, newName, source?: user|document = user} → {name, warning?}: renames a user preset or one kept in the active document (an undo step); a default and old names naming it follow; `warning` says what could not, after the rename is done
 ```
 
 ### `preset.save`
