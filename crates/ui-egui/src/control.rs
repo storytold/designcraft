@@ -684,6 +684,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
                 }
+                "preferences" => crate::dialogs::preferences_dialog(app, fields),
                 _ => crate::dialogs::Dialog::new(id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();
@@ -847,6 +848,18 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+
+    /// `ui.dialog.open` opens Preferences as the menu does: a bare number in a measure is in the unit the measures
+    /// show in, here the inch document's.
+    #[test]
+    fn preferences_opened_over_the_control_channel_use_the_document_unit() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("document.preferences", json!({"horizontalUnits": "inches"})).unwrap();
+        let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "preferences", "fields": {"section": "grids"}}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.ui.dialog.as_ref().unwrap().unit, designcraft_geom::Unit::Inches);
     }
 
     #[test]

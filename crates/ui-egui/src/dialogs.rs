@@ -106,8 +106,8 @@ impl MovePagesSource {
 pub struct Dialog {
     pub id: String,
     pub fields: Map<String, Value>,
-    /// The document's ruler unit: what a bare number such as `12` means in a measurement field.
-    /// Set from the active document when the dialog is shown or confirmed (picas without one).
+    /// What a bare number such as `12` means in a measurement field: the document's ruler unit, set when the dialog
+    /// is shown or confirmed (picas without one), or for Preferences the unit its measures show in (`preferences_dialog`).
     #[serde(skip)]
     pub unit: Unit,
     /// The vertical ruler unit, for a dialog with a height field (the Rectangle dialog): kept
@@ -3106,6 +3106,19 @@ pub(crate) const PDF_IMPORT_REST: &str = "rest";
 
 /// File › Document Setup, filled from the document.
 /// The active document's ruler unit (picas without a document).
+/// The Preferences dialog over `fields`. A bare number in one of its measures is read in the horizontal unit it opens
+/// with: the draft's `horizontalUnits`, else the document's, else the one new documents start with.
+pub(crate) fn preferences_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = Dialog::new("preferences", fields);
+    d.unit = d
+        .fields
+        .get("horizontalUnits")
+        .and_then(|u| serde_json::from_value(u.clone()).ok())
+        .or_else(|| app.session.active().map(|s| s.doc.settings.horizontal_units))
+        .unwrap_or(app.session.prefs.default_units.horizontal_units);
+    d
+}
+
 fn doc_unit(app: &DesignApp) -> Unit {
     app.session.active().map(|s| s.doc.settings.horizontal_units).unwrap_or(Unit::Picas)
 }
