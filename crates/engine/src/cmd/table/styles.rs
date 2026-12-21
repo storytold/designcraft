@@ -673,36 +673,6 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Every use of the cell style `from` takes the name `to`: the style itself, the styles based
-/// on it, the table styles naming it in a region and the cells using it.
-pub(crate) fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
-    let st = d.styles_mut();
-    for c in &mut st.cell {
-        if c.name == from {
-            c.name = to.to_string();
-        }
-        if c.based_on.as_deref() == Some(from) {
-            c.based_on = Some(to.to_string());
-        }
-    }
-    for t in &mut st.table {
-        for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
-            if region.as_deref() == Some(from) {
-                *region = Some(to.to_string());
-            }
-        }
-    }
-    change_document_tables(
-        d,
-        |t| t.cells.iter().any(|c| c.style == from),
-        |t| {
-            for cell in t.cells.iter_mut().filter(|c| c.style == from) {
-                cell.style = to.to_string();
-            }
-        },
-    );
-}
-
 /// `style.cell.duplicate`: `style.duplicate` for one cell style → `{name}`.
 pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     crate::cmd::style::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Cell, "style.cell.duplicate")
@@ -948,23 +918,6 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Every use of the table style `from` takes the name `to`: the style itself, the styles based
-/// on it and the tables using it.
-pub(crate) fn rename_table_style(d: &mut Document, from: &str, to: &str) {
-    for t in &mut d.styles_mut().table {
-        if t.name == from {
-            t.name = to.to_string();
-        }
-        if t.based_on.as_deref() == Some(from) {
-            t.based_on = Some(to.to_string());
-        }
-    }
-    if d.styles.default_table == from {
-        d.styles_mut().default_table = to.to_string();
-    }
-    change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
-}
-
 /// `style.table.duplicate`: `style.duplicate` for one table style → `{name}`.
 pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     crate::cmd::style::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Table, "style.table.duplicate")
@@ -1094,14 +1047,13 @@ pub(crate) fn delete_cell_style(d: &mut Document, name: &str, repl: &str, strip:
     if detach {
         pinned.push(repl.to_string());
     }
-    for t in &mut st.table {
-        for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
-            if region.as_deref() == Some(name) {
-                *region = Some(repl.to_string());
-            }
-        }
-    }
     st.cell.retain(|c| c.name != name);
+    // The table styles naming it as a region style take the replacement; the cells holding it follow below.
+    crate::cmd::style::refs::walk(d, designcraft_doc::StyleKind::Cell, name, &mut |site, r| {
+        if !matches!(site, crate::cmd::style::refs::Site::Cell) {
+            *r = Some(repl.to_string());
+        }
+    });
     // The built-in style is no style: the cells holding the deleted one keep their look, even
     // when the built-in was edited. Any other replacement applies to them, keeping overrides.
     let keep_look = repl == designcraft_doc::NO_CELL_STYLE;
@@ -1153,9 +1105,12 @@ pub(crate) fn delete_table_style(d: &mut Document, name: &str, repl: &str, strip
         pinned.push(repl.to_string());
     }
     st.table.retain(|t| t.name != name);
-    if st.default_table == name {
-        st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.to_string() };
-    }
+    // [Basic Table] as the default is stored as none; the tables using it follow below.
+    crate::cmd::style::refs::walk(d, designcraft_doc::StyleKind::Table, name, &mut |site, r| match site {
+        crate::cmd::style::refs::Site::Table => {}
+        crate::cmd::style::refs::Site::Default if repl == designcraft_doc::BASIC_TABLE => *r = Some(String::new()),
+        _ => *r = Some(repl.to_string()),
+    });
     // The built-in style is no style: the tables using the deleted one keep their look, even
     // when the built-in was edited. Any other replacement applies to them, keeping overrides
     // and directly applied cell styles.

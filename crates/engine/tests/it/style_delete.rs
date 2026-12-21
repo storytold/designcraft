@@ -321,3 +321,319 @@ fn style_names_refuse_broken_group_paths() {
         s.execute(&format!("style.{kind}.edit"), &json!({"name": "ok", "rename": "Group/fine"})).unwrap();
     }
 }
+
+/// One stored reference to style "S": how a row sets it, reads it back, what a delete with Preserve Formatting leaves
+/// there, and whether that delete reports the look as lost.
+struct Reference {
+    what: &'static str,
+    kind: &'static str,
+    set: fn(&mut designcraft_doc::Document),
+    get: fn(&designcraft_doc::Document) -> Option<String>,
+    deleted: Option<&'static str>,
+    warns: bool,
+}
+
+fn para_style(name: &str, para: Value) -> designcraft_doc::ParagraphStyle {
+    designcraft_doc::ParagraphStyle {
+        name: name.into(),
+        based_on: None,
+        next_style: None,
+        para: serde_json::from_value(para).unwrap(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    }
+}
+
+fn add_para(d: &mut designcraft_doc::Document, para: Value) {
+    d.styles_mut().paragraph.push(para_style("P", para));
+}
+
+fn para_of(d: &designcraft_doc::Document) -> &designcraft_doc::ParaAttrs {
+    &d.styles.para("P").unwrap().para
+}
+
+fn first_story(d: &designcraft_doc::Document) -> &designcraft_doc::Story {
+    d.stories.values().next().unwrap()
+}
+
+fn toc(d: &mut designcraft_doc::Document, entry: Value) {
+    let style = json!({"name": "T", "title": "Contents", "entries": [entry]});
+    d.toc_styles.push(serde_json::from_value(style).unwrap());
+}
+
+fn toc_entry(d: &designcraft_doc::Document) -> &designcraft_doc::TocEntry {
+    &d.toc_styles[0].entries[0]
+}
+
+/// Every place the document stores a style name follows a rename, and takes the replacement when the style is deleted
+/// with Preserve Formatting, which reports the places that hold only the name and so can't keep its look.
+#[test]
+fn every_style_reference_follows_rename_and_delete() {
+    use designcraft_doc::{BASIC_TABLE, NO_CELL_STYLE, NO_CHAR_STYLE};
+    let rows: Vec<Reference> = vec![
+        Reference {
+            what: "drop cap style",
+            kind: "character",
+            set: |d| add_para(d, json!({"dropCapLines": 2, "dropCapChars": 1, "dropCapStyle": "S"})),
+            get: |d| para_of(d).drop_cap_style.clone(),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "nested style",
+            kind: "character",
+            set: |d| add_para(d, json!({"nestedStyles": [{"style": "S"}]})),
+            get: |d| para_of(d).nested_styles.as_ref().map(|n| n[0].style.clone()),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "nested line style",
+            kind: "character",
+            set: |d| add_para(d, json!({"nestedLineStyles": [{"style": "S", "lines": 1}]})),
+            get: |d| para_of(d).nested_line_styles.as_ref().map(|n| n[0].style.clone()),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "GREP style",
+            kind: "character",
+            set: |d| add_para(d, json!({"grepStyles": [{"style": "S", "pattern": "\\d"}]})),
+            get: |d| para_of(d).grep_styles.as_ref().map(|g| g[0].style.clone()),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "bullet character style",
+            kind: "character",
+            set: |d| add_para(d, json!({"bulletCharStyle": "S"})),
+            get: |d| para_of(d).bullet_char_style.clone(),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "number character style",
+            kind: "character",
+            set: |d| add_para(d, json!({"numberCharStyle": "S"})),
+            get: |d| para_of(d).number_char_style.clone(),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "a paragraph's own drop cap style",
+            kind: "character",
+            set: |d| {
+                let sid = *d.stories.keys().next().unwrap();
+                d.story_mut(sid).unwrap().paras[0].para.drop_cap_style = Some("S".into());
+            },
+            get: |d| first_story(d).paras[0].para.drop_cap_style.clone(),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "footnote reference style",
+            kind: "character",
+            set: |d| d.footnote_options.ref_char_style = "S".into(),
+            get: |d| Some(d.footnote_options.ref_char_style.clone()),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "footnote custom mark",
+            kind: "character",
+            set: |d| {
+                let mark = designcraft_doc::NoteMark { text: "*".into(), char_style: "S".into() };
+                d.footnote_options.custom_marks = Some(designcraft_doc::CustomMarks { marks: vec![mark], ..Default::default() });
+            },
+            get: |d| d.footnote_options.custom_marks.as_ref().map(|c| c.marks[0].char_style.clone()),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "TOC page number style",
+            kind: "character",
+            set: |d| toc(d, json!({"style": "Body", "pageNumberStyle": "S"})),
+            get: |d| toc_entry(d).page_number_style.clone(),
+            deleted: None,
+            warns: true,
+        },
+        Reference {
+            what: "character Based On",
+            kind: "character",
+            set: |d| {
+                let chars = Default::default();
+                d.styles_mut().character.push(designcraft_doc::CharacterStyle {
+                    name: "C".into(),
+                    based_on: Some("S".into()),
+                    chars,
+                    shortcut: String::new(),
+                });
+            },
+            get: |d| d.styles.char_style("C").unwrap().based_on.clone(),
+            deleted: None,
+            warns: false,
+        },
+        Reference {
+            what: "a run's character style",
+            kind: "character",
+            set: |d| {
+                let sid = *d.stories.keys().next().unwrap();
+                d.story_mut(sid).unwrap().format_chars(0..2, |f| f.style = "S".into());
+            },
+            get: |d| Some(first_story(d).format_after(0).style.clone()),
+            deleted: Some(NO_CHAR_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "Next Style",
+            kind: "paragraph",
+            set: |d| {
+                let mut p = para_style("P", json!({}));
+                p.next_style = Some("S".into());
+                d.styles_mut().paragraph.push(p);
+            },
+            get: |d| d.styles.para("P").unwrap().next_style.clone(),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "paragraph Based On",
+            kind: "paragraph",
+            set: |d| {
+                let mut p = para_style("P", json!({}));
+                p.based_on = Some("S".into());
+                d.styles_mut().paragraph.push(p);
+            },
+            get: |d| d.styles.para("P").unwrap().based_on.clone(),
+            deleted: None,
+            warns: false,
+        },
+        Reference {
+            what: "object style's paragraph style",
+            kind: "paragraph",
+            set: |d| {
+                let o = designcraft_doc::ObjectStyle { name: "O".into(), paragraph_style: Some("S".into()), ..Default::default() };
+                d.styles_mut().object.push(o);
+            },
+            get: |d| d.styles.object_style("O").unwrap().paragraph_style.clone(),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "cell style's paragraph style",
+            kind: "paragraph",
+            set: |d| {
+                d.styles_mut().cell.push(designcraft_doc::CellStyle { name: "CS".into(), paragraph_style: Some("S".into()), ..Default::default() })
+            },
+            get: |d| d.styles.cell.iter().find(|c| c.name == "CS").unwrap().paragraph_style.clone(),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "TOC entry style",
+            kind: "paragraph",
+            set: |d| toc(d, json!({"style": "S"})),
+            get: |d| Some(toc_entry(d).style.clone()),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "TOC entry format",
+            kind: "paragraph",
+            set: |d| toc(d, json!({"style": "Body", "entryStyle": "S"})),
+            get: |d| toc_entry(d).entry_style.clone(),
+            deleted: Some(NO_PARA_STYLE),
+            warns: true,
+        },
+        Reference {
+            what: "endnote heading style",
+            kind: "paragraph",
+            set: |d| d.endnote_options.heading_style = "S".into(),
+            get: |d| Some(d.endnote_options.heading_style.clone()),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "XML tag mapping",
+            kind: "paragraph",
+            set: |d| d.xml.style_map.push(("S".into(), "para".into())),
+            get: |d| d.xml.style_map.first().map(|(s, _)| s.clone()),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "a paragraph's style",
+            kind: "paragraph",
+            set: |d| {
+                let sid = *d.stories.keys().next().unwrap();
+                d.story_mut(sid).unwrap().paras[0].style = "S".into();
+            },
+            get: |d| Some(first_story(d).paras[0].style.clone()),
+            deleted: Some(NO_PARA_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "table style region",
+            kind: "cell",
+            set: |d| d.styles_mut().table.push(designcraft_doc::TableStyle { name: "T".into(), body: Some("S".into()), ..Default::default() }),
+            get: |d| d.styles.table.iter().find(|t| t.name == "T").unwrap().body.clone(),
+            deleted: Some(NO_CELL_STYLE),
+            warns: false,
+        },
+        Reference {
+            what: "table Based On",
+            kind: "table",
+            set: |d| d.styles_mut().table.push(designcraft_doc::TableStyle { name: "T".into(), based_on: Some("S".into()), ..Default::default() }),
+            get: |d| d.styles.table.iter().find(|t| t.name == "T").unwrap().based_on.clone(),
+            deleted: Some(BASIC_TABLE),
+            warns: false,
+        },
+        Reference {
+            what: "default object style",
+            kind: "object",
+            set: |d| d.styles_mut().default_text_frame = "S".into(),
+            get: |d| Some(d.styles.default_text_frame.clone()),
+            deleted: Some(designcraft_doc::BASIC_TEXT_FRAME),
+            warns: false,
+        },
+    ];
+    let mut failed = Vec::new();
+    for row in &rows {
+        let setup = |row: &Reference| {
+            let mut s = new_doc();
+            text(&mut s, "Alpha\nBeta");
+            let attrs = match row.kind {
+                "paragraph" | "character" => json!({"name": "S", "chars": {"size": 30}}),
+                "cell" => json!({"name": "S", "fill": "[Black]"}),
+                _ => json!({"name": "S"}),
+            };
+            s.execute(&format!("style.{}.create", row.kind), &attrs).unwrap();
+            s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+            s.edit(|d, _| {
+                (row.set)(d);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!((row.get)(&s.doc().unwrap().doc).as_deref(), Some("S"), "{}: set up", row.what);
+            s
+        };
+        let mut s = setup(row);
+        s.execute(&format!("style.{}.edit", row.kind), &json!({"name": "S", "rename": "S2"})).unwrap();
+        let renamed = (row.get)(&s.doc().unwrap().doc);
+        if renamed.as_deref() != Some("S2") {
+            failed.push(format!("{}: rename left {renamed:?}", row.what));
+        }
+
+        let mut s = setup(row);
+        let plain = StyleKind::parse(row.kind).unwrap().plain();
+        let r = s.execute("style.delete", &json!({"kind": row.kind, "name": "S", "replaceWith": plain, "preserveFormatting": true})).unwrap();
+        let left = (row.get)(&s.doc().unwrap().doc);
+        if left.as_deref() != row.deleted {
+            failed.push(format!("{}: delete left {left:?}, not {:?}", row.what, row.deleted));
+        }
+        if r.get("warnings").is_some() != row.warns {
+            failed.push(format!("{}: delete {} the look as lost: {r}", row.what, if row.warns { "didn't report" } else { "reported" }));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
