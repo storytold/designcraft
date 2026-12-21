@@ -227,7 +227,7 @@ fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect
         let back = |m: &egui::Modifiers| m.shift || (mac && m.ctrl && !m.command);
         let back = ui.input(|i| {
             back(&i.modifiers)
-                || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. } if back(modifiers)))
+                || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } if back(modifiers)))
         });
         step_spread(app, if back { -1 } else { 1 });
         present_fit(app, rect);

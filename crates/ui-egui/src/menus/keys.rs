@@ -112,7 +112,7 @@ struct Keys {
 /// Takes the presentation keys and the command, panel and tool shortcuts out of `input`'s key
 /// presses.
 fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Keys {
-    let presentation = if app.ui.screen_mode == ScreenMode::Presentation { presentation_keys(input) } else { Vec::new() };
+    let presentation = if app.ui.screen_mode == ScreenMode::Presentation { presentation_keys(app, input, typing) } else { Vec::new() };
     let contexts: &[&str] = if typing { &[crate::keys::TEXT_CONTEXT] } else { &[] };
     let active = craft_keymap::Active { panel: None, contexts, typing };
     let native = &app.native_shortcuts;
@@ -242,13 +242,13 @@ enum PresentationKey {
 /// Takes the Presentation keys out of `input`. Presentation hides every control, so Esc always
 /// leaves it, and only that: the canvas must not also see the press and switch tools or deselect.
 /// The arrow keys, Page Up/Down, Home and End go through the spreads, and B, W and G set the
-/// background: no tool or command (W's Preview toggle) sees those presses.
-fn presentation_keys(input: &mut egui::InputState) -> Vec<PresentationKey> {
+/// background: no tool or command (W's Preview toggle) sees those presses, and the canvas doesn't
+/// see the letter they typed once Presentation ends in the same pass.
+fn presentation_keys(app: &DesignApp, input: &mut egui::InputState, typing: bool) -> Vec<PresentationKey> {
     use crate::PresentationBackground as Bg;
-    let mut keys = Vec::new();
-    for e in input.events.clone() {
-        let egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } = e else { continue };
-        let taken = match key {
+    app.key_dispatcher.take_presses(input, typing, |e| {
+        let egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } = e else { return None };
+        match key {
             egui::Key::Escape => Some(PresentationKey::Leave),
             _ if modifiers.command || modifiers.alt => None,
             egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::PageDown => Some(PresentationKey::Step(1)),
@@ -261,12 +261,6 @@ fn presentation_keys(input: &mut egui::InputState) -> Vec<PresentationKey> {
             egui::Key::W => Some(PresentationKey::Background(Bg::White)),
             egui::Key::G => Some(PresentationKey::Background(Bg::Gray)),
             _ => None,
-        };
-        if let Some(taken) = taken {
-            // Only this press: `consume_key` also takes a Shift+W or Alt+W pressed in the same pass.
-            input.events.retain(|other| *other != e);
-            keys.push(taken);
         }
-    }
-    keys
+    })
 }
