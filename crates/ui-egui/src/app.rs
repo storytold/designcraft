@@ -306,6 +306,11 @@ impl DesignApp {
             self.input_ticks += 1;
         }
         let ctx = ui.ctx().clone();
+        // The dock asks for the Paragraph panel menu's rows again in this window's passes; a frame with no pass (a
+        // minimized window) keeps what the last one asked.
+        if ctx.current_pass_index() == 0 {
+            self.ui.paragraph_menu_asked = false;
+        }
         // The Transform pilot's field rects are this frame's only: a frame that draws no pilot field
         // (bespoke units, no selection, Properties hidden) reports none rather than the last ones.
         self.framework_fields.clear();
