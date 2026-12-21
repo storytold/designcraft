@@ -810,7 +810,8 @@ fn book_changed(app: &mut DesignApp, action: &str) -> Result<serde_json::Value, 
     book_changed_skipping(app, action, &[])
 }
 
-/// `book_changed`, also naming the files the stopped Add Document… had already left out, with why.
+/// `book_changed`, also naming the files the stopped Add Document… did not add: `skipped`, each left out earlier with
+/// why, then the ones it never reached.
 fn book_changed_skipping(app: &mut DesignApp, action: &str, skipped: &[String]) -> Result<serde_json::Value, String> {
     let lang = app.ui.language.clone();
     let mut why = crate::i18n::tr(&lang, "The book changed while the file dialog was open. Choose {action} again.")
@@ -936,7 +937,7 @@ fn convert_next(
         return Ok(serde_json::Value::Null);
     };
     if held_book(app) != book {
-        return book_changed_skipping(app, "Add Document…", &skipped);
+        return convert_stopped(app, skipped, &path, &queue);
     }
     let folder = std::path::Path::new(&path).parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
     let name = format!("{}.designcraft", book_stem(&path));
@@ -947,7 +948,7 @@ fn convert_next(
         Bound::App,
         move |app, to| {
             if held_book(app) != book {
-                return book_changed_skipping(app, "Add Document…", &skipped);
+                return convert_stopped(app, skipped, &path, &queue);
             }
             // The save dialog has already asked before replacing an existing file.
             let at = base + natives_before + added;
@@ -969,6 +970,19 @@ fn convert_next(
             let _ = convert_next(app, cancelled_book, base, rest, added, passed);
         },
     )
+}
+
+/// The book changed under the conversion chain: it stops before adding `path`, and its message names the files left
+/// out earlier, `path` and the files still `queue`d.
+fn convert_stopped(
+    app: &mut DesignApp,
+    mut skipped: Vec<String>,
+    path: &str,
+    queue: &std::collections::VecDeque<(String, usize)>,
+) -> Result<serde_json::Value, String> {
+    skipped.push(file_name(path));
+    skipped.extend(queue.iter().map(|(p, _)| file_name(p)));
+    book_changed_skipping(app, "Add Document…", &skipped)
 }
 
 /// Replace Document…: `path` takes the place of the document at `index`; an interchange file
@@ -1850,6 +1864,41 @@ mod book_workflow_tests {
         unchanged(&h, &before);
         idle(&mut h, 3);
         assert_eq!(h.state().app.session.journal.len(), start + 3);
+    }
+
+    /// A converted copy's place is worked out against the book's documents, so Add Document… stops converting when they
+    /// change while a copy's save dialog is open, whether that dialog is then answered or cancelled. Its message names
+    /// every file it did not add.
+    #[test]
+    fn add_document_stops_converting_when_the_documents_change_under_its_save_dialog() {
+        for answer in [true, false] {
+            let (f, mut app) = fixture(false);
+            let dir = f._dir.path();
+            let mut source = designcraft_engine::Session::new();
+            source.execute("file.new", &json!({})).unwrap();
+            let idml = designcraft_idml::export_idml(&source.active().unwrap().doc);
+            let sources: Vec<String> = ["First.idml", "Second.idml"].iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
+            for path in &sources {
+                std::fs::write(path, &idml).unwrap();
+            }
+            let copy = dir.join("First.designcraft");
+            let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (counter, mut inner) = (asked.clone(), answer_with(answer.then(|| copy.to_string_lossy().into_owned())));
+            app.answer_dialogs(move |request| {
+                counter.set(counter.get() + 1);
+                inner(request)
+            });
+            add_documents(&mut app, sources).unwrap();
+            app.run("book.add", json!({"path": f.chapters[0]})).unwrap();
+            let documents = app.session.book.as_ref().unwrap().documents.clone();
+            app.settle_dialogs();
+            assert_eq!(asked.get(), 1, "no dialog for Second.idml (answered: {answer})");
+            assert_eq!(app.session.book.as_ref().unwrap().documents, documents, "nothing added (answered: {answer})");
+            assert!(!copy.exists());
+            for name in ["First.idml", "Second.idml"] {
+                assert!(app.ui.status.contains(name), "{} names {name}", app.ui.status);
+            }
+        }
     }
 
     #[test]
