@@ -1,7 +1,8 @@
 //! The table cursor of Table › Create Table without a text caret: a drag on a spread draws the new
-//! table's frame, and a click makes one of a default size at the click point. Both run one
-//! `table.insert {rect, spread, …}`. Esc, a tool change, another document or a second Create
-//! Table disarms it without an edit.
+//! table's frame, and a click makes one of a default size at the click point. Enter makes one of
+//! that size at the pointer when it is over a page, else at the top-left margin corner of the page
+//! under the view centre. Each runs one `table.insert {rect, spread, …}`. Esc, a tool change,
+//! another document or a second Create Table disarms it without an edit.
 
 use super::{CanvasLayout, DesignApp, Point, Pos2, Rect, Stroke, Tokens, Xf, json, pos2, vec2};
 use designcraft_doc::SpreadRef;
@@ -41,7 +42,8 @@ pub(crate) fn arm(app: &mut DesignApp, params: Value) -> Result<(), String> {
     let doc = app.session.active().map(|st| st.uid).ok_or("no document open")?;
     let tool = app.session.tool_id().to_string();
     app.ui.table_cursor = Some(TableCursor { params, doc, tool, drag: None });
-    let text = crate::i18n::tr(&app.ui.language, "Drag to draw the table, or press Esc to cancel.").to_string();
+    let text =
+        crate::i18n::tr(&app.ui.language, "Drag to draw the table, press Enter to place it at the pointer, or press Esc to cancel.").to_string();
     app.status_announced(text);
     Ok(())
 }
@@ -54,7 +56,8 @@ pub(crate) fn disarm(app: &mut DesignApp) {
     }
 }
 
-/// The pointer and Esc while the table cursor is armed. True when it took this pass's input (the tools see none of it).
+/// The pointer, Enter and Esc while the table cursor is armed. True when it took this pass's input (the tools see none
+/// of it).
 pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect, xf: &Xf) -> bool {
     let Some(mut tc) = app.ui.table_cursor.clone() else { return false };
     let held = tc.drag.is_some_and(|d| d.0 == app.pane);
@@ -66,13 +69,26 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
         disarm(app);
         return true;
     }
+    // A quarter-turned view's rectangle is unrotated: the visible bounds are the response's.
+    let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
+    // Enter, with the canvas holding the keyboard and no press under way, places a table of the click size.
+    let canvas_keys = !super::input::modal_open(app) && super::input::keyboard_pane(app) && ui.memory(|m| m.focused().is_none_or(|f| f == resp.id));
+    if tc.drag.is_none()
+        && canvas_keys
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none())
+        && let Some(at) = keyboard_point(app, xf, resp.hover_pos().filter(|p| in_view(*p)))
+    {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if let Some(r) = app.session.active().map(|st| click_rect(&st.doc, at.1, &tc.params)) {
+            place(app, at.0, r, &tc.params);
+        }
+        return true;
+    }
     let (pressed, released, origin, latest) = ui.input(|i| {
         (i.pointer.primary_pressed(), i.pointer.primary_released() || !i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos())
     });
     // A click whose press and release arrive in one pass has no press origin left.
     let origin = origin.or_else(|| super::input::recent_primary_press(ui));
-    // A quarter-turned view's rectangle is unrotated: the visible bounds are the response's.
-    let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
     if tc.drag.is_none()
         && pressed
         && resp.hovered()
@@ -98,17 +114,47 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
     tc.drag = None;
     app.ui.table_cursor = Some(tc.clone());
     let Some(r) = spread_rect(app, xf, (spread, start), end, &tc.params) else { return true };
-    let mut params = tc.params.clone();
+    place(app, spread, r, &tc.params);
+    true
+}
+
+/// Run `table.insert` with the armed `params` for frame `r` on `spread`, and disarm on success.
+fn place(app: &mut DesignApp, spread: SpreadRef, r: [f64; 4], params: &Value) {
+    let mut params = params.clone();
     if let Some(p) = params.as_object_mut() {
         p.insert("rect".into(), json!(r));
         p.insert("spread".into(), json!(spread));
     }
     match app.run("table.insert", params) {
         Ok(_) => app.ui.table_cursor = None,
-        // Still armed: the next drag tries again, Esc gives up.
+        // Still armed: the next try may work, Esc gives up.
         Err(e) => app.status_announced(e),
     }
-    true
+}
+
+/// Where Enter places the table, as a spread and a point in it: the pointer (screen point `pointer`, when over the
+/// canvas) if it is over a page, else the top-left margin corner of the page under the view centre.
+fn keyboard_point(app: &DesignApp, xf: &Xf, pointer: Option<Pos2>) -> Option<(SpreadRef, Point)> {
+    let st = app.session.active()?;
+    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    if let Some(c) = pointer.map(|p| xf.to_canvas(p))
+        && let Some((spread, _)) = layout.page_at(&st.doc, c)
+    {
+        return Some((spread, layout.to_spread(spread, c)));
+    }
+    let (spread, page) = super::current_spread_page(app)?;
+    let m = st.doc.spread(spread)?.pages.get(page)?.margin_rect();
+    Some((spread, Point::new(m.x0, m.y0)))
+}
+
+/// The frame of a table of the click size with its top left at spread point `a`.
+fn click_rect(doc: &designcraft_doc::Document, a: Point, params: &Value) -> [f64; 4] {
+    let n = |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default).max(0.0);
+    let (header, footer) = (n("headerRows", 0.0), n("footerRows", 0.0));
+    let rows = n("rows", 4.0).max(1.0) + header + footer;
+    let cols = n("cols", 4.0).max(1.0);
+    let row = click_row_height(doc, params, header as usize, footer as usize, cols as usize);
+    [a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * row]
 }
 
 /// Whether a pass with `events` ends the gesture's press (`held`: the press came in an earlier pass; `released`: egui
@@ -134,12 +180,7 @@ fn spread_rect(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point), end: P
     let layout = CanvasLayout::new(&st.doc, st.editing_parents);
     let start = xf.to_screen(layout.to_canvas(spread, a));
     if (end - start).length() < CLICK_PX {
-        let n = |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default).max(0.0);
-        let (header, footer) = (n("headerRows", 0.0), n("footerRows", 0.0));
-        let rows = n("rows", 4.0).max(1.0) + header + footer;
-        let cols = n("cols", 4.0).max(1.0);
-        let row = click_row_height(&st.doc, params, header as usize, footer as usize, cols as usize);
-        return Some([a.x, a.y, a.x + cols * CLICK_COLUMN_PT, a.y + rows * row]);
+        return Some(click_rect(&st.doc, a, params));
     }
     let b = layout.to_spread(spread, xf.to_canvas(end));
     Some([a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
