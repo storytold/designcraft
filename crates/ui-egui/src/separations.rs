@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(inks.len(), 5, "the process inks and Gold: {r}");
         assert_eq!(app.ui.separations.as_ref().and_then(|s| s.plate.as_deref()), Some("Gold"));
 
-        // The menu's params keep working.
+        // A process ink's name in any case picks it where no spot has that name.
         run_ui(&mut app, "view.separations", &json!({"plate": "cyan"})).unwrap().unwrap();
         assert_eq!(app.ui.separations.as_ref().and_then(|s| s.plate.as_deref()), Some("Cyan"));
         let r = run_ui(&mut app, "view.separations", &json!({"inkLimit": 300})).unwrap().unwrap();
