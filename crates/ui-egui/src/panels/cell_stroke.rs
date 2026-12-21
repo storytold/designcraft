@@ -7,12 +7,11 @@
 //! or none when all were chosen.
 
 use designcraft_doc::{StoryId, StrokeType};
-use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
 use crate::i18n::tr;
-use crate::theme::Tokens;
 use crate::widgets::{NumField, caption};
 
 /// Edge names of the proxy lines, in proxy order; `table.setCell` takes them as `stroke.edges`.
@@ -20,9 +19,6 @@ pub const EDGE_NAMES: [&str; 6] = ["top", "bottom", "left", "right", "innerHoriz
 
 /// Proxy line choice, in [`EDGE_NAMES`] order.
 pub type Edges = [bool; 6];
-
-pub const PROXY_SIZE: f32 = 64.0;
-const PROXY_INSET: f32 = 8.0;
 
 pub(crate) const WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
 
@@ -51,14 +47,9 @@ pub fn edges_from(v: &Value) -> Edges {
 pub(crate) const PROXY_HELP: &str =
     "Click a line to include or exclude it. Double-click selects all outer or all inner lines; triple-click selects or clears all.";
 
-/// The proxy's lines (start, end) inside its rect, in [`EDGE_NAMES`] order.
-pub fn proxy_lines(r: Rect) -> [(Pos2, Pos2); 6] {
-    lines_in(r, PROXY_INSET)
-}
-
-/// The proxy's lines in `r`, the cell grid `inset` inside it.
-fn lines_in(r: Rect, inset: f32) -> [(Pos2, Pos2); 6] {
-    let i = r.shrink(inset);
+/// The proxy's lines in `r`, the cell grid `margin` inside it, in [`EDGE_NAMES`] order.
+fn lines_in(r: Rect, margin: f32) -> [(Pos2, Pos2); 6] {
+    let i = r.shrink(margin);
     let c = i.center();
     [
         (i.left_top(), i.right_top()),
@@ -70,18 +61,67 @@ fn lines_in(r: Rect, inset: f32) -> [(Pos2, Pos2); 6] {
     ]
 }
 
-/// The line under `p`, if any is within reach.
-fn line_at(r: Rect, p: Pos2) -> Option<usize> {
-    proxy_lines(r)
-        .iter()
-        .enumerate()
-        .map(|(i, (a, b))| {
-            let t = if a == b { 0.0 } else { ((p - *a).dot(*b - *a) / (*b - *a).length_sq()).clamp(0.0, 1.0) };
-            (i, p.distance(*a + (*b - *a) * t))
-        })
-        .filter(|(_, d)| *d <= PROXY_INSET - 1.0)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+/// The margin between the proxy `r` and its cell grid: `inset`, but at most a tenth of the side, so a small proxy keeps
+/// its cells large.
+fn margin_in(r: Rect, inset: f32) -> f32 {
+    inset.min(r.width().min(r.height()) / 10.0).max(0.0)
+}
+
+/// The line the point `p` of the proxy `r` (its grid `margin` inside it) belongs to: the first of [`zones`] whose
+/// outline holds it, on the outline included. Every point of `r` belongs to exactly one line, and no point outside it.
+/// The proxy's parts hit with the same outlines; tests read the map through this.
+#[cfg(test)]
+fn line_at(r: Rect, margin: f32, p: Pos2) -> Option<usize> {
+    if !r.contains(p) {
+        return None;
+    }
+    zones(r, margin).iter().position(|zone| on_or_inside(&zone.outline, p))
+}
+
+/// Whether `p` lies inside the polygon `outline` (even-odd) or within a hundredth of a point of its edge.
+#[cfg(test)]
+fn on_or_inside(outline: &[Pos2], p: Pos2) -> bool {
+    let edges = || outline.iter().zip(outline.iter().cycle().skip(1));
+    let on = edges().any(|(a, b)| {
+        let t = if a == b { 0.0 } else { ((p - *a).dot(*b - *a) / (*b - *a).length_sq()).clamp(0.0, 1.0) };
+        p.distance(*a + (*b - *a) * t) <= 0.01
+    });
+    on || edges().filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
+}
+
+/// The area each line owns, in [`EDGE_NAMES`] order: its outline (the hit area and the focus ring) and the convex
+/// pieces it is made of (the hover tint).
+struct Zone {
+    outline: Vec<Pos2>,
+    pieces: Vec<Vec<Pos2>>,
+}
+
+/// The proxy `r` cut into the six lines' areas, which cover it without overlapping. Inside the grid, each cell is cut
+/// from its corners to its centre and each piece belongs to the cell side it rests on, so an outer line owns two
+/// pieces and an inner line four. Where an inner line meets an outer one, the outer line keeps a quarter cell of the
+/// inner line next to it: a press on or just beside the middle of an outer line is the outer line's. In the margin, a
+/// point belongs to the nearest outer line, the corners cut on their diagonal. On a cut, a point is the first line's in
+/// [`EDGE_NAMES`] order: the centre crossing is the inner horizontal line's.
+fn zones(r: Rect, margin: f32) -> [Zone; 6] {
+    let g = r.shrink(margin);
+    let c = g.center();
+    let (wtl, wtr, wbl, wbr) = (r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom());
+    let (gtl, gtr, gbl, gbr) = (g.left_top(), g.right_top(), g.left_bottom(), g.right_bottom());
+    let (mt, mb, ml, mr) = (pos2(c.x, g.top()), pos2(c.x, g.bottom()), pos2(g.left(), c.y), pos2(g.right(), c.y));
+    // The cells' centres, and the ends of the inner lines' own parts, a quarter cell in from the outer lines.
+    let mid = |a: Pos2, b: Pos2| a + (b - a) / 2.0;
+    let (ptl, ptr, pbl, pbr) = (mid(gtl, c), mid(gtr, c), mid(gbl, c), mid(gbr, c));
+    let quarter = |a: Pos2, b: Pos2| a + (b - a) / 4.0;
+    let (vt, vb, hl, hr) = (quarter(mt, c), quarter(mb, c), quarter(ml, c), quarter(mr, c));
+    let zone = |outline: &[Pos2], pieces: &[&[Pos2]]| Zone { outline: outline.to_vec(), pieces: pieces.iter().map(|p| p.to_vec()).collect() };
+    [
+        zone(&[wtl, wtr, gtr, ptr, vt, ptl, gtl], &[&[wtl, wtr, gtr, gtl], &[gtl, mt, vt, ptl], &[mt, gtr, ptr, vt]]),
+        zone(&[wbl, gbl, pbl, vb, pbr, gbr, wbr], &[&[wbl, gbl, gbr, wbr], &[gbl, pbl, vb, mb], &[mb, vb, pbr, gbr]]),
+        zone(&[wtl, gtl, ptl, hl, pbl, gbl, wbl], &[&[wtl, gtl, gbl, wbl], &[gtl, ptl, hl, ml], &[ml, hl, pbl, gbl]]),
+        zone(&[wtr, wbr, gbr, pbr, hr, ptr, gtr], &[&[wtr, wbr, gbr, gtr], &[gtr, mr, hr, ptr], &[mr, gbr, pbr, hr]]),
+        zone(&[hl, ptl, c, ptr, hr, pbr, c, pbl], &[&[hl, ptl, c], &[hl, c, pbl], &[c, ptr, hr], &[c, hr, pbr]]),
+        zone(&[vt, ptr, c, pbr, vb, pbl, c, ptl], &[&[vt, ptr, c], &[vt, c, ptl], &[c, pbr, vb], &[c, vb, pbl]]),
+    ]
 }
 
 /// A click on the proxy.
@@ -112,47 +152,6 @@ fn proxy_click(edges: &mut Edges, click: ProxyClick) -> bool {
         *on = !*on;
     }
     true
-}
-
-/// The edge proxy. Returns whether the choice changed.
-pub fn edge_proxy(ui: &mut Ui, id: &str, edges: &mut Edges, lang: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(PROXY_SIZE, PROXY_SIZE), Sense::click());
-    let label = tr(lang, "Cell edges").to_string();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, &label));
-    let resp = resp.on_hover_text(tr(lang, PROXY_HELP));
-    let hit = resp.interact_pointer_pos().or_else(|| resp.hover_pos()).and_then(|p| line_at(r, p));
-    let mut changed = false;
-    if resp.clicked() {
-        let (double, triple) = (resp.double_clicked(), resp.triple_clicked());
-        // A double-click counts only on the line of the click before it; a triple-click
-        // decides from the choice before the sequence's first click.
-        let last_key = ui.scope_id().with((id, "proxy_last"));
-        let start_key = ui.scope_id().with((id, "proxy_start"));
-        let last: Option<usize> = ui.data(|d| d.get_temp(last_key)).flatten();
-        if !double && !triple {
-            ui.data_mut(|d| d.insert_temp(start_key, *edges));
-        }
-        let start: Edges = ui.data(|d| d.get_temp(start_key)).unwrap_or(*edges);
-        changed = proxy_click(edges, ProxyClick { start, hit, last, double, triple });
-        ui.data_mut(|d| d.insert_temp(last_key, hit));
-    }
-    let p = ui.painter();
-    p.rect_filled(r, 0.0, t.input);
-    p.rect_filled(r.shrink(PROXY_INSET), 0.0, egui::Color32::from_gray(0xf2));
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
-    for (i, (a, b)) in proxy_lines(r).into_iter().enumerate() {
-        let on = edges.get(i).copied().unwrap_or(false);
-        let w = if hit == Some(i) {
-            3.0
-        } else if on {
-            2.5
-        } else {
-            1.0
-        };
-        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { t.text_dim }));
-    }
-    changed
 }
 
 /// A built-in type by its `type` parameter name.
@@ -353,20 +352,20 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
 /// Cell strokes on the craft framework, for the framework dialog forms (Cell Options › Strokes and Fills and
 /// Diagonal Lines): the edge proxy as a framework component, the stroke fields and the swatch select.
 pub(crate) mod framework {
-    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, StrokeOwner, WEIGHTS, lines_in, proxy_click};
+    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, StrokeOwner, WEIGHTS, lines_in, margin_in, proxy_click, zones};
     use crate::DesignApp;
     use crate::i18n::tr;
     use craft_behavior::{HitShape, Metrics, Mixed, NavShape, NumberCodec, PartKey, PartRef, PressPhase, Roving, Sense};
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{
-        Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Input, MeasureCx, Name, PaintUi, PartsCx, Pointer as _,
-        Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
+        Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, Input, MeasureCx, Name, PaintUi, PartsCx,
+        Pointer as _, Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
     };
     use craft_ui_widgets::form::{Field, FieldGroup};
     use craft_ui_widgets::pickers::Select;
-    use craft_ui_widgets::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
+    use craft_ui_widgets::primitives::{ContentPainterCx, DataWidth, PaintShape, StrokeWidth};
     use craft_ui_widgets::runtime::env::{Env, Label, UnitKind};
-    use craft_ui_widgets::runtime::focus::{ActivateKeys, KeyUse};
+    use craft_ui_widgets::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
     use craft_ui_widgets::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
     use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows};
     use designcraft_doc::StoryId;
@@ -378,14 +377,16 @@ pub(crate) mod framework {
     /// The proxy lines' names, in [`EDGE_NAMES`] order.
     pub(crate) const EDGE_LABELS: [&str; 6] = ["Top", "Bottom", "Left", "Right", "Inner Horizontal", "Inner Vertical"];
 
-    /// The look of the edge proxy: a well around a cell grid, its lines in the solid accent colour while chosen.
+    /// The look of the edge proxy: a well around a cell grid, its lines in the solid accent colour while chosen. The line
+    /// under the pointer, or with the keyboard focus, tints its whole hit area; the line under the pointer is also drawn
+    /// over a halo in the text colour, so it stands out whether it is chosen or not.
     #[derive(Clone, Debug, PartialEq)]
     pub(crate) struct EdgeProxyStyle {
         surface: SurfaceLook,
         focus: FocusLook,
         /// The side of one of the grid's 2 × 2 cells.
         cell: f32,
-        /// Between the well's edge and the grid; a press this close to a line takes it.
+        /// Between the well's edge and the grid: at most a tenth of the proxy's side.
         inset: f32,
         /// The cells inside the lines.
         paper: Stateful<StyleColor>,
@@ -393,6 +394,11 @@ pub(crate) mod framework {
         on: Stateful<StyleColor>,
         /// A line that is not chosen.
         off: Stateful<StyleColor>,
+        /// The hit area of the line under the pointer or with the keyboard focus.
+        zone: StyleColor,
+        /// The halo under the line under the pointer, and its width.
+        halo: StyleColor,
+        halo_width: f32,
     }
 
     impl ComponentStyle for EdgeProxyStyle {
@@ -465,6 +471,9 @@ pub(crate) mod framework {
                 // apart at a glance on the dark cells as on light ones.
                 on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
+                zone: cx.color(colors.state.hover),
+                halo: cx.color(colors.text.normal),
+                halo_width: cx.tokens.stroke.heavy + 2.0 * cx.tokens.stroke.medium,
             }
         }
 
@@ -478,10 +487,16 @@ pub(crate) mod framework {
 
         fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
             let current = cx.value().copied().unwrap_or([false; 6]);
-            let inset = cx.style.inset;
-            for (at, (a, b)) in lines_in(rect, inset).into_iter().enumerate() {
-                let part =
-                    cx.part(Self::part(at), HitShape::polyline_within(vec![a, b], false, inset)).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // Each line's hit area is its zone of `line_at`: the zones cover the proxy and never overlap, so no point
+            // is decided by part order.
+            for (at, zone) in zones(rect, margin_in(rect, cx.style.inset)).into_iter().enumerate() {
+                let part = cx
+                    .part(Self::part(at), HitShape::Polygon(zone.outline.clone()))
+                    .exact_hit()
+                    .sense(Sense::CLICK | Sense::FOCUS)
+                    .focusable()
+                    .focus_shape(FocusShape::Polygon(zone.outline))
+                    .cursor(craft_behavior::CursorIcon::PointingHand);
                 if current[at] {
                     part.flags(Flags::CHECKED).selected();
                 }
@@ -523,19 +538,30 @@ pub(crate) mod framework {
 
         fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
             let current = cx.value().copied().unwrap_or([false; 6]);
-            let inset = cx.style.inset;
+            let margin = margin_in(cx.rect, cx.style.inset);
             let draw = ui.draw();
-            draw.fill(&PaintShape::Rect(cx.rect.shrink(inset), egui::CornerRadius::ZERO), cx.resolve(&cx.style.paper));
-            for (at, (a, b)) in lines_in(cx.rect, inset).into_iter().enumerate() {
+            draw.fill(&PaintShape::Rect(cx.rect.shrink(margin), egui::CornerRadius::ZERO), cx.resolve(&cx.style.paper));
+            let focused = cx.focus_visible().then(|| cx.active_part()).flatten();
+            let hovered = |at: usize| cx.part(Self::part(at)).hovered;
+            for (at, zone) in zones(cx.rect, margin).into_iter().enumerate() {
+                if hovered(at) || focused == Some(Self::part(at)) {
+                    for piece in zone.pieces {
+                        draw.fill(&PaintShape::Polygon(piece), cx.style.zone);
+                    }
+                }
+            }
+            for (at, (a, b)) in lines_in(cx.rect, margin).into_iter().enumerate() {
                 let ink = if current[at] { &cx.style.on } else { &cx.style.off };
-                let width = if cx.part(Self::part(at)).hovered {
+                let line = PaintShape::Path(vec![a, b]);
+                let width = if hovered(at) {
+                    draw.stroke(&line, DataWidth::points(cx.style.halo_width), cx.style.halo);
                     StrokeWidth::Heavy
                 } else if current[at] {
                     StrokeWidth::Thick
                 } else {
                     StrokeWidth::Thin
                 };
-                draw.stroke(&PaintShape::Path(vec![a, b]), width, cx.resolve(ink));
+                draw.stroke(&line, width, cx.resolve(ink));
             }
         }
 
@@ -697,11 +723,87 @@ pub(crate) mod framework {
     }
 }
 
+/// Points on each line of the proxy `r` where a click must take that line, in [`EDGE_NAMES`] order: the middle of each
+/// half of the line (the middle of an inner line is the crossing, which only one of them owns). The grid is a tenth of
+/// the side inside `r`, the margin the proxy takes at the theme's sizes.
+#[cfg(test)]
+pub(crate) fn line_test_points(r: Rect) -> [(usize, [Pos2; 2]); 6] {
+    let lines = lines_in(r, margin_in(r, f32::INFINITY));
+    std::array::from_fn(|at| {
+        let (a, b) = lines[at];
+        (at, [a + (b - a) * 0.25, a + (b - a) * 0.75])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn proxy_hit_areas_cover_the_proxy_once_each_line_owning_one_piece_around_it() {
+        // The control bar's size and the dialogs' size; the grid's corner at a fraction of a point.
+        for side in [46.0, 64.0] {
+            let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(side, side));
+            let margin = margin_in(r, 8.0);
+            let zones = zones(r, margin);
+            let n = side as usize + 1;
+            let at = |i: usize, j: usize| r.min + vec2(i as f32, j as f32);
+            let mut owner = vec![[false; 6]; n * n];
+            for j in 0..n {
+                for i in 0..n {
+                    let p = at(i, j);
+                    let line = line_at(r, margin, p).unwrap_or_else(|| panic!("{side}: {p:?} belongs to no line"));
+                    owner[j * n + i][line] = true;
+                    // The areas don't overlap: away from the cuts, no other outline holds the point.
+                    let off_cuts: Vec<Pos2> = [vec2(0.02, 0.0), vec2(-0.02, 0.0), vec2(0.0, 0.02), vec2(0.0, -0.02)].map(|d| p + d).into();
+                    for (k, zone) in zones.iter().enumerate().filter(|(k, _)| *k != line) {
+                        assert!(
+                            off_cuts.iter().any(|q| !on_or_inside(&zone.outline, *q)),
+                            "{side}: {p:?} belongs to line {line} and inside line {k}'s area"
+                        );
+                    }
+                }
+            }
+            for outside in [r.min - vec2(1.0, 0.0), r.max + vec2(0.0, 1.0)] {
+                assert_eq!(line_at(r, margin, outside), None, "{side}: {outside:?} is outside the proxy");
+            }
+            // The crossing is inner horizontal's; the inner vertical's two halves meet there.
+            let c = (n / 2) * n + n / 2;
+            owner[c][5] = true;
+            for line in 0..6 {
+                // One piece: a flood fill from its first point reaches all its points.
+                let all: Vec<usize> = (0..n * n).filter(|k| owner[*k][line]).collect();
+                let mut seen = vec![false; n * n];
+                let mut stack = vec![all[0]];
+                seen[all[0]] = true;
+                while let Some(k) = stack.pop() {
+                    let (i, j) = (k % n, k / n);
+                    for (di, dj) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                        let (ni, nj) = (i as i32 + di, j as i32 + dj);
+                        if ni < 0 || nj < 0 || ni >= n as i32 || nj >= n as i32 {
+                            continue;
+                        }
+                        let nk = nj as usize * n + ni as usize;
+                        if owner[nk][line] && !seen[nk] {
+                            seen[nk] = true;
+                            stack.push(nk);
+                        }
+                    }
+                }
+                assert!(all.iter().all(|k| seen[*k]), "{side}: line {line}'s points are one piece");
+            }
+            for (line, points) in line_test_points(r) {
+                for p in points {
+                    assert_eq!(line_at(r, margin, p), Some(line), "{side}: {p:?} on line {line}");
+                }
+            }
+            for (line, (a, b)) in lines_in(r, margin).into_iter().enumerate().take(4) {
+                assert_eq!(line_at(r, margin, a + (b - a) / 2.0), Some(line), "{side}: the middle of outer line {line} is its own");
+            }
+        }
+    }
 
     #[test]
     fn proxy_triple_click_clears_all_lines_when_all_were_chosen_and_chooses_all_otherwise() {
@@ -738,10 +840,10 @@ mod tests {
             app,
         );
         h.run_steps(3);
-        // Leave only the inner horizontal line chosen: click the others off (the framework proxy's lines are its
-        // own accessible check boxes).
-        for line in ["Top", "Bottom", "Left", "Right", "Inner Vertical"] {
-            let at = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, line).rect().center();
+        // Leave only the inner horizontal line chosen: click the others off.
+        let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, "Cell edges").rect();
+        for (_, [at, _]) in line_test_points(proxy).into_iter().filter(|(line, _)| *line != 4) {
+            h.run_steps(30);
             h.hover_at(at);
             h.drag_at(at);
             h.drop_at(at);
@@ -765,6 +867,70 @@ mod tests {
         let w = |r: usize, c: usize, side: usize| t.cell(r, c).unwrap().strokes[side].weight;
         assert_eq!([w(0, 0, 2), w(0, 1, 2), w(1, 0, 0), w(1, 1, 0)], [4.0; 4], "inner horizontal edges");
         assert_eq!([w(0, 0, 0), w(0, 0, 1), w(0, 0, 3), w(0, 1, 1), w(1, 1, 2), w(1, 1, 3)], [1.0; 6], "the other edges keep their weight");
+    }
+
+    /// The Stroke panel's proxy (the Cell Options one is the same component at the same size): a click on each line
+    /// toggles that line and no other, the inner horizontal included.
+    #[test]
+    fn stroke_panel_proxy_click_on_each_line_toggles_that_line_alone() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("table.select", json!({"what": "table"})).unwrap();
+        let ctx = egui::Context::default();
+        app.install_framework(&ctx);
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(320.0, 600.0)).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let id = egui::Id::unique("test_fonts");
+                if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
+                    crate::theme::install_fonts(ui.ctx(), "");
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
+                    ui.data_mut(|d| d.insert_temp(id, true));
+                    return;
+                }
+                crate::panels::properties::stroke_panel(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let key = egui::Id::unique("cell_stroke_edges");
+        let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, "Cell edges").rect();
+        let lines = lines_in(proxy, margin_in(proxy, f32::INFINITY));
+        // The widest stroke drawn along the line `at`.
+        let drawn = |h: &Harness<'_, DesignApp>, at: usize| {
+            let (a, b) = lines[at];
+            let along = |p: &[Pos2]| p.len() == 2 && [(p[0], p[1]), (p[1], p[0])].iter().any(|(x, y)| x.distance(a) < 0.5 && y.distance(b) < 0.5);
+            fn walk(s: &egui::Shape, along: &dyn Fn(&[Pos2]) -> bool, widest: &mut f32) {
+                match s {
+                    egui::Shape::LineSegment { points, stroke } if along(points) => *widest = widest.max(stroke.width),
+                    egui::Shape::Path(p) if along(&p.points) => *widest = widest.max(p.stroke.width),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, along, widest)),
+                    _ => {}
+                }
+            }
+            let mut widest = 0.0;
+            h.output().shapes.iter().for_each(|s| walk(&s.shape, &along, &mut widest));
+            widest
+        };
+        let mut expected = [true; 6];
+        for (line, points) in line_test_points(proxy) {
+            for p in points {
+                // Half a second after the click before, so this one is not its double-click.
+                h.hover_at(proxy.max + vec2(40.0, 40.0));
+                h.run_steps(30);
+                let rest = drawn(&h, line);
+                h.hover_at(p);
+                h.run_steps(2);
+                let chosen = if expected[line] { "chosen" } else { "not chosen" };
+                assert!(drawn(&h, line) > rest, "{} ({chosen}) stands out under the pointer", EDGE_NAMES[line]);
+                h.drag_at(p);
+                h.drop_at(p);
+                h.run_steps(3);
+                expected[line] = !expected[line];
+                assert_eq!(h.ctx.data(|d| d.get_temp::<Edges>(key)), Some(expected), "a click at {p:?} toggles {} alone", EDGE_NAMES[line]);
+            }
+        }
     }
 }
 
@@ -906,6 +1072,16 @@ mod type_style_sdk_tests {
     fn click(h: &mut Harness<'_, State>, role: egui::accesskit::Role, label: &str) {
         let at = h.get_by_role_and_label(role, label).rect().center();
         click_at(h, at);
+    }
+    /// Clicks every proxy line off but the inner horizontal one, each on a point of the line (the middle of an inner
+    /// line's check box is the crossing, which is the inner horizontal line's), half a second apart.
+    fn click_lines_but_inner_horizontal(h: &mut Harness<'_, State>) {
+        let lang = h.state().app.ui.language.clone();
+        let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, tr(&lang, "Cell edges")).rect();
+        for (_, [at, _]) in super::line_test_points(proxy).into_iter().filter(|(line, _)| *line != 4) {
+            idle(h, 30);
+            click_at(h, at);
+        }
     }
     fn name(h: &Harness<'_, State>) -> String {
         crate::i18n::tr_context(&h.state().app.ui.language, "Type", "kind").to_owned()
@@ -1373,11 +1549,7 @@ mod type_style_sdk_tests {
             let edges = if caret {
                 [true; 6]
             } else {
-                let lang = h.state().app.ui.language.clone();
-                // The framework proxy's lines are its own accessible check boxes, not guessed coordinates.
-                for line in ["Top", "Bottom", "Left", "Right", "Inner Vertical"] {
-                    click(&mut h, egui::accesskit::Role::CheckBox, tr(&lang, line));
-                }
+                click_lines_but_inner_horizontal(&mut h);
                 let chosen = h.ctx.data(|data| data.get_temp::<Edges>(egui::Id::unique("cell_stroke_edges"))).unwrap();
                 assert_eq!(chosen, [false, false, false, false, true, false]);
                 chosen
@@ -1705,11 +1877,7 @@ mod type_style_sdk_tests {
         crate::dialogs::open_cell_options(&mut app).unwrap();
         let mut h = harness(app, Parent::Dialog, 640.0);
         let before = quiet(&h.state().app);
-        let lang = h.state().app.ui.language.clone();
-        // The framework proxy's lines are its own accessible check boxes, not guessed coordinates.
-        for line in ["Top", "Bottom", "Left", "Right", "Inner Vertical"] {
-            click(&mut h, egui::accesskit::Role::CheckBox, tr(&lang, line));
-        }
+        click_lines_but_inner_horizontal(&mut h);
         let inner = [false, false, false, false, true, false];
         let fields = h.state().app.ui.dialog.as_ref().unwrap().fields.clone();
         assert_eq!(fields["edges"], edges_param(&inner), "only the inner horizontal lines are chosen");
