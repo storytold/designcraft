@@ -1,5 +1,4 @@
 use super::tables::{MENUS, WORKSPACES};
-use super::ui_commands::shown;
 use super::{DesignApp, Item, Value, cmd_item, json};
 
 pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
@@ -67,7 +66,7 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
     out
 }
 
-/// The Appearance submenu's title: in Window on Windows and Linux, in the app menu on macOS.
+/// The Appearance submenu's title: in Window on Windows and Linux; the macOS layout moves it to the app menu.
 pub const APPEARANCE: &str = "Appearance";
 
 /// The Appearance submenu's rows, the suite's shared ones (`craft_menu::ThemeMenu`): the mode radios (Sync with
@@ -120,114 +119,9 @@ pub fn menu_tree() -> Vec<(&'static str, Vec<Item>)> {
     MENUS.iter().map(|(m, e)| (*m, parse_entries(e))).collect()
 }
 
-/// A row of the macOS application menu (the menu named after the app).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppMenuItem {
-    /// Runs `command` (no parameters); `id` is the native menu item id, `label` goes through `i18n::tr`.
-    Cmd {
-        id: &'static str,
-        label: &'static str,
-        command: &'static str,
-    },
-    Sep,
-    /// Interface language: a submenu with each UI language in its own name, the current one
-    /// checked (`app.language {lang}`).
-    Language,
-    /// The Appearance submenu (`appearance_items`), which `native_menu_tree` leaves out of Window.
-    Appearance,
-    Services,
-    Hide,
-    HideOthers,
-    ShowAll,
-}
-
-/// The macOS application menu. Settings… is `app.preferences`, which `native_menu_tree` leaves out of Edit.
-pub const MAC_APP_MENU: &[AppMenuItem] = &[
-    AppMenuItem::Cmd { id: "dc-about", label: "About DesignCraft", command: "help.about" },
-    AppMenuItem::Cmd { id: "dc-updates", label: "Check for Updates…", command: "help.checkForUpdates" },
-    AppMenuItem::Cmd { id: "dc-discord", label: "Join the ArtCraft Discord…", command: "help.discord" },
-    AppMenuItem::Sep,
-    AppMenuItem::Cmd { id: "dc-settings", label: "Settings…", command: "app.preferences" },
-    AppMenuItem::Language,
-    AppMenuItem::Appearance,
-    AppMenuItem::Sep,
-    AppMenuItem::Services,
-    AppMenuItem::Sep,
-    AppMenuItem::Hide,
-    AppMenuItem::HideOthers,
-    AppMenuItem::ShowAll,
-    AppMenuItem::Sep,
-    // Not the predefined Quit: it terminates the app at once, past the unsaved-changes prompt.
-    AppMenuItem::Cmd { id: "dc-quit", label: "Quit DesignCraft", command: "app.quit" },
-];
-
-/// A label as the macOS menu bar library takes it: it reads "&" as a mnemonic marker and drops
-/// it, and shows "&&" as one "&".
-pub fn native_label(label: &str) -> String {
-    label.replace('&', "&&")
-}
-
-/// The menu tree for the macOS menu bar: `menu_tree` without the commands and the Appearance submenu `MAC_APP_MENU`
-/// holds, so each command (and its shortcut) appears once, and with the standard Window › Minimize (⌘M) at the top of
-/// the Window menu.
-pub fn native_menu_tree() -> Vec<(&'static str, Vec<Item>)> {
-    let in_app_menu = |id: &str| MAC_APP_MENU.iter().any(|m| matches!(m, AppMenuItem::Cmd { command, .. } if *command == id));
-    let mut tree = menu_tree();
-    for (title, entries) in &mut tree {
-        without_commands(entries, &in_app_menu);
-        if *title == "Window" {
-            entries.retain(|e| !matches!(e, Item::Sub(name, _) if name == APPEARANCE));
-            tidy_separators(entries);
-            let minimize = Item::Cmd { label: "Minimize".into(), id: "window.minimize".into(), params: Value::Null, shortcut: Some("Cmd+M") };
-            entries.splice(0..0, [minimize, Item::Sep]);
-        }
-    }
-    tree
-}
-
-/// Drops the parameterless commands `drop` matches from `entries` (recursively), then any separator
-/// the removal left at an end or next to another.
-fn without_commands(entries: &mut Vec<Item>, drop: &dyn Fn(&str) -> bool) {
-    let before = entries.len();
-    entries.retain(|e| !matches!(e, Item::Cmd { id, params, .. } if params.is_null() && drop(id)));
-    for e in entries.iter_mut() {
-        if let Item::Sub(_, children) = e {
-            without_commands(children, drop);
-        }
-    }
-    if entries.len() != before {
-        tidy_separators(entries);
-    }
-}
-
-/// Drops the separators at an end of `entries` or next to another.
-fn tidy_separators(entries: &mut Vec<Item>) {
-    let mut tidy: Vec<Item> = Vec::with_capacity(entries.len());
-    for e in entries.drain(..) {
-        if matches!(e, Item::Sep) && tidy.last().is_none_or(|l| matches!(l, Item::Sep)) {
-            continue;
-        }
-        tidy.push(e);
-    }
-    if matches!(tidy.last(), Some(Item::Sep)) {
-        tidy.pop();
-    }
-    *entries = tidy;
-}
-
 /// The key a menu item is hidden by (Edit › Menus).
 pub fn menu_key(menu: &str, label: &str) -> String {
     format!("{menu}/{label}")
-}
-
-/// Whether any shown item is in `rest`, the entries after a separator: the separator is drawn only then, so hidden
-/// CJK commands leave no separator at the end of a menu (in the window and in the native macOS menu bar).
-pub fn has_shown_item(app: &DesignApp, rest: &[Item]) -> bool {
-    rest.iter().any(|e| match e {
-        Item::Cmd { id, .. } => shown(app, id),
-        Item::Sep => false,
-        Item::Sub(..) => true,
-    })
 }
 
 /// The File › Open Recent submenu, whose files come before its fixed items.

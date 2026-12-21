@@ -508,7 +508,7 @@ fn effective_shortcuts(app: &DesignApp) -> Vec<(String, String)> {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn shortcut_edits_wait_for_the_dialog_and_the_menu_bar_owns_its_paste_chord() {
+fn shortcut_edits_wait_for_the_dialog_and_a_paste_chord_of_the_users_pastes_in_place() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     crate::shortcuts_dialog::open(&mut app, None);
     for (id, p) in [
@@ -519,13 +519,10 @@ fn shortcut_edits_wait_for_the_dialog_and_the_menu_bar_owns_its_paste_chord() {
         assert!(run_ui(&mut app, id, &p).unwrap().is_err(), "{id} while the dialog is open");
     }
     crate::shortcuts_dialog::close(&mut app, false).unwrap();
-    // A chord of the user's: the default one is the bar's from the start.
+    // egui-winit turns ⌘⌥V into a paste: the chord held tells Paste in Place from Paste.
     run_ui(&mut app, "window.setShortcut", &json!({"id": "edit.pasteInPlace", "shortcut": "Cmd+Alt+V", "steal": true})).unwrap().unwrap();
-    let held = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
-    app.native_menu = true;
-    assert_eq!(paste_chord_command(&app, held), Some("edit.pasteInPlace"), "before the bar carries it");
-    app.native_shortcuts.insert("edit.pasteInPlace".into(), "Cmd+Alt+V".into());
-    assert_eq!(paste_chord_command(&app, held), None, "the bar's key equivalent runs it, once");
+    assert_eq!(paste_chord_command(&app, egui::Modifiers::COMMAND | egui::Modifiers::ALT), Some("edit.pasteInPlace"));
+    assert_eq!(paste_chord_command(&app, egui::Modifiers::COMMAND), None, "plain Paste");
 }
 
 #[test]
@@ -2030,69 +2027,26 @@ fn cmd_plus_zooms_the_canvas_not_the_window() {
         assert!(if zooms_in { z > z0 } else { z < z0 }, "{k:?} {m:?}: {z0} -> {z}");
         assert_eq!(ctx.zoom_factor(), scale, "{k:?} {m:?} leaves the UI scale alone");
     }
-    // With a native menu (macOS) its accelerator takes Cmd+= itself, but never sees the Plus key
-    // standing in for = (#781).
-    app.native_shortcuts.insert("view.zoomIn".to_string(), shortcut_of(&app, "view.zoomIn").unwrap());
-    for (k, m, zooms_in) in [
-        (egui::Key::Plus, egui::Modifiers::COMMAND, true),
-        (egui::Key::Plus, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, true),
-        (egui::Key::Equals, egui::Modifiers::COMMAND, false),
-    ] {
-        let z0 = app.view().unwrap().zoom;
-        frame(&mut app, key(k, m));
-        frame(&mut app, vec![]);
-        let z = app.view().unwrap().zoom;
-        assert_eq!(z > z0, zooms_in, "native menu, {k:?} {m:?}: {z0} -> {z}");
-    }
-    // A shortcut the user set runs here until the native menu bar carries it as its key
-    // equivalent; then only the bar runs it, once.
+    // A shortcut the user set runs from the keymap.
     run_ui(&mut app, "window.setShortcut", &json!({"id": "view.zoomOut", "shortcut": "Cmd+9"})).unwrap().unwrap();
-    let zooms_out = |app: &mut crate::DesignApp, k: egui::Key| {
-        let z0 = app.view().unwrap().zoom;
-        frame(app, key(k, egui::Modifiers::COMMAND));
-        frame(app, vec![]);
-        app.view().unwrap().zoom < z0
-    };
-    assert!(zooms_out(&mut app, egui::Key::Num9), "no native bar: the app runs it");
-    app.native_shortcuts.insert("view.zoomOut".to_string(), "Cmd+9".to_string());
-    assert!(!zooms_out(&mut app, egui::Key::Num9), "the bar's key equivalent runs only there");
-    // A second binding of a command whose first the bar holds runs here.
-    let cmd = craft_keymap::CommandRef::new("view.zoomOut");
-    let bindings = ["Cmd+F11", "Cmd+9"].map(|s| craft_keymap::Binding::parse(s).unwrap()).to_vec();
-    app.keymap.set_bindings(&cmd, bindings, craft_keymap::Policy::Steal).unwrap();
-    app.ui.shortcuts = app.keymap.overrides().clone();
-    app.native_shortcuts.insert("view.zoomOut".to_string(), "Cmd+F11".to_string());
-    assert!(!zooms_out(&mut app, egui::Key::F11), "the bar runs its own key");
-    assert!(zooms_out(&mut app, egui::Key::Num9), "the second binding runs in the app");
+    let z0 = app.view().unwrap().zoom;
+    frame(&mut app, key(egui::Key::Num9, egui::Modifiers::COMMAND));
+    frame(&mut app, vec![]);
+    assert!(app.view().unwrap().zoom < z0, "Cmd+9 zooms out");
 }
 
 #[test]
-fn an_option_shortcut_the_mac_menu_bar_cannot_take_runs_in_the_app() {
+fn an_option_shortcut_runs_in_the_app_with_the_mac_menu_bar() {
     use egui::{Key, Modifiers};
-    // ⌥⇧P types ∏ on macOS, so the window takes the key before the menu bar sees it (#2710):
-    // the bar carries no such key equivalent, and the app runs it.
-    assert!(!crate::menus::native_key_equivalent("Alt+Shift+P"));
-    assert!(!crate::menus::native_key_equivalent("Alt+1"));
-    assert!(!crate::menus::native_key_equivalent("Alt+Space"));
-    assert!(!crate::menus::native_key_equivalent("Shift+P"));
-    for sc in ["Cmd+Shift+P", "Ctrl+P", "Cmd+Alt+P", "Alt+Shift+F11", "Alt+PageDown"] {
-        assert!(crate::menus::native_key_equivalent(sc), "{sc}");
-    }
+    // ⌥⇧P types ∏ on macOS, so the window takes the key before the menu bar sees it (#2710): the
+    // menu bar makes only ⌘ and ⌃ shortcuts key equivalents, and the app runs this one.
     let ctx = crate::test_window::context();
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
     app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
     run_ui(&mut app, "window.setShortcut", &json!({"id": "type.fillWithPlaceholder", "shortcut": "Alt+Shift+P"})).unwrap().unwrap();
-    // The macOS menu bar, as `NativeMenu` builds it.
     app.native_menu = true;
-    for id in ["type.fillWithPlaceholder", "view.zoomIn"] {
-        let sc = shortcut_of(&app, id).unwrap();
-        if crate::menus::native_key_equivalent(&sc) {
-            app.native_shortcuts.insert(id.to_string(), sc);
-        }
-    }
-    assert!(app.native_shortcuts.contains_key("view.zoomIn"));
     assert_eq!(app.session.tool_id(), "selection");
     native_frame(&mut app, &ctx, vec![], None);
     native_frame(&mut app, &ctx, vec![], None);
@@ -2508,45 +2462,9 @@ fn focused_text(out: &egui::FullOutput) -> Option<String> {
     update.nodes.iter().find(|(id, _)| *id == update.focus).and_then(|(_, node)| node.value().map(str::to_owned))
 }
 
-fn field_selection(ctx: &egui::Context) -> Option<(usize, usize)> {
-    let id = ctx.memory(|m| m.focused())?;
-    let r = egui::TextEdit::load_state(ctx, id)?.cursor.char_range()?;
-    Some((r.primary.index.min(r.secondary.index).into(), r.primary.index.max(r.secondary.index).into()))
-}
-
 fn document_items(app: &crate::DesignApp) -> (usize, usize) {
     let d = app.session.active().unwrap();
     (d.doc.spreads.iter().flat_map(|sp| &sp.items).count(), d.selection.items.len())
-}
-
-#[test]
-fn native_select_all_selects_the_focused_fields_text() {
-    // The Mac menu bar takes ⌘A before the window sees it (#30).
-    let ctx = crate::test_window::context();
-    let mut app = app_with_focused_field(&ctx, "frame");
-    native_frame(&mut app, &ctx, vec![], Some("edit.selectAll"));
-    native_frame(&mut app, &ctx, vec![], None);
-    assert_eq!(field_selection(&ctx), Some((0, 5)), "the field's whole text is selected");
-    assert_eq!(document_items(&app), (2, 0), "the document selection is unchanged");
-}
-
-#[test]
-fn native_paste_and_copy_act_on_the_focused_field() {
-    let ctx = crate::test_window::context();
-    let mut app = app_with_focused_field(&ctx, "frame");
-    native_frame(&mut app, &ctx, vec![], Some("edit.selectAll"));
-    native_frame(&mut app, &ctx, vec![], None);
-    // Copy puts the field's selected text on the clipboard.
-    native_frame(&mut app, &ctx, vec![], Some("edit.copy"));
-    let out = native_frame(&mut app, &ctx, vec![], None);
-    assert!(out.platform_output.commands.contains(&egui::OutputCommand::CopyText("frame".into())), "{:?}", out.platform_output.commands);
-    // Paste asks the integration for the clipboard, which it hands to the field as a paste.
-    let out = native_frame(&mut app, &ctx, vec![], Some("edit.paste"));
-    let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
-    assert!(commands.contains(&egui::ViewportCommand::RequestPaste), "{commands:?}");
-    native_frame(&mut app, &ctx, vec![egui::Event::Paste("text".into())], None);
-    assert_eq!(focused_text(&native_frame(&mut app, &ctx, vec![], None)).as_deref(), Some("text"));
-    assert_eq!(document_items(&app), (2, 0), "nothing was pasted into the document");
 }
 
 #[test]
@@ -2575,36 +2493,24 @@ fn native_copy_and_paste_use_the_system_clipboard_for_canvas_text() {
     assert_eq!(app.session.active().unwrap().doc.story(story).unwrap().text, "world");
 }
 
+/// The Mac menu bar keeps the editing items of a focused field enabled; a click on one comes back as the field's key.
 #[test]
-fn native_undo_and_redo_act_on_the_focused_field() {
-    let ctx = crate::test_window::context();
-    let mut app = app_with_focused_field(&ctx, "");
-    native_frame(&mut app, &ctx, vec![egui::Event::Text("abc".into())], None);
-    assert_eq!(focused_text(&native_frame(&mut app, &ctx, vec![], None)).as_deref(), Some("abc"));
-    native_frame(&mut app, &ctx, vec![], Some("edit.undo"));
-    native_frame(&mut app, &ctx, vec![], None);
-    assert_eq!(focused_text(&native_frame(&mut app, &ctx, vec![], None)).unwrap_or_default(), "", "the field's typing is undone");
-    assert_eq!(document_items(&app), (2, 0), "the document's last frame is still there");
-    native_frame(&mut app, &ctx, vec![], Some("edit.redo"));
-    native_frame(&mut app, &ctx, vec![], None);
-    assert_eq!(focused_text(&native_frame(&mut app, &ctx, vec![], None)).as_deref(), Some("abc"));
-    assert_eq!(document_items(&app), (2, 0));
-}
-
-#[test]
-fn native_editing_items_are_enabled_for_a_focused_field() {
+fn mac_editing_items_are_enabled_for_a_focused_field() {
     let ctx = crate::test_window::context();
     let mut app = app_with_focused_field(&ctx, "frame");
+    let state = |app: &crate::DesignApp, ctx: &egui::Context, id: &str| {
+        super::mac_bar::native_item_state(app, super::mac_bar::typing(ctx), &craft_keymap::CommandRef::new(id)).enabled
+    };
     // Nothing is selected in the document, so its Copy and Cut are off; the field's are on.
     assert!(!menu_enabled(&app, "edit.copy") && !menu_enabled(&app, "edit.cut"));
     for id in ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"] {
-        assert!(native_menu_enabled(&app, &ctx, id), "{id}");
+        assert!(state(&app, &ctx, id), "{id}");
     }
-    assert!(!native_menu_enabled(&app, &ctx, "edit.duplicate"), "other items follow the document");
+    assert!(!state(&app, &ctx, "edit.duplicate"), "other items follow the document");
     app.ui.palette = None;
     native_frame(&mut app, &ctx, vec![], None);
     native_frame(&mut app, &ctx, vec![], None);
-    assert!(!native_menu_enabled(&app, &ctx, "edit.copy"), "without a focused field, as the document says");
+    assert!(!state(&app, &ctx, "edit.copy"), "without a focused field, as the document says");
 }
 
 #[test]
@@ -3694,10 +3600,19 @@ fn cjk_menu_items_have_their_own_group() {
     assert!(matches!(ty[first - 1], Item::Sep), "separator before the CJK group");
     assert!(matches!(ty[first - 2], Item::Sub(..)), "the group comes after Story Direction");
     app.ui.language = String::new();
+    // The Type menu as the bar shows it: CJK commands only with CJK features, and no separator left at its end.
+    let ctx = egui::Context::default();
+    let type_menu = |app: &mut DesignApp| {
+        refresh_model(app, &ctx);
+        let menu = super::model::in_window_bar(app).and_then(|bar| bar.menus.iter().find(|m| m.english.as_deref() == Some("Type")).cloned());
+        menu.map(|m| m.children).unwrap_or_default()
+    };
+    let cjk = |rows: &[craft_menu::Node]| rows.iter().any(|n| matches!(n, craft_menu::Node::Item(it) if CJK_ONLY.contains(&it.command.id.as_str())));
     app.run("prefs.set", json!({"cjkFeatures": false})).unwrap();
-    assert!(!has_shown_item(&app, &ty[first..]), "nothing left after the separator");
+    let rows = type_menu(&mut app);
+    assert!(!cjk(&rows) && !matches!(rows.last(), Some(craft_menu::Node::Separator)), "nothing left after the separator");
     app.run("prefs.set", json!({"cjkFeatures": true})).unwrap();
-    assert!(has_shown_item(&app, &ty[first..]));
+    assert!(cjk(&type_menu(&mut app)));
 }
 
 /// Preferences › Type › Show CJK Features: left as it is, it keeps following the interface
@@ -3956,75 +3871,13 @@ fn clipped_submenu_does_not_open_when_hovering_outside_menu() {
 }
 
 #[test]
-fn native_labels_keep_their_ampersands() {
-    assert_eq!(native_label("Numbering & Section Options…"), "Numbering && Section Options…");
-    assert_eq!(native_label("A&&B"), "A&&&&B");
-    assert_eq!(native_label("Pages"), "Pages");
-}
-
-#[test]
-fn the_mac_window_menu_minimizes_with_cmd_m() {
-    let window = native_menu_tree().into_iter().find(|(t, _)| *t == "Window").map(|(_, e)| e).unwrap_or_default();
-    assert!(matches!(window.first(), Some(Item::Cmd { id, shortcut: Some("Cmd+M"), .. }) if id == "window.minimize"), "{:?}", window.first());
-    assert!(matches!(window.get(1), Some(Item::Sep)));
+fn window_minimize_runs_with_the_mac_menu_bar() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     assert!(run_ui(&mut app, "window.minimize", &Value::Null).is_some_and(|r| r.is_err()), "no host window controls");
     app.native_menu = true;
     assert!(menu_enabled(&app, "window.minimize") && !menu_enabled(&app, "window.maximize"));
     run_ui(&mut app, "window.minimize", &Value::Null).unwrap().unwrap();
     assert_eq!(app.pending_window_commands, [egui::ViewportCommand::Minimized(true)]);
-}
-
-#[test]
-fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
-    let pos = |command: &str| MAC_APP_MENU.iter().position(|m| matches!(m, AppMenuItem::Cmd { command: c, .. } if *c == command));
-    let (Some(about), Some(settings)) = (pos("help.about"), pos("app.preferences")) else { panic!("About and Settings are in the app menu") };
-    assert!(about < settings);
-    assert_eq!(MAC_APP_MENU.get(settings - 1), Some(&AppMenuItem::Sep));
-    // Language and Appearance follow Settings, as in the suite's other apps, titled in the interface language.
-    assert_eq!(MAC_APP_MENU.get(settings + 1), Some(&AppMenuItem::Language));
-    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Appearance));
-    assert_eq!(MAC_APP_MENU.get(settings + 3), Some(&AppMenuItem::Sep));
-    let label = |command: &str| {
-        MAC_APP_MENU.iter().find_map(|m| match m {
-            AppMenuItem::Cmd { label, command: c, .. } if *c == command => Some(*label),
-            _ => None,
-        })
-    };
-    assert_eq!(label("app.preferences"), Some("Settings…"));
-    let ids = MAC_APP_MENU.iter().filter_map(|m| if let AppMenuItem::Cmd { id, .. } = m { Some(*id) } else { None }).collect::<Vec<_>>();
-    assert!(ids.iter().enumerate().all(|(i, id)| !ids[..i].contains(id)), "native ids are unique: {ids:?}");
-
-    let edit = |tree: Vec<(&'static str, Vec<Item>)>| {
-        let mut out = Vec::new();
-        walk(&tree.into_iter().find(|(t, _)| *t == "Edit").map(|(_, e)| e).unwrap_or_default(), &mut out);
-        out.into_iter().map(|(_, id, _)| id).collect::<Vec<_>>()
-    };
-    assert!(edit(menu_tree()).iter().any(|id| id == "app.preferences"), "the in-window Edit menu keeps Preferences");
-    let native = native_menu_tree();
-    let mut all = Vec::new();
-    for (_, entries) in &native {
-        walk(entries, &mut all);
-    }
-    assert!(!all.iter().any(|(_, id, _)| id == "app.preferences"), "the macOS menu bar has Settings only in the app menu");
-    assert!(edit(native_menu_tree()).iter().any(|id| id == "app.keyboardShortcuts"));
-    for (title, entries) in &native {
-        assert!(!matches!(entries.first(), Some(Item::Sep)) && !matches!(entries.last(), Some(Item::Sep)), "{title}: separator at an end");
-        assert!(entries.windows(2).all(|w| !matches!(w, [Item::Sep, Item::Sep])), "{title}: doubled separator");
-    }
-}
-
-#[test]
-fn appearance_moves_from_window_to_the_mac_app_menu() {
-    let window = |tree: Vec<(&'static str, Vec<Item>)>| tree.into_iter().find(|(t, _)| *t == "Window").map(|(_, e)| e).unwrap_or_default();
-    assert!(window(menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)), "Window › Appearance in the window");
-    let mut native = Vec::new();
-    for (_, entries) in native_menu_tree() {
-        walk(&entries, &mut native);
-    }
-    assert!(!native.iter().any(|(_, id, _)| id == "window.theme"), "the macOS menu bar has the theme rows only in the app menu");
-    assert!(!window(native_menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)));
-    assert!(MAC_APP_MENU.contains(&AppMenuItem::Appearance));
 }
 
 #[test]
@@ -4445,17 +4298,13 @@ fn powerpoint_export_keeps_the_warnings_for_the_caller() {
 }
 
 #[test]
-fn file_menu_ends_with_quit_but_the_macos_menu_bar_leaves_it_to_the_app_menu() {
+fn file_menu_ends_with_quit() {
     let file = |tree: Vec<(&'static str, Vec<Item>)>| {
         let mut out = Vec::new();
         walk(&tree.into_iter().find(|(t, _)| *t == "File").map(|(_, e)| e).unwrap_or_default(), &mut out);
         out.into_iter().map(|(_, id, _)| id).collect::<Vec<_>>()
     };
     assert_eq!(file(menu_tree()).last().map(String::as_str), Some("app.quit"), "File ends with the quit item");
-    assert!(!file(native_menu_tree()).iter().any(|id| id == "app.quit"), "macOS has Quit only in the app menu");
-    let native = native_menu_tree();
-    let file_items = native.iter().find(|(t, _)| *t == "File").map(|(_, e)| e);
-    assert!(!matches!(file_items.and_then(|e| e.last()), Some(Item::Sep)), "no separator left at the end of File");
 }
 
 #[test]
@@ -4511,19 +4360,13 @@ fn zoom_commands_zoom_around_the_pointer_when_it_is_over_the_canvas() {
     let after = under(&app, pointer);
     assert!((after.x - before.x).abs() < 1e-3 && (after.y - before.y).abs() < 1e-3);
 
-    // The native menu bar's key equivalent (macOS) leaves the pointer in the window and uses it.
+    // A click in the macOS menu bar zooms around the centre: the menu hands its key equivalent back as the key press
+    // above, so only a click comes here. The canvas's centre as it is now: the window's layout can settle after the
+    // first two frames `rect` was read in, and the canvas then has another size.
     app.run("view.zoom", json!({"zoom": 1.0})).unwrap();
-    let before = under(&app, pointer);
-    native_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pointer)], Some("view.zoomIn"));
-    assert!(app.view().unwrap().zoom > 1.0);
-    let after = under(&app, pointer);
-    assert!((after.x - before.x).abs() < 1e-3 && (after.y - before.y).abs() < 1e-3);
-    // A click in the menu bar takes the pointer out of the window: the centre stays. The canvas's centre as it is
-    // now: the window's layout can settle after the first two frames `rect` was read in, and the canvas then has
-    // another size (its top left, which the points under the pointer above depend on, stays).
     let mid = app.canvas_rect.unwrap().center();
     let centre = under(&app, mid);
-    native_frame(&mut app, &ctx, vec![egui::Event::PointerGone], Some("view.zoomOut"));
+    native_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pointer)], Some("view.zoomOut"));
     let kept = under(&app, mid);
     assert!((kept.x - centre.x).abs() < 1e-3 && (kept.y - centre.y).abs() < 1e-3);
 }

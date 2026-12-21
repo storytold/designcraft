@@ -605,8 +605,8 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                     crate::menus::activate(app, id, &serde_json::Value::Null);
                 }
             }
-            // Without a native menu bar the copy and paste keys arrive only as these events.
-            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if !app.native_menu => {
+            // The copy and paste keys arrive only as these events, also from the macOS menu bar.
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
                 let (id, params) = match e {
                     egui::Event::Copy => ("edit.copy", serde_json::Value::Null),
                     egui::Event::Cut => ("edit.cut", serde_json::Value::Null),
@@ -670,9 +670,9 @@ pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modi
         };
         let (id, params) = match (e, chord) {
             (egui::Event::Paste(_), Some(id)) => (id, serde_json::Value::Null),
-            (egui::Event::Copy, _) if !app.native_menu => ("edit.copy", serde_json::Value::Null),
-            (egui::Event::Cut, _) if !app.native_menu => ("edit.cut", serde_json::Value::Null),
-            (egui::Event::Paste(t), _) if !app.native_menu => ("edit.paste", json!({"text": t})),
+            (egui::Event::Copy, _) => ("edit.copy", serde_json::Value::Null),
+            (egui::Event::Cut, _) => ("edit.cut", serde_json::Value::Null),
+            (egui::Event::Paste(t), _) => ("edit.paste", json!({"text": t})),
             (egui::Event::PasteImage(image), _) => {
                 let _ = app.paste_clipboard_image(crate::ClipboardImage::from_color_image(&image));
                 continue;

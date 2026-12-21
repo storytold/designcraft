@@ -4,26 +4,14 @@ use super::{DesignApp, ScreenMode, json};
 /// The command a paste event stands for besides plain Paste. egui-winit turns every ⌘+V chord into
 /// `Event::Paste` with the clipboard's text and drops the key press, and the keymap reads the chord
 /// from the frame's final modifiers, which miss a chord released within the frame; the modifiers
-/// held when it went down tell them apart. `None` when the chord is another one, or the native
-/// menu's accelerator takes it.
+/// held when it went down tell them apart. `None` when the chord is another one. The macOS menu
+/// bar hands its key equivalent back as a key press, not a paste, so the keymap runs it there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn paste_chord_command(app: &DesignApp, modifiers: egui::Modifiers) -> Option<&'static str> {
     let id = "edit.pasteInPlace";
-    if app.native_menu && app.keymap.overrides().get(id).is_none() {
-        return None;
-    }
     let platform = app.keymap.platform();
     let held = craft_keymap::Mods::from_egui(&modifiers, platform);
     let pressed = craft_keymap::Chord::new(held, craft_keymap::Key::V);
-    // A shortcut the user set is the menu bar's key equivalent once the bar carries it.
-    let on_bar = app
-        .native_shortcuts
-        .get(id)
-        .and_then(|sc| craft_keymap::Binding::parse(sc).ok())
-        .is_some_and(|b| !b.trigger.is_double() && b.trigger.chord().is_some_and(|c| c.effective(platform) == pressed));
-    if app.native_menu && on_bar {
-        return None;
-    }
     let bound = app
         .keymap
         .bindings(&craft_keymap::CommandRef::new(id))
@@ -115,24 +103,10 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) ->
     let presentation = if app.ui.screen_mode == ScreenMode::Presentation { presentation_keys(input) } else { Vec::new() };
     let contexts: &[&str] = if typing { &[crate::keys::TEXT_CONTEXT] } else { &[] };
     let active = craft_keymap::Active { panel: None, contexts, typing };
-    let native = &app.native_shortcuts;
-    // Presses the dispatcher leaves alone: Clear (the active tool deletes) and the keys the
-    // native menu's accelerators already handled. An item holds one key equivalent, its
-    // command's first shortcut in effect, and fires only for it exactly: the Plus key standing
-    // in for = never reaches it, and a command's other bindings run here.
-    // Copy, Cut and Paste stay too (the dispatcher's default): the canvas and text tools
-    // handle them, and Paste carries the text.
-    let accept = |hit: &craft_keymap::Hit| {
-        let c = &hit.command;
-        let on_bar = || {
-            c.params.is_null()
-                && crate::keys::panel_of(c).is_none()
-                && crate::keys::tool_of(c).is_none()
-                && native.get(&c.id).and_then(|sc| craft_keymap::Binding::parse(sc).ok()).is_some_and(|b| b.trigger == hit.trigger)
-        };
-        let leave = hit.exact && hit.cycle.is_empty() && (c.id == "edit.clear" || on_bar());
-        !leave
-    };
+    // Presses the dispatcher leaves alone: Clear (the active tool deletes). Copy, Cut and Paste
+    // stay too (the dispatcher's default): the canvas and text tools handle them, and Paste
+    // carries the text.
+    let accept = |hit: &craft_keymap::Hit| !(hit.exact && hit.cycle.is_empty() && hit.command.id == "edit.clear");
     let hits = app.key_dispatcher.dispatch_filtered(input, &app.keymap, &active, accept);
     let styles = style_keys(app, input, typing);
     let escape = input.events.iter().any(
@@ -160,8 +134,7 @@ fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -
     let keymap = &app.keymap;
     app.key_dispatcher.take_chords(input, platform, typing, |candidates| {
         let candidates: Vec<craft_keymap::Chord> = candidates.iter().map(|c| c.effective(platform)).collect();
-        // A chord an app command holds stays the command's, also where the dispatcher left its press (the native menu
-        // bar's key equivalents, Clear).
+        // A chord an app command holds stays the command's, also where the dispatcher left its press (Clear).
         if candidates.iter().any(|c| !keymap.holders(c).is_empty()) {
             return None;
         }

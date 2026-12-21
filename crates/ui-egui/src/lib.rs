@@ -341,9 +341,6 @@ pub struct DesignApp {
     pub(crate) pending_window_commands: Vec<egui::ViewportCommand>,
     /// The host installed a native menu bar (macOS): don't draw menus in the window.
     pub native_menu: bool,
-    /// The commands the native menu bar gives a key equivalent, with that shortcut: the egui
-    /// shortcut handler leaves that key to the bar and runs the command's other bindings itself.
-    pub native_shortcuts: std::collections::HashMap<String, String>,
     /// Every command's shortcuts, with the user's changes (`ui.shortcuts`) applied.
     pub keymap: craft_keymap::Keymap,
     pub(crate) key_dispatcher: key_dispatch::Dispatcher,
@@ -506,7 +503,6 @@ pub(crate) mod test_window {
         ctx.set_embed_viewports(true);
         crate::framework_transform::install(&ctx);
         crate::cursors::install(&ctx);
-        crate::menus::window_fields::install(&ctx);
         // The framework's services get a frame to route keys and focus in, as `DesignApp::raw_input_hook` gives them
         // each frame in the shipping window; a test that calls the hook replaces it each frame.
         craft_ui_widgets::runtime::frame::set_input(

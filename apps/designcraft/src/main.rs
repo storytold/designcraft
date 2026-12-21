@@ -25,8 +25,6 @@ mod gpu;
 mod gpu_limits;
 mod launch_profile;
 mod logging;
-#[cfg(target_os = "macos")]
-mod native_menu;
 mod nightly_session;
 #[cfg(target_os = "macos")]
 mod pointer;
@@ -40,8 +38,9 @@ use designcraft_ui_egui::{DesignApp, Services};
 
 struct App {
     app: DesignApp,
+    /// The macOS menu bar, unless `DESIGNCRAFT_NO_NATIVE_MENU` is set or AppKit refused it.
     #[cfg(target_os = "macos")]
-    menu: Option<native_menu::NativeMenu>,
+    menu: Option<designcraft_ui_egui::menus::MacMenu>,
     /// The window's start: the adapter and backend chosen for it; see `gpu`.
     startup: std::sync::Arc<gpu::Startup>,
     /// Documents and quit requests from Finder, the Dock and Open With.
@@ -99,9 +98,6 @@ impl eframe::App for App {
             }
             #[cfg(target_os = "macos")]
             {
-                if self.menu.is_none() && std::env::var_os("DESIGNCRAFT_NO_NATIVE_MENU").is_none() {
-                    self.menu = Some(native_menu::NativeMenu::install(&mut self.app, ui.ctx()));
-                }
                 if let Some(m) = &mut self.menu {
                     m.poll(&mut self.app, ui.ctx());
                 }
@@ -112,6 +108,10 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         self.app.set_input_source(selected_input_source());
         self.app.ui(ui);
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &mut self.menu {
+            m.sync(&mut self.app, ui.ctx());
+        }
         self.startup.leave();
         #[cfg(target_os = "macos")]
         if self.app.take_ime_discard() {
@@ -784,12 +784,19 @@ fn main() -> std::process::ExitCode {
                         log::warn!("{f}: {e}");
                     }
                 }
+                // The macOS menu bar replaces winit's default menu, so it is installed here, before the first frame.
+                #[cfg(target_os = "macos")]
+                let menu = if std::env::var_os("DESIGNCRAFT_NO_NATIVE_MENU").is_none() {
+                    designcraft_ui_egui::menus::MacMenu::install(&mut app, &cc.egui_ctx)
+                } else {
+                    None
+                };
                 // The first frame is due from now (`gpu::watch_first_frame`).
                 created.ready();
                 Ok(Box::new(App {
                     app,
                     #[cfg(target_os = "macos")]
-                    menu: None,
+                    menu,
                     startup: created,
                     #[cfg(target_os = "macos")]
                     apple_events: events.connect(&cc.egui_ctx),

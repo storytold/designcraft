@@ -1,10 +1,9 @@
-use super::invoke::TEXT_FIELD_COMMANDS;
 use super::ui_commands::ui_label;
 use super::{DesignApp, Value};
 
 /// Commands that act on the text being typed wait while an IME composes at the caret (its marked
-/// text isn't typed yet): Undo and Redo (the native menu takes ⌘Z ahead of the IME), the clipboard
-/// and the selection.
+/// text isn't typed yet): Undo and Redo, the clipboard and the selection. A menu click can arrive
+/// while the IME composes (the macOS menu bar's Undo, or ⌘Z there when the IME leaves it to the menu).
 pub(crate) fn waits_for_ime(app: &DesignApp, id: &str) -> bool {
     app.session.tool_composing()
         && (matches!(
@@ -60,21 +59,6 @@ pub fn default_shortcut(id: &str) -> Option<&'static str> {
 /// The shortcut in effect for a command (the user's, else the default), as stored ("Cmd+Alt+K").
 pub fn shortcut_of(app: &DesignApp, id: &str) -> Option<String> {
     crate::keys::shortcut(&app.keymap, &craft_keymap::CommandRef::new(id))
-}
-
-/// Whether the macOS menu bar can carry a shortcut ("Cmd+Shift+]") as an item's key equivalent.
-/// It needs Cmd, Ctrl or Option; modifier-less shortcuts stay in the app so typing works. Option
-/// (with or without Shift) on a letter, digit, symbol or Space types a character on macOS, so the
-/// window takes that key before the bar sees it: such a shortcut stays in the app too, or it would
-/// run nowhere (#2710).
-pub fn native_key_equivalent(sc: &str) -> bool {
-    let Ok(binding) = craft_keymap::Binding::parse(sc) else { return false };
-    let Some(chord) = binding.trigger.chord() else { return false };
-    let (mods, key) = (chord.mods, chord.key);
-    if mods.cmd || mods.ctrl {
-        return true;
-    }
-    mods.alt && !(key.is_letter() || key.is_digit() || key.is_symbol() || key == craft_keymap::Key::Space)
 }
 
 /// The shortcut a menu row shows: its own binding (a panel's), else its command's.
@@ -312,12 +296,6 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         return app.session.active().is_some() || id.starts_with("app.") || id.starts_with("window.") || id.starts_with("help.");
     }
     enabled(app, id)
-}
-
-/// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
-/// commands a focused text field takes are always available to it.
-pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
 }
 
 #[cfg(test)]

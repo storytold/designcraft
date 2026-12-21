@@ -104,7 +104,7 @@ pub struct Services {
     /// Files delivered asynchronously, drained every frame with their captured request context.
     pub inbox: Option<Inbox>,
     /// The system clipboard's text, for Paste chosen from a menu (egui only delivers it with the
-    /// paste keys, which a native menu bar takes first).
+    /// paste keys).
     pub clipboard_text: Option<ClipboardFn>,
     /// Open a linked file in its application or show it in the file manager (Edit Original,
     /// Reveal in Explorer / Finder). Without it (the web build), Edit Original and Reveal are greyed out.

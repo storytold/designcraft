@@ -6,7 +6,7 @@ use std::hash::{Hash as _, Hasher as _};
 use std::sync::OnceLock;
 
 use craft_keymap::{Chord, CommandRef, PressKind, Trigger};
-use craft_menu::{ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, Node};
+use craft_menu::{ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, Node, Platforms};
 use craft_ui::contract::Tracked;
 
 use super::state::{checked, menu_enabled, shortcut_command};
@@ -19,7 +19,7 @@ use super::{DesignApp, Item, Value};
 pub const SHOW_ALL_MENU_ITEMS: &str = "app.showAllMenuItems";
 
 /// The app's name in the rows the layout writes (About, Quit).
-const APP_NAME: &str = "DesignCraft";
+pub(super) const APP_NAME: &str = "DesignCraft";
 
 /// The menu model and the in-window bar laid out from it, with the fingerprint of the inputs they were built from. Each
 /// is replaced only when a rebuild gives different menus, so its revision (the bar's memo key) stays otherwise.
@@ -43,6 +43,13 @@ fn model_key(app: &DesignApp) -> u64 {
     app.ui.workspace.hash(&mut h);
     app.ui.hidden_menu_items.hash(&mut h);
     app.ui.show_full_menus.hash(&mut h);
+    keymap_key(app).hash(&mut h);
+    h.finish()
+}
+
+/// A fingerprint of the shortcuts in effect: the keymap's platform and the user's overrides.
+pub(super) fn keymap_key(app: &DesignApp) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
     app.keymap.platform().hash(&mut h);
     app.keymap.overrides().iter().for_each(|entry| entry.hash(&mut h));
     h.finish()
@@ -94,23 +101,41 @@ pub fn refresh_model(app: &mut DesignApp, ctx: &egui::Context) {
     refresh(app, ctx);
 }
 
+/// The model as [`refresh_model`] last built it, with the state [`apply_model_state`] last gave it; none before its first
+/// build.
+pub(super) fn source(app: &DesignApp) -> Option<&Tracked<MenuBar>> {
+    app.menu_model.as_ref().map(|held| &held.source)
+}
+
+/// Sets every item's enabled and checked state in the model from `state` (`craft_menu::apply_state`): the macOS menu bar
+/// shows the model's state. The model's revision moves only when an item changes.
+pub(super) fn apply_model_state(app: &mut DesignApp, mut state: impl FnMut(&DesignApp, &CommandRef) -> ItemState) {
+    let Some(mut held) = app.menu_model.take() else { return };
+    craft_menu::apply_state(&mut held.source, |command| state(app, command));
+    app.menu_model = Some(held);
+}
+
 /// The model laid out for the in-window bar of this build ([`craft_menu::desktop_layout`] on the desktop,
 /// [`craft_menu::web_layout`] in a browser), as [`refresh_model`] last built it; none before its first build.
 pub(super) fn in_window_bar(app: &DesignApp) -> Option<&Tracked<MenuBar>> {
     app.menu_model.as_ref().map(|held| &held.in_window)
 }
 
+/// A label a layout writes itself (About, Preferences…, Hide, Quit), in `lang`.
+pub(super) fn layout_label(lang: &str, english: &'static str) -> String {
+    // The catalogs translate the app's own About, Hide and Quit rows by their full English text.
+    let key = match english {
+        "About {app}" => "About DesignCraft",
+        "Hide {app}" => "Hide DesignCraft",
+        "Quit {app}" => "Quit DesignCraft",
+        other => other,
+    };
+    crate::i18n::tr(lang, key).to_owned()
+}
+
 /// `source` laid out for the in-window bar, with the layout's own words (About, Preferences…, Exit or Quit) in `lang`.
 fn lay_out(source: &MenuBar, lang: &str) -> MenuBar {
-    let label = |english: &'static str| -> String {
-        // The catalogs translate the app's own About and Quit rows by their full English text.
-        let key = match english {
-            "About {app}" => "About DesignCraft",
-            "Quit {app}" => "Quit DesignCraft",
-            other => other,
-        };
-        crate::i18n::tr(lang, key).to_owned()
-    };
+    let label = |english: &'static str| layout_label(lang, english);
     let options = LayoutOptions::new(APP_NAME).label(&label);
     #[cfg(target_arch = "wasm32")]
     let laid = craft_menu::web_layout(source, &options);
@@ -132,7 +157,8 @@ fn menu_role(title: &str) -> MenuRole {
 }
 
 /// The whole model: one menu per entry of [`menu_tree`], each ending with Show All Menu Items when Edit › Menus hid a row
-/// of it, with the roles the layouts place About, Preferences, Quit and Appearance by.
+/// of it, with the roles the layouts place About, Preferences, Quit and Appearance by. Edit also holds the Language
+/// submenu, which only the macOS layout shows (in the app menu).
 fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
     let lang = &app.ui.language;
     let menus = menu_tree()
@@ -140,6 +166,9 @@ fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
         .map(|(title, entries)| {
             let mut hidden = 0;
             let mut children = nodes(app, ctx, &entries, title, &mut hidden);
+            if title == "Edit" {
+                children.push(language_node(app));
+            }
             if hidden > 0 && !app.ui.show_full_menus {
                 children.push(Node::Separator);
                 children.push(show_all_item(lang).into());
@@ -152,6 +181,20 @@ fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
     bar.tag_item(&CommandRef::new("app.preferences"), ItemRole::Settings);
     bar.tag_item(&CommandRef::new("app.quit"), ItemRole::Quit);
     bar
+}
+
+/// The Language submenu, macOS only: each interface language in its own name (`app.language {lang}`), the current one
+/// selected. Windows and Linux choose the language in Preferences.
+fn language_node(app: &DesignApp) -> Node {
+    let rows = crate::i18n::picker_languages()
+        .into_iter()
+        .map(|(code, name)| {
+            let params = serde_json::json!({ "lang": code });
+            let on = checked(app, "app.language", &params).unwrap_or(false);
+            craft_menu::Item::new(CommandRef::with_params("app.language", params), name).english(name).radio(on).into()
+        })
+        .collect();
+    Node::submenu(crate::i18n::tr(&app.ui.language, "Language"), rows).english("Language").role(ItemRole::Language).platforms(Platforms::MAC)
 }
 
 /// The nodes of `items`, whose menu path (Edit › Menus' key) is `path`: commands that aren't shown in this interface
@@ -211,10 +254,11 @@ fn command_ref(id: &str, params: &Value) -> CommandRef {
 }
 
 /// The chord the row of `id` shows: the binding [`super::shortcut_label`] writes, when it is a single press of a key
-/// chord. A double press, a hold or a click has no chord, so its row shows no shortcut.
+/// chord, as the keymap's platform reads it (Ctrl is Cmd off macOS). A double press, a hold or a click has no chord, so
+/// its row shows no shortcut.
 fn shortcut_chord(app: &DesignApp, id: &str, params: &Value) -> Option<Chord> {
     match crate::keys::shown_binding(&app.keymap, &shortcut_command(app, id, params))?.trigger {
-        Trigger::Keys { chord, press: PressKind::Single } => Some(chord),
+        Trigger::Keys { chord, press: PressKind::Single } => Some(chord.effective(app.keymap.platform())),
         _ => None,
     }
 }

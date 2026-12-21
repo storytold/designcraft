@@ -67,8 +67,6 @@ impl DesignApp {
         crate::framework_transform::install_with(ctx, chrome, backend);
         // The canvas's tool cursor images reach the window past the runtime's cursor stage.
         crate::cursors::install(ctx);
-        // The menu bar's editing commands reach a text field in a dialog's own window.
-        crate::menus::window_fields::install(ctx);
     }
 
     /// Start the background font scan, establish the monotonic timing origin, and initialize document, view, input, screenshot, dialog and control state.
@@ -190,7 +188,6 @@ impl DesignApp {
             window_fitted: false,
             pending_window_commands: vec![],
             native_menu: false,
-            native_shortcuts: Default::default(),
             keymap: crate::keys::new_keymap(craft_keymap::Overrides::new()),
             key_dispatcher: crate::key_dispatch::Dispatcher::new(),
             shortcut_dialog: None,
