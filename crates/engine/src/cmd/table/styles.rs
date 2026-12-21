@@ -367,6 +367,10 @@ pub(crate) struct Follow<'a> {
     /// include the deleted one keeps its values, as a delete that preserves formatting keeps the
     /// look. Only its `style` follows.
     pub keep_cell_look: bool,
+    /// The catalogs with the definitions a delete pinned ([`with_pinned`]): the old look of a
+    /// table, and of each layer of a cell's chain at or above the deleted cell style's layer,
+    /// comes from them. Layers below it keep their definitions before the change.
+    pub pinned: Option<&'a designcraft_doc::Styles>,
 }
 
 impl Follow<'_> {
@@ -435,14 +439,25 @@ struct CellMove {
 fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles, cells_changed: bool, f: Follow<'_>, t: &Table) -> Option<TableMove> {
     use designcraft_doc::CellChain;
     let name = f.table_after(&t.style)?;
-    let old_ts = before.table_style_of(t);
+    let pinned = f.pinned.unwrap_or(before);
+    let old_ts = pinned.table_style_of(t);
     let new_ts = after.table_style_named(&name);
     let mut cells = Vec::new();
     if cells_changed || old_ts != new_ts {
         // Covered cells too: merging keeps their formatting for an unmerge to show.
         for (r, c) in t.positions() {
             let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
-            let old = CellChain::build(&before.cell, &old_ts, t, r, c, &cell.style, false);
+            let mut old = CellChain::build(&pinned.cell, &old_ts, t, r, c, &cell.style, false);
+            // A pinned style below the deleted style shows its real old look there, so what the
+            // replacement sets reaches the cell as it would without the pinning.
+            if let (Some(_), Some((gone, _))) = (f.pinned, f.cell)
+                && let Some(top) = old.styles.iter().rposition(|s| s.name == gone)
+            {
+                let real = CellChain::build(&before.cell, &old_ts, t, r, c, &cell.style, false);
+                for (layer, real) in old.styles[..top].iter_mut().zip(real.styles) {
+                    *layer = real;
+                }
+            }
             let direct = old.direct.as_deref().map(|d| f.cell_after(d)).unwrap_or_default();
             let new = CellChain::build(&after.cell, &new_ts, t, r, c, &direct, false);
             if old != new {
@@ -1070,10 +1085,10 @@ fn pin_table_style(before: &designcraft_doc::Styles, styles: &mut designcraft_do
 }
 
 /// The catalogs `before` with the cell styles `cells` and table styles `tables` as `after` pins
-/// them, for [`follow_styles`] to compare against. A pinned style then resolves the same on both
-/// sides, so its cells and tables stay as they are: a new cell's values that pinning gives the
-/// attributes only the new parent sets must not replace a cell's own values, its paragraph
-/// styles or a table border.
+/// them, for [`Follow::pinned`]. A pinned style then resolves the same before and after, so its
+/// cells and tables stay as they are: a new cell's values that pinning gives the attributes only
+/// the new parent sets must not replace a cell's own values, its paragraph styles or a table
+/// border.
 fn with_pinned(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles, cells: &[String], tables: &[String]) -> designcraft_doc::Styles {
     let mut from = before.clone();
     for c in from.cell.iter_mut().filter(|c| cells.contains(&c.name)) {
@@ -1136,7 +1151,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         let follow =
             Follow { cell: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), keep_cell_look: keep_look && !strip, ..Follow::default() };
         let from = with_pinned(&before, &d.styles, &pinned, &[]);
-        follow_styles(d, &from, follow);
+        follow_styles(d, &before, Follow { pinned: Some(&from), ..follow });
         if keep_look {
             let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
             change_document_tables(
@@ -1192,7 +1207,11 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         let keep_look = repl == designcraft_doc::BASIC_TABLE;
         // The tables on the deleted style take another replacement, keeping their overrides.
         let from = with_pinned(&before, &d.styles, &[], &pinned);
-        follow_styles(d, &from, Follow { table: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), ..Follow::default() });
+        follow_styles(
+            d,
+            &before,
+            Follow { table: Some((name.as_str(), (!keep_look).then_some(repl.as_str()))), pinned: Some(&from), ..Follow::default() },
+        );
         if keep_look {
             let gone = before.resolve_table_style(&name);
             change_document_tables(
@@ -1591,7 +1610,7 @@ mod style_tests {
     }
 
     #[test]
-    fn deleting_a_style_leaves_cells_on_styles_beyond_the_resolver_depth_as_they_were() {
+    fn deleting_a_style_leaves_a_cell_on_a_deep_chain_below_it_as_it_was() {
         let (mut s, sid) = with_table();
         // Root (fill [Black]) <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep
         // takes its parent, T20 resolves through Root, which was beyond the resolver's 32 levels before.
