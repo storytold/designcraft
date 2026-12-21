@@ -212,13 +212,11 @@ impl DesignApp {
         self.injected_generation = self.input_generation();
         self.injected_private = private;
         self.injected_events = batch.clone();
-        for event in &batch {
-            if let egui::Event::Text(text) = event {
-                // Equal text already in this input is ahead of the batch's, and is not the batch's.
-                let ahead = raw.events.iter().filter(|other| matches!(other, egui::Event::Text(other) if other == text)).count();
-                self.injected_text.push((text.clone(), ahead));
-            }
-        }
+        // What follows a press waits for the next frame, so behind one the batch's text is not
+        // in this frame's pass.
+        let behind_press = raw.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        self.injected_text
+            .extend(batch.iter().filter_map(|event| if let egui::Event::Text(text) = event { Some((text.clone(), behind_press)) } else { None }));
         self.injected_pending.store(true, std::sync::atomic::Ordering::Relaxed);
         raw.events.extend(batch);
         // Held until a settled UI pass runs with the fonts installed; a hidden logic tick, a
@@ -332,20 +330,21 @@ impl DesignApp {
     }
 
     /// The injected texts among a pass's `events`, and the injected text still on its way after
-    /// them. Each text in `events` is matched with the oldest equal injected text: it is one that
-    /// was ahead of the batch's own (and that one comes later), else it is the batch's.
-    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<String>, Vec<(String, usize)>) {
+    /// them. A text behind a press in the input it joined is not in this pass, the first after it
+    /// joined: an equal text here is the user's. It may come in any later pass.
+    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<String>, Vec<(String, bool)>) {
         let mut waiting = self.injected_text.clone();
         let mut sent = Vec::new();
         for event in events {
-            let egui::Event::Text(text) = event else { continue };
-            let Some(at) = waiting.iter().position(|(injected, _)| injected == text) else { continue };
-            if waiting[at].1 > 0 {
-                waiting[at].1 -= 1;
-            } else {
+            if let egui::Event::Text(text) = event
+                && let Some(at) = waiting.iter().position(|(injected, behind_press)| injected == text && !behind_press)
+            {
                 waiting.remove(at);
                 sent.push(text.clone());
             }
+        }
+        for (_, behind_press) in &mut waiting {
+            *behind_press = false;
         }
         (sent, waiting)
     }
