@@ -779,6 +779,9 @@ pub struct GapTool {
     snapshot: Option<designcraft_doc::Document>,
     drag_shift: bool,
     active: bool,
+    /// Set when a document switch preserves an active drag so `Up` refreshes the preview even if
+    /// a discarded drag on another document already updated `drag_shift`.
+    needs_refresh: bool,
     /// Last hovered canvas point and Shift state (for the gap highlight overlay).
     hover: Option<(Point, bool)>,
     guides: Vec<Overlay>,
@@ -876,6 +879,7 @@ impl Tool for GapTool {
                 self.gap_local = None;
                 self.snapshot = None;
                 self.drag_shift = ev.mods.shift;
+                self.needs_refresh = false;
                 self.hover = Some((ev.pos, ev.mods.shift));
                 if let Some((sr, p)) = cx.layout.spread_at(ev.pos)
                     && let Some(full) = GapDrag::from_doc(cx.doc, sr, p, false)
@@ -906,7 +910,7 @@ impl Tool for GapTool {
             PointerKind::Up => {
                 let mut out = vec![];
                 if self.active
-                    && ev.mods.shift != self.drag_shift
+                    && (ev.mods.shift != self.drag_shift || self.needs_refresh)
                     && let Some((sr, xf, p)) = self.start
                 {
                     let params = self.preview_params(cx, sr, xf, p, ev);
@@ -916,6 +920,7 @@ impl Tool for GapTool {
                 self.gap_full = None;
                 self.gap_local = None;
                 self.snapshot = None;
+                self.needs_refresh = false;
                 self.guides.clear();
                 self.hover = Some((ev.pos, ev.mods.shift));
                 if std::mem::take(&mut self.active) {
@@ -967,11 +972,14 @@ impl Tool for GapTool {
     }
 
     fn clear_document_gesture(&mut self) -> bool {
-        if !self.active {
+        if self.active {
+            self.needs_refresh = true;
+        } else {
             self.start = None;
             self.gap_full = None;
             self.gap_local = None;
             self.snapshot = None;
+            self.needs_refresh = false;
             self.guides.clear();
         }
         self.hover = None;

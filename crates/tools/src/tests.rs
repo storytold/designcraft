@@ -3405,7 +3405,11 @@ fn gap_tool_highlights_row_column_and_narrows_with_shift() {
     assert!(!t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 20.0)).is_empty());
     assert!(t.busy());
     assert!(!t.clear_document_gesture());
-    assert_eq!(t.pointer(&cxr, &PointerEvent::new(PointerKind::Up, vr.x, vr.y + 20.0)), vec![Action::Commit]);
+    let up = t.pointer(&cxr, &PointerEvent::new(PointerKind::Up, vr.x, vr.y + 20.0));
+    assert!(
+        matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "gap.move"),
+        "release after document switch should refresh preview before committing: {up:?}"
+    );
 }
 
 /// While the place cursor drags out a grid, the arrow keys change it and are handled, even at a

@@ -767,14 +767,17 @@ impl Document {
         let sp = self.spread(sr)?;
         let page = sp.page_at_x(p.x).and_then(|i| sp.pages.get(i)).map(|pg| pg.bounds());
         let on_page = page.is_some_and(|pg| pg.x0 <= p.x && p.x <= pg.x1 && pg.y0 <= p.y && p.y <= pg.y1);
-        let items: Vec<(ItemId, Rect)> = sp
+        let items: Vec<(ItemId, Rect, bool)> = sp
             .items
             .iter()
-            .filter(|it| !it.hidden && !it.locked && self.layer(it.layer).is_none_or(|l| !l.locked && l.visible))
-            .map(|it| (it.id, it.bounds()))
-            .filter(|(_, b)| b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
+            .filter(|it| !it.hidden && self.layer(it.layer).is_none_or(|l| l.visible))
+            .map(|it| {
+                let editable = !it.locked && self.layer(it.layer).is_none_or(|l| !l.locked);
+                (it.id, it.bounds(), editable)
+            })
+            .filter(|(_, b, _)| b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
             .collect();
-        if items.iter().any(|(_, b)| b.contains(p)) {
+        if items.iter().any(|(_, b, _)| b.contains(p)) {
             return None;
         }
         const EDGE_TOL: f64 = 0.5;
@@ -792,19 +795,19 @@ impl Document {
             let c_lo = |b: &Rect| if vertical { b.y0 } else { b.x0 };
             let c_hi = |b: &Rect| if vertical { b.y1 } else { b.x1 };
             let across = |b: &Rect| c_lo(b) <= cross && cross <= c_hi(b);
-            let a = items.iter().filter(|(_, b)| across(b) && end(b) <= pos).map(|(_, b)| end(b)).fold(lo, f64::max);
-            let z = items.iter().filter(|(_, b)| across(b) && start(b) >= pos).map(|(_, b)| start(b)).fold(hi, f64::min);
+            let a = items.iter().filter(|(_, b, _)| across(b) && end(b) <= pos).map(|(_, b, _)| end(b)).fold(lo, f64::max);
+            let z = items.iter().filter(|(_, b, _)| across(b) && start(b) >= pos).map(|(_, b, _)| start(b)).fold(hi, f64::min);
             if !a.is_finite() || !z.is_finite() || z <= a {
                 return None;
             }
             // Keep `before` and `after` disjoint even for hairline gaps narrower than 2 * EDGE_TOL.
             let tol = EDGE_TOL.min((z - a) * 0.25).max(1e-6);
-            if !items.iter().any(|(_, b)| across(b) && ((end(b) - a).abs() < tol || (start(b) - z).abs() < tol)) {
+            if !items.iter().any(|(_, b, editable)| *editable && across(b) && ((end(b) - a).abs() < tol || (start(b) - z).abs() < tol)) {
                 return None;
             }
             let (mut corridor_lo, mut corridor_hi) = (f64::NEG_INFINITY, f64::INFINITY);
             if !adjacent_only {
-                for &(_, b) in &items {
+                for &(_, b, _) in &items {
                     if start(&b) < z - tol && end(&b) > a + tol {
                         if c_hi(&b) <= cross {
                             corridor_lo = corridor_lo.max(c_hi(&b));
@@ -823,8 +826,8 @@ impl Document {
             let mut before = Vec::new();
             let mut after = Vec::new();
             let (mut cross_lo, mut cross_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-            for &(id, b) in &items {
-                if !in_span(&b) {
+            for &(id, b, editable) in &items {
+                if !editable || !in_span(&b) {
                     continue;
                 }
                 let is_before = (end(&b) - a).abs() < tol;
@@ -1535,6 +1538,67 @@ mod placed_item_tests {
             assert!(!g.vertical, "narrower 20pt page-edge gap should beat 350pt two-sided gap (adjacent_only={adjacent_only})");
             assert!(g.before.is_empty());
             assert_eq!(g.after, vec![body]);
+        }
+    }
+
+    #[test]
+    fn find_gap_stops_at_visible_locked_items_without_targeting_them() {
+        for layer_lock in [false, true] {
+            let mut d = Document::new(&Default::default());
+            let base = d.default_layer();
+            let header_layer = if layer_lock {
+                let mut l = d.layers[0].clone();
+                l.id = LayerId(d.alloc());
+                l.name = "Locked".into();
+                l.locked = true;
+                let id = l.id;
+                d.layers.push(l);
+                id
+            } else {
+                base
+            };
+            let rect_on = |d: &mut Document, layer: LayerId, r: Rect, locked: bool| {
+                let id = ItemId(d.alloc());
+                let mut it = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(r));
+                it.locked = locked;
+                d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+                id
+            };
+            // Two aligned groups separated by a visible locked header (item lock or layer lock).
+            let u_l = rect_on(&mut d, base, Rect::new(100.0, 100.0, 200.0, 200.0), false);
+            let u_r = rect_on(&mut d, base, Rect::new(220.0, 100.0, 320.0, 200.0), false);
+            let header = rect_on(&mut d, header_layer, Rect::new(100.0, 220.0, 320.0, 280.0), !layer_lock);
+            let l_l = rect_on(&mut d, base, Rect::new(100.0, 300.0, 200.0, 400.0), false);
+            let l_r = rect_on(&mut d, base, Rect::new(220.0, 300.0, 320.0, 400.0), false);
+
+            // Vertical gap in the lower group stops at the locked header and leaves the upper group out.
+            let v = d.find_gap(SpreadRef::Doc(0), Point::new(210.0, 350.0)).expect("lower vertical gap");
+            assert!(v.vertical);
+            assert_eq!(v.before, vec![l_l], "layer_lock={layer_lock}");
+            assert_eq!(v.after, vec![l_r], "layer_lock={layer_lock}");
+            assert_eq!(v.rect(), Rect::new(200.0, 300.0, 220.0, 400.0), "highlight stops at locked header");
+            assert!(!v.before.contains(&u_l) && !v.after.contains(&u_r) && !v.before.contains(&header) && !v.after.contains(&header));
+
+            // Horizontal gap between the locked header and lower group stops at the header's edge
+            // and never includes the header as a resize target.
+            let h = d.find_gap(SpreadRef::Doc(0), Point::new(150.0, 290.0)).expect("gap below locked header");
+            assert!(!h.vertical);
+            assert!(h.before.is_empty(), "locked header must not become a resize target (layer_lock={layer_lock})");
+            assert_eq!(h.after, vec![l_l, l_r], "layer_lock={layer_lock}");
+            assert_eq!(h.rect(), Rect::new(100.0, 280.0, 320.0, 300.0), "highlight stops at header bottom");
+
+            // Hovering directly inside the visible locked header reports no gap.
+            assert!(d.find_gap(SpreadRef::Doc(0), Point::new(150.0, 250.0)).is_none());
+
+            // Hiding the locked header removes it from corridor blocking.
+            if layer_lock {
+                d.layers.iter_mut().find(|l| l.id == header_layer).unwrap().visible = false;
+            } else {
+                d.item_mut(header).unwrap().hidden = true;
+            }
+            let unblocked = d.find_gap(SpreadRef::Doc(0), Point::new(210.0, 350.0)).expect("unblocked vertical gap");
+            assert_eq!(unblocked.before, vec![u_l, l_l], "hidden locked item does not block corridor");
+            assert_eq!(unblocked.after, vec![u_r, l_r]);
         }
     }
 }

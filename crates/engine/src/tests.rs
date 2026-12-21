@@ -1747,17 +1747,94 @@ fn gap_tool_release_after_document_switch_leaves_other_document_interaction_inta
     assert_eq!((bb(&s, a1).x1, bb(&s, b1).x0), b_before, "Document B preview must stay intact");
     s.cancel_interaction();
 
-    // Switching A -> B -> A without releasing on B still lets A's drag refresh Shift and commit.
+    // Switching A -> B -> A without releasing on B still lets A's drag refresh Shift and commit,
+    // even when a Shift-held Drag arrives while B is active (whose preview Session discards).
     s.set_active(0);
     s.cancel_interaction();
     s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
     s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y).with_mods(shift), v).unwrap();
     s.set_active(0);
     s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
     assert!(s.doc().unwrap().interaction.is_none());
     assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
     assert_eq!((bb(&s, c0).x1, bb(&s, d0).x0), (200.0, 220.0));
+}
+
+#[test]
+fn gap_tool_stops_at_visible_locked_header_without_resizing_header_or_other_group() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    for layer_lock in [false, true] {
+        let mut s = session();
+        let default_layer = s.doc().unwrap().doc.default_layer().0;
+        let u_l = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let u_r = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let locked_layer = if layer_lock {
+            let id = s.execute("layer.new", &json!({"name": "Locked Header"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("layer.activate", &json!({"id": id})).unwrap();
+            Some(id)
+        } else {
+            None
+        };
+        let header = s.execute("frame.create", &json!({"rect": [100, 220, 320, 280]})).unwrap()["id"].as_u64().unwrap();
+        if let Some(lid) = locked_layer {
+            s.execute("layer.set", &json!({"id": lid, "locked": true})).unwrap();
+            s.execute("layer.activate", &json!({"id": default_layer})).unwrap();
+        } else {
+            s.execute("object.lock", &json!({"ids": [header]})).unwrap();
+        }
+        let l_l = s.execute("frame.create", &json!({"rect": [100, 300, 200, 400]})).unwrap()["id"].as_u64().unwrap();
+        let l_r = s.execute("frame.create", &json!({"rect": [220, 300, 320, 400]})).unwrap()["id"].as_u64().unwrap();
+
+        let header_before = bb(&s, header);
+        let upper_before = (bb(&s, u_l), bb(&s, u_r));
+        let layout = s.layout();
+        let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+        s.set_tool("gap");
+
+        // Hovering and dragging the lower vertical gap stops its highlight at the locked header
+        // and leaves both the upper group and the locked header unchanged.
+        let p0 = at(210.0, 350.0);
+        let p1 = at(230.0, 350.0);
+        s.pointer(&PointerEvent::new(PointerKind::Move, p0.x, p0.y), v).unwrap();
+        let hover_rect = s
+            .overlays(v)
+            .into_iter()
+            .find_map(|o| if let Overlay::GapArea { rect, vertical: true } = o { Some(rect) } else { None })
+            .expect("vertical gap highlight in lower group");
+        let header_bottom_y = at(200.0, 280.0).y;
+        assert!(hover_rect.y0 >= header_bottom_y - 1e-6, "highlight must stop at locked header (layer_lock={layer_lock}): {hover_rect:?}");
+
+        s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+        assert_eq!((bb(&s, l_l).x1, bb(&s, l_r).x0), (220.0, 240.0), "lower group resizes (layer_lock={layer_lock})");
+        assert_eq!((bb(&s, u_l), bb(&s, u_r)), upper_before, "upper group stays unchanged (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, header), header_before, "locked header stays unchanged (layer_lock={layer_lock})");
+
+        // Dragging the horizontal gap between the locked header and the lower group resizes only
+        // the lower group; the highlight stops at the header and the header never resizes.
+        let h0 = at(150.0, 290.0);
+        let h1 = at(150.0, 305.0);
+        s.pointer(&PointerEvent::new(PointerKind::Move, h0.x, h0.y), v).unwrap();
+        let h_rect = s
+            .overlays(v)
+            .into_iter()
+            .find_map(|o| if let Overlay::GapArea { rect, vertical: false } = o { Some(rect) } else { None })
+            .expect("horizontal gap highlight below locked header");
+        assert!((h_rect.y0 - header_bottom_y).abs() < 1e-6, "horizontal highlight starts at header bottom (layer_lock={layer_lock})");
+
+        s.pointer(&PointerEvent::new(PointerKind::Down, h0.x, h0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, h1.x, h1.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, h1.x, h1.y), v).unwrap();
+        assert_eq!((bb(&s, l_l).y0, bb(&s, l_r).y0), (315.0, 315.0), "lower group moves down (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, header), header_before, "locked header never becomes a resize target (layer_lock={layer_lock})");
+        assert_eq!((bb(&s, u_l), bb(&s, u_r)), upper_before, "upper group stays unchanged (layer_lock={layer_lock})");
+    }
 }
 
 /// Parameters reach commands from the control channel, MCP and scripts as any JSON value.
