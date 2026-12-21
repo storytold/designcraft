@@ -736,9 +736,11 @@ fn find_scope_zero_width_story_explicit_and_document_endpoints_terminate() {
     for scope in ["story", "explicit", "document"] {
         let (mut s, sid) = scope_session("é🙂");
         scope_select(&mut s, sid, 0, 0);
-        let mut p = json!({"find": "(?:)", "grep": true, "scope": scope});
+        let mut p = json!({"find": "(?:)", "grep": true});
         if scope == "explicit" {
             p["story"] = json!(sid.0);
+        } else {
+            p["scope"] = json!(scope);
         }
         for pos in [0, 2, 6] {
             scope_hit(&mut s, &p, sid, pos, pos);
@@ -1202,4 +1204,38 @@ fn find_change_break_codes_end_paragraphs_without_duplicating_existing_returns()
     assert_eq!(st.doc.story(sid).unwrap().text, format!("Alpha{PAGE_BREAK}\nBeta|Gamma"));
     assert_eq!(st.selection.text.unwrap().range(), 5..end);
     scope_hit(&mut s, &p, sid, end + 4, end + 5);
+}
+
+/// A param of the wrong type is refused, not read as its default: each of these would otherwise
+/// change more than asked (the whole document, "concatenate", "Cat") or delete the matches.
+#[test]
+fn change_refuses_params_of_the_wrong_type() {
+    let (mut s, sid) = scope_session("Cat cat concatenate");
+    let wrong = [
+        json!({"scope": "Selection"}),
+        json!({"scope": 5}),
+        json!({"story": sid.0.to_string()}),
+        json!({"wholeWord": "true"}),
+        json!({"caseSensitive": "true"}),
+        json!({"grep": 1}),
+        json!({"change": 5}),
+        json!({"charStyle": true}),
+        json!({"attrs": "Bold"}),
+        json!({"clipboard": 1}),
+    ];
+    for extra in wrong {
+        let mut p = json!({"find": "cat", "change": "dog"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert!(s.execute("find.change", &p).is_err(), "{extra}");
+        if !extra.as_object().unwrap().keys().any(|k| ["change", "charStyle", "attrs", "clipboard"].contains(&k.as_str())) {
+            assert!(s.execute("find.find", &p).is_err(), "find.find {extra}");
+            assert!(s.execute("find.next", &p).is_err(), "find.next {extra}");
+        }
+    }
+    let text = s.execute("story.get", &json!({"story": sid.0})).unwrap()["text"].as_str().unwrap().to_string();
+    assert_eq!(text, "Cat cat concatenate", "nothing changed");
+    // The right types still work.
+    let r = s
+        .execute("find.change", &json!({"find": "cat", "change": "dog", "wholeWord": true, "caseSensitive": true, "story": sid.0, "scope": "story"}));
+    assert_eq!(r.unwrap()["count"], 1);
 }
