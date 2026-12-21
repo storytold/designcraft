@@ -1899,6 +1899,50 @@ fn special_characters_panel_menu_has_list_and_grid() {
     crate::menus::run_ui(&mut h.state_mut().app, "window.specialCharactersView", &json!({"view": "grid"})).unwrap().unwrap();
     assert!(h.state().app.ui.special_characters_grid);
 }
+/// The Paragraph panel's menu is the one on its tab strip: it lists the panel menu's rows, a row picked there sets the
+/// paragraph, and the panel's content has no menu button of its own.
+#[test]
+fn paragraph_panel_menu_is_on_its_tab_strip() {
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("window.panel.float", json!({"panel": "paragraph", "x": 150, "y": 170, "width": 300, "height": 380})).unwrap();
+    let mut h = crate::test_window::open(app, vec2(1280.0, 800.0));
+    h.run_steps(6);
+    let window = floating_windows(&h.state().app)
+        .into_iter()
+        .find(|(groups, _)| groups.iter().any(|(panels, _)| panels.iter().any(|p| p == "paragraph")))
+        .expect("the Paragraph window")
+        .1;
+    let composer = |h: &mut Harness<'static, crate::test_window::Window>| {
+        crate::panels::text_attrs(&mut h.state_mut().app).expect("text is selected")["para"]["composer"].clone()
+    };
+    assert_ne!(composer(&mut h), json!("singleLine"));
+    let in_window = |h: &Harness<'static, crate::test_window::Window>, role: Role, name: &str| {
+        h.query_all_by_role_and_label(role, name).map(|node| node.rect()).find(|r| window.contains(r.center()))
+    };
+    assert!(in_window(&h, Role::Button, "Paragraph").is_none(), "no menu button in the panel: {:?}", named_nodes(&h, "Paragraph"));
+    let opener = in_window(&h, Role::Button, "Panel Menu").unwrap_or_else(|| panic!("a Panel Menu button: {:?}", named_nodes(&h, "Panel Menu")));
+    let click = |h: &mut Harness<'static, crate::test_window::Window>, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+    };
+    click(&mut h, opener.center());
+    h.run_steps(2);
+    assert!(shown(&h, "Single-line Composer"), "the menu lists the composers: {:?}", named_nodes(&h, "Single-line Composer"));
+    let row = h.query_all_by_label("Single-line Composer").last().expect("the composer row").rect();
+    click(&mut h, row.center());
+    // The app runs the command the row fired at the start of the next frame, as the shipping window's input hook does.
+    let ctx = h.ctx.clone();
+    h.state_mut().app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+    assert_eq!(composer(&mut h), json!("singleLine"), "the row set the paragraph's composer");
+}
+
 /// A column of named icon groups is wide enough to show its longest panel name in full, in a language whose names are
 /// longer than English's.
 #[test]
