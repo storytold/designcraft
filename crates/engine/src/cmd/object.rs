@@ -1741,6 +1741,23 @@ pub(in crate::cmd) fn retarget_pasted_buttons(
     retarget_copied_buttons(dst, src, ids, stories, buttons, &mut op.buttons);
 }
 
+/// Point the button actions of the copies one operation made within a document at the copies of what they name
+/// ([`retarget_copied_buttons`]), for an operation that gives its copies their ids itself, once after its last copy.
+/// `ids` maps every copied item to its copy (anchored objects included), `stories` every copied story, and `anchors`
+/// the copied text anchors that a story copy's anchor list doesn't pair by position (those in table cells and notes).
+pub(in crate::cmd) fn retarget_buttons_of_copies(
+    dst: &mut Document,
+    src: &Document,
+    ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    anchors: &HashMap<u64, u64>,
+) {
+    let copies: HashSet<ItemId> = ids.values().copied().collect();
+    let found: Vec<_> = dst.placed_items().into_iter().filter(|i| copies.contains(&i.id)).filter_map(|i| Some((i.id, i.button.clone()?))).collect();
+    let mut op = CopiedButtons { anchors: anchors.clone(), ..CopiedButtons::default() };
+    retarget_copied_buttons(dst, src, ids, stories, found, &mut op);
+}
+
 /// [`renumber`] for an item `depth` groups deep. `adopt` is false inside a story copy, whose asset references the copy
 /// has already adopted.
 #[must_use = "false means the copy is incomplete and must not be inserted"]

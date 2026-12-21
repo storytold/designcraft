@@ -465,3 +465,94 @@ fn button_preview_commands_leave_an_ime_composition_open() {
     assert_eq!(text, "Committed");
     assert_eq!(undo_depth(&s), steps + 1, "the commit is one undo step");
 }
+
+/// What the actions of `it`'s button name, in order: Show/Hide targets, state objects and destination anchors.
+fn named_by(it: &designcraft_doc::Item) -> Vec<u64> {
+    use designcraft_doc::ButtonAction;
+    let actions = it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions);
+    actions
+        .flat_map(|a| match &a.action {
+            ButtonAction::ShowHide { targets } => targets.iter().map(|t| t.id.0).collect(),
+            ButtonAction::GoToState { object, .. } => vec![object.0],
+            ButtonAction::GoToDestination { anchor, .. } => vec![*anchor],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// Duplicate Layer gives every copy ids of its own, so a copied button acts on the copies of the objects and text
+/// anchor it names (anchored ones included), and the original keeps its own.
+#[test]
+fn duplicate_layer_points_copied_actions_at_the_copied_targets() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let layer = s.doc().unwrap().active_layer;
+    let parts = [frame(&mut s, 72.0), frame(&mut s, 144.0)];
+    let m = s.execute("states.create", &json!({"ids": parts})).unwrap()["id"].as_u64().unwrap();
+    let b = frame(&mut s, 300.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "firstPage"})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Host"})).unwrap();
+    s.execute("text.select", &json!({"story": host["story"], "anchor": 4, "focus": 4})).unwrap();
+    let anchor = s.execute("anchor.create", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap();
+    let c = frame(&mut s, 400.0);
+    s.execute("anchored.insert", &json!({"ids": [c], "story": host["story"], "pos": 0})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [c], "action": "showHide", "targets": [{"id": b, "show": true}]})).unwrap();
+    let a = frame(&mut s, 500.0);
+    let targets = json!([{"id": b, "show": false}, {"id": c, "show": true}]);
+    s.execute("button.addAction", &json!({"ids": [a], "action": "showHide", "targets": targets})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [a], "action": "state", "object": m, "state": 1})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [a], "action": "destination", "anchor": anchor})).unwrap();
+
+    let copy_layer = s.execute("layer.duplicate", &json!({"id": layer.0})).unwrap()["id"].as_u64().unwrap();
+    let d = &s.doc().unwrap().doc;
+    let item = |id: u64| d.placed_items().into_iter().find(|i| i.id.0 == id).unwrap();
+    let copies: Vec<&designcraft_doc::Item> = d.placed_items().into_iter().filter(|i| i.layer.0 == copy_layer).collect();
+    let only = |pick: &dyn Fn(&designcraft_doc::Item) -> bool| -> &designcraft_doc::Item {
+        let found: Vec<_> = copies.iter().copied().filter(|i| pick(i)).collect();
+        assert_eq!(found.len(), 1, "one copy matches");
+        found[0]
+    };
+    let m_copy = only(&|i| !i.states.is_empty()).id.0;
+    let b_copy = only(&|i| i.button.is_some() && named_by(i).is_empty()).id.0;
+    let c_copy = only(&|i| i.button.is_some() && named_by(i).len() == 1);
+    let a_copy = only(&|i| named_by(i).len() == 4);
+    let host_copy = only(&|i| i.text_frame().is_some()).text_frame().unwrap().story;
+    let anchor_copy = d.story(host_copy).unwrap().anchors[0].id;
+    assert!(![m, b, c, anchor].iter().any(|old| [m_copy, b_copy, c_copy.id.0, anchor_copy].contains(old)), "the copies have ids of their own");
+
+    assert_eq!(named_by(a_copy), [b_copy, c_copy.id.0, m_copy, anchor_copy], "the copy acts on the copies");
+    assert_eq!(named_by(c_copy), [b_copy], "so does the copy of the button anchored in text");
+    assert_eq!(named_by(item(a)), [b, c, m, anchor], "the original keeps its targets");
+    assert_eq!(named_by(item(c)), [b]);
+}
+
+/// Each record of a data merge gets its own copies of the template, so a copied button acts on its own record's
+/// copies.
+#[test]
+fn data_merge_points_each_records_actions_at_its_own_copies() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    let b = frame(&mut s, 300.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "firstPage"})).unwrap();
+    let a = frame(&mut s, 400.0);
+    s.execute("button.addAction", &json!({"ids": [a], "action": "showHide", "targets": [{"id": b, "show": false}]})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 200, 300, 260], "content": "text", "text": ""})).unwrap();
+    s.execute("data.source.select", &json!({"bytes": "TmFtZQpBZGEKR3JhY2UK", "name": "people.csv"})).unwrap();
+    s.execute("data.placeholder.add", &json!({"field": "Name"})).unwrap();
+    let merged = s.execute("data.merge", &json!({})).unwrap();
+    assert_eq!(merged["records"], 2);
+
+    let d = &s.doc().unwrap().doc;
+    let buttons: Vec<&designcraft_doc::Item> = d.placed_items().into_iter().filter(|i| i.button.is_some()).collect();
+    let on_page = |pick: &dyn Fn(&designcraft_doc::Item) -> bool, page: usize| {
+        let found: Vec<u64> = buttons.iter().filter(|i| pick(i) && d.page_of_placed_item(i.id) == Some(page)).map(|i| i.id.0).collect();
+        assert_eq!(found.len(), 1, "one per record");
+        found[0]
+    };
+    for page in 0..2 {
+        let shower = on_page(&|i| !named_by(i).is_empty(), page);
+        let target = on_page(&|i| named_by(i).is_empty(), page);
+        let item = d.placed_items().into_iter().find(|i| i.id.0 == shower).unwrap();
+        assert_eq!(named_by(item), [target], "record {page} acts on its own copy");
+    }
+}
