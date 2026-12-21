@@ -819,6 +819,12 @@ impl Default for Prefs {
     }
 }
 
+/// Journaled commands that run on the button preview (`button_runtime`), beside the document: they
+/// change neither the document nor its selection.
+fn runs_beside_document(id: &str) -> bool {
+    matches!(id, "button.press" | "button.resetPreview")
+}
+
 pub struct Session {
     docs: Vec<DocState>,
     active: Option<usize>,
@@ -1298,14 +1304,16 @@ impl Session {
         }
         // A command from outside the IME ends its composition first, keeping the marked text as
         // typed: Undo then takes back that typing, and nothing runs on top of the preview the
-        // composition would drop. Queries and recovery saves leave it alone.
-        if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
+        // composition would drop. Queries, recovery saves and the button preview, which changes
+        // neither the document nor its selection, leave it alone.
+        if self.tool.composing() && id != "file.recovery.save" && !runs_beside_document(id) && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
         }
         // A command that changes the document or selection settles an active selection-only tool
         // gesture first so its open interaction neither suppresses undo nor lets a later Drag or
         // Escape restore the press-time document over the edit.
         if id != "file.recovery.save"
+            && !runs_beside_document(id)
             && let Some(c) = spec
             && (c.journal || c.undoable)
             && self.has_selection_interaction()
@@ -1329,7 +1337,7 @@ impl Session {
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
         // itself is the one command that fills the live document. The button preview runs on
         // session state beside the document, so it leaves a record preview showing.
-        if !matches!(id, "data.preview" | "button.press" | "button.resetPreview") && (spec.undoable || spec.journal) {
+        if id != "data.preview" && !runs_beside_document(id) && (spec.undoable || spec.journal) {
             self.stop_data_preview();
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.

@@ -316,3 +316,27 @@ fn a_paste_after_its_source_closed_keeps_relative_paths_naming_the_same_files() 
     assert_eq!(named("document", 0), lexical(&from.join("target.designcraft")), "{actions}");
     assert_eq!(named("path", 1), lexical(&from.join("docs/x.pdf")), "{actions}");
 }
+
+/// A button press runs on the preview beside the document, so it leaves the IME's marked text to the IME.
+#[test]
+fn button_preview_commands_leave_an_ime_composition_open() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let b = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "lastPage"})).unwrap();
+    let story = s.execute("frame.create", &json!({"rect": [36, 200, 300, 400], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.set_tool("type");
+    s.tool_preedit("Marked", Some(0..6), designcraft_engine::ViewInfo::default()).unwrap();
+    let (revision, steps) = (s.doc().unwrap().revision, undo_depth(&s));
+    for (id, params) in [("button.press", json!({"id": b})), ("button.resetPreview", json!({}))] {
+        s.execute(id, &params).unwrap();
+        assert!(s.tool_composing(), "{id} ended the composition");
+        assert_eq!(s.doc().unwrap().revision, revision, "{id} changed the document");
+    }
+    assert_eq!(undo_depth(&s), steps);
+    s.tool_ime_commit("Committed", designcraft_engine::ViewInfo::default()).unwrap();
+    assert!(!s.tool_composing());
+    let text = s.execute("story.get", &json!({"story": story})).unwrap()["text"].clone();
+    assert_eq!(text, "Committed");
+    assert_eq!(undo_depth(&s), steps + 1, "the commit is one undo step");
+}
