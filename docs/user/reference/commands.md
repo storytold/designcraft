@@ -3439,7 +3439,7 @@ How to read an entry:
 **Delete Presets**
 
 ```text
-{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in
+{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in; a default naming one is cleared (an error naming the deleted presets says when it could not be)
 ```
 
 ### `preset.duplicate`
@@ -3503,7 +3503,7 @@ How to read an entry:
 **Rename Preset**
 
 ```text
-{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows
+{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows (an error after the rename says when it could not)
 ```
 
 ### `preset.save`

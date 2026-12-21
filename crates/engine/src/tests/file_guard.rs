@@ -55,7 +55,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "engine/src/presets.rs",
-        "touches only the migration marker `legacy-migrated` and the default presets file `defaults.json`, fixed names in the app's own settings folder the host chooses; no command parameter or document field names them. The preset files in that folder are read and written by craft-settings' `PresetFolder`",
+        "touches only the migration marker `legacy-migrated`, the default presets file `defaults.json` and the old-name record `legacy-names.json`, fixed names in the app's own settings folder the host chooses; no command parameter or document field names them. The preset files in that folder are read and written by craft-settings' `PresetFolder`",
     ),
 ];
 

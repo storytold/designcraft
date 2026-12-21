@@ -99,16 +99,12 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     let factory = NewDocument::default();
     run(&mut s, "file.new", json!({}));
     assert_eq!(page(&s), (factory.width, factory.height));
-    // A second window on the same presets keeps the default the first one set when it sets another kind's.
-    let mut other = start(&store, &serde_json::to_value(&s.prefs).unwrap());
     run(&mut s, "preset.setDefault", json!({"kind": "document", "name": "flyer"}));
-    run(&mut other, "preset.setDefault", json!({"kind": "exportJob", "name": "client"}));
     run(&mut s, "file.new", json!({}));
     assert_ne!(page(&s), (factory.width, factory.height), "the default preset's page size");
     assert_eq!(page(&s), (flyer.width, flyer.height));
     let again = start(&store, &serde_json::to_value(&s.prefs).unwrap());
     assert_eq!(presets::default::<NewDocument>(&again).map(|(name, _)| name), Some("Flyer".to_owned()));
-    assert_eq!(presets::default::<ExportJob>(&again).map(|(name, _)| name), Some("Client".to_owned()));
 
     let read = serde_json::to_value(serde_json::from_value::<Prefs>(legacy.clone()).unwrap()).unwrap();
     let written = serde_json::to_value(&s.prefs).unwrap();
@@ -130,6 +126,62 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     let s = start(&store, &legacy);
     assert_eq!(presets::get::<ExportJob>(&s, "Client"), Some(edited), "an edited preset is not replaced by its legacy copy");
     assert!(presets::get::<NewDocument>(&s, "Flyer").is_none(), "a deleted preset stays deleted without the new keys");
+}
+
+/// An old name finds only a preset made from it: not a user preset that already had the spelling the store would
+/// give it, which a save under the old name leaves alone.
+#[test]
+fn an_old_name_never_reaches_a_preset_it_did_not_make() {
+    let store = Arc::new(MemorySections::default());
+    let mut s = Session::new();
+    s.set_preset_place(Place::Sections(store.clone()));
+    let mine = json!({"name": "Q5-Q6", "width": 200, "height": 210});
+    run(&mut s, "file.savePreset", mine.clone());
+    let legacy = json!({"documentPresets": [{"title": "Q5:Q6", "width": 500, "height": 600, "pages": 1, "facingPages": false}]});
+    let mut s = start(&store, &legacy);
+    assert!(s.execute("file.new", &json!({"preset": "Q5:Q6"})).is_err(), "the old name doesn't find the user's preset");
+    run(&mut s, "file.savePreset", json!({"name": "Q5:Q6", "width": 250, "height": 260}));
+    run(&mut s, "file.new", json!({"preset": "Q5-Q6"}));
+    let d = &s.doc().unwrap().doc;
+    assert_eq!((d.settings.page_width, d.settings.page_height), (mine["width"].as_f64().unwrap(), mine["height"].as_f64().unwrap()));
+}
+
+/// Default presets are kept per kind for every window on the same presets: a window changes a default from what the
+/// others wrote, so it never erases or replaces a default it didn't know about. When the default can't be kept, a
+/// rename or delete of the default preset still happens and says that the default didn't follow.
+#[test]
+fn defaults_follow_what_other_windows_wrote() {
+    let store = Arc::new(MemorySections::default());
+    let prefs = serde_json::to_value(Prefs::default()).unwrap();
+    let mut a = start(&store, &prefs);
+    for name in ["One", "Two"] {
+        run(&mut a, "file.savePreset", json!({"name": name, "width": 300, "height": 400}));
+    }
+    run(&mut a, "preset.setDefault", json!({"kind": "document", "name": "One"}));
+    let mut b = start(&store, &prefs);
+    run(&mut a, "preset.setDefault", json!({"kind": "document", "name": "Two"}));
+    run(&mut b, "preset.delete", json!({"kind": "document", "names": ["One"]}));
+    let (job, _) = first_builtin(&mut b, "exportJob");
+    run(&mut b, "preset.setDefault", json!({"kind": "exportJob", "name": job}));
+    let c = start(&store, &prefs);
+    assert_eq!(presets::default::<NewDocument>(&c).map(|(name, _)| name), Some("Two".to_owned()));
+    assert_eq!(presets::default::<ExportJob>(&c).map(|(name, _)| name), Some(job));
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.set_preset_place(Place::Folder(Some(dir.path().to_owned())));
+    run(&mut s, "file.savePreset", json!({"name": "One", "width": 300, "height": 400}));
+    run(&mut s, "file.saveExportPreset", json!({"name": "Client", "job": {"versions": [{"name": "Web", "format": "png"}]}}));
+    run(&mut s, "preset.setDefault", json!({"kind": "document", "name": "One"}));
+    run(&mut s, "preset.setDefault", json!({"kind": "exportJob", "name": "Client"}));
+    // The defaults file can't be read or replaced.
+    let defaults = dir.path().join("presets").join("defaults.json");
+    std::fs::remove_file(&defaults).unwrap();
+    std::fs::create_dir(&defaults).unwrap();
+    assert!(s.execute("preset.rename", &json!({"kind": "document", "name": "One", "newName": "Uno"})).is_err());
+    assert!(presets::get::<NewDocument>(&s, "Uno").is_some() && presets::get::<NewDocument>(&s, "One").is_none(), "renamed");
+    assert!(s.execute("preset.delete", &json!({"kind": "exportJob", "names": ["Client"]})).is_err());
+    assert!(presets::get::<ExportJob>(&s, "Client").is_none(), "deleted");
 }
 
 /// A user preset can't take a built-in's name in any case or a name in square brackets; a delete

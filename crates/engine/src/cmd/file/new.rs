@@ -60,8 +60,8 @@ impl crate::presets::PresetKind for NewDocument {
     }
 }
 
-/// A document preset by name (case ignored): the user's, or a built-in; also by the spelling the
-/// store gave a name older builds allowed.
+/// A document preset by name (case ignored): the user's, or a built-in; also the preset saved or
+/// migrated under a name older builds allowed that a file name can't hold.
 fn find_preset(s: &Session, name: &str) -> Option<NewDocument> {
     crate::presets::get_legacy::<NewDocument>(s, name)
 }

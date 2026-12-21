@@ -39,15 +39,16 @@ const MAX_BACKUPS: u32 = 10;
 
 /// Keeps a section's unreadable `text` under a backup key (`<key>.unreadable`, then `.unreadable.2` and on), unless a
 /// backup already holds that same text, so a write doesn't wipe every preset of every kind that a damaged section
-/// still holds. An older backup of different text stays. Returns whether `text` is backed up now.
+/// still holds. Older backups of different text stay; once every key is used, the last one takes the newest text, so a
+/// full set of backups doesn't stop writes. Returns whether `text` is backed up now.
 fn keep_unreadable(storage: &web_sys::Storage, key: &str, text: &str) -> bool {
     let first = format!("{}{UNREADABLE}", item(key));
     for n in 1..=MAX_BACKUPS {
         let backup = if n == 1 { first.clone() } else { format!("{first}.{n}") };
         match storage.get_item(&backup) {
             Ok(Some(kept)) if kept == text => return true,
-            Ok(Some(_)) => continue,
-            Ok(None) => {
+            Ok(Some(_)) if n < MAX_BACKUPS => continue,
+            Ok(_) => {
                 log::warn!("the settings section `{key}` in local storage no longer reads; its text is kept under `{backup}`");
                 return storage.set_item(&backup, text).is_ok();
             }
