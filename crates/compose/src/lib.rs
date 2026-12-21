@@ -8903,8 +8903,9 @@ mod tests;
 pub struct PathTextMap {
     warp: designcraft_geom::warp::PathWarp,
     start: f64,
-    /// When a closed path's brackets wrap past the seam (`end < start`), the midpoint of the
-    /// unused arc `(end, start)` so `to_line` maps hits on the wrapped tail to `u + len - start`.
+    /// Split point on `[0, start)` below which closed-path hits unwrap to `u + len`, covering
+    /// both wrapped spans (`end < start`) and intervals ending closer to the seam than `start`
+    /// (including `start > 0, end = None`).
     wrap_split: Option<f64>,
     /// Line y that sits on the path (the alignment), and the line's baseline.
     on: f64,
@@ -8930,7 +8931,14 @@ impl PathTextMap {
             pt.start
         };
         let wrap_split = if closed_finite {
-            pt.end.filter(|e| e.is_finite()).map(|e| e.max(0.0).min(len)).filter(|&e| e < start).map(|e| (e + start) / 2.0)
+            let end_u = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
+            if end_u < start {
+                Some((end_u + start) / 2.0)
+            } else if start > len - end_u {
+                Some((start - (len - end_u)) / 2.0)
+            } else {
+                None
+            }
         } else {
             None
         };

@@ -6248,6 +6248,16 @@ fn path_text_on_closed_path_wraps_span_and_maps_across_the_seam() {
         );
         assert!(seam_map.to_line(seam).x.abs() < 1e-6, "flipped seam at start={seam_start} maps to x=0");
     }
+    // Non-wrapping closed path with start > 0 and end = None maps the terminal seam to the end
+    // of the interval (len - start), not `-start`.
+    for flip in [true, false] {
+        let term_map = PathTextMap::on_path(
+            &it.path.to_bezpath(),
+            &designcraft_doc::PathType { start: 135.0, end: None, flip, align: designcraft_doc::PathAlign::Baseline },
+            ft,
+        );
+        assert!((term_map.to_line(seam).x - 165.0).abs() < 0.05, "terminal seam (flip={flip}) maps to 300 - 135 = 165");
+    }
     // Wrapped flipped path at the seam still unwraps to `len - start`.
     assert!((map.to_line(seam).x - 122.0).abs() < 0.05, "wrapped flipped seam unwraps to 300 - 178");
 

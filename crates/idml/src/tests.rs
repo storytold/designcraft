@@ -5669,6 +5669,44 @@ fn flipped_closed_path_seam_spans_round_trip() {
         }
     }
 
+    // Out-of-range wrapped starts, near-full-loop wrapped spans collapsing under 1e-9 rounding,
+    // and truly equal brackets round-trip consistently for both flipped and unflipped closed paths.
+    for flip in [true, false] {
+        for (start, end, expected_span, must_be_positive) in [
+            (5000.0, None, 40.0, true),
+            (260.0, Some(100.0), 80.0, true),
+            (50.0, Some(49.9999999999), len, true),
+            (1e-10, Some(0.0), len, true),
+            (len - 1e-10, Some(len - 2e-10), len, true),
+            (50.0, Some(50.0), 0.0, false),
+        ] {
+            let mut d = Document::new(&NewDocument::default());
+            let lid = d.default_layer();
+            let id = designcraft_doc::ItemId(d.alloc());
+            let mut it = designcraft_doc::Item::new(id, lid, Shape::Polygon, rect.clone());
+            let sid = designcraft_doc::StoryId(d.alloc());
+            let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+            tf.options.path = Some(designcraft_doc::PathType { start, end, flip, align: designcraft_doc::PathAlign::Baseline });
+            it.content = designcraft_doc::Content::Text(tf);
+            let mut story = designcraft_doc::Story::with_text(sid, "Seam", Default::default());
+            story.frames = vec![id];
+            d.stories.insert(sid, std::sync::Arc::new(story));
+            d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+            let back = import_idml(&export_idml(&d)).unwrap();
+            let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+            assert_eq!(pt.flip, flip);
+            let got_span = warp.span(pt.start, pt.end);
+            assert!(
+                (got_span - expected_span).abs() < 1e-3,
+                "flip={flip}, start={start}, end={end:?}: expected span {expected_span}, got {got_span} ({pt:?})"
+            );
+            if must_be_positive {
+                assert!(got_span > 0.0, "flip={flip}, start={start}, end={end:?}: positive span must not collapse to zero ({pt:?})");
+            }
+        }
+    }
+
     // Explicit IDML `0, len` seam brackets on a flipped closed path remain a full loop.
     let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">

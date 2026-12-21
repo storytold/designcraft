@@ -3,24 +3,49 @@ use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, P
 
 /// Convert `PathType` brackets into IDML's forward arc-length coordinates (`0` = first anchor).
 fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, f64) {
+    // `craft_idml::value::num` rounds numbers to 1e-9.
+    const IDML_STEP: f64 = 1e-9;
     let warp = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false);
     let len = warp.length();
-    let u_start = if pt.start.is_finite() { pt.start.max(0.0).min(len) } else { 0.0 };
+    let u_start = warp.normalize_start(pt.start);
     let u_end = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
+    let span = warp.span(u_start, pt.end);
+    let wrapped_positive = warp.is_closed() && len.is_finite() && len >= IDML_STEP && u_end < u_start && span > 0.0;
+    let quant = |v: f64| (v * 1e9).round();
     if pt.flip && len.is_finite() && len > 0.0 {
-        let s_idml = (len - u_start).max(0.0);
-        let e_idml = (len - u_end).max(0.0);
+        let mut s_idml = (len - u_start).max(0.0);
+        let mut e_idml = (len - u_end).max(0.0);
         // IDML numbers serialize rounded to 1e-9 (`craft_idml::value::num`), and on a closed path
         // `0, 0` and `0, len` are full-loop seam markers. Encode any terminal empty (or sub-rounding)
         // span that would serialize to `0, 0` or `0, len` as `len, len` so re-import keeps its
         // zero span instead of expanding to the full perimeter.
-        if warp.is_closed() && s_idml < 5e-10 && (e_idml < 5e-10 || u_end <= 5e-10) && warp.span(u_start, pt.end) < 1e-9 {
+        if warp.is_closed() && s_idml < 5e-10 && (e_idml < 5e-10 || u_end <= 5e-10) && span < IDML_STEP {
             (len, len)
         } else {
+            // Preserve wrapped ordering (`s_idml < e_idml`) if 1e-9 rounding would make the two
+            // brackets equal, so a near-full-loop wrapped span does not collapse to zero on import.
+            if wrapped_positive && quant(s_idml) >= quant(e_idml) {
+                let next = (quant(s_idml) + 1.0) * IDML_STEP;
+                if next <= len {
+                    e_idml = next;
+                } else {
+                    s_idml = (quant(e_idml) - 1.0).max(0.0) * IDML_STEP;
+                }
+            }
             (s_idml, e_idml)
         }
     } else {
-        (u_start, u_end)
+        let mut s_idml = u_start;
+        let mut e_idml = u_end;
+        // Preserve wrapped ordering (`s_idml > e_idml`) if 1e-9 rounding would make them equal.
+        if wrapped_positive && quant(s_idml) <= quant(e_idml) {
+            if quant(s_idml) >= 1.0 {
+                e_idml = (quant(s_idml) - 1.0) * IDML_STEP;
+            } else {
+                s_idml = ((quant(e_idml) + 1.0) * IDML_STEP).min(len);
+            }
+        }
+        (s_idml, e_idml)
     }
 }
 

@@ -80,11 +80,12 @@ pub(super) fn write_text(w: &mut Writer, it: &Item, frame: &TextFrame) -> Option
         Some(pt) => {
             // One subpath: the payload's clipping cut compound on-path frames to their first.
             let sp = it.path.subpaths.first()?;
-            let length = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), pt.flip).length();
+            let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), pt.flip);
+            let length = warp.length();
             let fraction = |d: f64| if length > 0.0 { (d / length).clamp(0.0, 1.0) } else { 0.0 };
             co::Frame::OnPath {
                 path: subpaths(&PathData::single(sp.clone())).pop()?,
-                start: fraction(pt.start),
+                start: fraction(warp.normalize_start(pt.start)),
                 end: pt.end.map_or(1.0, fraction),
                 flip: pt.flip,
             }

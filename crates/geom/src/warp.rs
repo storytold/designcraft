@@ -44,20 +44,28 @@ impl PathWarp {
         self.closed
     }
 
+    /// Normalize a start bracket onto `[0, length]`. On a single closed path, out-of-range
+    /// values (`< 0` or `> length`) wrap modulo the perimeter to match [`Self::at`], while an
+    /// exact `length` stays at `length` to preserve terminal empty spans.
+    pub fn normalize_start(&self, start: f64) -> f64 {
+        if !self.total.is_finite() || self.total <= 0.0 || !start.is_finite() {
+            return 0.0;
+        }
+        if self.closed && (start < 0.0 || start > self.total) {
+            let r = start.rem_euclid(self.total);
+            if r >= self.total { 0.0 } else { r }
+        } else {
+            start.max(0.0).min(self.total)
+        }
+    }
+
     /// Available arc length between `start` and `end` along the text run direction. On a closed
     /// path, `end < start` wraps across the seam (`total ≡ 0`).
     pub fn span(&self, start: f64, end: Option<f64>) -> f64 {
         if !self.total.is_finite() || self.total <= 0.0 {
             return 0.0;
         }
-        let start = if !start.is_finite() {
-            0.0
-        } else if self.closed && (start < 0.0 || start > self.total) {
-            let r = start.rem_euclid(self.total);
-            if r >= self.total { 0.0 } else { r }
-        } else {
-            start.max(0.0).min(self.total)
-        };
+        let start = self.normalize_start(start);
         match end {
             None => (self.total - start).max(0.0),
             Some(e) => {
