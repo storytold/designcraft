@@ -169,10 +169,12 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
     if let Some(st) = app.session.active()
         && let Some(placed) = designcraft_tools::anchored::at(&st.doc, &app.session.cache, &st.canvas_layout(), p)
         && st.doc.story(placed.sel.story).and_then(|story| story.objects.get(placed.sel.index)).is_some_and(|object| object.item.graphic().is_some())
-        && picked.is_none_or(|(id, _)| st.doc.top_level_of(id).unwrap_or(id) == st.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
+        && picked.is_none_or(|(id, point)| {
+            st.doc.item(id).and_then(|item| designcraft_doc::hit_descendant(item, point, 0.0, &|_| true)) == Some(placed.frame)
+        })
         && app.run("anchored.select", json!({"story": placed.sel.story.0, "index": placed.sel.index})).is_ok()
     {
-        return ContextMenu::AnchoredImage;
+        return ContextMenu::AnchoredImage(placed.sel);
     }
     let Some((id, _)) = picked else { return ContextMenu::Canvas };
     let direct = app.session.tool_id() == "directSelection";

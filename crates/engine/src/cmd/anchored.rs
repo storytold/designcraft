@@ -380,7 +380,7 @@ pub(super) fn fit_graphic(s: &mut Session, anchor: AnchoredSel) -> Result<Value>
 
 /// Close the frame around the part of its graphic already showing.
 pub(super) fn fit_frame_to_graphic(s: &mut Session, anchor: AnchoredSel, width: bool, height: bool) -> Result<Value> {
-    use designcraft_geom::{Rect, Shape, pathfinder, shapes};
+    use designcraft_geom::{Rect, pathfinder, shapes};
 
     const CMD: &str = "object.fit";
     check_unlocked(s, anchor.story, anchor.index, CMD)?;
@@ -389,13 +389,25 @@ pub(super) fn fit_frame_to_graphic(s: &mut Session, anchor: AnchoredSel, width: 
     let item = &object.item;
     let graphic = item.graphic().ok_or_else(|| bad(CMD, "the anchored object is not a graphic"))?;
     let frame = item.inner_bounds();
-    let Some(mut shown) = graphic.shown_bounds(frame) else { return super::ok() };
-    if let Some((clip, false)) = graphic.clip_region() {
-        shown = shown.intersect(clip.bounding_box());
-    }
-    if !shown.is_finite() || shown.width() <= 0.0 || shown.height() <= 0.0 {
+    let [_, b, c, _, _, _] = graphic.xf.as_coeffs();
+    let rectangular = item.path == shapes::rectangle(frame);
+    let shown = if rectangular && b == 0.0 && c == 0.0 && graphic.clip.is_none() {
+        graphic.shown_bounds(frame)
+    } else {
+        let image = shapes::rectangle(Rect::new(0.0, 0.0, graphic.size.0, graphic.size.1)).transformed(graphic.xf);
+        let visible = pathfinder::combine(pathfinder::Op::Intersect, &[image, item.path.clone()]);
+        visible.and_then(|visible| {
+            if let Some(clip) = graphic.clip.as_ref().filter(|clip| !clip.path.is_empty()) {
+                let op = if clip.invert { pathfinder::Op::Subtract } else { pathfinder::Op::Intersect };
+                pathfinder::combine(op, &[visible, clip.path.transformed(graphic.xf)])?.bounds()
+            } else {
+                visible.bounds()
+            }
+        })
+    };
+    let Some(shown) = shown.filter(|r| r.is_finite() && r.width() > 0.0 && r.height() > 0.0) else {
         return super::ok();
-    }
+    };
     let target = Rect::new(
         if width { shown.x0 } else { frame.x0 },
         if height { shown.y0 } else { frame.y0 },
@@ -409,20 +421,39 @@ pub(super) fn fit_frame_to_graphic(s: &mut Session, anchor: AnchoredSel, width: 
     }
 
     let trim = shapes::rectangle(target);
-    let path = if item.path == shapes::rectangle(frame) {
+    let path = if rectangular {
         trim
     } else {
         let Some(path) = pathfinder::combine(pathfinder::Op::Intersect, &[item.path.clone(), trim]) else { return super::ok() };
         path
     };
+    let old = item.bounds();
+    let mut resized = item.clone();
+    resized.path = path;
+    let new = resized.bounds();
+    resized.xf = Affine::translate((-new.x0, -new.y0)) * resized.xf;
+
+    let mut position = object.position.clone();
+    if let AnchorPosition::Custom { x_offset, y_offset, object_point, spine_relative, .. } = &mut position {
+        let mirrored = *spine_relative && {
+            let doc = &s.doc()?.doc;
+            let composed = s.cache.get(doc, anchor.story, None);
+            let host = composed.frames.iter().find(|frame| frame.objects.iter().any(|o| o.index == anchor.index));
+            host.is_some_and(|host| designcraft_compose::frame_specs(doc, anchor.story).iter().any(|f| f.id == host.frame && f.right_page))
+        };
+        let fx = f64::from(*object_point % 3) * 0.5;
+        let fy = f64::from((*object_point / 3).min(2)) * 0.5;
+        let dx = new.x0 - old.x0 + (if mirrored { 1.0 - fx } else { fx }) * (new.width() - old.width());
+        let dy = new.y0 - old.y0 + fy * (new.height() - old.height());
+        *x_offset += if mirrored { -dx } else { dx };
+        *y_offset += dy;
+    }
     s.edit(|d, _| {
         let story = d.story_mut(anchor.story).ok_or(designcraft_doc::DocError::NoStory(anchor.story))?;
         let object = story.objects.get_mut(anchor.index).ok_or_else(|| bad(CMD, "no such anchored object"))?;
-        let item = &mut Arc::make_mut(object).item;
-        item.path = path;
-        // Match a manual anchored resize: composition uses the frame's new top-left.
-        let bounds = item.bounds();
-        item.xf = Affine::translate((-bounds.x0, -bounds.y0)) * item.xf;
+        let object = Arc::make_mut(object);
+        object.item = resized;
+        object.position = position;
         story.rev = story.rev.wrapping_add(1);
         super::ok()
     })
