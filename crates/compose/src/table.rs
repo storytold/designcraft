@@ -2978,6 +2978,35 @@ mod height_tests {
         }
     }
 
+    /// In a turned cell the tint of generated text runs along the turned text, from where its
+    /// first glyph is drawn to where its last one ends.
+    #[test]
+    fn a_turned_cell_s_generated_text_tint_runs_along_the_text() {
+        use crate::hidden::{MarkKind, frame_marks};
+        for rotation in [90.0, 180.0, 270.0] {
+            let mut table = single_table(text_cell(&format!("Page {} here", designcraft_doc::story::PAGE_NUMBER), 4.0));
+            table.cells[0].rotation = rotation;
+            let cs = compose_table(table, 400.0);
+            let cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
+            let marks = frame_marks("\u{FFFC}", &cs.frames[0]);
+            let tint = marks.iter().find(|m| m.kind == MarkKind::Tint).unwrap_or_else(|| panic!("{marks:?}"));
+            let (l, run): (_, Vec<_>) = cell.text.frames[0]
+                .lines
+                .iter()
+                .find_map(|l| {
+                    let run: Vec<_> = l.glyphs.iter().filter(|g| g.byte == tint.byte).collect();
+                    (!run.is_empty()).then_some((l, run))
+                })
+                .expect("the generated glyphs");
+            let (first, last) = (run[0], run[run.len() - 1]);
+            assert!(last.x + last.adv - first.x > 1.0, "the page number has width");
+            let start = cell.text_xf() * Point::new(first.x, l.baseline + first.y);
+            let end = cell.text_xf() * Point::new(last.x + last.adv, l.baseline + last.y);
+            let (s, e) = tint.span();
+            assert!((s - start).hypot() < 1e-6, "turned {rotation}: the tint starts at {s:?}, its text at {start:?}");
+            assert!((e - end).hypot() < 1e-6, "turned {rotation}: the tint ends at {e:?}, its text at {end:?}");
+        }
+    }
 
     /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its
     /// footnote and the separator included, is drawn below the row (#3187's regression).
