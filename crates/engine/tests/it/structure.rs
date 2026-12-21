@@ -119,12 +119,14 @@ fn hostile_attributes_are_refused_or_escaped_and_export_stays_well_formed() {
 
 #[test]
 fn xml_import_fills_a_story_wrapped_in_an_element() {
-    let mut s = session();
-    let story = tagged(&mut s, 72.0, "Story", "Old");
-    s.execute("xml.newElement", &json!({"wrap": [{"item": story}]})).unwrap();
-    let out = s.execute("file.importXml", &json!({"text": "<Root><Story>Updated</Story></Root>"})).unwrap();
-    assert_eq!(out["unmatched"], json!(0));
-    assert!(export(&mut s).contains("Updated"));
+    for wrapper in ["Article", "Story"] {
+        let mut s = session();
+        let story = tagged(&mut s, 72.0, "Story", "Old");
+        s.execute("xml.newElement", &json!({"tag": wrapper, "wrap": [{"item": story}]})).unwrap();
+        let out = s.execute("file.importXml", &json!({"text": "<Root><Story>Updated</Story></Root>"})).unwrap();
+        assert_eq!(out["unmatched"], json!(0), "{wrapper}");
+        assert!(export(&mut s).contains("Updated"), "{wrapper}");
+    }
 }
 
 #[test]

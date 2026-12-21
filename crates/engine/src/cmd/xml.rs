@@ -1061,23 +1061,27 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let elements = parse(&text).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     let d = &s.doc()?.doc;
     // Each element under the root takes the next free slot with its name, in structure order:
-    // a story at any depth, or an element at the root, which takes the stories inside it with
-    // it (`parse` reads only the root's children), so a later element never fills them.
+    // a story at any depth, or an element at the root. An element at the root takes the stories
+    // inside it with it (`parse` reads only the root's children), so a later element never fills
+    // them; it is matched only by an element that holds its stories' tags, or by an empty one
+    // when it has no stories, so flat text still fills a story inside a same-named wrapper.
     struct Slot {
         tag: String,
         story: Option<StoryId>,
         root: usize,
         used: bool,
+        inner: Vec<String>,
     }
     let structure = d.structure();
     let mut slots = Vec::new();
     for (root, n) in structure.iter().enumerate() {
         if matches!(n.content, XmlContent::None | XmlContent::Unknown) {
-            slots.push(Slot { tag: n.tag.clone(), story: None, root, used: false });
+            let inner = leaves(&n.children).into_iter().filter(|l| matches!(l.content, XmlContent::Story { .. })).map(|l| l.tag.clone()).collect();
+            slots.push(Slot { tag: n.tag.clone(), story: None, root, used: false, inner });
         }
         for leaf in leaves(std::slice::from_ref(n)) {
             if let XmlContent::Story { story } = leaf.content {
-                slots.push(Slot { tag: leaf.tag.clone(), story: Some(story), root, used: false });
+                slots.push(Slot { tag: leaf.tag.clone(), story: Some(story), root, used: false, inner: Vec::new() });
             }
         }
     }
@@ -1085,7 +1089,12 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fills: Vec<(StoryId, Vec<(Option<String>, String)>)> = Vec::new();
     let mut unmatched = 0;
     for el in elements {
-        let Some(i) = slots.iter().position(|s| s.tag == el.name && !s.used) else {
+        let takes = |s: &Slot| match s.story {
+            Some(_) => true,
+            None if s.inner.is_empty() => el.children.is_empty() && el.text.trim().is_empty(),
+            None => el.children.iter().any(|(t, _)| s.inner.contains(t)),
+        };
+        let Some(i) = slots.iter().position(|s| s.tag == el.name && !s.used && takes(s)) else {
             unmatched += 1;
             continue;
         };
