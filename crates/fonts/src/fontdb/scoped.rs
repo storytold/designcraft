@@ -106,7 +106,7 @@ impl ScopedFonts<'_> {
             "calibri" | "calibri light" => &["Carlito", "Liberation Sans"],
             "cambria" | "cambria math" => &["Caladea", "Liberation Serif"],
             "arial" | "helvetica" => &["Liberation Sans", "Arial", "Helvetica"],
-            "times new roman" | "times" => &["Liberation Serif", "Times New Roman", "Times"],
+            "times new roman" | "timesnewroman" | "times" => &["Liberation Serif", "Times New Roman", "Times"],
             "courier new" | "courier" => &["Liberation Mono", "Courier New", "Courier"],
             _ if lower.contains("arabic") || lower.contains("naskh") => &["Amiri", "Noto Naskh Arabic", "Geeza Pro"],
             // Adobe's Japanese and Latin faces (not installed without a Creative Cloud licence) fall
@@ -359,7 +359,8 @@ impl ScopedFonts<'_> {
     /// Illustrator name fonts this way (`font-family="'MyriadPro-Regular'"`).
     pub fn postscript_face(&self, name: &str) -> Option<(String, String)> {
         let named = |ps: Option<&str>| ps.is_some_and(|ps| ps.eq_ignore_ascii_case(name));
-        if let Some(f) = self.own().iter().chain(self.db.read_faces().iter()).find(|f| named(f.postscript_name())) {
+        let matches_face = |f: &FontFace| named(f.postscript_name()) || named(f.instance_postscript_name().as_deref());
+        if let Some(f) = self.own().iter().chain(self.db.read_faces().iter()).find(|f| matches_face(f)) {
             return Some((f.family.clone(), f.style.clone()));
         }
         #[cfg(not(target_arch = "wasm32"))]

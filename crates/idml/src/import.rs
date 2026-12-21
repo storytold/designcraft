@@ -95,6 +95,9 @@ pub struct Imported {
     /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
     /// could not be read), so a caller that takes only some styles reports only theirs.
     pub style_warnings: HashMap<String, Vec<String>>,
+    /// `(FontFamily, FontStyleName)` → `PostScriptName` from `Resources/Fonts.xml`, so the host
+    /// can resolve squashed or legacy IDML family/style names via exact PostScript name lookup.
+    pub font_postscript: HashMap<(String, String), String>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -165,6 +168,7 @@ pub fn import_idml_linked(
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
     let style_warnings = std::mem::take(&mut im.style_warnings);
+    let font_postscript = std::mem::take(&mut im.font_postscript);
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -175,7 +179,7 @@ pub fn import_idml_linked(
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids, style_warnings })
+    Ok(Imported { document, warnings, story_ids, style_warnings, font_postscript })
 }
 
 struct ItemCtx {
@@ -241,6 +245,7 @@ struct Importer<'r> {
     stroke_styles: Vec<designcraft_doc::StrokeStyleDef>,
     styles: Styles,
     composite_names: HashMap<String, String>,
+    font_postscript: HashMap<(String, String), String>,
     mojikumi_names: HashMap<String, String>,
     kinsoku: HashMap<String, designcraft_doc::cjk::Kinsoku>,
     para_names: HashMap<String, String>,
@@ -376,6 +381,7 @@ impl<'r> Importer<'r> {
             stroke_styles: Vec::new(),
             styles,
             composite_names: HashMap::new(),
+            font_postscript: HashMap::new(),
             mojikumi_names: HashMap::new(),
             kinsoku: HashMap::new(),
             para_names: HashMap::new(),
@@ -506,6 +512,23 @@ impl<'r> Importer<'r> {
         }
     }
 
+    fn read_font_definitions(&mut self, top: &[TopLevelNode]) {
+        for e in top_els_of(top, TopKind::Other).filter(|e| e.local() == "FontFamily") {
+            let group_family = e.get("Name").and_then(names::font_family_in);
+            for font in e.find_all("Font") {
+                let ps = attr_or_prop(font, "PostScriptName").map(|s| s.trim_start_matches("$ID/").trim().to_string()).filter(|s| !s.is_empty());
+                let Some(ps) = ps else { continue };
+                let fam = attr_or_prop(font, "FontFamily").as_deref().and_then(names::font_family_in).or_else(|| group_family.clone());
+                let Some(fam) = fam else { continue };
+                let style = attr_or_prop(font, "FontStyleName")
+                    .map(|s| s.trim_start_matches("$ID/").trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Regular".to_string());
+                self.font_postscript.entry((fam, style)).or_insert(ps);
+            }
+        }
+    }
+
     fn read_composite_fonts(&mut self, top: &[TopLevelNode]) {
         for e in top_els_of(top, TopKind::CompositeFont) {
             let name =
@@ -616,6 +639,7 @@ impl<'r> Importer<'r> {
     /// options (with the custom marks a document label keeps), layers, then spreads and stories.
     fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
         self.read_preferences(top);
+        self.read_font_definitions(top);
         self.read_composite_fonts(top);
         self.read_cjk_tables(top)?;
         self.graphics(top);

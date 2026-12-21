@@ -219,7 +219,9 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
         }
     };
     let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(font_scope, family, style, gid);
-    let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?.document;
+    let imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?;
+    let mut d = imported.document;
+    resolve_idml_postscript_fonts(&mut d, &imported.font_postscript, font_scope);
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
     Ok(d)
 }
@@ -237,6 +239,101 @@ pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path
 /// bullet is drawn in the paragraph's style, so every style of the family must agree.
 pub(crate) fn glyph_char(family: &str, style: &str, gid: u32) -> Option<char> {
     glyph_char_in(0, family, style, gid)
+}
+
+/// Resolve IDML `Resources/Fonts.xml` `(FontFamily, FontStyleName)` pairs via their exact
+/// `PostScriptName` (`nameID 6`) against `font_scope` + installed fonts so squashed or legacy
+/// IDML family names (e.g. `FontFamily="TimesNewRoman"`, `PostScriptName="TimesNewRomanPSMT"`)
+/// bind to the real font instead of silently falling back to `Source Sans 3`.
+fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::collections::HashMap<(String, String), String>, font_scope: u32) {
+    if font_postscript.is_empty() {
+        return;
+    }
+    let fonts = designcraft_fonts::FontDb::global().scoped(font_scope);
+    let mut by_pair: std::collections::HashMap<(String, String), (String, String)> = std::collections::HashMap::new();
+    let mut by_family: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    for ((fam, style), ps) in font_postscript {
+        let Some((resolved_fam, resolved_style)) = fonts.postscript_face(ps) else { continue };
+        if fam.eq_ignore_ascii_case(&resolved_fam) && style.eq_ignore_ascii_case(&resolved_style) {
+            continue;
+        }
+        by_pair.insert((fam.to_lowercase(), style.to_lowercase()), (resolved_fam.clone(), resolved_style));
+        by_family
+            .entry(fam.to_lowercase())
+            .and_modify(|existing| {
+                if existing.as_ref().is_some_and(|e| !e.eq_ignore_ascii_case(&resolved_fam)) {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(resolved_fam));
+    }
+    if by_pair.is_empty() {
+        return;
+    }
+    let resolve_opt = |family: &mut Option<String>, style: &mut Option<String>| {
+        let Some(fam) = family.as_deref() else { return };
+        let fam_lower = fam.to_lowercase();
+        let style_key = style.as_deref().unwrap_or("Regular").to_lowercase();
+        if let Some((rf, rs)) = by_pair.get(&(fam_lower.clone(), style_key)) {
+            *family = Some(rf.clone());
+            if style.is_some() || !rs.eq_ignore_ascii_case("Regular") {
+                *style = Some(rs.clone());
+            }
+        } else if let Some(Some(rf)) = by_family.get(&fam_lower) {
+            *family = Some(rf.clone());
+        }
+    };
+    let resolve_str = |family: &mut String, style: &mut String| {
+        if family.is_empty() {
+            return;
+        }
+        let fam_lower = family.to_lowercase();
+        let style_key = if style.is_empty() { "regular".to_string() } else { style.to_lowercase() };
+        if let Some((rf, rs)) = by_pair.get(&(fam_lower.clone(), style_key)) {
+            *family = rf.clone();
+            if !style.is_empty() || !rs.eq_ignore_ascii_case("Regular") {
+                *style = rs.clone();
+            }
+        } else if let Some(Some(rf)) = by_family.get(&fam_lower) {
+            *family = rf.clone();
+        }
+    };
+    let resolve_char_attrs = |c: &mut designcraft_doc::CharAttrs| {
+        resolve_opt(&mut c.font_family, &mut c.font_style);
+        resolve_opt(&mut c.kenten_font, &mut c.kenten_font_style);
+    };
+    let resolve_para_attrs = |p: &mut designcraft_doc::ParaAttrs| {
+        resolve_opt(&mut p.bullet_font, &mut p.bullet_font_style);
+    };
+    let styles = std::sync::Arc::make_mut(&mut doc.styles);
+    for s in &mut styles.paragraph {
+        resolve_char_attrs(&mut s.chars);
+        resolve_para_attrs(&mut s.para);
+    }
+    for s in &mut styles.character {
+        resolve_char_attrs(&mut s.chars);
+    }
+    for cf in &mut styles.composite_fonts {
+        for e in &mut cf.entries {
+            resolve_str(&mut e.family, &mut e.style);
+        }
+    }
+    let mut rewrite_story = |st: &mut designcraft_doc::Story| {
+        for r in &mut st.chars {
+            resolve_char_attrs(&mut r.format.over);
+        }
+        for p in &mut st.paras {
+            resolve_para_attrs(&mut p.para);
+            resolve_char_attrs(&mut p.chars);
+        }
+    };
+    for st in doc.stories.values_mut() {
+        let st = std::sync::Arc::make_mut(st);
+        st.for_each_text_mut(&mut rewrite_story);
+        for endnote in &mut st.endnotes {
+            std::sync::Arc::make_mut(endnote).text.for_each_text_mut(&mut rewrite_story);
+        }
+    }
 }
 
 /// [`glyph_char`] in the fonts of `scope` too: a package's Document Fonts, loaded before it is
@@ -384,13 +481,14 @@ fn import_within(
         #[cfg(target_arch = "wasm32")]
         let _ = (link, asset);
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } = designcraft_idml::import_idml_linked(
+    let designcraft_idml::Imported { mut document, warnings, story_ids, font_postscript, .. } = designcraft_idml::import_idml_linked(
         bytes,
         &read,
         previews,
         &|family, style, gid| glyph_char_in(font_scope, family, style, gid),
         &link_asset,
     )?;
+    resolve_idml_postscript_fonts(&mut document, &font_postscript, font_scope);
     #[cfg(not(target_arch = "wasm32"))]
     for asset in document.assets.values_mut() {
         if asset.storage != designcraft_doc::Storage::Linked
@@ -1847,5 +1945,90 @@ mod nested_layer_tests {
     #[test]
     fn nested_idml_endnote_external_choices_are_rejected() {
         external("endnote");
+    }
+
+    #[test]
+    fn idml_fonts_xml_postscript_name_resolves_squashed_family() {
+        // Register a synthetic font whose PostScript name is TimesNewRomanPSMT-style while
+        // the IDML package carries squashed FontFamily="DCTestSquashedTimes" + PostScriptName.
+        let ps = "DCTestSquashedTimesPSMT";
+        let real_family = "DC Test Real Times";
+        let font_bytes = designcraft_fonts::testing::font_with_names(&[(1, real_family), (2, "Regular"), (6, ps)], &['A', 'B']).unwrap();
+        designcraft_fonts::FontDb::global().add_font(font_bytes);
+
+        let designmap = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <idPkg:Fonts src="Resources/Fonts.xml"/>
+  <idPkg:Styles src="Resources/Styles.xml"/>
+  <idPkg:Preferences src="Resources/Preferences.xml"/>
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_sp1.xml"/>
+</Document>"#;
+        let fonts_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <FontFamily Self="di1" Name="DCTestSquashedTimes">
+    <Font Self="di1Font1" FontFamily="DCTestSquashedTimes" Name="DCTestSquashedTimes" PostScriptName="{ps}" FontStyleName="Regular"/>
+  </FontFamily>
+</idPkg:Fonts>"#
+        );
+        let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <RootParagraphStyleGroup Self="u1">
+    <ParagraphStyle Self="ParagraphStyle/Body" Name="Body" FontStyle="Regular">
+      <Properties><AppliedFont type="string">DCTestSquashedTimes</AppliedFont></Properties>
+    </ParagraphStyle>
+  </RootParagraphStyleGroup>
+  <RootCharacterStyleGroup Self="u2">
+    <CharacterStyle Self="CharacterStyle/$ID/[No character style]" Name="$ID/[No character style]"/>
+  </RootCharacterStyleGroup>
+</idPkg:Styles>"#;
+        let prefs_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <DocumentPreference PageWidth="612" PageHeight="792" FacingPages="false"/>
+</idPkg:Preferences>"#;
+        let story_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" FontStyle="Regular">
+        <Properties><AppliedFont type="string">DCTestSquashedTimes</AppliedFont></Properties>
+        <Content>Hello</Content>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+        let spread_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <Spread Self="sp1">
+    <Page Self="p1" GeometricBounds="0 0 792 612"/>
+    <TextFrame Self="tf1" ParentStory="s1" GeometricBounds="72 72 400 400"/>
+  </Spread>
+</idPkg:Spread>"#;
+
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/vnd.adobe.indesign-idml-package").unwrap();
+            for (name, data) in [
+                ("designmap.xml", designmap),
+                ("Resources/Fonts.xml", fonts_xml.as_str()),
+                ("Resources/Styles.xml", styles_xml),
+                ("Resources/Preferences.xml", prefs_xml),
+                ("Stories/Story_s1.xml", story_xml),
+                ("Spreads/Spread_sp1.xml", spread_xml),
+            ] {
+                zip.start_file(name, opts).unwrap();
+                std::io::Write::write_all(&mut zip, data.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let doc = import_idml_confined(&buf, None, 0).unwrap();
+        let body = doc.styles.paragraph.iter().find(|s| s.name == "Body").unwrap();
+        assert_eq!(body.chars.font_family.as_deref(), Some(real_family));
+        let st = doc.stories.values().next().unwrap();
+        assert_eq!(st.chars[0].format.over.font_family.as_deref(), Some(real_family));
     }
 }

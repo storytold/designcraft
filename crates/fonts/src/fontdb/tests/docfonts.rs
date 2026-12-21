@@ -297,3 +297,90 @@ fn document_fonts_keep_the_installed_wws_styles_that_share_a_typographic_style()
     assert!(fonts.face(WWS_FAMILY, "Light").covers('l'));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn typographic_subfamily_is_preferred_over_legacy_ribbi_style() {
+    const FAMILY: &str = "DocFont Overpass";
+    let root = temp_dir("typo-style");
+    let system = root.join("system");
+    let folder = root.join(DOCUMENT_FONTS_FOLDER);
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+
+    // Installed Regular face.
+    std::fs::write(
+        system.join("Overpass-Regular.ttf"),
+        font_with_names(&[(1, FAMILY), (2, "Regular"), (6, "DocFontOverpass-Regular"), (16, FAMILY), (17, "Regular")], &['r']).unwrap(),
+    )
+    .unwrap();
+    // Document fonts/ Medium face whose legacy nameID 2 is "Regular" while nameID 17 is "Medium".
+    std::fs::write(
+        folder.join("Overpass-Medium.ttf"),
+        font_with_names(&[(1, FAMILY), (2, "Regular"), (6, "DocFontOverpass-Medium"), (16, FAMILY), (17, "Medium")], &['m']).unwrap(),
+    )
+    .unwrap();
+
+    let db = FontDb::with_font_dirs(vec![system]);
+    let r = db.load_document_fonts(&folder, &|_| Ok(()));
+    assert_eq!((r.faces, r.skipped.len()), (1, 0), "{:?}", r.skipped);
+    let fonts = db.scoped(r.scope);
+
+    let regular = fonts.face(FAMILY, "Regular");
+    assert_eq!(regular.style, "Regular");
+    assert!(regular.covers('r') && matches!(regular.source, FontSource::Installed(_)));
+    let medium = fonts.face(FAMILY, "Medium");
+    assert_eq!(medium.style, "Medium");
+    assert!(medium.covers('m') && matches!(medium.source, FontSource::Document(_)));
+    assert_eq!(fonts.postscript_face("DocFontOverpass-Medium"), Some((FAMILY.to_string(), "Medium".to_string())));
+    assert_eq!(fonts.postscript_face("DocFontOverpass-Regular"), Some((FAMILY.to_string(), "Regular".to_string())));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pdf_subsetted_document_fonts_are_skipped_when_system_font_exists() {
+    const FAMILY: &str = "DocFont Subset";
+    let root = temp_dir("pdf-subset");
+    let system = root.join("system");
+    let folder = root.join(DOCUMENT_FONTS_FOLDER);
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+
+    std::fs::write(
+        system.join("Subset-Regular.ttf"),
+        font_with_names(&[(1, FAMILY), (2, "Regular"), (6, "DocFontSubset-Regular")], &['a', 'b']).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("Subset-Sub.ttf"),
+        font_with_names(&[(1, FAMILY), (2, "Regular"), (6, "ZNIBYE+DocFontSubset-Regular")], &['a']).unwrap(),
+    )
+    .unwrap();
+
+    let db = FontDb::with_font_dirs(vec![system]);
+    let r = db.load_document_fonts(&folder, &|_| Ok(()));
+    assert_eq!((r.faces, r.scope), (0, 0), "subsetted face skipped when installed system font matches");
+    let face = db.scoped(r.scope).face(FAMILY, "Regular");
+    assert!(face.covers('b') && matches!(face.source, FontSource::Installed(_)));
+
+    // Without a matching system font, the subsetted face is still loaded.
+    let isolated = FontDb::with_font_dirs(vec![]);
+    let r2 = isolated.load_document_fonts(&folder, &|_| Ok(()));
+    assert_eq!(r2.faces, 1);
+    assert!(isolated.scoped(r2.scope).face(FAMILY, "Regular").covers('a'));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn empty_glyf_contours_are_uncovered_for_visible_chars_and_covered_for_whitespace() {
+    let db = FontDb::with_font_dirs(vec![]);
+    // 'A' is mapped to Source Sans 3's empty space glyph (numberOfContours == 0); 'B' to 'X'.
+    let bytes = crate::testing::font_mapping("DocFont EmptyGlyf", &[(' ', ' '), ('A', ' '), ('B', 'X')]).unwrap();
+    assert_eq!(db.add_font(bytes), 1);
+    let face = db.face("DocFont EmptyGlyf", "Regular");
+    assert!(face.covers(' '), "whitespace legitimately has empty glyf contours");
+    assert!(face.covers('B'), "non-empty glyf contour is covered");
+    assert!(!face.covers('A'), "visible char with empty glyf contour must trigger per-glyph fallback");
+    let fallback = db.fallback_for('A', face.id(), None).expect("fallback covers 'A'");
+    assert_ne!(fallback.id(), face.id());
+    assert!(fallback.covers('A'));
+}

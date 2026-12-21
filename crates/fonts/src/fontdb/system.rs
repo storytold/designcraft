@@ -613,6 +613,9 @@ impl FontDb {
                     total = total.saturating_add(len);
                     // A family and style the folder already gave stays with its first file.
                     for f in faces {
+                        if self.should_skip_document_face(&f) {
+                            continue;
+                        }
                         if !own.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
                             own.push(f);
                         }

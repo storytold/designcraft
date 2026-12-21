@@ -9,7 +9,7 @@ use super::FontDb;
 use super::db::NEXT_SCOPE;
 use super::face::{
     DocumentFonts, FontBytes, FontFace, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES, MAX_DOCUMENT_FONTS_TOTAL, enumerate_faces,
-    make_face,
+    make_face, pdf_subset_unprefixed,
 };
 
 /// Whether a `Document Fonts` folder loads a file named `name`: .ttf, .otf, .ttc and .otc, in
@@ -20,6 +20,16 @@ pub fn is_document_font_name(name: &str) -> bool {
 }
 
 impl FontDb {
+    /// Whether a `Document Fonts` face should be skipped because it is a PDF-subsetted font
+    /// (`^[A-Z]{6}\+`) and a matching shared/installed font exists.
+    pub(super) fn should_skip_document_face(&self, f: &FontFace) -> bool {
+        let Some(unprefixed) = f.postscript_name().and_then(pdf_subset_unprefixed) else {
+            return false;
+        };
+        let shared = self.scoped(0);
+        shared.has_style(&f.family, &f.style) || shared.postscript_face(unprefixed).is_some()
+    }
+
     /// [`FontDb::load_document_fonts`] for fonts given as (file name, contents) instead of a folder
     /// to read: the files whose names [`is_document_font_name`] accepts load under a new scope,
     /// for one document alone, with the folder's limits ([`MAX_DOCUMENT_FONT_FILES`] in name
@@ -61,6 +71,9 @@ impl FontDb {
             total = total.saturating_add(len);
             // A family and style the folder already gave stays with its first file.
             for f in faces {
+                if self.should_skip_document_face(&f) {
+                    continue;
+                }
                 if !own.iter().any(|o| o.family.eq_ignore_ascii_case(&f.family) && o.style.eq_ignore_ascii_case(&f.style)) {
                     own.push(f);
                 }
