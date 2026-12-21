@@ -1,11 +1,11 @@
 //! Pathfinder: Add, Subtract, Intersect, Exclude Overlap and Minus Back on closed paths, keeping
 //! curves as curves (flo_curves' Bézier path arithmetic).
 
-use flo_curves::bezier::path::{SimpleBezierPath, path_add, path_intersect, path_sub};
+use flo_curves::bezier::path::{GraphPath, PathLabel, SimpleBezierPath, path_add, path_intersect, path_sub};
 use flo_curves::geo::Coord2;
 
-use crate::Point;
 use crate::path::{Anchor, AnchorKind, PathData, SubPath};
+use crate::{BezPath, ParamCurve, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -154,8 +154,165 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
             acc
         }
     };
-    let r = from_flo(&out);
+    let mut r = from_flo(&out);
+    orient_for_nonzero(&mut r);
     if r.subpaths.is_empty() { None } else { Some(r) }
+}
+
+/// The most times the subpaths of an even-odd path may cross for [`even_odd_to_nonzero`] to
+/// resolve them: the boolean's cost grows faster than their crossings (about 30 ms for 1000 in a
+/// release build, 350 ms for 2500), and a paste waits for it on the UI thread.
+pub const EVEN_ODD_MAX_CROSSINGS: usize = 1000;
+
+/// The most segments the crossing subpaths of an even-odd path may have for
+/// [`even_odd_to_nonzero`] to resolve them (about 25 ms for 4000 that cross twice).
+pub const EVEN_ODD_MAX_SEGMENTS: usize = 2000;
+
+/// A path filled by the even-odd rule, as the non-zero rule fills it ([`even_odd_to_nonzero`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum NonZero {
+    /// The path itself: one subpath that crosses nothing fills the same by either rule.
+    Same,
+    /// A path that fills the same regions by the non-zero rule.
+    Path(PathData),
+    /// Subpaths cross more than [`EVEN_ODD_MAX_CROSSINGS`] times, those that cross have more than
+    /// [`EVEN_ODD_MAX_SEGMENTS`] segments, or the boolean failed.
+    Unresolved,
+}
+
+/// `path` (subpaths filled by the even-odd rule; open ones fill as if closed) as the non-zero rule
+/// fills the same regions. Subpaths that cross nothing (glyphs, rings: the common case) only get
+/// wound by how deeply they nest; those that cross another or themselves (a pentagram) are
+/// replaced by the outlines of the regions they cover an odd number of times, which close every
+/// one of them.
+pub fn even_odd_to_nonzero(path: &PathData) -> NonZero {
+    let Some(crossing) = crossing_subpaths(path, EVEN_ODD_MAX_CROSSINGS) else { return NonZero::Unresolved };
+    let crossers = PathData { subpaths: path.subpaths.iter().zip(&crossing).filter(|(_, c)| **c).map(|(sp, _)| sp.clone()).collect() };
+    if crossers.subpaths.is_empty() && path.subpaths.len() < 2 {
+        return NonZero::Same;
+    }
+    if crossers.subpaths.iter().map(SubPath::segment_count).sum::<usize>() > EVEN_ODD_MAX_SEGMENTS {
+        return NonZero::Unresolved;
+    }
+    let mut out = PathData { subpaths: Vec::with_capacity(path.subpaths.len()) };
+    if !crossers.subpaths.is_empty() {
+        // One graph of every crossing outline, its own crossings found, filled where a ray crosses
+        // it an odd number of times.
+        let flo = to_flo(&crossers);
+        let mut graph = GraphPath::from_merged_paths(flo.iter().map(|p| (p, PathLabel(0))));
+        graph.self_collide(ACCURACY);
+        graph.round(ACCURACY);
+        graph.set_edge_kinds_by_ray_casting(|crossings| crossings.first().is_some_and(|n| n & 1 != 0));
+        graph.heal_exterior_gaps();
+        let filled: Vec<SimpleBezierPath> = graph.exterior_paths();
+        if filled.is_empty() {
+            return NonZero::Unresolved;
+        }
+        out.subpaths.extend(from_flo(&filled).subpaths);
+    }
+    // The odd regions' outlines run along the crossing subpaths, so they cross none of the others.
+    out.subpaths.extend(path.subpaths.iter().zip(&crossing).filter(|(_, c)| !**c).map(|(sp, _)| sp.clone()));
+    orient_for_nonzero(&mut out);
+    NonZero::Path(out)
+}
+
+/// Which subpaths cross another subpath or themselves, on their flattened outlines; `None` when
+/// their edges meet more than `limit` times. Touching or overlapping edges count as crossing, so
+/// the boolean decides those.
+fn crossing_subpaths(path: &PathData, limit: usize) -> Option<Vec<bool>> {
+    // Every edge of every flattened subpath: (subpath, edge index, edge count of its subpath, ends).
+    let mut edges: Vec<(usize, usize, usize, Point, Point)> = Vec::new();
+    for (i, sp) in path.subpaths.iter().enumerate() {
+        let mut bp = BezPath::new();
+        sp.to_bezpath_into(&mut bp);
+        let mut pts: Vec<Point> = Vec::new();
+        kurbo::flatten(bp.iter(), ACCURACY, |el| match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => pts.push(p),
+            _ => {}
+        });
+        if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+            && first != last
+        {
+            pts.push(first);
+        }
+        pts.dedup();
+        let n = pts.len().saturating_sub(1);
+        edges.extend(pts.windows(2).enumerate().map(|(k, w)| (i, k, n, w[0], w[1])));
+    }
+    // A sweep along x: each edge meets only the edges whose x span starts before its own ends.
+    edges.sort_by(|a, b| a.3.x.min(a.4.x).total_cmp(&b.3.x.min(b.4.x)));
+    let mut crossing = vec![false; path.subpaths.len()];
+    let mut meetings = 0;
+    for (k, &(i, ki, n, a0, a1)) in edges.iter().enumerate() {
+        let max_x = a0.x.max(a1.x);
+        for &(j, kj, _, b0, b1) in &edges[k + 1..] {
+            if b0.x.min(b1.x) > max_x {
+                break;
+            }
+            // Neighbouring edges of one subpath share an end.
+            if i == j && (ki.abs_diff(kj) == 1 || ki.abs_diff(kj) + 1 == n) {
+                continue;
+            }
+            if a0.y.max(a1.y) < b0.y.min(b1.y) || b0.y.max(b1.y) < a0.y.min(a1.y) {
+                continue;
+            }
+            if edges_meet(a0, a1, b0, b1) {
+                crossing[i] = true;
+                crossing[j] = true;
+                meetings += 1;
+                if meetings > limit {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(crossing)
+}
+
+/// Whether two line segments cross or touch.
+fn edges_meet(a0: Point, a1: Point, b0: Point, b1: Point) -> bool {
+    let side = |p: Point, q: Point, r: Point| {
+        let c = (q - p).cross(r - p);
+        if c > 0.0 {
+            1.0
+        } else if c < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    let (d1, d2, d3, d4) = (side(b0, b1, a0), side(b0, b1, a1), side(a0, a1, b0), side(a0, a1, b1));
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return true;
+    }
+    let within = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
+    (d1 == 0.0 && within(b0, b1, a0)) || (d2 == 0.0 && within(b0, b1, a1)) || (d3 == 0.0 && within(a0, a1, b0)) || (d4 == 0.0 && within(a0, a1, b1))
+}
+
+/// Wind each subpath of a boolean result so the path fills by the non-zero rule as the result's
+/// regions are: an outline inside an even number of others runs clockwise, inside an odd number
+/// (a hole) anticlockwise. flo_curves returns holes wound either way, and DesignCraft fills
+/// non-zero. The outlines of a result never cross, so one point tells whether an outline lies
+/// inside another.
+fn orient_for_nonzero(path: &mut PathData) {
+    use kurbo::Shape;
+    let shapes: Vec<(BezPath, kurbo::Rect)> = path
+        .subpaths
+        .iter()
+        .map(|sp| {
+            let mut bp = BezPath::new();
+            sp.to_bezpath_into(&mut bp);
+            let bounds = bp.bounding_box();
+            (bp, bounds)
+        })
+        .collect();
+    for (i, sp) in path.subpaths.iter_mut().enumerate() {
+        let Some(probe) = sp.anchors.first().map(|_| sp.segment(0).eval(0.5)) else { continue };
+        let depth = shapes.iter().enumerate().filter(|(j, (bp, b))| *j != i && b.contains(probe) && bp.winding(probe) != 0).count();
+        if (sp.area() > 0.0) == (depth % 2 == 1) {
+            sp.reverse();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +322,22 @@ mod tests {
 
     fn area(p: &PathData) -> f64 {
         p.subpaths.iter().map(|s| s.area()).sum::<f64>().abs()
+    }
+
+    #[test]
+    fn even_odd_to_nonzero_excludes_the_overlap_of_crossing_subpaths_and_keeps_nested_holes() {
+        use kurbo::Shape;
+        let mut path = shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0));
+        path.subpaths.extend(shapes::rectangle(Rect::new(10.0, 10.0, 30.0, 30.0)).subpaths);
+        // A frame far away, wound the same way as its hole.
+        path.subpaths.extend(shapes::rectangle(Rect::new(100.0, 0.0, 140.0, 40.0)).subpaths);
+        path.subpaths.extend(shapes::rectangle(Rect::new(110.0, 10.0, 130.0, 30.0)).subpaths);
+        let NonZero::Path(out) = even_odd_to_nonzero(&path) else { panic!("not resolved") };
+        let out = out.to_bezpath();
+        let filled = |x: f64, y: f64| out.winding(Point::new(x, y)) != 0;
+        assert!(filled(5.0, 5.0) && filled(25.0, 25.0), "the squares");
+        assert!(!filled(15.0, 15.0), "their overlap");
+        assert!(filled(105.0, 5.0) && !filled(120.0, 20.0), "the frame and its hole");
     }
 
     #[test]
@@ -199,6 +372,19 @@ mod tests {
         assert_eq!(ex.subpaths.len(), 2);
         let far = shapes::rectangle(Rect::new(500.0, 500.0, 510.0, 510.0));
         assert!(combine(Op::Intersect, &[a, far]).is_none());
+    }
+
+    /// A shape cut out of the middle of another leaves a hole the non-zero rule keeps empty.
+    #[test]
+    fn a_hole_stays_empty_when_filled_non_zero() {
+        use kurbo::Shape;
+        let outer = shapes::ellipse(Rect::new(0.0, 0.0, 80.0, 80.0));
+        let inner = shapes::ellipse(Rect::new(20.0, 20.0, 60.0, 60.0));
+        for (op, shapes) in [(Op::Subtract, [outer.clone(), inner.clone()]), (Op::Exclude, [outer, inner])] {
+            let bp = combine(op, &shapes).unwrap().to_bezpath();
+            assert_eq!(bp.winding(Point::new(40.0, 40.0)), 0, "{op:?}: the hole is filled");
+            assert_ne!(bp.winding(Point::new(10.0, 40.0)), 0, "{op:?}: the ring is empty");
+        }
     }
 
     #[test]

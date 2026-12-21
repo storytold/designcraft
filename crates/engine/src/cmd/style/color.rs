@@ -1,5 +1,5 @@
 use super::swatches::{parse_color, value_name};
-use super::{CharAttrs, Result, Session, Styles, Swatch, SwatchValue, Value, bad, has_doc, json, str_param};
+use super::{CharAttrs, Result, Session, Styles, Swatch, SwatchValue, Value, bad, json, str_param};
 
 fn gradient_json(name: &str, g: &designcraft_color::Gradient) -> Value {
     let stops: Vec<Value> = g
@@ -221,19 +221,14 @@ fn color_items(d: &mut designcraft_doc::Document, ids: &[designcraft_doc::ItemId
     }
 }
 
-pub(super) fn has_text_or_selection(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if s.active().is_some_and(|d| d.selection.text.is_some() || d.selection.cells.is_some()) { Ok(()) } else { crate::cmd::has_selection(s) }
-}
-
-/// The Eyedropper on a placed image (InDesign samples the pixel under the pointer): that colour,
-/// as an unnamed colour, fills the selected text (characters), or the selected objects.
+/// The Eyedropper on a placed image: the colour the page shows under the pointer, as an unnamed
+/// colour, fills the selected text (characters), or the selected objects.
 pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "color.sample";
     let at = crate::cmd::point_param(p, "at").ok_or_else(|| bad(ID, "missing at"))?;
     let sr = crate::cmd::spread_param(p, ID)?;
     let st = s.doc()?;
-    let Some((from, color)) = image_color_at(&st.doc, sr, at) else {
+    let Some((from, file_color)) = image_color_at(&st.doc, sr, at) else {
         // No opaque image pixel there (an empty part of an image frame, a transparent pixel): the
         // Eyedropper applies the clicked object's attributes instead.
         return match p.get("matchFrom") {
@@ -245,6 +240,24 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
             None => Err(bad(ID, "no placed image under the point")),
         };
     };
+    // The objects being coloured are left out, so a selected object over the point doesn't tint
+    // its own sample.
+    let mut hidden = if p.get("ids").is_some() || p.get("id").is_some() || st.selection.text.is_none() {
+        crate::cmd::targets(s, p).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    // The sampled image, and every group or frame holding it, stays: leaving it out would sample
+    // the bare paper instead of the image.
+    if let Some(loc) = st.doc.find(from) {
+        let mut keep = vec![from];
+        keep.extend(
+            (1..=loc.path.len())
+                .filter_map(|n| st.doc.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() }).map(|it| it.id)),
+        );
+        hidden.retain(|id| !keep.contains(id));
+    }
+    let color = shown_color_at(&st.doc, &s.cache, sr, at, hidden).unwrap_or(file_color);
     let hex = color.to_hex();
     let mut params = p.clone();
     params["color"] = json!(hex);
@@ -254,9 +267,39 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(result)
 }
 
-/// The colour of the placed raster image at `at` on spread `sr`: the frontmost visible image whose
-/// frame shows that point (locked ones too, as sampling changes nothing). (image frame, colour);
-/// None over no image, a transparent pixel, or a graphic that is not a raster (PDF, EPS).
+/// The colour the page shows at `at` on spread `sr`, as the canvas draws it over the paper: the
+/// file's pixel changed by what the page does to it (a swatch applied to a greyscale image, its
+/// opacity and effects, text and strokes over it), without the `hidden` objects. Blacks show as
+/// rich black and transparency blends in the document's blend space, as the canvas shows them by
+/// default; Proof Colors and Preview mode are not followed (non-printing objects are drawn too).
+/// None where nothing was drawn.
+fn shown_color_at(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sr: designcraft_doc::SpreadRef,
+    at: designcraft_geom::Point,
+    hidden: Vec<designcraft_doc::ItemId>,
+) -> Option<designcraft_color::Color> {
+    // One pixel an eighth of a point wide: inside a single image pixel up to 576 ppi, so the
+    // colour is not averaged with its neighbours.
+    const SCALE: f64 = 8.0;
+    let placed = [designcraft_render::Placed { spread: sr, xf: designcraft_geom::Affine::IDENTITY }];
+    let view = designcraft_geom::Affine::scale(SCALE) * designcraft_geom::Affine::translate((-at.x, -at.y));
+    let opts = designcraft_render::RenderOptions { paper: true, hidden, rich_black: true, blend_space_view: true, ..Default::default() };
+    let img = designcraft_render::Renderer::new().render(d, cache, &placed, (1, 1), view, &opts);
+    let [r, g, b, a] = <[u8; 4]>::try_from(img.pixels.get(..4)?).ok()?;
+    if a == 0 {
+        return None;
+    }
+    // Premultiplied, over the paper (an image on the pasteboard has no page under it).
+    let paper = d.resolve_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or(designcraft_color::Color::WHITE).to_rgba8(1.0);
+    let over = |c: u8, p: u8| (u32::from(c) + u32::from(p) * (255 - u32::from(a)) / 255).min(255) as u8;
+    Some(designcraft_color::Color::rgb8(over(r, paper[0]), over(g, paper[1]), over(b, paper[2])))
+}
+
+/// The pixel of the placed raster image at `at` on spread `sr`, as its file has it: the frontmost
+/// visible image whose frame shows that point (locked ones too, as sampling changes nothing).
+/// (image frame, colour); None over no image, a transparent pixel, or a graphic that is not a raster (PDF, EPS).
 pub(crate) fn image_color_at(
     d: &designcraft_doc::Document,
     sr: designcraft_doc::SpreadRef,

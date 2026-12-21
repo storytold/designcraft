@@ -83,6 +83,7 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let mut ids = HashMap::new();
         let refs = (0..src.parents.len()).map(SpreadRef::Parent).chain((0..src.spreads.len()).map(SpreadRef::Doc));
         let mut copies = Vec::new();
+        let mut field_names = super::super::object::CopiedFieldNames::default();
         for r in refs {
             let Some(sp) = src.spread(r) else { continue };
             for it in sp.items.iter().filter(|it| it.layer == id) {
@@ -90,6 +91,7 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 if !super::super::object::renumber(d, &src, &mut copy, &mut stories) {
                     return Err(bad(ID, "the layer's objects are nested too deeply to copy"));
                 }
+                super::super::object::rename_copied_fields(d, &mut copy, &mut field_names);
                 map_ids(it, &copy, &mut ids);
                 copies.push((r, copy));
             }

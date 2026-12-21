@@ -133,9 +133,7 @@ mod framework {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use craft_behavior::{
-        ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Metrics, PressPhase, Selection, SelectionChange, Sense,
-    };
+    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, ItemSource, Metrics, PressPhase, Selection, SelectionChange, Sense};
     use craft_ui_panels::sections::{FooterAction, FooterBar};
     use craft_ui_widgets::contract::{
         Bind, CollectionEvent, ColumnSpec, Common, Component, Cx, DragPreview, DropAt as PlaceAt, DropKind, DropPlace, ListDrag, MeasureCx, PaintUi,
@@ -574,7 +572,7 @@ mod framework {
             }
         });
         if facts.active {
-            row = row.trailing_icon(IconSpec::svg(IconId::new("pen_tool")), words.active.clone());
+            row = row.trailing_icon(IconSpec::svg(crate::icons::id("tool-pen")), words.active.clone());
         }
         row
     }
@@ -875,8 +873,8 @@ mod framework {
 
     fn columns() -> Vec<ColumnSpec> {
         vec![
-            ColumnSpec::toggle(EYE, Label::Empty, ToggleColumn::default()).icon(IconId::new("eye")),
-            ColumnSpec::toggle(LOCK, Label::Empty, ToggleColumn::default()).icon(IconId::new("lock")),
+            ColumnSpec::toggle(EYE, Label::Empty, ToggleColumn::default()).icon(crate::icons::id("eye")),
+            ColumnSpec::toggle(LOCK, Label::Empty, ToggleColumn::default()).icon(crate::icons::id("lock")),
             ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
         ]
     }
@@ -1017,8 +1015,8 @@ mod framework {
         let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
         let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
         let actions = [
-            FooterAction::new(IconSpec::svg(IconId::new("trash")), tr("Delete Layer")),
-            FooterAction::new(IconSpec::svg(IconId::new("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
+            FooterAction::new(IconSpec::svg(crate::icons::id("trash")), tr("Delete Layer")),
+            FooterAction::new(IconSpec::svg(crate::icons::id("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
         ];
         let (bar, _) = FooterBar::actions(actions).id_salt("layers_footer").show_footer_leading(ui, |ui, _| {
             Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
@@ -1263,7 +1261,7 @@ mod framework_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

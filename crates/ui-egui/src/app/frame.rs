@@ -25,8 +25,12 @@ impl DesignApp {
     /// Work whose identity is a consumed queue item, revision or deadline.
     pub(super) fn logic_tick(&mut self, ctx: &egui::Context) {
         self.update_screenshot_epoch(ctx);
+        // A linked image loaded in the background (to draw it): text wraps around its outline.
+        self.session.refresh_outlines_after_image_loads();
         self.drain_control(ctx);
         updates_ui::tick(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_copy();
         #[cfg(not(target_arch = "wasm32"))]
         let _ = self.dialog_wake.set(ctx.clone());
         // Host-ordered work (an injected batch, a native menu action) holds the deliveries back for the rest of the frame
@@ -76,6 +80,7 @@ impl DesignApp {
         crate::keys::note_platform(ctx);
         self.sync_keymap();
         self.window_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        self.fit_window_once(ctx);
         self.apply_saved_color_settings();
         let scale = self.ui.ui_scale.clamp(0.5, 3.0);
         if (ctx.zoom_factor() - scale).abs() > 1e-3 {
@@ -86,9 +91,51 @@ impl DesignApp {
             // The font scan runs in the background: look again shortly.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // The suite's selection (another app or ThemeCraft may have changed it) and the OS's appearance.
+        let system = craft_ui_widgets::runtime::env::system_appearance(ctx).appearance;
+        if self.appearance.sync(&mut self.ui.theme, system) {
+            self.restyle = true;
+            // The framework read the theme before this pass; draw once more so its parts take the new look too.
+            ctx.request_repaint();
+        }
+        // A theme change from the menu, a command or another app is said aloud; a pick on the Appearance page isn't.
+        if let Some((name, mode)) = self.appearance.take_announcement() {
+            use craft_ui::runtime::access::{Politeness, announce};
+            let lang = &self.ui.language;
+            let theme = crate::i18n::tr(lang, "Theme");
+            let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
+            announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
+        }
         if self.restyle {
-            theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
+            self.ui.brightness = self.appearance.look().level();
+            theme::apply(ctx, &self.appearance.look().tokens);
             self.restyle = false;
+        }
+        let rtl = crate::i18n::is_rtl(&self.ui.language);
+        if ctx.global_style().right_to_left != rtl {
+            ctx.all_styles_mut(|s| s.right_to_left = rtl);
+        }
+    }
+
+    /// Maximize the main window, once its monitor is known, when it doesn't fit the monitor less its taskbar. The start
+    /// size is 1440 × 900 pt, taller than a 1080p screen at 125 % (864 pt), where the window opened running under the
+    /// taskbar instead of filling the screen. Never on macOS, which keeps a new window inside the screen's visible frame
+    /// itself, nor in a browser, where the page sets the size.
+    fn fit_window_once(&mut self, ctx: &egui::Context) {
+        if self.window_fitted {
+            return;
+        }
+        let Some(maximize) = ctx.input(|i| opens_maximized(i.viewport(), i.content_rect().size())) else { return };
+        self.window_fitted = true;
+        if maximize && !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+            log::info!("the window doesn't fit its monitor, so it opens maximized");
+            // The size the window returns to on Restore Down: the start size would again run under the taskbar.
+            let restored = ctx.input(|i| i.viewport().monitor_size.map(|monitor| restore_size(i.content_rect().size(), monitor)));
+            if let Some(size) = restored {
+                self.pending_window_commands.push(egui::ViewportCommand::InnerSize(size));
+            }
+            self.pending_window_commands.push(egui::ViewportCommand::Maximized(true));
+            ctx.request_repaint();
         }
     }
 
@@ -156,6 +203,12 @@ impl DesignApp {
         if !presenting {
             chrome::doc_tabs(self, ui);
         }
+        // Home shows the start screen under the tabs, so a tab click goes back to its document. Presentation has no
+        // tabs and shows the document itself.
+        if !presenting && self.home_visible() {
+            chrome::start_screen(self, ui);
+            return;
+        }
         let split_layout = (self.split && !presenting).then(|| split_panes(ui.available_rect_before_wrap())).flatten();
         if let Some((first, divider, second)) = split_layout {
             // Two panes with a divider; each has its own view (zoom, scroll) and render cache.
@@ -209,6 +262,28 @@ fn split_panes(rect: egui::Rect) -> Option<(egui::Rect, egui::Rect, egui::Rect)>
     Some((first, line, second))
 }
 
+/// Whether a main window shown as `v`, with `content` points of content, should be maximized because it doesn't fit
+/// its monitor less the taskbar: `None` until egui knows the monitor. The window's outer size counts where egui knows
+/// it, else the content's (Wayland hides window positions, so egui reports no window rect there). A window already
+/// maximized or full screen stays as it is.
+fn opens_maximized(v: &egui::ViewportInfo, content: egui::Vec2) -> Option<bool> {
+    let monitor = v.monitor_size.filter(|m| m.is_finite() && m.x > 0.0 && m.y > 0.0)?;
+    let window = v.outer_rect.or(v.inner_rect).map_or(content, |r| r.size());
+    if !window.is_finite() || window.x <= 0.0 || window.y <= 0.0 {
+        return None;
+    }
+    let plain = !v.maximized.unwrap_or(false) && !v.fullscreen.unwrap_or(false);
+    Some(plain && !craft_window_sdk::desktop::fits(window, monitor))
+}
+
+/// The size a window that doesn't fit its monitor returns to on Restore Down: `window` shrunk to 90 % of the monitor less
+/// the taskbar, the share a New Window takes, and never larger than it already is.
+fn restore_size(window: egui::Vec2, monitor: egui::Vec2) -> egui::Vec2 {
+    const SHARE: f32 = 0.9;
+    let work = egui::vec2(monitor.x, (monitor.y - super::TASKBAR).max(1.0));
+    egui::vec2(window.x.min((work.x * SHARE).floor()), window.y.min((work.y * SHARE).floor()))
+}
+
 /// The width of the line between the split view's panes, in points.
 const SPLIT_DIVIDER: f32 = 2.0;
 
@@ -229,5 +304,41 @@ mod split_tests {
         let (first, divider, second) = split_panes(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 5.0))).unwrap();
         assert_eq!((first.width(), divider.width(), second.width()), (0.0, 1.0, 0.0));
         assert!(split_panes(Rect::from_min_max(pos2(5.0, 0.0), pos2(1.0, 5.0))).is_none());
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{opens_maximized, restore_size};
+    use egui::{Rect, ViewportInfo, pos2, vec2};
+
+    fn shown(window: egui::Vec2, monitor: egui::Vec2) -> ViewportInfo {
+        ViewportInfo { monitor_size: Some(monitor), outer_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), window)), ..Default::default() }
+    }
+
+    /// The start window is maximized on a monitor it runs past and kept as it is on one it fits, or before the monitor is known.
+    #[test]
+    fn a_window_taller_than_its_monitor_opens_maximized() {
+        let window = vec2(1440.0, 900.0);
+        let small = vec2(1536.0, 864.0); // 1920 × 1080 px at 125 %: shorter than the window.
+        assert_eq!(opens_maximized(&shown(window, small), window), Some(true));
+        // Room for the window and the taskbar under it.
+        assert_eq!(opens_maximized(&shown(window, window + vec2(200.0, 200.0)), window), Some(false));
+        let maximized = ViewportInfo { maximized: Some(true), ..shown(window, small) };
+        assert_eq!(opens_maximized(&maximized, window), Some(false));
+        assert_eq!(opens_maximized(&ViewportInfo { monitor_size: None, ..shown(window, window) }, window), None);
+        // Wayland: no window rect, so the content's size decides.
+        let positionless = ViewportInfo { monitor_size: Some(small), ..Default::default() };
+        assert_eq!(opens_maximized(&positionless, window), Some(true));
+    }
+
+    /// Restore Down on the 1536 × 864 pt monitor gives a window that clears the taskbar, not the 1440 × 900 pt start size.
+    #[test]
+    fn the_restored_window_fits_the_monitor_less_the_taskbar() {
+        let restored = restore_size(vec2(1440.0, 900.0), vec2(1536.0, 864.0));
+        assert_eq!(restored, vec2(1382.0, 734.0));
+        assert!(restored.y + 48.0 <= 864.0);
+        // A window already smaller than that keeps its size.
+        assert_eq!(restore_size(vec2(800.0, 600.0), vec2(1536.0, 864.0)), vec2(800.0, 600.0));
     }
 }

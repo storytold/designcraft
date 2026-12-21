@@ -17,6 +17,41 @@ struct State {
     style: String,
     query: String,
     recent: Vec<char>,
+    /// The character last clicked: the info line shows its name and code point.
+    selected: Option<char>,
+}
+
+/// Words of a character name that stay in capitals: acronyms.
+const ACRONYMS: [&str; 2] = ["CJK", "APL"];
+
+/// The name of `c` in the Unicode character database, in words ("Latin Small Letter A"); empty when it has none. A word
+/// is capitalised after a space or a hyphen; acronyms and code points in a name ("CJK Unified Ideograph-4E00") stay as
+/// the database has them.
+pub(crate) fn glyph_name(c: char) -> String {
+    let Some(name) = unicode_names2::name(c) else { return String::new() };
+    let name = name.to_string();
+    let mut out = String::with_capacity(name.len());
+    for word in name.split_inclusive(['-', ' ']) {
+        let (text, sep) = word.split_at(word.trim_end_matches(['-', ' ']).len());
+        let keep = ACRONYMS.contains(&text) || text.chars().any(|ch| ch.is_ascii_digit());
+        if keep {
+            out.push_str(text);
+        } else {
+            let mut cs = text.chars();
+            out.extend(cs.next());
+            out.push_str(&cs.as_str().to_lowercase());
+        }
+        out.push_str(sep);
+    }
+    out
+}
+
+/// "Name — U+0041" for the tooltip and the info line (the code point alone when the character has no name).
+fn glyph_label(language: &str, c: char) -> String {
+    match glyph_name(c) {
+        n if n.is_empty() => format!("U+{:04X}", u32::from(c)),
+        n => crate::i18n::tr(language, "{name} — U+{code}").replace("{name}", &n).replace("{code}", &format!("{:04X}", u32::from(c))),
+    }
 }
 
 // Only this panel's style, query and recent action faces. The exported grid and shared family
@@ -60,7 +95,7 @@ fn panel_recent(ui: &mut egui::Ui, language: &str, target: &Option<String>, c: c
 
     Button::new(recent_name(language, c))
         .painted(c.to_string())
-        .tooltip(format!("U+{:04X}", u32::from(c)))
+        .tooltip(glyph_label(language, c))
         .id_salt(("glyph_recent", target, c))
         .size(ControlSize::Sm)
         .show(ui)
@@ -92,7 +127,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
     let mut count = 0;
     Stack::new().id_salt("glyphs").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("glyph_font").show(ui, |ui, _| {
-            if let Some(f) = super::font_combo(app, ui, "glyph_family", &st.family, 140.0) {
+            if let Some(f) = super::font_combo(app, ui, "glyph_family", &st.family, egui::vec2(140.0, 24.0)) {
                 st.style = f.style.clone().or_else(|| db.styles(&f.family).into_iter().next()).unwrap_or_else(|| "Regular".into());
                 st.family = f.family;
             }
@@ -106,6 +141,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
                 for c in st.recent.clone() {
                     if panel_recent(ui, &lang, &target, c) {
                         insert = Some(c);
+                        st.selected = Some(c);
                     }
                 }
             });
@@ -114,6 +150,14 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
         let (picked, shown) = framework_grid(ui, &lang, &db, scope, face, 320.0);
         insert = insert.or(picked);
         count = shown;
+        if picked.is_some() {
+            st.selected = picked;
+        }
+        let info =
+            st.selected.map_or_else(|| crate::i18n::tr(&lang, "Click a glyph to see its name and code point").to_owned(), |c| glyph_label(&lang, c));
+        let info = Text::new(info).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
+        // A change of the selected glyph is announced.
+        ui.ctx().accesskit_node_builder(info.id, |b| b.set_live(egui::accesskit::Live::Polite));
         Text::new(crate::i18n::tr(&lang, "{count} glyphs — click to insert at the text cursor").replace("{count}", &shown.to_string()))
             .role(TypeRole::Caption)
             .shade(Shade::Muted)
@@ -198,13 +242,13 @@ fn grid_model(ui: &mut egui::Ui, db: &designcraft_fonts::ScopedFonts<'_>, scope:
 /// and how many are shown.
 pub fn grid(
     ui: &mut egui::Ui,
+    language: &str,
     db: &designcraft_fonts::ScopedFonts<'_>,
     scope: u32,
-    family: &str,
-    style: &str,
-    query: &str,
+    face: FaceQuery<'_>,
     max_height: f32,
 ) -> (Option<char>, usize) {
+    let FaceQuery { family, style, query } = face;
     let t = Tokens::get(ui.ctx());
     let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
     let rows = (chars.len() as u32).div_ceil(cols);
@@ -232,7 +276,7 @@ pub fn grid(
             let (cx, cy) = (((p.x - r.min.x) / CELL).floor(), ((p.y - r.min.y) / CELL).floor());
             let cr = egui::Rect::from_min_size(r.min + vec2(cx * CELL, cy * CELL), vec2(CELL, CELL));
             ui.painter().rect_stroke(cr, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(format!("U+{:04X}", c as u32));
+            resp.clone().on_hover_text(glyph_label(language, c));
         }
         if resp.clicked()
             && let Some(c) = resp.interact_pointer_pos().and_then(cell_at)
@@ -245,7 +289,7 @@ pub fn grid(
 
 /// The face a glyph grid shows and the characters it keeps: the family and style, and the query the search holds.
 #[derive(Clone, Copy)]
-pub(crate) struct FaceQuery<'a> {
+pub struct FaceQuery<'a> {
     family: &'a str,
     style: &'a str,
     query: &'a str,
@@ -270,10 +314,13 @@ pub(crate) fn framework_grid(
     let height = ((count as u32).div_ceil(cols) as f32 * CELL).min(max_height);
     let mut picked = None;
     Stack::new().id_salt(("glyph_scroll", family, style)).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
-        picked = picked.or(glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
+        let out = glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
             .id_salt("glyph_grid")
-            .show(ui)
-            .picked);
+            .show(ui);
+        if let Some(c) = out.hovered {
+            out.response.clone().on_hover_text(glyph_label(language, c));
+        }
+        picked = picked.or(out.picked);
     });
     (picked, count)
 }
@@ -307,6 +354,8 @@ pub(crate) mod glyph_grid {
     pub(crate) struct GlyphGridOutput {
         pub(crate) response: egui::Response,
         pub(crate) picked: Option<char>,
+        /// The character under the pointer.
+        pub(crate) hovered: Option<char>,
     }
 
     impl Outcome for GlyphGridOutput {
@@ -405,9 +454,16 @@ pub(crate) mod glyph_grid {
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> GlyphGridOutput {
-            GlyphGridOutput { response: cx.response.clone(), picked: self.picked }
+            let hovered = cx.ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.cell_at(cx.rect, p));
+            GlyphGridOutput { response: cx.response.clone(), picked: self.picked, hovered }
         }
     }
+}
+
+/// Whether `id` is the glyph grid's texture. Icons and other images are textured meshes too.
+#[cfg(test)]
+fn is_glyph_grid(ctx: &egui::Context, id: egui::TextureId) -> bool {
+    ctx.tex_manager().read().meta(id).is_some_and(|m| m.name == "glyph_grid")
 }
 
 #[cfg(test)]
@@ -441,9 +497,8 @@ mod tests {
                     });
                 });
                 out.textures_delta.clear();
-                // The grid is the one textured mesh that isn't text.
                 grid = out.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+                    egui::Shape::Mesh(m) if super::is_glyph_grid(&ctx, m.texture_id) => Some(m.calc_bounds()),
                     _ => None,
                 });
             }
@@ -683,7 +738,7 @@ mod framework_actions_tests {
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                egui::Shape::Mesh(mesh) if super::is_glyph_grid(&h.ctx, mesh.texture_id) => {
                     Some((mesh.calc_bounds(), shape.clip_rect.intersect(h.state().parent)))
                 }
                 _ => None,

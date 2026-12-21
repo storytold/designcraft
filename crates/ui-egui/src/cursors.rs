@@ -64,6 +64,18 @@ pub fn mode() -> Mode {
     })
 }
 
+/// Does the window hide the pointer only while it is the key window? macOS does: winit hides it with
+/// a cursor rect holding a transparent cursor, and macOS applies the rect only in the key window.
+/// Over a window behind another app or under a sheet, the system pointer shows.
+pub const HIDES_ONLY_WHEN_KEY: bool = cfg!(target_os = "macos");
+
+/// Does a [`Mode::Painted`] window paint the glyph over a hidden pointer, `focused` or not? Not where
+/// the system shows its pointer over a window without the focus ([`HIDES_ONLY_WHEN_KEY`]): the system
+/// pointer shows alone there, instead of next to the painted glyph.
+pub fn paint_glyphs(hides_only_when_key: bool, focused: bool) -> bool {
+    focused || !hides_only_when_key
+}
+
 /// The shapes of one glyph: every halo goes under all the ink, so one part's halo never cuts
 /// through another part's ink.
 #[derive(Default)]
@@ -398,7 +410,8 @@ pub(crate) fn install(ctx: &egui::Context) {
 }
 
 /// Show cursor `c` with the pointer at `hover` (screen points): set the OS cursor bitmap or paint
-/// the glyph per [`mode`], and return the cursor icon to set.
+/// the glyph per [`mode`], and return the cursor icon to set. A painted glyph needs the focus where
+/// [`HIDES_ONLY_WHEN_KEY`]; without it the system cursor stands in.
 pub fn show(ctx: &egui::Context, images: &mut Images, c: Cursor, hover: Pos2) -> egui::CursorIcon {
     // A second window is drawn as an immediate viewport, whose output the integration hands to the window
     // without an event loop: the window can't register a cursor bitmap from it and would show the system
@@ -407,7 +420,14 @@ pub fn show(ctx: &egui::Context, images: &mut Images, c: Cursor, hover: Pos2) ->
         Mode::Os if ctx.viewport_id() != egui::ViewportId::ROOT => Mode::Painted,
         m => m,
     };
+    show_in(mode, ctx, images, c, hover)
+}
+
+/// [`show`] in `mode`, so tests can take the painted path on any platform: a painted glyph
+/// over a window without the focus where [`HIDES_ONLY_WHEN_KEY`] gives way to the system cursor.
+fn show_in(mode: Mode, ctx: &egui::Context, images: &mut Images, c: Cursor, hover: Pos2) -> egui::CursorIcon {
     match mode {
+        Mode::Painted if !paint_glyphs(HIDES_ONLY_WHEN_KEY, ctx.input(|i| i.focused)) => system(c),
         Mode::Os => {
             // The glyphs keep the system cursors' size whatever the interface scale.
             let ppp = ctx.pixels_per_point() / ctx.zoom_factor().max(0.01);
@@ -504,6 +524,31 @@ mod tests {
     }
 
     #[test]
+    fn macos_windows_paint_the_glyphs_only_with_the_focus() {
+        assert!(paint_glyphs(true, true), "macOS with the focus");
+        assert!(!paint_glyphs(true, false), "macOS without the focus: the system pointer shows");
+        assert!(paint_glyphs(false, true) && paint_glyphs(false, false), "Wayland: painted with the focus or without");
+    }
+
+    /// A painted window over which the pointer passes without the focus (another app is active)
+    /// sets the system cursor on macOS instead of painting the glyph next to the system pointer.
+    #[test]
+    fn a_painted_window_without_the_focus_shows_the_system_cursor_alone_on_macos() {
+        let icon = |focused: bool| {
+            let ctx = egui::Context::default();
+            let mut icon = egui::CursorIcon::Default;
+            let mut out = ctx.run_ui(egui::RawInput { focused, ..Default::default() }, |ui| {
+                icon = show_in(Mode::Painted, ui.ctx(), &mut Images::default(), Cursor::Pen, egui::pos2(50.0, 50.0));
+            });
+            out.textures_delta.clear();
+            icon
+        };
+        assert_eq!(icon(true), egui::CursorIcon::None, "with the focus: the glyph alone");
+        let away = if HIDES_ONLY_WHEN_KEY { system(Cursor::Pen) } else { egui::CursorIcon::None };
+        assert_eq!(icon(false), away, "without the focus");
+    }
+
+    #[test]
     fn a_pointer_just_outside_another_window_stays_this_windows() {
         let float = Some(egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 300.0)));
         assert!(covers(float, Some(egui::pos2(150.0, 150.0))), "over the floating window");
@@ -591,7 +636,7 @@ mod tests {
             out.textures_delta.clear();
             icon
         };
-        assert_eq!(icon_in(crate::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
+        assert_eq!(icon_in(crate::state::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
         let root = icon_in(egui::ViewportId::ROOT);
         assert_eq!(root, Some(if mode() == Mode::Os { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None }));
     }

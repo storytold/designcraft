@@ -240,11 +240,11 @@ fn toc_form_adds_a_style_and_ok_makes_the_table_of_contents() {
         assert!(kit::shows(&h, shown), "{shown} is shown for the included style");
     }
     let undo = kit::undo_steps(&h);
-    assert!(h.state().session.doc().unwrap().doc.toc.is_none(), "nothing is made before OK");
+    assert!(h.state().session.doc().unwrap().doc.tocs.is_empty(), "nothing is made before OK");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
     let d = &h.state().session.doc().unwrap().doc;
-    let toc = d.toc.clone().unwrap();
+    let toc = d.tocs[0].clone();
     assert_eq!(toc.entries, vec![designcraft_doc::TocEntry::new("Headline", 1)]);
     let text = &d.story(toc.story).unwrap().text;
     assert!(text.starts_with("Contents\n") && text.contains("\nNotes on the Grid\t"), "{text}");
@@ -254,6 +254,32 @@ fn toc_form_adds_a_style_and_ok_makes_the_table_of_contents() {
     let d = kit::draft(&h);
     assert!(d.b("replace"));
     assert_eq!(super::toc_rows(d).iter().map(|row| row.style.as_str()).collect::<Vec<_>>(), ["Headline"]);
+}
+
+/// A saved TOC style picked in the dialog fills in its title and entries, OK makes a table of contents from that style, and
+/// Save Style saves the form's settings under the name typed.
+#[test]
+fn toc_form_saved_style_fills_the_form_and_ok_makes_a_table_from_it() {
+    let mut app = sample_app();
+    app.run("toc.style.save", json!({"name": "Covers", "title": "Covers", "styles": ["Cover Title"]})).unwrap();
+    kit::open(&mut app, "toc.generate");
+    let mut h = kit::harness(app);
+    kit::pick(&mut h, "TOC Style:", "Covers");
+    kit::steps(&mut h, 2);
+    let d = kit::draft(&h);
+    assert_eq!(d.s("title"), "Covers");
+    assert_eq!(super::toc_rows(d).iter().map(|row| row.style.as_str()).collect::<Vec<_>>(), ["Cover Title"]);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let doc = &h.state().session.doc().unwrap().doc;
+    assert_eq!(doc.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [Some("Covers")]);
+    assert!(doc.story(doc.tocs[0].story).unwrap().text.starts_with("Covers\n"));
+    kit::reopen(&mut h, "toc.generate");
+    kit::type_into(&mut h, "Style Name:", 0, "Covers Copy");
+    kit::click(&mut h, &[Role::Button], "Save Style", 0);
+    let names: Vec<String> = h.state().session.doc().unwrap().doc.toc_styles.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names, ["Covers", "Covers Copy"]);
+    assert_eq!(kit::draft(&h).s("tocStyle"), "Covers Copy");
 }
 
 /// Successor of `toc_more_options_preserves_hidden_settings`: Fewer Options hides the entry's page number, separator and
@@ -334,7 +360,7 @@ fn toc_form_bookmarks_checkbox_sets_and_reopens_the_persisted_option() {
     assert!(kit::shows(&h, "Create PDF Bookmarks"));
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
-    assert!(h.state().session.doc().unwrap().doc.toc.as_ref().unwrap().create_bookmarks);
+    assert!(h.state().session.doc().unwrap().doc.tocs[0].create_bookmarks);
     assert!(!h.state().session.doc().unwrap().doc.bookmarks.is_empty());
     kit::reopen(&mut h, "toc.generate");
     kit::click(&mut h, &[Role::CheckBox], "Create PDF Bookmarks", 0);

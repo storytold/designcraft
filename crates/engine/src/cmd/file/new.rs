@@ -111,12 +111,19 @@ impl Session {
             self.untitled += 1;
             return None;
         }
+        let prev_uid = self.active().map(|d| d.uid);
         self.docs.remove(i);
+        self.view_shifts.retain(|(u, _)| *u != uid);
         self.active = match self.active {
             Some(a) if a == i => previous.and_then(|p| self.docs.iter().position(|d| d.uid == p)).or_else(|| self.docs.len().checked_sub(1)),
             Some(a) if a > i => Some(a - 1),
             a => a,
         };
+        if let Some(a) = self.active
+            && self.docs.get(a).is_some_and(|d| Some(d.uid) != prev_uid)
+        {
+            self.refresh_pasteboards_of(a);
+        }
         self.sync_tool_doc();
         Some(uid)
     }
@@ -127,6 +134,7 @@ impl Session {
     pub fn keep_new_document_preview(&mut self) -> Option<usize> {
         let (uid, _) = self.new_document_preview?;
         let i = self.docs.iter().position(|d| d.uid == uid && !d.is_dirty() && d.path.is_none())?;
+        let prev_uid = self.active().map(|d| d.uid);
         self.new_document_preview = None;
         self.untitled += 1;
         if let Some(d) = self.docs.get_mut(i) {
@@ -134,6 +142,9 @@ impl Session {
             d.history.redo.clear();
         }
         self.active = Some(i);
+        if Some(uid) != prev_uid {
+            self.refresh_pasteboards_of(i);
+        }
         self.sync_tool_doc();
         Some(i)
     }
@@ -454,6 +465,47 @@ mod new_document_tests {
         s.execute("file.new", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.title, "Untitled-5");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ending_or_keeping_new_document_preview_refreshes_reactivated_pasteboards() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let base_a = s.layout().slots[0].pasteboard;
+        let uid_a = s.doc().unwrap().uid;
+        s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+        assert_eq!(s.layout().slots[0].pasteboard, base_a);
+
+        // Ending a New Document preview returns to doc A, enlarging its pasteboard and recording the shift.
+        let preview = s.preview_new_document(&json!({})).unwrap();
+        assert_eq!(s.end_new_document_preview(), Some(preview));
+        assert_eq!(s.doc().unwrap().uid, uid_a);
+        assert!(s.layout().slots[0].pasteboard.height() > base_a.height(), "returning from preview must enlarge pasteboard");
+        assert!(s.view_shifts.iter().any(|(u, _)| *u == uid_a), "view shift must be recorded for reactivated doc");
+
+        // Keeping a preview when another tab is active switches back to the preview and refreshes its pasteboards.
+        s.view_shifts.clear();
+        let preview2 = s.preview_new_document(&json!({"pages": 1})).unwrap();
+        let preview_idx = s.active_index().unwrap();
+        let base_p = s.layout().slots[0].pasteboard;
+        {
+            let doc = std::sync::Arc::make_mut(&mut s.docs[preview_idx].doc);
+            let lid = doc.default_layer();
+            let id = designcraft_doc::ItemId(doc.alloc());
+            let item = designcraft_doc::Item::new(
+                id,
+                lid,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(100.0, 900.0, 200.0, 1200.0)),
+            );
+            doc.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+        }
+        s.docs[preview_idx].saved_doc = std::sync::Arc::clone(&s.docs[preview_idx].doc);
+        s.set_active(0);
+        assert_eq!(s.keep_new_document_preview(), Some(preview_idx));
+        assert_eq!(s.doc().unwrap().uid, preview2);
+        assert!(s.layout().slots[0].pasteboard.height() > base_p.height(), "keeping preview must refresh its pasteboards");
+        assert!(s.view_shifts.iter().any(|(u, _)| *u == preview2), "view shift must be recorded for kept preview");
     }
 }
 

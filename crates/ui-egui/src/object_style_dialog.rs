@@ -54,7 +54,7 @@ fn dialog(app: &DesignApp, fields: Value) -> Dialog {
 
 /// The active document as the dialog records it: its uid and the epoch that File › Revert
 /// changes.
-fn document_key(app: &DesignApp) -> Value {
+pub(crate) fn document_key(app: &DesignApp) -> Value {
     app.session.active().map_or(Value::Null, |st| json!([st.uid, st.identity_epoch]))
 }
 

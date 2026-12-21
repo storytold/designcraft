@@ -25,12 +25,13 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             d.page_removal_seq,
             d.page_removed_floor,
             Arc::clone(&d.page_removed_at),
+            Arc::clone(&d.pasteboard_bounds),
             d.reflow_holds.clone(),
         )
     });
     let report = s.run_script(&steps);
     if let Some(st) = s.active_mut()
-        && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at, reflow_holds)) = &before
+        && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds, reflow_holds)) = &before
         && st.uid == *uid
     {
         if report.failed.is_some() {
@@ -41,6 +42,10 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             st.page_removed_floor = *page_removed_floor;
             st.page_removed_at = Arc::clone(page_removed_at);
             st.reflow_holds = reflow_holds.clone();
+            if !Arc::ptr_eq(&st.pasteboard_bounds, pasteboard_bounds) && *st.pasteboard_bounds != **pasteboard_bounds {
+                st.pasteboard_bounds = Arc::clone(pasteboard_bounds);
+                st.pasteboard_revision = st.pasteboard_revision.wrapping_add(1);
+            }
             st.bump_revision();
         } else if st.history.undo.len() > history.undo.len() {
             st.history.undo.truncate(history.undo.len());
@@ -101,5 +106,37 @@ mod tests {
         assert_eq!(count(&s), 1);
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(count(&s), 0);
+    }
+
+    #[test]
+    fn a_failed_script_restores_pasteboard_bounds() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let base_pb = s.doc().unwrap().canvas_layout().slots[0].pasteboard;
+        let created = s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200]})).unwrap();
+        let id = created["id"].as_u64().unwrap();
+
+        s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+        s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+        let grown_pb = s.doc().unwrap().canvas_layout().slots[0].pasteboard;
+        assert!(grown_pb.height() > base_pb.height());
+        let rev_before = s.doc().unwrap().pasteboard_revision;
+
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        let err = s.execute("script.run", &json!({"text": "edit.clear {}\nnope.command"})).unwrap_err();
+        assert!(err.to_string().contains("step 1"), "{err}");
+
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 1);
+        assert_eq!(st.canvas_layout().slots[0].pasteboard, grown_pb);
+        assert_ne!(st.pasteboard_revision, rev_before);
+
+        s.execute("script.run", &json!({"text": "edit.clear {}"})).unwrap();
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 0);
+        assert_eq!(st.canvas_layout().slots[0].pasteboard, base_pb);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().canvas_layout().slots[0].pasteboard, grown_pb);
     }
 }

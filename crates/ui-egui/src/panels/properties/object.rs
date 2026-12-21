@@ -77,6 +77,20 @@ const ALIGN_EDGES: [(&str, &str, &str); 6] = [
     ("bottom", "objalign-bottom", "Align bottom edges"),
 ];
 
+/// The Distribute Objects buttons: the edge or centre line each object is spaced by, icon and name.
+const DISTRIBUTE_EDGES: [(&str, &str, &str); 6] = [
+    ("top", "dist-top", "Distribute top edges"),
+    ("vcenter", "dist-vcenter", "Distribute vertical centers"),
+    ("bottom", "dist-bottom", "Distribute bottom edges"),
+    ("left", "dist-left", "Distribute left edges"),
+    ("hcenter", "dist-hcenter", "Distribute horizontal centers"),
+    ("right", "dist-right", "Distribute right edges"),
+];
+
+/// The Distribute Spacing buttons, which make the gaps between objects equal: axis, icon and name.
+const DISTRIBUTE_SPACING: [(&str, &str, &str); 2] =
+    [("vertical", "objdistribute-v", "Distribute vertical space"), ("horizontal", "objdistribute-h", "Distribute horizontal space")];
+
 /// The text wrap buttons: icon, mode and name.
 const WRAP_MODES: [(&str, &str, &str); 5] = [
     ("wrap-none", "none", "No Text Wrap"),
@@ -292,6 +306,11 @@ pub(super) fn appearance_section(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) 
     framework::appearance_section(app, ui, i);
 }
 
+/// Properties › Object Style: the style of the selected objects, with a button to its panel.
+pub(super) fn object_style_section(app: &mut DesignApp, ui: &mut Ui) {
+    framework::object_style_section(app, ui);
+}
+
 /// Whether every selected object is a text frame: the Fill and Stroke popups then offer Apply To Frame or Text, for
 /// one frame or several, as InDesign's do.
 fn all_text_frames(app: &DesignApp, i: &SelInfo) -> bool {
@@ -348,7 +367,7 @@ fn apply_swatch(app: &mut DesignApp, stroke: bool, to_text: bool, swatch: Option
 }
 
 /// The Align To button's glyph shows what the objects align to, as InDesign's.
-pub(super) fn align_to_icon(to: &str) -> &'static str {
+pub(crate) fn align_to_icon(to: &str) -> &'static str {
     match to {
         "keyObject" => "align-to-key",
         "margins" => "align-to-margins",
@@ -381,6 +400,38 @@ fn pick_align_to(app: &mut DesignApp, key: Option<designcraft_doc::ItemId>, id: 
         let _ = app.run("selection.key", json!({"id": k.0}));
     }
     app.ui.align_to = id.into();
+}
+
+/// The number of selected objects.
+fn selected_count(app: &DesignApp) -> usize {
+    app.session.active().map_or(0, |st| st.selection.items.len())
+}
+
+/// Why the align buttons can't run, if they can't.
+fn align_blocker(app: &DesignApp) -> Option<&'static str> {
+    (selected_count(app) == 0).then_some("Select one or more objects.")
+}
+
+/// Why the distribute buttons can't run, if they can't: they need three objects, or two with Use Spacing on or with
+/// margins, the page or the spread to spread them across.
+fn distribute_blocker(app: &DesignApp, use_spacing: bool) -> Option<&'static str> {
+    let (to, _, _) = align_target(app);
+    let two_do = use_spacing || matches!(to.as_str(), "margins" | "page" | "spread");
+    let needed = if two_do { 2 } else { 3 };
+    let why = if two_do { "Select two or more objects." } else { "Select three or more objects, or use spacing." };
+    (selected_count(app) < needed).then_some(why)
+}
+
+/// Runs `object.distribute` with `params`, the Align To target and the `spacing` of the row's Use Spacing, if it is on.
+fn run_distribute(app: &mut DesignApp, mut params: serde_json::Map<String, Value>, spacing: Option<f64>) {
+    let (to, _, _) = align_target(app);
+    params.insert("to".into(), json!(to));
+    if let Some(spacing) = spacing {
+        params.insert("spacing".into(), json!(spacing));
+    }
+    if let Err(e) = app.run("object.distribute", Value::Object(params)) {
+        app.status_error("Distribute", e);
+    }
 }
 
 pub(super) fn align_row(app: &mut DesignApp, ui: &mut Ui) {
@@ -429,20 +480,23 @@ fn group_or_lock(i: &SelInfo) -> (&'static str, &'static str) {
 /// The object sections on the craft UI framework: every control a framework component.
 pub(super) mod framework {
     use super::{
-        ALIGN_EDGES, ALIGN_TO, ANGLE_ROWS, ARRANGE, CONVERT_SHAPES, CornerShape, DesignApp, FIELD_H, Rect, STROKE_TYPES, STROKE_WEIGHTS, SelInfo,
-        Stroke, StrokeKind, Tokens, Ui, Value, WRAP_MODES, WRAP_OFFSETS, align_target, align_to_icon, all_text_frames, anchor_size, apply_swatch,
-        apply_to_text_key, block, convert_shape, corner_shape_params, corner_size_params, full_width, group_or_lock, json, open_color_picker,
-        paint_corner_shape, paint_stroke_type, pick_align_to, reference_position, rotate_flip, set_temp_bool, show_panel, stroke_type_params, sub,
-        swatch_target, temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
+        ALIGN_EDGES, ALIGN_TO, ANGLE_ROWS, ARRANGE, CONVERT_SHAPES, CornerShape, DISTRIBUTE_EDGES, DISTRIBUTE_SPACING, DesignApp, FIELD_H, Rect,
+        STROKE_TYPES, STROKE_WEIGHTS, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, WRAP_MODES, WRAP_OFFSETS, align_blocker, align_target,
+        align_to_icon, all_text_frames, anchor_size, apply_swatch, apply_to_text_key, block, convert_shape, corner_shape_params, corner_size_params,
+        distribute_blocker, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type, pick_align_to,
+        reference_position, rotate_flip, run_distribute, selected_count, set_temp_bool, show_panel, stroke_type_params, sub, swatch_target,
+        temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
     use crate::framework_transform::{
-        Artwork, Length, guide_edit_target, icon, icon_button, length_field_for_target, object_edit_target, swatch_icon,
+        Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
     };
     use craft_behavior::{Anchor9, Mixed, Selection};
     use craft_theme::variant::Tone;
     use craft_ui_widgets::buttons::{Button, ButtonOutput, IconButton, Link};
     use craft_ui_widgets::choice::{Checkbox, Segmented};
-    use craft_ui_widgets::contract::{Bind, Entry, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+    use craft_ui_widgets::contract::{
+        Bind, Entry, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec, Trigger,
+    };
     use craft_ui_widgets::display::{Divider, Icon, Text};
     use craft_ui_widgets::layout_components::Row;
     use craft_ui_widgets::list::{List, ListRow};
@@ -451,7 +505,7 @@ pub(super) mod framework {
     use craft_ui_widgets::popover::Popover;
     use craft_ui_widgets::primitives::{ContentPainterCx, Glyph, IconSpec};
     use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
-    use craft_ui_widgets::style::UiTokens;
+    use craft_ui_widgets::style::{GlyphRole, UiTokens};
     use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows, link_toggle};
 
     /// A Fill or Stroke chip as the panel has always drawn it: the swatch's colour or gradient, a stroke as a ring
@@ -468,7 +522,7 @@ pub(super) mod framework {
     impl Glyph for Chip {
         fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, _color: egui::Color32, _mirrored: bool) {
             if self.stroke {
-                widgets::paint_stroke_chip(painter, rect, self.color, egui::Color32::from_gray(20));
+                widgets::paint_stroke_chip(painter, rect, self.color, widgets::STROKE_CHIP_CENTRE);
             } else {
                 widgets::paint_chip(painter, rect, self.color, self.gradient);
             }
@@ -501,10 +555,11 @@ pub(super) mod framework {
         Link::new(label.to_owned()).id(id).show_at(ui, at).clicked()
     }
 
-    /// The `•••` button at the end of its own row under the section `section`: whether it was clicked this pass.
-    fn more_options(app: &DesignApp, ui: &mut Ui, section: &'static str) -> bool {
+    /// The `•••` button at the end of its own row under the section `section`, `shown` while the section's extras are
+    /// (`None` when it opens a panel instead): whether it was clicked this pass.
+    fn more_options(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: Option<bool>) -> bool {
         let id = control_id(ui, ("more-options", section));
-        crate::framework_transform::more_options(ui, &app.ui.language, id)
+        crate::framework_transform::more_options(ui, &app.ui.language, id, shown)
     }
 
     /// The reference-point picker at `at` with the id `id` over the point `current` (0..8, row-major), named in
@@ -514,6 +569,55 @@ pub(super) mod framework {
         let out = ReferencePoint::new(crate::i18n::tr(language, "Reference Point").to_owned(), Bind::given(held)).id(id).show_at(ui, at);
         let picked = out.events.committed().copied().flatten()?;
         Anchor9::ALL.iter().position(|point| *point == picked).and_then(|at| u8::try_from(at).ok())
+    }
+
+    /// The Object Style row: a dropdown of the document's object styles (`+` after the current one when the
+    /// selection overrides it, blank when the objects have different styles) and a button to the Object Styles panel.
+    pub(super) fn object_style_section(app: &mut DesignApp, ui: &mut Ui) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
+        let (names, held, locked) = {
+            let Some(st) = app.session.active() else { return };
+            let selected = || st.selection.items.iter().filter_map(|id| st.doc.item(*id));
+            // A locked object keeps its look, as its Transform fields do.
+            let locked = selected().any(|it| it.locked);
+            let mut current = selected().map(|it| it.object_style.clone());
+            let held = match current.next() {
+                Some(f) if current.all(|n| n == f) => Mixed::Same(f),
+                _ => Mixed::Mixed,
+            };
+            (st.doc.styles.object.iter().map(|o| o.name.clone()).collect::<Vec<_>>(), held, locked)
+        };
+        let overridden = crate::panels::styles::selection_overrides_styles(app);
+        let entries: Vec<Entry<String>> = names
+            .iter()
+            .map(|n| {
+                let shown = crate::i18n::style_name(&lang, n).to_owned();
+                let entry = Entry::new(n.clone(), shown.clone());
+                if overridden && matches!(&held, Mixed::Same(h) if h == n) { entry.closed_label(format!("{shown}+")) } else { entry }
+            })
+            .collect();
+        let held = match held {
+            Mixed::Same(h) if names.contains(&h) => Mixed::Same(h),
+            _ => Mixed::Mixed,
+        };
+        let b = block(ui, FIELD_H);
+        let fw = full_width(ui);
+        let id = control_id(ui, "object-style");
+        let pick = Select::new(tr("Object Style"), Bind::given(held), &entries)
+            .id(id)
+            .enabled(!locked)
+            .show_at(ui, sub(b, 0.0, 0.0, fw - 27.0, FIELD_H))
+            .events
+            .committed()
+            .cloned();
+        if let Some(n) = pick {
+            let _ = app.run("style.object.apply", json!({"name": n}));
+        }
+        let id = control_id(ui, "object-styles-panel");
+        if icon_button(ui, sub(b, fw - 23.0, 0.0, 23.0, 21.0), id, "style-load", &tr("Object Styles panel"), false) {
+            show_panel(app, "objectStyles");
+        }
     }
 
     pub(super) fn transform_section(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
@@ -541,9 +645,12 @@ pub(super) mod framework {
             set.insert("ref".into(), json!(rp));
             let _ = app.run("transform.set", Value::Object(set));
         }
-        transform_angles(app, ui, rp);
-        if more_options(app, ui, "transform") {
-            show_panel(app, "info");
+        let shown = app.ui.properties_more.transform;
+        if shown {
+            transform_angles(app, ui, rp);
+        }
+        if more_options(app, ui, "transform", Some(shown)) {
+            app.ui.properties_more.transform = !shown;
         }
     }
 
@@ -583,7 +690,7 @@ pub(super) mod framework {
         if !set.is_empty() {
             let _ = transform_anchors(app, &Value::Object(set));
         }
-        if more_options(app, ui, "anchors") {
+        if more_options(app, ui, "anchors", None) {
             show_panel(app, "info");
         }
     }
@@ -686,26 +793,29 @@ pub(super) mod framework {
         let id = control_id(ui, "stroke-type");
         stroke_type_select(app, ui, sub(b, 171.0, 0.0, 54.0, FIELD_H), id, &i.stroke_kind);
         ui.add_space(4.0);
-        // Corner.
-        let b = block(ui, FIELD_H);
-        Icon::new(IconSpec::glyph(&Artwork("corner"))).tone(Tone::Accent).show_at(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
-        let id = control_id(ui, "corner-link");
-        if link(ui, sub(b, 34.0, 0.0, 56.0, FIELD_H), id, &tr("Corner")) {
-            // Corner Options, as Object › Corner Options… opens it.
-            crate::menus::activate(app, "object.cornerOptions", &Value::Null);
+        // Corner: lines and text frames have none.
+        if has_corners(app) {
+            let b = block(ui, FIELD_H);
+            let corner = crate::icons::small_square(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
+            Icon::new(IconSpec::svg(crate::icons::id("corner"))).tone(Tone::Accent).show_at(ui, corner);
+            let id = control_id(ui, "corner-link");
+            if link(ui, sub(b, 34.0, 0.0, 56.0, FIELD_H), id, &tr("Corner")) {
+                // Corner Options, as Object › Corner Options… opens it.
+                crate::menus::activate(app, "object.cornerOptions", &Value::Null);
+            }
+            let (shape, size) = i.corner;
+            let corner = NumberField::length(tr("Corner Size"), Bind::given(Some(size)), LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
+                .id(control_id(ui, "corner-size"))
+                .range(0.0..=1000.0)
+                .step_arrows(StepArrows::Leading)
+                .show_at(ui, sub(b, 96.0, 0.0, 69.0, FIELD_H));
+            if let Some(v) = corner.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
+                let _ = app.run("object.cornerOptions", corner_size_params(shape, v));
+            }
+            let id = control_id(ui, "corner-shape");
+            corner_shape_select(app, ui, sub(b, 171.0, 0.0, 54.0, FIELD_H), id, shape, size);
+            ui.add_space(4.0);
         }
-        let (shape, size) = i.corner;
-        let corner = NumberField::length(tr("Corner Size"), Bind::given(Some(size)), LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
-            .id(control_id(ui, "corner-size"))
-            .range(0.0..=1000.0)
-            .step_arrows(StepArrows::Leading)
-            .show_at(ui, sub(b, 96.0, 0.0, 69.0, FIELD_H));
-        if let Some(v) = corner.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
-            let _ = app.run("object.cornerOptions", corner_size_params(shape, v));
-        }
-        let id = control_id(ui, "corner-shape");
-        corner_shape_select(app, ui, sub(b, 171.0, 0.0, 54.0, FIELD_H), id, shape, size);
-        ui.add_space(4.0);
         // Opacity.
         let b = block(ui, FIELD_H);
         icon(ui, sub(b, 3.0, 1.0, 19.0, 19.0), "opacity", None, true);
@@ -717,16 +827,18 @@ pub(super) mod framework {
             let _ = app.run("object.opacity", json!({"opacity": v}));
         }
         ui.add_space(6.0);
-        // Frame fitting and effects.
+        // Effects. Frame Fitting Options sit in the Frame Fitting section's `•••`.
         let b = block(ui, FIELD_H);
-        let id = control_id(ui, "frame-fitting");
-        if icon_button(ui, sub(b, 0.0, 0.0, 23.0, 21.0), id, "frame-dashed", &tr("Frame Fitting"), false) {
-            show_panel(app, "textWrap");
-        }
         let id = control_id(ui, "effects");
-        if icon_button(ui, sub(b, 33.0, 0.0, 23.0, 21.0), id, "fx", &tr("Effects: Drop Shadow"), i.shadow) {
+        if icon_button(ui, sub(b, 0.0, 0.0, 23.0, 21.0), id, "fx", &tr("Effects: Drop Shadow"), i.shadow) {
             let _ = app.run("object.dropShadow", json!({"on": !i.shadow}));
         }
+    }
+
+    /// Whether a selected object has corners: a line or a text frame has none.
+    fn has_corners(app: &DesignApp) -> bool {
+        let Some(st) = app.session.active() else { return false };
+        st.selection.items.iter().filter_map(|id| st.doc.item(*id)).any(|it| !it.is_text_frame() && it.default_label() != "<line>")
     }
 
     /// The stroke type picker at `at` with the id `id`: the face is the current type's line, the list each type's line
@@ -936,18 +1048,47 @@ pub(super) mod framework {
         open
     }
 
-    pub(super) fn align_row(app: &mut DesignApp, ui: &mut Ui) {
+    /// How a row of align or distribute buttons is laid out: the first button's left edge, the distance from one
+    /// button to the next, the buttons' height, and whether they show their artwork at the tool glyph size.
+    #[derive(Clone, Copy)]
+    pub(in crate::panels::properties) struct Strip {
+        pub(in crate::panels::properties) x0: f32,
+        pub(in crate::panels::properties) pitch: f32,
+        pub(in crate::panels::properties) h: f32,
+    }
+
+    impl Strip {
+        /// The rect of the button at `k` in the row `b`.
+        fn at(self, b: Rect, k: usize) -> Rect {
+            sub(b, self.x0 + k as f32 * self.pitch, 0.0, 23.0, self.h)
+        }
+    }
+
+    /// An icon button named `label`; while `blocked` says why it can't run, it is disabled and its tooltip says why.
+    /// Whether it was clicked this pass.
+    fn strip_button(ui: &mut Ui, at: Rect, id: egui::Id, artwork: &'static str, label: &str, blocked: Option<&str>) -> bool {
+        let mut button = IconButton::new(IconSpec::svg(crate::icons::id(artwork))).id(id).label(label.to_owned());
+        button = match blocked {
+            None => button.tooltip(label.to_owned()),
+            Some(why) => button.enabled(false).tooltip(TooltipSpec::new(label.to_owned()).disabled_text(why.to_owned())),
+        };
+        button.glyphs(GlyphRole::Tool).show_at(ui, crate::icons::small_button_at(ui, at)).clicked()
+    }
+
+    /// The Align To button at `at`, named and tipped with its target, and the menu it opens; `id` and `menu_id` are
+    /// the caller's ids for them.
+    pub(in crate::panels::properties) fn align_to_button(app: &mut DesignApp, ui: &mut Ui, at: Rect, id: egui::Id, menu_id: egui::Id) {
         let lang = app.ui.language.clone();
         let (to, key, tip) = align_target(app);
-        let b = block(ui, FIELD_H);
-        let opener = IconButton::new(IconSpec::glyph(&Artwork(align_to_icon(&to))))
-            .id(control_id(ui, "align-to"))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id(align_to_icon(&to))))
+            .id(id)
             .label(tip.clone())
             .tooltip(tip)
             .popup(PopupKind::Menu)
-            .show_at(ui, sub(b, 0.0, 0.0, 23.0, FIELD_H));
+            .glyphs(GlyphRole::Tool)
+            .show_at(ui, crate::icons::small_button_at(ui, at));
         let picked = Menu::new(crate::i18n::tr(&lang, "Align To").to_owned())
-            .id(control_id(ui, "align-to-menu"))
+            .id(menu_id)
             .opened_by(&opener, Trigger::Click)
             .show(ui, |ui, _| {
                 let mut picked = None;
@@ -963,13 +1104,91 @@ pub(super) mod framework {
         if let Some(id) = picked {
             pick_align_to(app, key, id);
         }
-        Divider::vertical().show_at(ui, sub(b, 31.0, 0.0, 1.0, FIELD_H));
+    }
+
+    /// The six align buttons in the row `b`, each aligning the selection to the Align To target; `id` is the
+    /// caller's id for the row.
+    pub(in crate::panels::properties) fn align_buttons(app: &mut DesignApp, ui: &mut Ui, b: Rect, strip: Strip, id: egui::Id) {
+        let lang = app.ui.language.clone();
+        let blocked = align_blocker(app).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (edge, artwork, tip)) in ALIGN_EDGES.into_iter().enumerate() {
-            let (at, id) = (sub(b, 40.0 + k as f32 * 31.0, 0.0, 23.0, FIELD_H), control_id(ui, ("align", edge)));
-            if icon_button(ui, at, id, artwork, crate::i18n::tr(&lang, tip), false) {
-                let _ = app.run("object.align", json!({"edge": edge, "to": to}));
+            if strip_button(ui, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
+                let (to, key, _) = align_target(app);
+                // A stored Key Object with no key object among the selection aligns to the selection.
+                let to = if to == "keyObject" && key.is_none() { "selection".to_string() } else { to };
+                // One object aligned to the selection would stay put: the command's default, the page, applies.
+                let params = if to == "selection" && selected_count(app) == 1 { json!({"edge": edge}) } else { json!({"edge": edge, "to": to}) };
+                let _ = app.run("object.align", params);
             }
         }
+    }
+
+    /// The six Distribute Objects buttons in the row `b`; `id` is the caller's id for the row.
+    pub(in crate::panels::properties) fn distribute_objects_buttons(app: &mut DesignApp, ui: &mut Ui, b: Rect, strip: Strip, id: egui::Id) {
+        let lang = app.ui.language.clone();
+        let blocked = distribute_blocker(app, app.ui.use_object_spacing).map(|why| crate::i18n::tr(&lang, why).to_owned());
+        for (k, (edge, artwork, tip)) in DISTRIBUTE_EDGES.into_iter().enumerate() {
+            if strip_button(ui, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
+                let mut params = serde_json::Map::new();
+                params.insert("edge".into(), json!(edge));
+                run_distribute(app, params, app.ui.use_object_spacing.then_some(app.ui.object_spacing));
+            }
+        }
+    }
+
+    /// The two Distribute Spacing buttons in the row `b`; `id` is the caller's id for the row.
+    pub(in crate::panels::properties) fn distribute_spacing_buttons(app: &mut DesignApp, ui: &mut Ui, b: Rect, strip: Strip, id: egui::Id) {
+        let lang = app.ui.language.clone();
+        let blocked = distribute_blocker(app, app.ui.use_spacing).map(|why| crate::i18n::tr(&lang, why).to_owned());
+        for (k, (axis, artwork, tip)) in DISTRIBUTE_SPACING.into_iter().enumerate() {
+            if strip_button(ui, strip.at(b, k), id.with(axis), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
+                let mut params = serde_json::Map::new();
+                params.insert("axis".into(), json!(axis));
+                params.insert("by".into(), json!("spacing"));
+                run_distribute(app, params, app.ui.use_spacing.then_some(app.ui.spacing));
+            }
+        }
+    }
+
+    /// The Use Spacing check box and, after it, its Spacing field in the document's unit, off while the box is off;
+    /// `id` is the caller's id for the row. They edit the Distribute Objects setting when `objects`, else the
+    /// Distribute Spacing one; the Align panel and Properties share both.
+    pub(in crate::panels::properties) fn use_spacing_row(app: &mut DesignApp, ui: &mut Ui, id: egui::Id, objects: bool) {
+        const FIELD_W: f32 = 76.0;
+        let lang = app.ui.language.clone();
+        let b = block(ui, FIELD_H);
+        let field_x = (b.width() - FIELD_W).clamp(0.0, 150.0);
+        let (on, value) = if objects { (app.ui.use_object_spacing, app.ui.object_spacing) } else { (app.ui.use_spacing, app.ui.spacing) };
+        let box_at = sub(b, 0.0, 0.0, (field_x - 6.0).max(0.0), FIELD_H);
+        if let Some(on) = check(ui, Some(box_at), id.with("use"), crate::i18n::tr(&lang, "Use Spacing"), on, true) {
+            *(if objects { &mut app.ui.use_object_spacing } else { &mut app.ui.use_spacing }) = on;
+        }
+        let length = Length { value: Some(value), unit: units(app), range: Some(-8000.0..=8000.0) };
+        let field_at = sub(b, field_x, 0.0, FIELD_W, FIELD_H);
+        if let (Some(v), _) = length_field(ui, field_at, id.with("spacing"), crate::i18n::tr(&lang, "Spacing"), length, on) {
+            *(if objects { &mut app.ui.object_spacing } else { &mut app.ui.spacing }) = v;
+        }
+    }
+
+    pub(super) fn align_row(app: &mut DesignApp, ui: &mut Ui) {
+        let b = block(ui, FIELD_H);
+        align_to_button(app, ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), control_id(ui, "align-to"), control_id(ui, "align-to-menu"));
+        Divider::vertical().show_at(ui, sub(b, 31.0, 0.0, 1.0, FIELD_H));
+        let strip = Strip { x0: 40.0, pitch: 31.0, h: FIELD_H };
+        align_buttons(app, ui, b, strip, control_id(ui, "align"));
+        if selected_count(app) < 2 {
+            return;
+        }
+        ui.add_space(4.0);
+        let b = block(ui, FIELD_H);
+        distribute_objects_buttons(app, ui, b, strip, control_id(ui, "distribute"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, control_id(ui, "use-object-spacing"), true);
+        ui.add_space(4.0);
+        let b = block(ui, FIELD_H);
+        distribute_spacing_buttons(app, ui, b, strip, control_id(ui, "distribute-spacing"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, control_id(ui, "use-spacing"), false);
     }
 
     pub(super) fn wrap_section(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
@@ -981,18 +1200,23 @@ pub(super) mod framework {
                 let _ = app.run("object.textWrap", json!({"mode": mode}));
             }
         }
-        let invert = Checkbox::new(Bind::given(i.wrap_invert))
-            .id(control_id(ui, "wrap-invert"))
-            .label(crate::i18n::tr(&lang, "Invert").to_owned())
-            .enabled(i.wrap != "none")
-            .show_at(ui, Rect::from_min_max(b.min + vec2(152.0, 0.0), b.max));
-        if let Some(&inv) = invert.events.committed().filter(|inv| **inv != i.wrap_invert) {
-            // Each object keeps its own mode.
-            let _ = app.run("object.textWrap", json!({"mode": null, "invert": inv}));
+        let shown = app.ui.properties_more.text_wrap;
+        if shown {
+            ui.add_space(4.0);
+            let b = block(ui, FIELD_H);
+            let invert = Checkbox::new(Bind::given(i.wrap_invert))
+                .id(control_id(ui, "wrap-invert"))
+                .label(crate::i18n::tr(&lang, "Invert").to_owned())
+                .enabled(i.wrap != "none")
+                .show_at(ui, b);
+            if let Some(&inv) = invert.events.committed().filter(|inv| **inv != i.wrap_invert) {
+                // Each object keeps its own mode.
+                let _ = app.run("object.textWrap", json!({"mode": null, "invert": inv}));
+            }
+            wrap_offsets(app, ui, i);
         }
-        wrap_offsets(app, ui, i);
-        if more_options(app, ui, "wrap") {
-            show_panel(app, "textWrap");
+        if more_options(app, ui, "wrap", Some(shown)) {
+            app.ui.properties_more.text_wrap = !shown;
         }
     }
 
@@ -1042,6 +1266,59 @@ pub(super) mod framework {
     fn action(ui: &mut Ui, at: Rect, key: &'static str, label: &str) -> ButtonOutput {
         let id = control_id(ui, ("action", key));
         Button::new(label.to_owned()).id(id).show_at(ui, at)
+    }
+
+    /// Quick Actions for a placed image: Import File (place another file in the frame), Embed, Edit Original (the
+    /// linked file in its default application) and a reveal in the file manager. The linked-file
+    /// actions are greyed without a link, and Embed once the image is embedded.
+    fn image_actions(app: &mut DesignApp, ui: &mut Ui, half: f32) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+        let asset = app.session.active().and_then(|st| {
+            let g = st.selection.items.first().and_then(|id| st.doc.item(*id)).and_then(|it| it.graphic())?;
+            st.doc.assets.get(&g.asset).map(|a| (a.id, a.link.clone(), a.storage == designcraft_doc::Storage::Linked))
+        });
+        let link = asset.as_ref().and_then(|(_, l, _)| l.clone()).filter(|l| !l.is_empty());
+        // Edit Original and Reveal need the system's opener: a browser won't open file:// URLs, so the web build greys
+        // them out.
+        let can_open = link.is_some() && app.services.open_path.is_some();
+        let h = widgets::BUTTON_H;
+        let mut clicked = [false; 4];
+        let b = block(ui, h);
+        clicked[0] = action(ui, sub(b, 0.0, 0.0, half, h), "import-file", &tr("Import File")).clicked();
+        ui.add_enabled_ui(link.is_some() && asset.as_ref().is_some_and(|a| a.2), |ui| {
+            clicked[1] = action(ui, sub(b, half + 10.0, 0.0, half, h), "embed", &tr("Embed")).clicked();
+        });
+        ui.add_space(4.0);
+        let b = block(ui, h);
+        ui.add_enabled_ui(can_open, |ui| {
+            clicked[2] = action(ui, sub(b, 0.0, 0.0, half, h), "edit-original", &tr("Edit Original")).clicked();
+            clicked[3] = action(ui, sub(b, half + 10.0, 0.0, half, h), "reveal", &tr("Reveal in File Manager")).clicked();
+        });
+        if clicked[0] {
+            // With the frame selected, the file placed replaces the image (File › Place).
+            if let Err(e) = app.pick_and_open("place") {
+                app.status(e);
+            }
+        }
+        if clicked[1]
+            && let Some((id, _, _)) = asset
+        {
+            let _ = app.run("links.embed", json!({"asset": id.0}));
+        }
+        let open = if clicked[2] {
+            Some("links.editOriginal")
+        } else if clicked[3] {
+            Some("links.reveal")
+        } else {
+            None
+        };
+        if let Some(cmd) = open
+            && let Some((id, _, _)) = asset.as_ref()
+            && let Err(e) = app.run(cmd, json!({"asset": id.0}))
+        {
+            app.status(e);
+        }
     }
 
     /// The Arrange menu hung from `opener`.
@@ -1094,6 +1371,10 @@ pub(super) mod framework {
         let full = full_width(ui);
         let half = (full - 10.0) / 2.0;
         let h = widgets::BUTTON_H;
+        if i.is_graphic && i.count == 1 {
+            image_actions(app, ui, half);
+            return;
+        }
         if i.is_text {
             let b = block(ui, h);
             let convert = action(ui, sub(b, 0.0, 0.0, half, h), "convert-shape", &tr("Convert Shape"));

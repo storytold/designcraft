@@ -136,8 +136,8 @@ pub(super) fn adjust_layout_assigned(
 }
 
 /// Layout Adjustment after `Document::repaginate()`, using repagination-shifted boxes for items
-/// (already translated to their new page origins) and unshifted boxes for guides (still in old
-/// spread coordinates).
+/// (already translated to their new page origins) and unshifted boxes for guides (which
+/// `adjust_guides` takes back to where they were before their page moved).
 pub(super) fn adjust_layout_repaginated(
     d: &mut designcraft_doc::Document,
     item_before: &[PageBox],
@@ -283,18 +283,39 @@ fn adjust_guides(
     let spread_refs: Vec<designcraft_doc::SpreadRef> = d.spread_refs().collect();
     for r in spread_refs {
         let Some(sp) = d.spread_mut(r) else { continue };
+        let sibling_ids: Vec<designcraft_doc::PageId> = sp.pages.iter().map(|p| p.id).collect();
         for pg in &mut sp.pages {
             let pg_pair = valid_pair(pg.id);
             let old_pages = before_by_id.get(&pg.id).and_then(|old| by_spread.get(&old.spread));
+            // Relayout and repagination already carried the vertical guides along (`Page::move_to`,
+            // `Spread::relayout`); the rules below start from where they were in `before`. A page
+            // guide went with its own page, a spread guide with the page it lay over.
+            let carried = before_by_id.get(&pg.id).map_or(0.0, |old| pg.x - old.bounds.x0);
             for g in &mut pg.guides {
-                if !g.position.is_finite() {
+                let vertical = g.orientation == designcraft_doc::Orientation::Vertical;
+                let was = if !vertical {
+                    g.position
+                } else if g.spread {
+                    // The page it lay over is the one (this spread's pages, the storing page first)
+                    // that, taken back by its own shift, still has the guide over it.
+                    std::iter::once(pg.id)
+                        .chain(sibling_ids.iter().copied().filter(|id| *id != pg.id))
+                        .find_map(|id| {
+                            let (o, n) = (before_by_id.get(&id)?, after_by_id.get(&id)?);
+                            let w = g.position - (n.bounds.x0 - o.bounds.x0);
+                            (page_for_x(old_pages?, w)?.id == id).then_some(w)
+                        })
+                        .unwrap_or(g.position - carried)
+                } else {
+                    g.position - carried
+                };
+                if !was.is_finite() {
                     continue;
                 }
-                let vertical = g.orientation == designcraft_doc::Orientation::Vertical;
-                let owner = if g.spread && vertical { old_pages.and_then(|pages| page_for_x(pages, g.position)).map(|p| p.id) } else { Some(pg.id) };
+                let owner = if g.spread && vertical { old_pages.and_then(|pages| page_for_x(pages, was)).map(|p| p.id) } else { Some(pg.id) };
                 if !locked_ok && (g.locked || g.layer.is_some_and(|l| locked_guide_layers.contains(&l))) {
                     if let Some((dx, dy)) = owner.and_then(page_shift) {
-                        let next = g.position + if vertical { dx } else { dy };
+                        let next = was + if vertical { dx } else { dy };
                         if next.is_finite() {
                             g.position = next;
                         }
@@ -302,10 +323,20 @@ fn adjust_guides(
                     continue;
                 }
                 let pair = if g.spread && vertical { owner.and_then(valid_pair) } else { pg_pair };
-                let Some((om, nm)) = pair else { continue };
+                let Some((om, nm)) = pair else {
+                    // A spread guide belongs to the page it was over, not the page that stores it:
+                    // it goes where that page went, not where the storing page carried it.
+                    if g.spread && vertical {
+                        let next = was + owner.and_then(page_shift).map_or(0.0, |(dx, _)| dx);
+                        if next.is_finite() {
+                            g.position = next;
+                        }
+                    }
+                    continue;
+                };
                 let next = match g.orientation {
-                    designcraft_doc::Orientation::Vertical => nm.x0 + (nm.width() / om.width()) * (g.position - om.x0),
-                    designcraft_doc::Orientation::Horizontal => nm.y0 + (nm.height() / om.height()) * (g.position - om.y0),
+                    designcraft_doc::Orientation::Vertical => nm.x0 + (nm.width() / om.width()) * (was - om.x0),
+                    designcraft_doc::Orientation::Horizontal => nm.y0 + (nm.height() / om.height()) * (was - om.y0),
                 };
                 if next.is_finite() {
                     g.position = next;
@@ -1930,6 +1961,49 @@ mod adjust_tests {
         assert!((cb.x0 - page.x0 - (800.0 - 612.0)).abs() < 1e-6 && (cb.width() - 100.0).abs() < 1e-6, "locked group child too: {cb:?}");
         let g = d.spreads[1].pages[1].guides[0].position;
         assert!((g - page.x0 - (800.0 - 612.0)).abs() < 1e-6, "locked guide too: {g}");
+    }
+
+    #[test]
+    fn adjust_layout_keeps_guides_on_their_page_when_renumbering_moves_it_across_the_spine() {
+        for (locked, resize) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792, "margins": 36})).unwrap();
+            // Pages 2 and 3 face each other: page 3 is the right page, from 612.
+            s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800})).unwrap();
+            s.edit(|d, _| {
+                std::sync::Arc::make_mut(&mut d.spreads[1]).pages[1].guides[0].locked = locked;
+                Ok(())
+            })
+            .unwrap();
+            // Starting at 2 makes page 3 a left page that opens its own spread.
+            let mut setup = json!({"startPage": 2, "adjustLayout": true});
+            if resize {
+                setup["width"] = json!(1224);
+            }
+            s.execute("layout.documentSetup", &setup).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let page = d.page(2).unwrap();
+            assert_eq!(page.x, 0.0, "page 3 moved to the start of its spread");
+            let offset = page.guides[0].position - page.x;
+            // A locked guide keeps its 188 pt from the page edge; another follows the margin box when the page grows.
+            let want = if locked || !resize { 188.0 } else { 36.0 + (1224.0 - 72.0) / (612.0 - 72.0) * (188.0 - 36.0) };
+            assert!((offset - want).abs() < 1e-6, "locked {locked}, resized {resize}: guide {offset} pt into the page, wanted {want}");
+        }
+    }
+
+    #[test]
+    fn adjust_layout_keeps_an_unlocked_spread_guide_without_margin_change_where_it_was() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("layout.documentSetup", &json!({"binding": "rightToLeft"})).unwrap();
+        // No page: the guide is stored on the spread's first page, the right one, from 612.
+        s.execute("guide.add", &json!({"spread": 1, "orientation": "vertical", "position": 100, "spreadGuide": true})).unwrap();
+        let stored = s.doc().unwrap().doc.spreads[1].pages.iter().position(|p| !p.guides.is_empty()).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads[1].pages[stored].x, 612.0);
+        s.execute("layout.documentSetup", &json!({"facingPages": false, "adjustLayout": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let g: Vec<f64> = d.spreads.iter().flat_map(|sp| sp.pages.iter().flat_map(|p| p.guides.iter().map(|g| g.position))).collect();
+        assert_eq!(g, [100.0], "the guide stays 100 pt from the spread's left edge");
     }
 
     #[test]

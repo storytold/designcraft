@@ -1018,7 +1018,7 @@ fn assert_fixture_items(d: &Document) {
 }
 
 /// Hand-written inset encodings, independent of the exporter's four-item list.
-fn inset_fixture(preference: &str, object_styles: &str) -> Document {
+fn inset_fixture_zip(preference: &str, object_styles: &str) -> Vec<u8> {
     let designmap = format!(
         r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
           <RootObjectStyleGroup Self="ro">{object_styles}</RootObjectStyleGroup>
@@ -1039,7 +1039,11 @@ fn inset_fixture(preference: &str, object_styles: &str) -> Document {
           </Spread>
         </idPkg:Spread>"#
     );
-    import_idml(&zip_files(&[("designmap.xml", &designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap()
+    zip_files(&[("designmap.xml", &designmap), ("Spreads/Spread_s.xml", &spread)])
+}
+
+fn inset_fixture(preference: &str, object_styles: &str) -> Document {
+    import_idml(&inset_fixture_zip(preference, object_styles)).unwrap()
 }
 
 fn frame_inset(d: &Document) -> [f64; 4] {
@@ -1976,7 +1980,7 @@ fn round_trips_page_item_and_text_hyperlinks() {
         ("Plate", S::Text { story: sid, start: at, end: at + "the plate".len() }, D::Page(1)),
     ] {
         let id = d.alloc();
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest });
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest, visible: false });
     }
     d.check().unwrap();
 
@@ -2015,6 +2019,29 @@ fn round_trips_page_item_and_text_hyperlinks() {
     assert!(repeated.is_empty(), "no Self is written twice, but these are: {repeated:?}");
     assert_eq!(text.matches("<HyperlinkPageItemSource").count(), 3, "one per link on the frame: {text}");
     assert_eq!(text.matches("<HyperlinkPageDestination").count(), 1, "one for the page, not one per link to it: {text}");
+
+    // `Visible="true"` has InDesign draw a box round the link, and none of these links asked for one.
+    let tags: Vec<&str> = text.split("<Hyperlink ").skip(1).filter_map(|t| t.split('>').next()).collect();
+    assert!(!tags.is_empty() && tags.iter().all(|t| t.contains(r#"Visible="false""#)), "{tags:?}");
+}
+
+/// `Visible="true"` has InDesign draw a box round a link. A file's own choice is kept, and a
+/// link that never asked for the box does not get one.
+#[test]
+fn hyperlink_visibility_survives_the_round_trip() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest as D, HyperlinkSource as S};
+    let mut d = Document::new(&NewDocument::default());
+    let photo = designcraft_doc::ItemId(d.alloc());
+    let frame = designcraft_doc::Item::new(photo, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 200.0, 120.0)));
+    d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
+    for (name, visible) in [("Boxed", true), ("Plain", false)] {
+        let id = d.alloc();
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest: D::Url("https://example.com".into()), visible });
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let mut got: Vec<(&str, bool)> = back.hyperlinks.iter().map(|h| (h.name.as_str(), h.visible)).collect();
+    got.sort_unstable();
+    assert_eq!(got, [("Boxed", true), ("Plain", false)]);
 }
 
 /// A link to an anchor whose text has been deleted names no element, so writing it put a
@@ -2036,7 +2063,7 @@ fn a_link_to_an_anchor_the_document_no_longer_has_is_not_written() {
     // An anchor id the document has never had, alongside a link that is fine.
     for (name, dest) in [("Dangling", D::Anchor(999_999)), ("Fine", D::Page(1))] {
         let id = d.alloc();
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest });
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest, visible: false });
     }
     assert!(d.find_anchor(999_999).is_none(), "the document really has no such anchor");
     d.check().unwrap();
@@ -2073,6 +2100,7 @@ fn a_hyperlink_across_a_paragraph_is_written_as_one_source_per_paragraph() {
         name: "Across".into(),
         source: S::Text { story: sid, start, end },
         dest: D::Url("https://example.com/".into()),
+        visible: false,
     });
     d.check().unwrap();
 
@@ -2184,6 +2212,34 @@ fn round_trips_index_references() {
     // on topics rather than in text, come back at the story start).
     assert_eq!(s.text.replace(designcraft_doc::INDEX_MARK, ""), "Kerning adjusts pairs.\nMore.");
     assert!(s.text.starts_with(&format!("{0}{0}Ke{0}rning", designcraft_doc::INDEX_MARK)), "{:?}", s.text);
+}
+
+/// A literal private-use character in a story's text is not one of our marks: read as one, it takes
+/// the entry of the real mark that follows it.
+#[test]
+fn literal_marker_characters_are_left_out_of_story_text() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Alpha beta.", ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().insert_index_ref(6, designcraft_doc::IndexRef { topics: vec!["Beta".into()], ..Default::default() });
+    let clean = export_idml(&d);
+    let name = zip::ZipArchive::new(std::io::Cursor::new(&clean))
+        .unwrap()
+        .file_names()
+        .filter_map(|n| n.ok())
+        .find(|n| n.starts_with("Stories/"))
+        .unwrap()
+        .to_string();
+    let literal = rewrite_part(&clean, &name, |t| t.replace("Alpha ", "Al\u{E00D}ph\u{E00E}a "));
+    let want = import_idml_report(&clean, &|_| None).unwrap();
+    let got = import_idml_report(&literal, &|_| None).unwrap();
+    got.document.check().unwrap();
+    let story = |d: &Document| d.stories.values().next().unwrap().clone();
+    let (want_story, got_story) = (story(&want.document), story(&got.document));
+    assert_eq!(got_story.text, want_story.text);
+    assert_eq!(got_story.index_refs, want_story.index_refs);
+    assert!(got_story.objects.is_empty());
+    assert!(got.warnings.len() > want.warnings.len(), "{:?}", got.warnings);
 }
 
 #[test]
@@ -4474,6 +4530,22 @@ fn assert_ruby_round_trip(d: &Document, back: &Document) {
     );
 }
 
+/// A ruby tint is written as the percentage it is, as the other text tints are: 0.85 widened to
+/// f64 before scaling came out as 85.000002384.
+#[test]
+fn ruby_tints_export_without_float_noise() {
+    let mut d = ruby_round_trip_document();
+    let sid = *d.stories.iter().find(|(_, s)| s.text.contains("漢字")).unwrap().0;
+    d.story_mut(sid).unwrap().format_chars(0.."漢字".len(), |f| {
+        f.over.ruby_fill_tint = Some(Some(0.85));
+        f.over.ruby_stroke_tint = Some(Some(0.4));
+    });
+    let stories = zip_text(&export_idml(&d), "Stories/");
+    assert!(stories.contains(r#"RubyTint="85""#) && stories.contains(r#"RubyStrokeTint="40""#), "{stories}");
+    let back = import_idml_with(&export_idml(&d), &|_| None).unwrap();
+    assert_ruby_round_trip(&d, &back);
+}
+
 /// A file's tab list is sanitized as the Tabs commands check theirs: a hostile one imports
 /// within the limits instead of failing the import.
 #[test]
@@ -4699,8 +4771,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LeftSide, designcraft_doc::ContourType::BoundingBox)
     );
-    // Every side and contour type survives export and import (detected edges included, which
-    // composition follows as the frame's path).
+    // The IDML round trip preserves the wrap side and the Detect Edges contour type.
     d.item_mut(id).unwrap().wrap.side = designcraft_doc::WrapSide::AwayFromSpine;
     d.item_mut(id).unwrap().wrap.contour = designcraft_doc::ContourType::DetectEdges;
     let back = import_idml(&export_idml(&d)).unwrap();
@@ -4708,7 +4779,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
     assert_eq!((w.side, w.contour), (designcraft_doc::WrapSide::AwayFromSpine, designcraft_doc::ContourType::DetectEdges));
 }
 
-fn feather_fixture(transparency: &str) -> Document {
+fn feather_fixture_zip(transparency: &str) -> Vec<u8> {
     let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
           <idPkg:Spread src="Spreads/Spread_s.xml"/>
         </Document>"#;
@@ -4733,7 +4804,11 @@ fn feather_fixture(transparency: &str) -> Document {
         rect("a", transparency),
         rect("b", "")
     );
-    import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap()
+    zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])
+}
+
+fn feather_fixture(transparency: &str) -> Document {
+    import_idml(&feather_fixture_zip(transparency)).unwrap()
 }
 
 #[test]
@@ -4796,6 +4871,280 @@ fn gradient_and_directional_feathers_round_trip() {
     let back = import_idml(&export_idml(&d)).unwrap();
     let effects: Vec<_> = back.spreads[0].items.iter().map(|i| i.effects.clone()).collect();
     assert_eq!(effects, [linear, radial, designcraft_doc::Effects::default()]);
+}
+
+#[test]
+fn drop_shadow_without_blend_mode_keeps_normal_for_legacy_exports_and_multiply_for_indesign() {
+    use designcraft_color::BlendMode;
+    use designcraft_doc::{DropShadow, Effects, Item, ItemId, ObjectStyle};
+    use std::io::Read;
+
+    // 1. Legacy DesignCraft export: real export_idml package with DropShadowSetting/@BlendMode
+    // stripped (as earlier DesignCraft versions wrote it, with DesignCraft's metadata.xml lacking
+    // xmp:CreatorTool). Reopening must keep Normal so existing documents do not change appearance.
+    let mut doc = Document::new(&NewDocument::default());
+    let lid = doc.default_layer();
+    let shadow = Effects { drop_shadow: DropShadow { on: true, size: 6.0, ..Default::default() }, ..Default::default() };
+    doc.styles_mut().object.push(ObjectStyle { name: "LegacyShadow".into(), effects: Some(shadow.clone()), ..Default::default() });
+    let mut it = Item::new(ItemId(doc.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 100.0)));
+    it.effects = shadow;
+    doc.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let exported = export_idml(&doc);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&exported)).unwrap();
+    let mut stripped_parts: Vec<(String, String)> = Vec::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        if name == "mimetype" {
+            continue;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        let text = text.replace(r#" BlendMode="Multiply""#, "").replace(r#" BlendMode="Normal""#, "");
+        stripped_parts.push((name, text));
+    }
+    let refs: Vec<(&str, &str)> = stripped_parts.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let legacy = import_idml(&zip_files(&refs)).unwrap();
+    assert_eq!(legacy.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft item drop shadow stays Normal");
+    let legacy_style = legacy.styles.object.iter().find(|s| s.name == "LegacyShadow").unwrap().effects.as_ref().unwrap();
+    assert_eq!(legacy_style.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft style drop shadow stays Normal");
+    // Re-saving makes Normal explicit and keeps it on reopen.
+    let legacy_reopened = import_idml(&export_idml(&legacy)).unwrap();
+    assert_eq!(legacy_reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal);
+
+    // 2. InDesign file omitting DropShadowSetting/@BlendMode (both element and attribute forms of
+    // xmp:CreatorTool): defaults to Multiply on items and object styles, while explicit Normal is
+    // still honored and Multiply survives re-export + reopen.
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Styles src="Resources/Styles.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <RootObjectStyleGroup Self="ro">
+            <ObjectStyle Self="ObjectStyle/InDesignShadow" Name="InDesignShadow">
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+              <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+            </ObjectStyle>
+          </RootObjectStyleGroup>
+        </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            <Rectangle Self="a" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+            </Rectangle>
+            <Rectangle Self="b" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4" BlendMode="Normal"/></TransparencySetting>
+            </Rectangle>
+          </Spread>
+        </idPkg:Spread>"#;
+    for xmp in [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:CreatorTool>Adobe InDesign 20.5 (Macintosh)</xmp:CreatorTool></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Adobe InDesign 20.5 (Windows)"/></rdf:RDF></x:xmpmeta>"#,
+    ] {
+        let indd = import_idml(&zip_files(&[
+            ("designmap.xml", designmap),
+            ("META-INF/metadata.xml", xmp),
+            ("Resources/Styles.xml", styles),
+            ("Spreads/Spread_s.xml", spread),
+        ]))
+        .unwrap();
+        assert_eq!(indd.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply, "InDesign omits its default Multiply");
+        assert_eq!(indd.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal, "explicit Normal overrides InDesign default");
+        let style = indd.styles.object.iter().find(|s| s.name == "InDesignShadow").unwrap().effects.as_ref().unwrap();
+        assert_eq!(style.drop_shadow.mode, BlendMode::Multiply, "InDesign object style omits its default Multiply");
+        let reopened = import_idml(&export_idml(&indd)).unwrap();
+        assert_eq!(reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply);
+        assert_eq!(reopened.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal);
+    }
+}
+
+#[test]
+fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
+    // Each setting as InDesign writes it: only the values that differ from its defaults.
+    let d = feather_fixture(
+        r#"<TransparencySetting>
+             <InnerShadowSetting Applied="true" Size="8" Distance="7"/>
+             <OuterGlowSetting Applied="true" EffectColor="n" Spread="43" Size="22.677"/>
+             <InnerGlowSetting Applied="true" Size="15" Spread="25" Source="CenterSourced"/>
+             <BevelAndEmbossSetting Applied="true" Size="10"/>
+             <SatinSetting Applied="true" Size="15"/>
+           </TransparencySetting>"#,
+    );
+    let fx = &d.spreads[0].items[0].effects;
+    let def = designcraft_doc::Effects::default();
+    assert!(fx.inner_shadow.on && fx.outer_glow.on && fx.inner_glow.on && fx.bevel.on && fx.satin.on, "{fx:?}");
+    assert!(fx.outer_glow.size > def.outer_glow.size && fx.outer_glow.spread > def.outer_glow.spread, "{:?}", fx.outer_glow);
+    assert_eq!(fx.outer_glow.color, def.outer_glow.color);
+    assert_eq!(fx.inner_glow.choke, 25.0);
+    assert!(fx.inner_glow.center);
+    assert!(fx.inner_shadow.size > def.inner_shadow.size && fx.satin.size > def.satin.size && fx.bevel.size > def.bevel.size);
+    // What the file leaves out takes the defaults.
+    assert_eq!((fx.inner_shadow.mode, fx.outer_glow.mode, &fx.satin.color), (def.inner_shadow.mode, def.outer_glow.mode, &def.satin.color));
+    assert_eq!(d.spreads[0].items[1].effects, def);
+
+    let off =
+        feather_fixture(r#"<TransparencySetting><SatinSetting Applied="false" Size="15"/><OuterGlowSetting Applied="false"/></TransparencySetting>"#);
+    assert_eq!(off.spreads[0].items[0].effects, def);
+
+    let rep = import_idml_report(
+        &feather_fixture_zip(r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="Emboss" Size="10"/></TransparencySetting>"#),
+        &|_| None,
+    )
+    .unwrap();
+    assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+    assert!(rep.warnings.iter().any(|w| w.contains("Emboss") && w.contains("Bevel")), "{:?}", rep.warnings);
+
+    // A satin blend mode or outer glow technique the model can't keep is reported, not dropped silently.
+    let warnings = |satin: &str, glow: &str| {
+        let t = format!(
+            r#"<TransparencySetting><OuterGlowSetting Applied="true" Technique="{glow}"/><SatinSetting Applied="true" BlendMode="{satin}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        let fx = &rep.document.spreads[0].items[0].effects;
+        assert!(fx.outer_glow.on && fx.satin.on, "{fx:?}");
+        rep.warnings
+    };
+    let w = warnings("Screen", "Precise");
+    assert!(w.iter().any(|w| w.contains("Satin") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Outer Glow") && w.contains("Precise")), "{w:?}");
+    let w = warnings("Multiply", "Softer");
+    assert!(!w.iter().any(|w| w.contains("Satin") || w.contains("Outer Glow")), "{w:?}");
+
+    // Non-default Bevel highlight/shadow blend modes and nonzero Soften warn; defaults do not.
+    let bevel_warnings = |hi: &str, sh: &str, soften: &str| {
+        let t = format!(
+            r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="InnerBevel" HighlightBlendMode="{hi}" ShadowBlendMode="{sh}" Soften="{soften}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+        rep.warnings
+    };
+    let w = bevel_warnings("Multiply", "Screen", "4");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("highlight") && w.contains("Multiply")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("shadow") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("soften")), "{w:?}");
+    let w = bevel_warnings("Screen", "Multiply", "0");
+    assert!(!w.iter().any(|w| w.contains("Bevel")), "{w:?}");
+}
+
+#[test]
+fn shadows_glows_bevel_and_satin_round_trip() {
+    use designcraft_doc::{Bevel, GlowTechnique, InnerGlow, InnerShadow, Item, ItemId, OuterGlow, Satin};
+    let mut d = Document::new(&NewDocument::default());
+    d.settings.global_light = 45.0;
+    let lid = d.default_layer();
+    let effects = designcraft_doc::Effects {
+        inner_shadow: InnerShadow { on: true, distance: 3.0, size: 8.0, choke: 20.0, angle: 120.0, global_light: true, ..Default::default() },
+        outer_glow: OuterGlow { on: true, size: 22.5, spread: 43.0, opacity: 0.5, ..Default::default() },
+        inner_glow: InnerGlow { on: true, size: 15.0, choke: 25.0, center: true, technique: GlowTechnique::Precise, ..Default::default() },
+        bevel: Bevel { on: true, size: 10.0, depth: 250.0, angle: 120.0, global_light: true, ..Default::default() },
+        satin: Satin { on: true, size: 15.0, invert: true, ..Default::default() },
+        ..Default::default()
+    };
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 140.0, 120.0)));
+    it.effects = effects.clone();
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let mut expected = effects;
+    expected.inner_shadow.angle = 45.0;
+    expected.inner_shadow.global_light = false;
+    expected.bevel.angle = 45.0;
+    expected.bevel.global_light = false;
+    assert_eq!(back.spreads[0].items[0].effects, expected);
+}
+
+#[test]
+fn imports_global_light_for_inner_shadow_and_bevel() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Preferences src="Resources/Preferences.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let prefs = r#"<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <TransparencyPreference BlendingSpace="RGB" GlobalLightAngle="45"/>
+        </idPkg:Preferences>"#;
+    let rect = |id: &str, inner: &str| {
+        format!(
+            r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting>{inner}</TransparencySetting>
+            </Rectangle>"#
+        )
+    };
+    let spread = format!(
+        r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            {}{}{}
+          </Spread>
+        </idPkg:Spread>"#,
+        rect(
+            "global",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="true" Angle="120"/>"#,
+        ),
+        rect(
+            "local",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="false" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="false" Angle="35"/>"#,
+        ),
+        rect(
+            "default_flag",
+            r#"<InnerShadowSetting Applied="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" Angle="120"/>"#,
+        ),
+    );
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Preferences.xml", prefs), ("Spreads/Spread_s.xml", &spread)]);
+    let d = import_idml(&zip).unwrap();
+    assert_eq!(d.settings.global_light, 45.0);
+    let global_fx = &d.spreads[0].items[0].effects;
+    assert_eq!(global_fx.inner_shadow.angle, 45.0);
+    assert!(!global_fx.inner_shadow.global_light);
+    assert_eq!(global_fx.bevel.angle, 45.0);
+    assert!(!global_fx.bevel.global_light);
+    let local_fx = &d.spreads[0].items[1].effects;
+    assert_eq!(local_fx.inner_shadow.angle, 120.0);
+    assert!(!local_fx.inner_shadow.global_light);
+    assert_eq!(local_fx.bevel.angle, 35.0);
+    assert!(!local_fx.bevel.global_light);
+    let default_fx = &d.spreads[0].items[2].effects;
+    assert_eq!(default_fx.inner_shadow.angle, 120.0);
+    assert_eq!(default_fx.bevel.angle, 45.0);
+    assert!(!default_fx.bevel.global_light);
+}
+
+#[test]
+fn object_style_warns_when_five_effects_are_dropped() {
+    use designcraft_doc::{Effects, ObjectStyle, OuterGlow};
+    let styles = r#"
+      <ObjectStyle Self="ObjectStyle/Enabled" Name="Enabled">
+        <TransparencySetting><InnerShadowSetting Applied="true" Size="8"/></TransparencySetting>
+        <ObjectStyleObjectEffectsCategorySettings EnableInnerShadow="true"/>
+      </ObjectStyle>
+      <ObjectStyle Self="ObjectStyle/Disabled" Name="Disabled">
+        <TransparencySetting><InnerShadowSetting Applied="true" Size="8"/></TransparencySetting>
+        <ObjectStyleObjectEffectsCategorySettings EnableInnerShadow="false"/>
+      </ObjectStyle>"#;
+    let rep = import_idml_report(&inset_fixture_zip("", styles), &|_| None).unwrap();
+    assert!(rep.warnings.iter().any(|w| w.contains("Enabled") && w.contains("Inner Shadow")), "{:?}", rep.warnings);
+    assert!(!rep.warnings.iter().any(|w| w.contains("Disabled")), "{:?}", rep.warnings);
+
+    let mut d = Document::new(&NewDocument::default());
+    let effects = Effects { outer_glow: OuterGlow { on: true, ..Default::default() }, ..Default::default() };
+    d.styles_mut().object.push(ObjectStyle { name: "GlowStyle".into(), effects: Some(effects), ..Default::default() });
+    let (_, export_warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(export_warnings.iter().any(|w| w.contains("GlowStyle") && w.contains("Outer Glow")), "{export_warnings:?}");
 }
 
 /// One single-column text frame at (0, 0)-(300, 200) on page 1, beside a 100 pt wide rectangle
@@ -6387,12 +6736,40 @@ const TOC_STORY: &str = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeIn
 #[test]
 fn toc_style_entries_read_id_prefixed_separators_and_styles() {
     let d = import_idml(&fixture_with_table_styles(TOC_STYLES, TOC_STORY)).unwrap();
-    let toc = d.toc.as_ref().expect("the story's TOC style is imported");
+    let toc = d.tocs.first().expect("the story's TOC style is imported");
     let entry = toc.entries.iter().find(|e| e.style == "Heading 1").unwrap();
     assert_eq!(entry.separator.as_deref(), Some("\u{E006}"), "right-indent tabs must not become ordinary tab stops");
     assert_eq!(entry.entry_style.as_deref(), Some("TOC/TOC body text"));
     assert_eq!(entry.page_number_style.as_deref(), Some("TOC Page Number"));
     assert_eq!(toc.title_style.as_deref(), Some("TOC/TOC Header"));
+}
+
+/// Older exports wrote the one table's own TOC style as `TOCStyle/Table of Contents`, unlabelled: it
+/// stays the table's settings, not a saved style.
+#[test]
+fn toc_style_of_older_exports_is_not_a_saved_style() {
+    let styles = TOC_STYLES
+        .replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents")
+        .replace(r#"Name="$ID/DefaultTOCStyleName""#, r#"Name="Table of Contents""#);
+    let story = TOC_STORY.replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents");
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    assert!(d.toc_styles.is_empty());
+    assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [None]);
+}
+
+/// A TOC style another program saved under the name "Table of Contents" has the id older exports
+/// used, but with the default style beside it it is a saved style the table was made from.
+#[test]
+fn toc_style_named_table_of_contents_beside_the_default_is_a_saved_style() {
+    let own = TOC_STYLES
+        .replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents")
+        .replace(r#"Name="$ID/DefaultTOCStyleName""#, r#"Name="Table of Contents""#);
+    let own = own.split_once("<TOCStyle ").unwrap().1.replace("</idPkg:Styles>", "");
+    let styles = TOC_STYLES.replace("</idPkg:Styles>", &format!("<TOCStyle {own}</idPkg:Styles>"));
+    let story = TOC_STORY.replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents");
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    assert_eq!(d.toc_styles.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Table of Contents"]);
+    assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [Some("Table of Contents")]);
 }
 
 #[test]
@@ -6414,7 +6791,7 @@ fn toc_style_entries_fall_back_on_malformed_and_unsupported_values() {
         .replace(r#"TitleStyle="ParagraphStyle/TOC%3aTOC Header""#, r#"TitleStyle="ParagraphStyle/Missing""#);
     let d = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
     d.check().unwrap();
-    let toc = d.toc.as_ref().expect("the TOC style is still imported");
+    let toc = d.tocs.first().expect("the TOC style is still imported");
     assert_eq!(toc.title_style, None, "a title style the document lacks is dropped");
     assert_eq!(toc.entries.len(), 3, "an entry without a style name is skipped: {:?}", toc.entries);
     let e1 = &toc.entries[0];
@@ -6450,7 +6827,7 @@ fn toc_style_references_in_indented_properties_resolve() {
     <",
         );
     let d = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
-    let entry = d.toc.as_ref().unwrap().entries.iter().find(|e| e.style == "Heading 1").unwrap();
+    let entry = d.tocs[0].entries.iter().find(|e| e.style == "Heading 1").unwrap();
     assert_eq!(entry.entry_style.as_deref(), Some("TOC/TOC body text"));
     assert_eq!(entry.page_number_style.as_deref(), Some("TOC Page Number"));
 }
@@ -6921,5 +7298,38 @@ fn anchored_text_frames_with_unknown_stories_import_with_empty_ones() {
         let shown = d.story(frame.text_frame().unwrap().story).unwrap();
         assert!(shown.text.is_empty(), "{attrs}");
         assert_eq!(shown.frames, vec![frame.id], "{attrs}");
+    }
+}
+
+#[test]
+fn hyperlink_visible_accepts_both_spellings_of_true() {
+    use crate::import::xsd_true;
+    assert!(xsd_true(Some("true")) && xsd_true(Some("1")) && xsd_true(Some(" 1 ")) && xsd_true(Some("true\n")));
+    assert!(!xsd_true(Some("false")) && !xsd_true(Some("0")) && !xsd_true(None));
+}
+
+#[test]
+fn toc_import_retains_book_preference_without_activating_book_scope() {
+    use designcraft_doc::TocScope;
+    for preference in [None, Some(false), Some(true)] {
+        let attribute = preference.map_or(String::new(), |value| format!(" IncludeBookDocuments=\"{value}\""));
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle{attribute} Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        let toc = &doc.tocs[0];
+        assert_eq!(toc.scope, TocScope::CurrentDocument);
+        assert_eq!(toc.idml_include_book_documents, preference);
+        let exported = export_idml(&doc);
+        let back = import_idml(&exported).unwrap();
+        assert_eq!(back.tocs[0].scope, TocScope::CurrentDocument);
+        assert_eq!(back.tocs[0].idml_include_book_documents, Some(preference.unwrap_or(false)));
+    }
+}
+
+#[test]
+fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
+    for (written, expected) in [("1", true), ("0", false)] {
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle IncludeBookDocuments=\"{written}\" Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
 }

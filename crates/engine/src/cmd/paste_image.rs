@@ -13,11 +13,14 @@ const ID: &str = "edit.pasteImage";
 /// The most pixels a pasted image may have (8,000 × 8,000).
 pub const MAX_PASTED_PIXELS: u64 = 64_000_000;
 
-/// The largest pasted image file, in bytes.
-const MAX_PASTED_BYTES: usize = 256 << 20;
+/// The largest pasted image, PDF or EPS file, in bytes.
+pub const MAX_PASTED_BYTES: usize = 256 << 20;
 
 /// The extensions a pasted image's name may end in.
 pub const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp"];
+
+/// The extensions a pasted vector graphic's name may end in (a PDF page or an EPS).
+pub const VECTOR_EXTENSIONS: [&str; 2] = ["pdf", "eps"];
 
 /// The name a pasted bitmap gets in the Links panel when it comes with none.
 pub const PASTED_IMAGE_NAME: &str = "Pasted image.png";
@@ -28,7 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Paste Image",
         [],
         None,
-        "{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP) as base64, name?: its name in the Links panel ending in an image extension (default \"Pasted image.png\"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width",
+        "{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP) or a PDF or EPS as base64, name?: its name in the Links panel ending in an image extension (.pdf or .eps for a PDF or EPS; default \"Pasted image.png\"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width",
         has_doc,
         paste_image
     )]
@@ -70,6 +73,12 @@ pub fn pasted_png(width: u32, height: u32, rgba: Vec<u8>) -> std::result::Result
     designcraft_images::png_from_rgba(width, height, rgba).ok_or_else(|| "the image on the clipboard can't be stored".to_string())
 }
 
+/// Whether [`edit.pasteImage`](specs) can place `bytes` as a vector graphic: a PDF or an EPS whose
+/// page size it reads. A clipboard read uses it to take the bitmap beside a PDF or EPS it can't.
+pub fn is_readable_vector(bytes: &[u8]) -> bool {
+    (designcraft_images::is_pdf(bytes) || designcraft_images::is_eps(bytes)) && designcraft_render::natural_size(bytes, 0).is_some()
+}
+
 /// An image file's pixels: (width, height, unpremultiplied RGBA). `None` when it is not a raster
 /// DesignCraft reads or has more pixels than [`MAX_PASTED_PIXELS`].
 pub fn pasted_pixels(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -99,19 +108,36 @@ fn paste_image(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(n)) if !n.trim().is_empty() => n.as_str(),
         Some(_) => return Err(bad(ID, "`name` must be a non-empty string")),
     };
-    // File › Place picks text and layout import by the name's extension: keep it an image's.
+    // File › Place picks text and layout import by the name's extension: keep it a graphic's.
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-        return Err(bad(ID, format!("`name` must end in an image extension ({})", IMAGE_EXTENSIONS.join(", "))));
+    if !IMAGE_EXTENSIONS.contains(&ext.as_str()) && !VECTOR_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(bad(
+            ID,
+            format!(
+                "`name` must end in an image extension ({}) or a vector graphic's ({})",
+                IMAGE_EXTENSIONS.join(", "),
+                VECTOR_EXTENSIONS.join(", ")
+            ),
+        ));
     }
     let bytes = super::base64_decode(b64);
-    let (pw, ph) = raster_size(&bytes).ok_or_else(|| bad(ID, "the clipboard doesn't hold an image DesignCraft can read"))?;
-    check_pasted_size(pw, ph).map_err(|e| bad(ID, e))?;
-    // The header can be whole while the pixels after it are cut off: decode the whole raster so
-    // a damaged image is refused instead of stored.
-    if designcraft_images::decode_rgba(&bytes).is_none() {
-        return Err(bad(ID, "the image on the clipboard is damaged and can't be read"));
+    let vector = designcraft_images::is_pdf(&bytes) || designcraft_images::is_eps(&bytes);
+    if vector != VECTOR_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(bad(ID, "`name`'s extension doesn't match the file's type"));
     }
+    // A raster's pixel size; a PDF page or an EPS has its natural size in points.
+    let (pw, ph) = if vector {
+        (0, 0)
+    } else {
+        let (pw, ph) = raster_size(&bytes).ok_or_else(|| bad(ID, "the clipboard doesn't hold an image DesignCraft can read"))?;
+        check_pasted_size(pw, ph).map_err(|e| bad(ID, e))?;
+        // The header can be whole while the pixels after it are cut off: decode the whole raster so
+        // a damaged image is refused instead of stored.
+        if designcraft_images::decode_rgba(&bytes).is_none() {
+            return Err(bad(ID, "the image on the clipboard is damaged and can't be read"));
+        }
+        (pw, ph)
+    };
     let sr = spread_param(p, ID)?;
     let at = match p.get("at") {
         None | Some(Value::Null) => None,
@@ -140,9 +166,16 @@ fn paste_image(s: &mut Session, p: &Value) -> Result<Value> {
         Some(at) => at,
         None => sp.pages.first().map_or(Point::ZERO, |pg| pg.bounds().center()),
     };
-    // The size File › Place gives it (`designcraft_images::natural_size`): the resolution stored in
-    // the file, or one point per pixel when it stores none, at most 60% of the page width.
-    let (nw, nh) = designcraft_render::natural_size(&bytes, 0).unwrap_or((f64::from(pw), f64::from(ph)));
+    // The size File › Place gives it (`designcraft_render::natural_size`): a PDF page's or an EPS's
+    // size in points, the resolution stored in a raster, or one point per pixel when it stores none,
+    // at most 60% of the page width.
+    let natural = designcraft_render::natural_size(&bytes, 0);
+    let (nw, nh) = match natural {
+        Some(size) => size,
+        None if vector && designcraft_render::pdf_needs_password(&bytes) => return Err(bad(ID, designcraft_render::PASSWORD_PROTECTED)),
+        None if vector => return Err(bad(ID, "the clipboard doesn't hold a graphic DesignCraft can read")),
+        None => (f64::from(pw), f64::from(ph)),
+    };
     let w = nw.min(d.settings.page_width * 0.6);
     let h = nh * w / nw;
     let spread = p.get("spread").cloned().unwrap_or(Value::Null);
@@ -222,6 +255,27 @@ mod tests {
         let w = d.settings.page_width * 0.6;
         assert!((b.width() - w).abs() < 1e-9 && (b.height() - w / 100.0).abs() < 1e-9, "{b:?}");
         assert!((b.center().x - page.center().x).abs() < 1e-9 && (b.center().y - page.center().y).abs() < 1e-9, "{b:?}");
+    }
+
+    /// A one-page PDF of a `w × h` pt page.
+    fn pdf(w: u32, h: u32) -> Vec<u8> {
+        let mut s = doc();
+        s.execute("layout.pageSize", &json!({"pages": [1], "width": w, "height": h})).unwrap();
+        base64_decode(s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap())
+    }
+
+    #[test]
+    fn a_pasted_pdf_is_placed_at_its_page_size_around_the_point() {
+        let mut s = doc();
+        let r = s.execute(ID, &json!({"base64": base64_encode(&pdf(144, 72)), "name": "Pasted graphic.pdf", "at": [300, 400]})).unwrap();
+        let b = s.doc().unwrap().doc.item(ItemId(r["id"].as_u64().unwrap())).unwrap().bounds();
+        assert!(
+            (b.x0 - 228.0).abs() < 1e-6 && (b.y0 - 364.0).abs() < 1e-6 && (b.width() - 144.0).abs() < 1e-6 && (b.height() - 72.0).abs() < 1e-6,
+            "{b:?}"
+        );
+        // The name's extension must say what the bytes are.
+        assert!(s.execute(ID, &json!({"base64": base64_encode(&pdf(144, 72)), "name": "a.png"})).is_err());
+        assert!(s.execute(ID, &json!({"base64": base64_encode(&png(4, 4)), "name": "a.pdf"})).is_err());
     }
 
     /// `png` with a pHYs chunk after IHDR giving `ppm` pixels per meter on both axes.

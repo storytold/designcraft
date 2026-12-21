@@ -129,6 +129,53 @@ fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict
     }
 }
 
+/// Does `story` hold a footnote, in its text or in a table cell?
+fn holds_notes(story: &Story) -> bool {
+    !story.notes.is_empty() || story.tables.values().any(|t| t.cells.iter().any(|c| holds_notes(&c.text)))
+}
+
+/// The paragraph styles of `story`'s own text and its table cells' (not its footnotes').
+fn body_styles(story: &Story, into: &mut std::collections::HashSet<String>) {
+    into.extend(story.paras.iter().map(|p| p.style.clone()));
+    for cell in story.tables.values().flat_map(|t| &t.cells) {
+        body_styles(&cell.text, into);
+    }
+}
+
+/// The first footnote paragraph style that is a footnote style, in `story`'s footnotes and then
+/// its table cells': not [Basic Paragraph], not one of `body`'s, not the file's default (`skip`),
+/// and one the document has.
+fn first_note_style(d: &Document, story: &Story, body: &std::collections::HashSet<String>, skip: Option<&str>) -> Option<String> {
+    use designcraft_doc::story::BASIC_PARAGRAPH;
+    story
+        .notes
+        .iter()
+        .flat_map(|n| &n.text.paras)
+        .map(|p| &p.style)
+        .find(|s| *s != BASIC_PARAGRAPH && !body.contains(*s) && skip != Some(s.as_str()) && d.styles.para(s).is_some())
+        .cloned()
+        .or_else(|| story.tables.values().flat_map(|t| &t.cells).find_map(|c| first_note_style(d, &c.text, body, skip)))
+}
+
+/// The first footnote paragraph with a footnote style, when the document has no footnote
+/// paragraph style set yet (it is [Basic Paragraph]): the Footnote Options use it from then on,
+/// so one style controls the book's footnotes. A document that already has one keeps it, and a
+/// style the imported body text uses (a footnote without a style of its own takes the default
+/// one) is not a footnote style. Nor is the file's default paragraph style (`default_para`, as
+/// placed), which a footnote takes when it names none even if no body paragraph is left in it.
+/// A footnote that names that style itself is skipped too: the file doesn't tell them apart.
+fn adopt_note_style(d: &mut Document, text: &Story, default_para: Option<&str>) {
+    use designcraft_doc::story::BASIC_PARAGRAPH;
+    if d.footnote_options.para_style != BASIC_PARAGRAPH {
+        return;
+    }
+    let mut body = Default::default();
+    body_styles(text, &mut body);
+    if let Some(style) = first_note_style(d, text, &body, default_para) {
+        d.footnote_options.para_style = style;
+    }
+}
+
 /// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting, in the
 /// footnotes and table cells too.
 fn strip(story: &mut Story) {
@@ -286,7 +333,8 @@ fn same_rect(a: Rect, b: Rect) -> bool {
 /// the last frame's page, each with one frame on the live area with the page's columns instead.
 /// Empty frames it made at the end of the thread are removed again; a page it added that holds
 /// only such a frame goes with it. Returns pages added.
-/// Text no page can hold (a table row or inline graphic taller than the column) stays overset.
+/// Text no page can hold (a table row or inline graphic taller than the column, or any text when
+/// the default text frame style leaves the new frames no column with width) stays overset.
 /// A story on a parent spread doesn't autoflow: its frames thread only on that parent. Errors
 /// name `cmd`, the command that autoflows.
 pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str, primary: bool) -> Result<usize> {
@@ -366,7 +414,18 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
-        new_pages.extend(add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?);
+        let first_frame = made.len();
+        let batch_pages = add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?;
+        if !usable_frames(d, sid, at, &made[first_frame..]) {
+            // The default text frame style leaves the new frames no room: take them and their
+            // pages out again and leave the rest overset.
+            for f in made.drain(first_frame..).rev() {
+                d.remove_item(f)?;
+            }
+            d.delete_pages(&(page + 1..=page + pages).collect::<Vec<_>>())?;
+            break;
+        }
+        new_pages.extend(batch_pages);
         added += pages;
     }
     let cs = designcraft_compose::compose_story(d, sid, &Default::default());
@@ -419,6 +478,19 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
     }
     Ok(added)
+}
+
+/// Whether text from `at` on can be set in any of `frames`: one has a text area and a column with
+/// width. A paragraph that spans columns is set across them and their gutters, and a table takes
+/// at least a point of width, so either fits where every column has no width.
+fn usable_frames(d: &Document, sid: StoryId, at: usize, frames: &[designcraft_doc::ItemId]) -> bool {
+    let spans = |p: &ParaFormat| matches!(d.styles.resolve_para(p).0.span_columns, designcraft_doc::SpanColumns::Span(n) if n != 1);
+    let wide = d.story(sid).is_some_and(|st| !st.tables.is_empty() || st.paras.get(st.para_at(at)..).unwrap_or_default().iter().any(spans));
+    let positive = |r: &Rect| r.width() > 0.0 && r.height() > 0.0;
+    designcraft_compose::frame_specs(d, sid)
+        .iter()
+        .filter(|f| frames.contains(&f.id))
+        .any(|f| positive(&f.area) && (wide || f.columns().iter().any(positive)))
 }
 
 /// How autoflow sets the frames of a page.
@@ -515,7 +587,11 @@ pub(super) fn place_text(
         warnings.push("not linked: the file is too large to keep linked".into());
     }
     s.edit(|d, sel| {
+        let had_notes = d.stories.values().any(|st| holds_notes(st));
         add_styles(d, &imp, conflict);
+        if !had_notes {
+            adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
+        }
         let sid = if let Some(t) = caret {
             // Into the text at the insertion point (replacing the selection).
             let story = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
@@ -1009,5 +1085,112 @@ mod pdf_page_tests {
         let r =
             s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleConflicts": "autoRename", "rect": [72, 520, 300, 600]})).unwrap();
         assert_eq!(placed(&s, &r), georgia("Normal_wrd_1"));
+    }
+
+    fn ods_package(files: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            z.start_file("mimetype", stored).unwrap();
+            z.write_all(b"application/vnd.oasis.opendocument.spreadsheet").unwrap();
+            let o = zip::write::SimpleFileOptions::default();
+            for (name, body) in files {
+                z.start_file(*name, o).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn place_ods_creates_table_with_repeats_and_merges_and_rejects_bad_files() {
+        const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0""#;
+        let content = format!(
+            r#"<office:document-content {NS}><office:body><office:spreadsheet>
+              <table:table table:name="Sheet1">
+                <table:table-row>
+                  <table:table-cell table:number-columns-spanned="2" office:value-type="string"><text:p>Q1</text:p></table:table-cell>
+                  <table:covered-table-cell/>
+                </table:table-row>
+                <table:table-row>
+                  <table:table-cell table:number-columns-repeated="2" office:value-type="float" office:value="42"/>
+                </table:table-row>
+              </table:table>
+            </office:spreadsheet></office:body></office:document-content>"#
+        );
+        let bytes = ods_package(&[("content.xml", &content)]);
+        let b64 = crate::cmd::base64_encode(&bytes);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"base64": b64, "name": "budget.ods"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(designcraft_doc::StoryId(r["story"].as_u64().unwrap())).unwrap();
+        let t = st.tables.values().next().expect("placed table");
+        t.check().unwrap();
+        assert_eq!((t.nrows(), t.ncols()), (2, 2));
+        assert_eq!(t.cell(0, 0).unwrap().text.text, "Q1");
+        assert_eq!(t.cell(0, 0).unwrap().col_span, 2);
+        assert_eq!(t.cell(1, 0).unwrap().text.text, "42");
+        assert_eq!(t.cell(1, 1).unwrap().text.text, "42");
+
+        // Malformed `.ods` returns an unreadable-file error rather than falling back to plain text.
+        let bad = crate::cmd::base64_encode(b"not a zip");
+        let bad_err = s.execute("file.place", &json!({"base64": bad, "name": "broken.ods"})).unwrap_err().to_string();
+        assert!(bad_err.contains("can't read the file"), "{bad_err}");
+        assert!(!bad_err.contains("too large"), "{bad_err}");
+
+        // A valid sheet over the reader's cell cap returns a distinct size-limit error, not corrupt.
+        let oversized_content = format!(
+            r#"<office:document-content {NS}><office:body><office:spreadsheet>
+              <table:table table:name="Large">
+                <table:table-row table:number-rows-repeated="401">
+                  <table:table-cell table:number-columns-repeated="1000" office:value-type="float" office:value="1"/>
+                </table:table-row>
+              </table:table>
+            </office:spreadsheet></office:body></office:document-content>"#
+        );
+        let oversized = crate::cmd::base64_encode(&ods_package(&[("content.xml", &oversized_content)]));
+        let limit_err = s.execute("file.place", &json!({"base64": oversized, "name": "large.ods"})).unwrap_err().to_string();
+        assert!(limit_err.contains("too large"), "{limit_err}");
+        assert!(limit_err.contains("smaller sheet"), "{limit_err}");
+        assert!(!limit_err.contains("can't read the file"), "{limit_err}");
+
+        // Password-protected `.ods` returns a clear error.
+        let manifest = r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">
+          <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+          <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">
+            <manifest:encryption-data manifest:checksum-type="SHA1/1K" manifest:checksum="AAAA">
+              <manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="AAAA"/>
+              <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="100000" manifest:salt="AAAA"/>
+            </manifest:encryption-data>
+          </manifest:file-entry>
+        </manifest:manifest>"#;
+        let encrypted = crate::cmd::base64_encode(&ods_package(&[("META-INF/manifest.xml", manifest), ("content.xml", "cipher")]));
+        let err = s.execute("file.place", &json!({"base64": encrypted, "name": "secret.ods"})).unwrap_err().to_string();
+        assert!(err.contains("password-protected"), "{err}");
+    }
+
+    #[test]
+    fn place_xls_workbook_as_table_and_reject_malformed() {
+        let book = craft_xls::testing::workbook(&[("Prices", vec![vec!["Item".into(), "Price".into()], vec!["Tea".into(), "3.5".into()]])]).unwrap();
+        let b64 = crate::cmd::base64_encode(&book);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"base64": b64, "name": "prices.xls"})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let table = st.tables.values().next().expect("placed table");
+        assert_eq!((table.nrows(), table.ncols()), (2, 2));
+        assert_eq!(table.cell(0, 0).unwrap().text.text, "Item");
+        assert_eq!(table.cell(1, 1).unwrap().text.text, "3.5");
+
+        let stories_before = s.doc().unwrap().doc.stories.len();
+        let err =
+            s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"not an xls"), "name": "broken.xls"})).unwrap_err().to_string();
+        assert!(err.contains("can't read"), "unexpected error: {err}");
+        assert_eq!(s.doc().unwrap().doc.stories.len(), stories_before, "failed place leaves document unchanged");
     }
 }

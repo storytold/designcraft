@@ -6,12 +6,14 @@ use super::state::{CanvasCache, ImportRequest, ImportedFile, Perf, ScreenMode, U
 use super::{
     ControlRequest, ControlResponse, DesignApp, HashMap, InputGeneration, LivePreview, QuitState, Receiver, SCREENSHOT_MAX_AGGREGATE_BYTES,
     SCREENSHOT_MAX_IMAGE_BYTES, SCREENSHOT_MAX_REQUESTS, ScreenshotGeometry, Sender, Session, ShotRequest, UiRequest, Value, ViewInfo, about, canvas,
-    chrome, cursors, dialogs, json, menus, new_document, page_history, panel_docking, shortcut_import, story_editor, theme, toolbar, updates_ui,
+    chrome, cursors, dialogs, json, menus, new_document, page_history, panel_docking, screen_picker, shortcut_import, story_editor, theme, toolbar,
+    updates_ui,
 };
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
+pub(crate) mod control_clipboard;
 pub(crate) mod file_dialogs;
 mod files;
 mod frame;
@@ -65,6 +67,8 @@ impl DesignApp {
         crate::framework_transform::install_with(ctx, chrome, backend);
         // The canvas's tool cursor images reach the window past the runtime's cursor stage.
         crate::cursors::install(ctx);
+        // The menu bar's editing commands reach a text field in a dialog's own window.
+        crate::menus::window_fields::install(ctx);
     }
 
     /// Start the background font scan, establish the monotonic timing origin, and initialize document, view, input, screenshot, dialog and control state.
@@ -87,11 +91,24 @@ impl DesignApp {
         let now = now_ms() / 1000.0;
         #[cfg(not(target_arch = "wasm32"))]
         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_panels = {
+            let wake = dialog_wake.clone();
+            let (service, panels) = craft_dialogs::service::FileService::new(craft_dialogs::Wake::new(move || {
+                if let Some(ctx) = wake.get() {
+                    egui::Context::request_repaint(ctx);
+                }
+            }));
+            crate::framework_host::set_files(std::sync::Arc::new(service));
+            panels
+        };
         DesignApp {
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             file_dialogs: file_dialogs::new_dialogs(dialog_wake.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_panels,
             #[cfg(not(target_arch = "wasm32"))]
             asked: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -110,11 +127,13 @@ impl DesignApp {
             links_worker: crate::links_worker::State::default(),
             preflight: crate::preflight_worker::State::default(),
             canvas_rect: None,
+            screen_pick: Default::default(),
             split: false,
             second_window: false,
             second_window_place: SecondWindowPlace::default(),
             pane: 0,
             focus_pane: 0,
+            home_over: None,
             other_pane: None,
             power_zoom: None,
             color_applied: false,
@@ -126,7 +145,9 @@ impl DesignApp {
             host_order_frame: None,
             control_input_frame: Default::default(),
             clipboard_guard_installed: false,
+            control_clipboard: Default::default(),
             story_editor: None,
+            spelling_context: None,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
@@ -158,11 +179,13 @@ impl DesignApp {
             fonts_lang: String::new(),
             fonts_system: false,
             restyle: false,
+            appearance: crate::appearance::Appearance::memory(),
             fonts_ready: false,
             os_documents: Vec::new(),
             integrated_titlebar: false,
             custom_titlebar: false,
             window_maximized: false,
+            window_fitted: false,
             pending_window_commands: vec![],
             native_menu: false,
             native_shortcuts: Default::default(),
@@ -176,8 +199,10 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            copying: None,
+            #[cfg(target_arch = "wasm32")]
             object_clip_text: None,
-            object_clip_change: None,
             ime_marked: None,
             input_source: None,
             ime_discard: false,
@@ -199,6 +224,7 @@ impl DesignApp {
             cursors: cursors::Images::default(),
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
+            data_merge_notice: None,
         }
     }
 
@@ -235,6 +261,9 @@ impl DesignApp {
             }
             let _ = designcraft_color::cms::set_active(&known);
         }
+        // Documents opened before the settings were applied (from the command line) have Detect
+        // Edges outlines traced under the defaults.
+        self.session.refresh_outlines();
     }
 
     /// Queue and deadline work, run once per app callback.
@@ -293,10 +322,14 @@ impl DesignApp {
         self.settle_live_preview();
         // Input consumers run once, in the live first UI pass, before layout. Hidden logic ticks
         // must not replay shortcuts or dropped files from stale input.
+        screen_picker::tick(self, &ctx);
         if ctx.current_pass_index() == 0 {
             #[cfg(not(target_arch = "wasm32"))]
             self.take_pending_drops();
-            menus::shortcuts(self, &ctx);
+            // A screen pick takes the keys while it runs: Escape cancels it in its capture windows.
+            if !screen_picker::busy(self) {
+                menus::shortcuts(self, &ctx);
+            }
         }
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);
@@ -309,11 +342,17 @@ impl DesignApp {
         if dbg {
             eprintln!("root start {:?}", ui.available_rect_before_wrap());
         }
+        // A focus request for a Control panel that isn't drawn this frame (the document closed or
+        // Presentation began first) lapses instead of taking focus later, unasked.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_focus_pending = false;
+        }
         if !presenting {
             chrome::app_bar(self, ui);
             if dbg {
                 eprintln!("after app bar {:?}", ui.available_rect_before_wrap());
             }
+            // Drawn before `status_bar` so a bottom-docked Control panel sits below the status bar (outer-in).
             if self.ui.control_bar && self.session.active().is_some() && self.ui.hidden_panels == 0 {
                 chrome::control_bar(self, ui);
             }
@@ -397,6 +436,7 @@ impl DesignApp {
         }
         story_editor::show(self, &ctx);
         dialogs::show_in(self, &ctx, ui.is_enabled());
+        screen_picker::show(self, ui);
         about::show(self, &ctx);
         updates_ui::show(self, ui);
         menus::palette(self, &ctx);

@@ -1,5 +1,5 @@
 use super::common::{change_type, color_percent, uid, with_props, xref_format_self};
-use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, TOC_STYLE_ID, names, st};
+use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, names, st};
 
 impl<'a> Ex<'a> {
     /// `<GraphicLayerOption>` of a placed graphic: its layer attributes and nested layer tree.
@@ -103,12 +103,8 @@ impl<'a> Ex<'a> {
     // ---------- stories ----------
 
     pub(super) fn story_el(&mut self, s: &Story) -> El {
-        let toc = self.d.toc.as_ref().is_some_and(|t| t.story == s.id);
-        let mut el = El::new("Story")
-            .attr("Self", uid(s.id.0))
-            .attr("AppliedTOCStyle", if toc { TOC_STYLE_ID } else { "n" })
-            .attr("TrackChanges", "false")
-            .attr("StoryTitle", "$ID/");
+        let toc = self.toc_styles.iter().find(|t| t.stories.contains(&s.id)).map_or("n", |t| t.self_id.as_str());
+        let mut el = El::new("Story").attr("Self", uid(s.id.0)).attr("AppliedTOCStyle", toc).attr("TrackChanges", "false").attr("StoryTitle", "$ID/");
         el.push(crate::xml::from_craft(
             craft_idml::model::StoryPreference {
                 optical_margin_alignment: s.optical_margin.on,
