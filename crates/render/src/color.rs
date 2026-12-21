@@ -352,6 +352,11 @@ pub fn proof_view(img: &mut Rendered, setup: &designcraft_color::cms::ProofSetup
 /// [`proof_view`] on up to `threads` threads besides the caller's (a [`crate::Renderer`]'s).
 pub(crate) fn proof_pass(img: &mut Rendered, setup: &designcraft_color::cms::ProofSetup, threads: u16) {
     let lut = designcraft_color::cms::active().proof_lut(setup);
+    if img.pixels.len() as u64 != u64::from(img.width) * u64::from(img.height) * 4 {
+        // Not width × height pixels: no rows to split, every pixel present still proofed.
+        lut.apply_premul(&mut img.pixels);
+        return;
+    }
     let area = Rect::new(0.0, 0.0, f64::from(img.width), f64::from(img.height));
     lut_area(img, area, &lut, threads);
 }
