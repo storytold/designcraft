@@ -60,7 +60,9 @@ pub use pdf_raster::{
     render_pdf_page, render_pdf_page_checked, shown_box, unreadable_reason,
 };
 pub(crate) use types::Frame;
-pub use types::{DisplayQuality, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads, effect_outset};
+pub use types::{
+    DisplayQuality, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads, effect_outset, effect_outset_through,
+};
 pub mod images;
 mod text;
 

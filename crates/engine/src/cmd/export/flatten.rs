@@ -218,31 +218,32 @@ fn raster_effects_within(it: &designcraft_doc::Item) -> bool {
 
 /// Whether `it` or an item in it is a frame of a threaded story ([`threaded`]): replacing the
 /// object would take the frame out of the thread.
-fn threaded_within(d: &designcraft_doc::Document, it: &designcraft_doc::Item, depth: usize) -> bool {
+pub(super) fn threaded_within(d: &designcraft_doc::Document, it: &designcraft_doc::Item, depth: usize) -> bool {
     threaded(d, it) || (depth < MAX_STAND_IN_DEPTH && it.children().iter().any(|c| threaded_within(d, c, depth + 1)))
 }
 
-/// The area an effects image of `it` covers: its bounds grown by its soft effects and stroke, and
-/// those of each object drawn inside it, through that object's transform.
+/// The area an image of `it`'s whole appearance covers (spread space): what it and each object a
+/// printing render draws inside it paint, each grown by its stroke, which scales with the object,
+/// and then by its soft effects, which the renderer offsets and blurs in spread space. A group's
+/// own shadow or glow is cast by everything inside it, its objects' effects included.
 fn effects_reach(it: &designcraft_doc::Item) -> designcraft_geom::Rect {
-    fn grow(x: &designcraft_doc::Item) -> f64 {
-        designcraft_render::effect_outset(x) + x.stroke.extent() + 2.0
-    }
-    fn inside(it: &designcraft_doc::Item, xf: designcraft_geom::Affine, reach: &mut designcraft_geom::Rect, depth: usize) {
-        if depth > MAX_STAND_IN_DEPTH {
-            return;
+    fn reach(x: &designcraft_doc::Item, parent: designcraft_geom::Affine, depth: usize) -> designcraft_geom::Rect {
+        let xf = parent * x.xf;
+        let s = x.stroke.extent();
+        let mut r = if x.is_group() { None } else { x.bounds_under(parent) };
+        let mut add = |b: designcraft_geom::Rect| r = Some(r.map_or(b, |have| have.union(b)));
+        if s > 0.0 {
+            add(xf.transform_rect_bbox(x.local_bounds().inflate(s, s)));
         }
-        for c in it.children().iter().filter(|c| !c.hidden && !c.nonprinting) {
-            let xf = xf * c.xf;
-            let g = grow(c);
-            *reach = reach.union(xf.transform_rect_bbox(c.local_bounds().inflate(g, g)));
-            inside(c, xf, reach, depth + 1);
+        if depth <= MAX_STAND_IN_DEPTH {
+            for c in printed_children(x) {
+                add(reach(c, xf, depth + 1));
+            }
         }
+        let o = designcraft_render::effect_outset_through(x, xf) + 2.0;
+        r.unwrap_or_else(|| xf.transform_rect_bbox(x.local_bounds())).inflate(o, o)
     }
-    let g = grow(it);
-    let mut reach = it.bounds().inflate(g, g);
-    inside(it, it.xf, &mut reach, 0);
-    reach
+    reach(it, designcraft_geom::Affine::IDENTITY, 0)
 }
 
 /// Whether the renderer draws `asset` into an effects image: a raster too large to decode in full
@@ -288,14 +289,21 @@ fn walk_printed<'a>(it: &'a designcraft_doc::Item, f: &mut impl FnMut(&'a design
         return;
     }
     f(it);
-    let kids: Box<dyn Iterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>> =
-        if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
-    for c in kids {
+    for c in printed_children(it) {
         walk_printed(c, f);
     }
 }
 
-/// A drop shadow is the object's only soft effect, no other level has effects, and the PDF writer
+/// The objects directly inside `it` that a printing render draws: not hidden, not nonprinting,
+/// and only the active state of a multi-state group (a frame draws every object pasted into it).
+fn printed_children(it: &designcraft_doc::Item) -> impl Iterator<Item = &designcraft_doc::Item> {
+    let kids: Box<dyn Iterator<Item = &std::sync::Arc<designcraft_doc::Item>> + '_> =
+        if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
+    kids.map(|c| &**c).filter(|c| !c.hidden && !c.nonprinting)
+}
+
+/// A drop shadow is the object's only soft effect, no other level draws differently from Normal
+/// 100 % without effects (settings of an effect switched off don't count), and the PDF writer
 /// draws its shadow itself (a leaf object, not a group or a frame with items pasted into it).
 fn shadow_only(it: &designcraft_doc::Item) -> bool {
     let e = &it.effects;
@@ -308,8 +316,8 @@ fn shadow_only(it: &designcraft_doc::Item) -> bool {
             || e.satin.on
             || e.directional_feather.on
             || e.gradient_feather.on)
-        && it.levels.is_default()
-        && it.graphic().is_none_or(|g| g.transparency.is_default())
+        && !(it.levels.fill.any() || it.levels.stroke.any() || it.text_level().is_some_and(designcraft_doc::Transparency::any))
+        && it.graphic().is_none_or(|g| !g.transparency.any())
         && it.children().is_empty()
         && !it.has_nested_items()
 }
@@ -342,8 +350,7 @@ pub(super) fn shadow_masks(
     let k = ppi.clamp(36.0, 1200.0) / 72.0;
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
-        let grow = designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0;
-        let reach = it.bounds().inflate(grow, grow);
+        let reach = effects_reach(it);
         let (w, h) = ((reach.width() * k).ceil().max(1.0), (reach.height() * k).ceil().max(1.0));
         if !(w.is_finite() && h.is_finite()) || w * h > 60_000_000.0 {
             continue;

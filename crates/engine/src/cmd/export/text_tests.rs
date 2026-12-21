@@ -504,6 +504,74 @@ fn a_group_holding_a_threaded_frame_is_not_an_effects_image() {
     assert_eq!(n, 0);
 }
 
+/// PowerPoint export keeps a group holding a frame of a threaded story as objects, as it keeps
+/// such a frame on its own, and says which effect inside it it can't draw.
+#[test]
+fn a_group_holding_a_threaded_frame_is_not_rasterised_for_powerpoint() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 272, 130], "content": "text", "text": "Words"})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 200, 272, 320], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [300, 72, 400, 130]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [r]})).unwrap();
+    s.execute("object.effects", &json!({"ids": [r], "level": "fill", "effects": {"dropShadow": {"on": true}}})).unwrap();
+    s.execute("object.group", &json!({"ids": [f1, r]})).unwrap();
+
+    let warnings = s.execute("file.exportPptx", &json!({})).unwrap()["warnings"].to_string();
+    assert!(!warnings.contains("went in as images"), "the group stays objects: {warnings}");
+    assert!(warnings.contains("can't be exported as PowerPoint objects"), "the child's effect is reported: {warnings}");
+}
+
+/// An effect switched off after its settings were edited keeps those settings but draws nothing,
+/// so a frame whose only effect is its drop shadow still gets the PDF's own shadow mask instead of
+/// becoming an image.
+#[test]
+fn a_switched_off_level_effect_keeps_the_native_shadow() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "[Black]"})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 8, "size": 6})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "level": "fill", "effects": {"innerGlow": {"on": true, "size": 17}}})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "level": "fill", "effects": {"innerGlow": {"on": false}}})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let it = d.item(designcraft_doc::ItemId(f)).unwrap();
+    assert!(!it.levels.is_default() && !it.levels.any(), "the fill level keeps the glow's settings, switched off");
+    assert!(super::flatten::shadow_masks(d, &s.cache, 72.0).contains_key(&it.id), "the PDF draws the shadow itself");
+}
+
+/// The renderer moves and blurs a shadow in spread space, so a shadowed object scaled down inside
+/// a group still gets an effects image that takes in the whole shadow.
+#[test]
+fn a_scaled_down_childs_shadow_fits_in_the_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [a], "on": true, "distance": 30, "size": 0})).unwrap();
+    {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let x = d.item_mut(designcraft_doc::ItemId(a)).unwrap();
+        let c = x.bounds().center();
+        x.xf = designcraft_geom::Affine::translate(c.to_vec2())
+            * designcraft_geom::Affine::scale(0.1)
+            * designcraft_geom::Affine::translate(-c.to_vec2())
+            * x.xf;
+    }
+    s.execute("object.group", &json!({"ids": [a, b]})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let child = d.item(designcraft_doc::ItemId(a)).unwrap().bounds();
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the group is one effects image");
+    let image = fx.unwrap().spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
+    let shadow = child.inflate(30.0, 30.0);
+    assert!(image.union(shadow) == image, "the image takes in the shadow, 30 pt away whichever way it falls: {image:?} {shadow:?}");
+}
+
 /// An effects image has no widget, so a group holding a button stays as it is and the PDF keeps
 /// the button.
 #[test]
