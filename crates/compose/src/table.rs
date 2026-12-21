@@ -588,6 +588,20 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
                     extent.bottom = extent.bottom.max(y);
                     extent.align_bottom = extent.align_bottom.max(y);
                 }
+                // A cut after an earlier line of a box ends the box there with its reach below the
+                // text (`trim_cut_decos`), so that line is charged the bottom the box gets then.
+                if deco.role == DecoRole::Box {
+                    let on: Vec<usize> = by_para.range(paras.clone()).flat_map(|(_, v)| v.iter().copied()).collect();
+                    if let (Some(&first), Some((&last, kept))) = (on.first(), on.split_last()) {
+                        let (from, to) = (f.lines[first].baseline, f.lines[last].baseline);
+                        for &k in kept {
+                            let cut = Spread { top: 0.0, bottom: f.lines[k].baseline - to, from, to }.y(y);
+                            if let Some(extent) = extents.get_mut(k) {
+                                extent.bottom = extent.bottom.max(cut);
+                            }
+                        }
+                    }
+                }
             }
             let trailing = trailing_inset(cell);
             let align = extents.iter().map(|e| e.align_height(trailing)).fold(0.0, f64::max);
@@ -2964,6 +2978,7 @@ mod height_tests {
         }
     }
 
+
     /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its
     /// footnote and the separator included, is drawn below the row (#3187's regression).
     #[test]
@@ -3012,6 +3027,27 @@ mod height_tests {
         assert!(shading.rect.y1 >= last.baseline, "it reaches the last line kept");
         assert!(placed.origin.y + shading.rect.y1 <= placed.rect.y1 + 0.01, "and ends inside the cell");
         assert!(frame.decos.iter().all(|d| d.role != DecoRole::RuleBelow), "the rule below is overset with the paragraph's end");
+    }
+
+    /// Shading that reaches far below its text keeps that reach below the last line a row maximum
+    /// keeps, so the lines kept leave room for it.
+    #[test]
+    fn a_cut_paragraph_s_shading_offset_stays_inside_the_capped_row() {
+        let text = (1..=50).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\u{2028}");
+        let mut cell = text_cell(&text, 4.0);
+        cell.text.format_paras(0..cell.text.len(), |p| {
+            p.para.shading_on = Some(true);
+            p.para.shading_offsets = Some([0.0, 0.0, 40.0, 0.0]);
+        });
+        let mut table = single_table(cell);
+        table.rows[0].max_height = 120.0;
+        let composed = compose_table(table, 1000.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset);
+        let frame = &placed.text.frames[0];
+        assert!(!frame.lines.is_empty(), "some lines are kept");
+        let shading = frame.decos.iter().find(|d| d.role == DecoRole::Box).expect("the shading of the lines kept");
+        assert!(placed.origin.y + shading.rect.y1 <= placed.rect.y1 + 0.01, "the shading ends inside the row");
     }
 
     #[test]
