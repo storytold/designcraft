@@ -346,6 +346,19 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     enabled(app, id)
 }
 
+/// A menu row's enablement: [`menu_enabled`], and a Start Row item (`table.setKeepOptions` with a
+/// `start`) also needs a target table that takes one. Keep with Next Row applies to any table.
+pub fn menu_item_enabled(app: &DesignApp, id: &str, params: &Value) -> bool {
+    if id == "table.setKeepOptions"
+        && params.get("start").is_some()
+        && let Some((story, table)) = app.session.active().and_then(|st| selected_table(st).map(|t| (st.doc.story(t.0), t.1)))
+        && story.is_some_and(|host| !host.takes_row_start(table))
+    {
+        return false;
+    }
+    menu_enabled(app, id)
+}
+
 /// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
@@ -390,22 +403,28 @@ pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
     app.ui.screen_mode != crate::ScreenMode::Presentation || PRESENTATION_COMMANDS.contains(&id) || is_window_control(id)
 }
 
+/// The table a table command with no target acts on: the selected cells', or the one holding the
+/// caret or the selection's focus. `None` outside a table (footnote text is addressed as a cell
+/// too, but isn't in one).
+fn selected_table(st: &designcraft_engine::DocState) -> Option<(designcraft_doc::StoryId, u64)> {
+    match (st.selection.cells, st.selection.text) {
+        (Some(c), _) => Some((c.story, c.table)),
+        (None, Some(t)) => match t.cell {
+            Some(c) if c.footnote_id().is_none() => Some((t.story, c.table)),
+            Some(_) => None,
+            None => Some((t.story, st.doc.story(t.story)?.table_at(t.focus)?)),
+        },
+        (None, None) => None,
+    }
+}
+
 /// Whether every body row the Start Row command targets, other than rows inside cells merged
 /// across rows, starts at `start`; `None` without a table target or for a table nested in a cell,
 /// which takes no Start Row. A caret in a cell addresses its owner cell's row, as the break
 /// character does.
 fn start_row_checked(app: &DesignApp, start: designcraft_doc::StartParagraph) -> Option<bool> {
     let st = app.session.active()?;
-    let (story, table) = match (st.selection.cells, st.selection.text) {
-        (Some(c), _) => (c.story, c.table),
-        // Footnote text is addressed as a cell too, but isn't in a table.
-        (None, Some(t)) => match t.cell {
-            Some(c) if c.footnote_id().is_none() => (t.story, c.table),
-            Some(_) => return None,
-            None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?),
-        },
-        (None, None) => return None,
-    };
+    let (story, table) = selected_table(st)?;
     let host = st.doc.story(story)?;
     if !host.takes_row_start(table) {
         return None;
@@ -484,10 +503,15 @@ mod tests {
         app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
         let next_frame = json!({"start": "nextFrame"});
         assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(false));
+        for start in ["anywhere", "nextColumn", "nextFrame", "nextPage", "nextOddPage", "nextEvenPage"] {
+            assert!(!menu_item_enabled(&app, "table.setKeepOptions", &json!({"start": start})), "{start} in a nested table");
+        }
+        assert!(menu_item_enabled(&app, "table.setKeepOptions", &json!({"keepWithNext": true})), "Keep with Next still applies");
         assert!(app.run("table.setKeepOptions", next_frame.clone()).is_err());
         assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(false));
         app.run("table.select", json!({"story": sid, "table": outer, "rows": [1, 1], "cols": [0, 1]})).unwrap();
         app.run("table.setKeepOptions", next_frame.clone()).unwrap();
         assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(true));
+        assert!(menu_item_enabled(&app, "table.setKeepOptions", &next_frame));
     }
 }
