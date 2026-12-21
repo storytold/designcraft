@@ -197,14 +197,12 @@ impl State {
         match ink.kind.as_str() {
             "process" => (tr("Process"), false),
             "spot" => {
-                // As the plates print: the alias chain first, then the conversion of the ink at its end.
+                // As the plates print: the alias chain first, then the conversion of the ink at its end. The plates
+                // ignore an alias to anything but a spot, so the chain ends at the last spot it reached.
                 let mut end = at;
                 for _ in 0..self.inks.len() {
                     let Some(alias) = &self.inks[end].alias else { break };
-                    let Some(next) = self.inks.iter().position(|o| &o.name == alias) else {
-                        // An alias the list doesn't hold prints on its own plate.
-                        return (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(alias)), true);
-                    };
+                    let Some(next) = self.inks.iter().position(|o| &o.name == alias && o.kind == "spot") else { break };
                     end = next;
                 }
                 if self.all || self.edits.get(end).is_some_and(|e| e.to_process) {
@@ -570,6 +568,20 @@ mod tests {
             state.edits[2].density = bad.into();
             assert!(state.params().is_err() && !state.valid(), "`{bad}` is refused");
         }
+    }
+
+    /// An alias to an ink the list lacks, or to one that isn't a spot, is ignored as the plates ignore it; a chain
+    /// through such an alias ends at the last spot it reached.
+    #[test]
+    fn an_alias_to_no_spot_prints_on_the_last_spot_of_the_chain() {
+        let aliased = |name: &str, to: &str| Ink { alias: Some(to.into()), ..ink(name, "spot", None, Some(0.5)) };
+        let inks = vec![ink("Cyan", "process", None, Some(0.61)), aliased("Gold", "Bronze"), aliased("Navy", "Gold"), aliased("Teal", "Cyan")];
+        let edits: Vec<Edit> = inks.iter().map(Ink::edit).collect();
+        let state = State { inks, all_before: false, edits, all: false, selected: 0 };
+        assert_eq!(state.type_text("en", 1), state.type_text("en", 3), "Gold and Teal each print on their own plate");
+        assert!(!state.type_text("en", 1).1, "{:?}", state.type_text("en", 1));
+        let navy = state.type_text("en", 2);
+        assert!(navy.1 && navy.0.contains("Gold"), "{navy:?}");
     }
 
     /// The keyboard reaches a row's print toggle and density field: Space on the row flips its print, Right moves from
