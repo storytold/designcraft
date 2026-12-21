@@ -160,7 +160,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Paragraph Style",
             [],
             None,
-            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting)}",
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting, and the styles based on it keep theirs)} → null",
             has_doc,
             delete_para
         ),
@@ -187,7 +187,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Character Style",
             [],
             None,
-            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None])}",
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None]: the text and the styles based on it keep their look)} → null, or {warnings: [text]} naming the drop cap, nested, GREP, bullet and number settings, footnote reference style and TOC entries that named it and take [None] as it is",
             has_doc,
             delete_char
         ),
@@ -341,7 +341,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Style",
             [],
             None,
-            "{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}}",
+            "{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting, the text styles based on a deleted one keep theirs, and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}, warnings?: [text]} (warnings: what Preserve Formatting couldn't keep, the settings that hold only a deleted character style's name)",
             has_doc,
             delete::delete
         ),
@@ -350,7 +350,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Style Group",
             [],
             None,
-            "{kind, group, replaceWith?, replace?: {style: replacement}, preserveFormatting?: bool, preserve?: {style: bool}} — deletes every style in the group and its subgroups, each as style.delete does (replace[name], else replaceWith, else the default; preserve[name], else preserveFormatting), and every stored group under it; a replacement inside the group is refused → {deleted, replacedWith}",
+            "{kind, group, replaceWith?, replace?: {style: replacement}, preserveFormatting?: bool, preserve?: {style: bool}} — deletes every style in the group and its subgroups, each as style.delete does (replace[name], else replaceWith, else the default; preserve[name], else preserveFormatting), and every stored group under it; a replacement inside the group is refused → {deleted, replacedWith, warnings?}",
             has_doc,
             delete::delete_group
         ),

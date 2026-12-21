@@ -611,6 +611,7 @@ fn style_name_param(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
 
 pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
     let base = str_param(p, "name").unwrap_or("Paragraph Style 1").to_string();
+    super::kinds::check_style_name(&base).map_err(|e| bad("style.paragraph.create", e))?;
     let based_on = style_name_param("style.paragraph.create", p, "basedOn")?;
     let next = style_name_param("style.paragraph.create", p, "nextStyle")?;
     let shortcut = super::shortcut::param("style.paragraph.create", p)?.unwrap_or_default();
@@ -799,7 +800,7 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(n) = &rename {
             // Every use: other styles, stories, table cells, footnotes, object styles, running headers.
-            super::kinds::rename_style_of(d, designcraft_doc::StyleKind::Paragraph, &name, n).map_err(|e| bad("style.paragraph.edit", e))?;
+            super::kinds::rename_style_to(d, designcraft_doc::StyleKind::Paragraph, &name, n).map_err(|e| bad("style.paragraph.edit", e))?;
         }
         ok()
     })
@@ -951,28 +952,35 @@ fn rename_running_headers(d: &mut designcraft_doc::Document, para: bool, from: &
 /// character styles, of paragraph attributes at a renamed (or deleted, pointed at its
 /// replacement) character style.
 fn rename_char_refs(p: &mut ParaAttrs, from: &str, to: &str) {
+    for n in char_refs(p).filter(|n| *n == from) {
+        *n = to.to_string();
+    }
+}
+
+/// The character style names in paragraph attributes: nested, nested line and GREP styles, the
+/// drop cap style, and the bullet and number character styles.
+fn char_refs(p: &mut ParaAttrs) -> impl Iterator<Item = &mut String> {
     let names = p.nested_styles.iter_mut().flatten().map(|n| &mut n.style);
     let names = names.chain(p.nested_line_styles.iter_mut().flatten().map(|n| &mut n.style));
     let names = names.chain(p.drop_cap_style.iter_mut());
     let names = names.chain(p.bullet_char_style.iter_mut().chain(p.number_char_style.iter_mut()));
-    for n in names.chain(p.grep_styles.iter_mut().flatten().map(|g| &mut g.style)) {
-        if n == from {
-            *n = to.to_string();
-        }
-    }
+    names.chain(p.grep_styles.iter_mut().flatten().map(|g| &mut g.style))
 }
 
 pub(super) fn delete_para(s: &mut Session, p: &Value) -> Result<Value> {
-    super::delete::delete_as(s, p, designcraft_doc::StyleKind::Paragraph, "style.paragraph.delete").map(|_| Value::Null)
+    super::delete::delete_as(s, p, designcraft_doc::StyleKind::Paragraph, "style.paragraph.delete").map(super::delete::warnings_only)
 }
 
 pub(super) fn delete_char(s: &mut Session, p: &Value) -> Result<Value> {
-    super::delete::delete_as(s, p, designcraft_doc::StyleKind::Character, "style.character.delete").map(|_| Value::Null)
+    super::delete::delete_as(s, p, designcraft_doc::StyleKind::Character, "style.character.delete").map(super::delete::warnings_only)
 }
 
 /// Delete paragraph (`para`) or character style `name`: everything that used it uses `repl`
-/// instead. With `keep_look`, text using it first takes its formatting as local overrides (the
-/// caller passes it only for the plain replacement). The caret's pending character style is the
+/// instead. With `keep_look` (the caller passes it only for the plain replacement), text using it
+/// first takes its formatting as local overrides, and each style based on it takes, as its own
+/// attributes, everything it resolved through it, so it, the styles based on it and their text
+/// look the same. A reference that can hold only a style name keeps no look: the result names
+/// what such references formatted ([`look_lost`]). The caret's pending character style is the
 /// session's; the caller follows it.
 pub(super) fn delete_text_style(
     d: &mut designcraft_doc::Document,
@@ -980,7 +988,7 @@ pub(super) fn delete_text_style(
     name: &str,
     repl: &str,
     keep_look: bool,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Vec<String>, String> {
     let st = &d.styles;
     let exists = |n: &str| if para { st.para(n).is_some() } else { n == designcraft_doc::NO_CHAR_STYLE || st.char_style(n).is_some() };
     if !exists(name) {
@@ -996,12 +1004,35 @@ pub(super) fn delete_text_style(
     } else {
         (st.char_style(name).and_then(|x| x.based_on.clone()), st.char_based_on_cycles(name, repl))
     };
-    let parent = if descends {
+    // Children kept at their look are based on nothing, so the attributes they take are all they resolve.
+    let parent = if keep_look {
+        None
+    } else if descends {
         own_parent.filter(|b| b != name)
     } else if repl == designcraft_doc::NO_CHAR_STYLE || repl == designcraft_doc::NO_PARA_STYLE {
         None
     } else {
         Some(repl.to_string())
+    };
+    let lost = if keep_look { look_lost(d, para, name, repl) } else { Vec::new() };
+    // Each child's whole resolved chain, read while the chain is whole.
+    let pins: Vec<(String, ParaAttrs, CharAttrs)> = if !keep_look {
+        Vec::new()
+    } else if para {
+        let children = st.paragraph.iter().filter(|x| x.based_on.as_deref() == Some(name));
+        children
+            .map(|x| {
+                let (mut pa, mut ca) = (ParaAttrs::default(), CharAttrs::default());
+                for link in st.para_chain(&x.name) {
+                    pa.merge(&link.para);
+                    ca.merge(&link.chars);
+                }
+                (x.name.clone(), pa, ca)
+            })
+            .collect()
+    } else {
+        let children = st.character.iter().filter(|x| x.based_on.as_deref() == Some(name));
+        children.map(|x| (x.name.clone(), ParaAttrs::default(), st.char_style_attrs(&x.name))).collect()
     };
     if keep_look {
         super::delete::unlink_text_uses(d, para, name);
@@ -1017,6 +1048,15 @@ pub(super) fn delete_text_style(
     for b in based.into_iter().filter(|b| b.as_deref() == Some(name)) {
         *b = parent.clone();
     }
+    for (child, pa, ca) in pins {
+        if para {
+            if let Some(x) = st.para_mut(&child) {
+                (x.para, x.chars) = (pa, ca);
+            }
+        } else if let Some(x) = st.character.iter_mut().find(|x| x.name == child) {
+            x.chars = ca;
+        }
+    }
     // The replacement keeps its own Export Tagging.
     st.export_tags.remove(&export_tag_key(para, name));
     // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
@@ -1025,11 +1065,59 @@ pub(super) fn delete_text_style(
     if para && d.styles.default_paragraph == designcraft_doc::NO_PARA_STYLE {
         d.styles_mut().default_paragraph = designcraft_doc::BASIC_PARAGRAPH.into();
     }
-    Ok(())
+    Ok(lost)
+}
+
+/// What loses its look when character style `name` goes for `repl` (with Preserve Formatting): a
+/// drop cap, nested, nested line, GREP, bullet or number setting, the footnote reference style and a
+/// table of contents' page number and separator styles hold only a style name, so they take `repl`
+/// as it is. Empty for a paragraph style, and when `repl` sets what `name` set.
+fn look_lost(d: &designcraft_doc::Document, para: bool, name: &str, repl: &str) -> Vec<String> {
+    let st = &d.styles;
+    if para || st.char_style_attrs(name) == st.char_style_attrs(repl) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // Each paragraph style whose settings, its own or inherited, name the style.
+    for x in &st.paragraph {
+        let mut pa = ParaAttrs::default();
+        st.para_chain(&x.name).iter().for_each(|link| pa.merge(&link.para));
+        if names_char_style(&pa, name) {
+            out.push(format!("paragraph style `{}`", x.name));
+        }
+    }
+    let mut own = 0usize;
+    for story in d.stories.values() {
+        story.for_each_text(&mut |t: &designcraft_doc::Story| {
+            own += t.paras.iter().filter(|f| names_char_style(&f.para, name)).count();
+        });
+        for e in &story.endnotes {
+            e.text.for_each_text(&mut |t: &designcraft_doc::Story| {
+                own += t.paras.iter().filter(|f| names_char_style(&f.para, name)).count();
+            });
+        }
+    }
+    if own > 0 {
+        out.push(format!("{own} paragraph(s) with their own settings"));
+    }
+    if d.footnote_options.ref_char_style == name {
+        out.push("the footnote reference style".into());
+    }
+    let tocs = d.tocs.iter().flat_map(|t| &t.entries).chain(d.toc_styles.iter().flat_map(|t| &t.entries));
+    if tocs.into_iter().any(|e| [&e.page_number_style, &e.separator_style].iter().any(|n| n.as_deref() == Some(name))) {
+        out.push("table of contents entries".into());
+    }
+    out
+}
+
+/// Whether paragraph attributes `p` name character style `name` ([`char_refs`]).
+fn names_char_style(p: &ParaAttrs, name: &str) -> bool {
+    char_refs(&mut p.clone()).any(|n| n == name)
 }
 
 pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
     let base = str_param(p, "name").unwrap_or("Character Style 1").to_string();
+    super::kinds::check_style_name(&base).map_err(|e| bad("style.character.create", e))?;
     let mut chars: CharAttrs = attrs("style.character.create", "chars", p, |a: &mut CharAttrs, k, v| a.set_json(k, v))?;
     // Validate caller-supplied fills; captured formatting may retain a deleted swatch name.
     crate::cmd::text::validate_char_fill(&s.doc()?.doc, &chars, "style.character.create")?;
@@ -1127,7 +1215,7 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(n) = &rename {
             // Every use: other styles, stories, table cells, nested and GREP styles, list labels, footnotes, running headers.
-            super::kinds::rename_style_of(d, designcraft_doc::StyleKind::Character, &name, n).map_err(|e| bad("style.character.edit", e))?;
+            super::kinds::rename_style_to(d, designcraft_doc::StyleKind::Character, &name, n).map_err(|e| bad("style.character.edit", e))?;
         }
         ok()
     })?;

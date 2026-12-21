@@ -163,9 +163,18 @@ fn moved_pages_bring_deeply_grouped_styles_under_their_own_names() {
     let deep = format!("{}/Deep", (0..40).map(|i| format!("g{i}")).collect::<Vec<_>>().join("/"));
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
-    s.execute("style.paragraph.create", &json!({"name": deep, "chars": {"size": 20}})).unwrap();
-    assert!(styles(&s).para(&deep).is_some(), "the deep name is kept here");
     s.edit(|d, _| {
+        // No command makes so deep a name; a file can bring one.
+        let chars = designcraft_doc::CharAttrs { size: Some(20.0), ..Default::default() };
+        let style = designcraft_doc::ParagraphStyle {
+            name: deep.clone(),
+            based_on: None,
+            next_style: None,
+            para: Default::default(),
+            chars,
+            shortcut: String::new(),
+        };
+        d.styles_mut().paragraph.push(style);
         let para = ParaFormat { style: deep.clone(), ..Default::default() };
         d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 300.0, 200.0), d.default_layer(), "Deep text", para)?;
         Ok(())
@@ -177,4 +186,23 @@ fn moved_pages_bring_deeply_grouped_styles_under_their_own_names() {
     s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1})).unwrap();
     let there = &s.documents()[1].doc;
     assert!(there.styles.para(&deep).is_some(), "the style the moved text names came along under that name");
+}
+
+/// Where the styles come from and go is never guessed: a `path` that isn't text, `path` with `base64`, and a
+/// `conflictsFor` choice for a style the file lacks are refused.
+#[test]
+fn style_files_refuse_ambiguous_sources() {
+    let mut src = new_doc();
+    src.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    assert!(src.execute("style.save", &json!({"path": 5})).is_err(), "a path that isn't text");
+    let file = file_of(&src);
+
+    let mut s = new_doc();
+    for id in ["style.load", "style.load.list"] {
+        assert!(s.execute(id, &json!({"base64": file, "path": "elsewhere.designcraft"})).is_err(), "{id}: both sources");
+        assert!(s.execute(id, &json!({"path": 5})).is_err(), "{id}: a path that isn't text");
+    }
+    let unknown = json!({"base64": file, "conflictsFor": {"paragraph": {"Nope": "autoRename"}}});
+    assert!(s.execute("style.load", &unknown).is_err(), "a choice for a style the file lacks");
+    s.execute("style.load", &json!({"base64": file, "conflictsFor": {"paragraph": {"Body": "autoRename"}}})).unwrap();
 }

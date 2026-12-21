@@ -6,7 +6,7 @@ use designcraft_doc::{Document, StyleKind, style_settings};
 use serde_json::{Map, Value, json};
 
 use super::super::load_styles::{Asked, Conflict, Conflicts, load_styles, no_style};
-use super::{Result, Session, bad, str_param};
+use super::{Result, Session, bad};
 
 const CMD: &str = "style.save";
 
@@ -110,11 +110,12 @@ pub(super) fn save_styles(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let styles: usize = kinds.iter().map(|k| file.styles.names(*k).into_iter().filter(|n| *n != no_style(*k)).count()).sum();
     let bytes = crate::cmd::file::to_bytes(&file)?;
-    match str_param(p, "path") {
-        Some(path) => {
+    match p.get("path") {
+        Some(Value::String(path)) => {
             crate::io::write_file(path, &bytes).map_err(|e| bad(CMD, e))?;
             Ok(json!({"path": path, "styles": styles}))
         }
-        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&bytes), "styles": styles})),
+        None | Some(Value::Null) => Ok(json!({"base64": crate::cmd::file::base64_encode(&bytes), "styles": styles})),
+        Some(v) => Err(bad(CMD, format!("`path` must be a file path, not {v}"))),
     }
 }
