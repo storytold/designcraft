@@ -289,9 +289,11 @@ pub(crate) fn annotations(
         }
     }
     // Buttons: their bounds act on release, with the first page or URL action that resolves.
+    let mut reported = None;
     for (xf, it) in crate::export::exported_items(doc, sh.spread) {
         let Some(b) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()) else { continue };
-        let Some((action, page)) = crate::forms::actions::link_action(doc, sheets, idx, b) else { continue };
+        let reported = reported.get_or_insert_with(|| crate::forms::actions::reported(doc));
+        let Some((action, page)) = crate::forms::actions::link_action(doc, sheets, idx, it.id, b, reported) else { continue };
         let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,

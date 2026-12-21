@@ -690,8 +690,7 @@ impl Exporter<'_> {
         for (object, transform, index, clips) in anchored_objects(ft, xf) {
             // An object its clipping cells hide entirely (a nested table's object outside its
             // container cell) is left out.
-            let shown = clips.iter().map(|p| p.bounding_box()).reduce(|a, b| a.intersect(b));
-            if shown.is_some_and(|r| r.area() <= 0.0) {
+            if hidden_by_cells(&clips) {
                 continue;
             }
             // Objects in footnotes and cells have no anchor in `story`.
@@ -711,64 +710,78 @@ impl Exporter<'_> {
     }
 
     /// The widest width (points) at which the export draws each asset on `views` (each a spread
-    /// and the area of it a sheet shows): the items [`Exporter::spread`] draws there, through the
-    /// same layer, visibility, state, parent-page and culling rules, with objects anchored in
-    /// text under their host frame's transform and a media frame as its poster. The width is the
-    /// length of the image's transformed x axis, so a graphic scaled unevenly counts its
-    /// horizontal scale.
+    /// and the area of it a sheet shows): the items [`Exporter::visit_drawn`] visits, with a media
+    /// frame as its poster. The width is the length of the image's transformed x axis, so a
+    /// graphic scaled unevenly counts its horizontal scale.
     pub(super) fn drawn_widths(&mut self, views: &[(usize, Rect)]) -> HashMap<AssetId, f64> {
+        let doc = self.doc;
         let mut out = HashMap::new();
-        let mut stack = Vec::new();
-        for &(si, clip) in views {
-            for (xf, it, page) in spread_items(self.doc, si) {
-                self.measure(it, xf, page, clip, &mut stack, &mut out);
+        self.visit_drawn(views, &mut |it, xf, _| {
+            if let Content::Graphic(g) = &it.content {
+                let g = drawn_graphic(it, g, doc);
+                let [a, b, ..] = (xf * g.xf).as_coeffs();
+                let w = g.size.0 * a.hypot(b);
+                if w.is_finite() && w > 0.0 {
+                    out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+                }
             }
-        }
+        });
         out
     }
 
-    /// [`Exporter::drawn_widths`] for `it` under `parent`, as [`Exporter::item`] draws it.
-    fn measure(
+    /// Calls `f` for each item the export draws on `views` (each a spread and the area of it a
+    /// sheet shows), as [`Exporter::spread`] draws them: through the same layer, visibility,
+    /// state, parent-page and culling rules, with the objects anchored in a drawn text frame's
+    /// composed text under the frame's transform. `f` gets the item, its transform (item →
+    /// spread) and the ids of the items it is drawn inside, outermost first.
+    pub(super) fn visit_drawn(&mut self, views: &[(usize, Rect)], f: &mut dyn FnMut(&Item, Affine, &[ItemId])) {
+        let mut stack = Vec::new();
+        for &(si, clip) in views {
+            for (xf, it, page) in spread_items(self.doc, si) {
+                self.visit_item(it, xf, page, clip, &mut stack, f);
+            }
+        }
+    }
+
+    /// [`Exporter::visit_drawn`] for `it` under `parent`, as [`Exporter::item`] draws it.
+    fn visit_item(
         &mut self,
         it: &Item,
         parent: Affine,
         page: Option<usize>,
         clip: Rect,
-        stack: &mut Vec<designcraft_doc::ItemId>,
-        out: &mut HashMap<AssetId, f64>,
+        stack: &mut Vec<ItemId>,
+        f: &mut dyn FnMut(&Item, Affine, &[ItemId]),
     ) {
         if stack.len() >= 64 || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
             return;
         }
-        stack.push(it.id);
         let xf = parent * it.xf;
+        f(it, xf, stack);
+        stack.push(it.id);
         if !it.children().is_empty() {
             for child in drawn_children(it) {
-                self.measure(child, xf, page, clip, stack, out);
+                self.visit_item(child, xf, page, clip, stack, f);
             }
-        } else {
-            match &it.content {
-                Content::Graphic(g) => {
-                    let g = drawn_graphic(it, g, self.doc);
-                    let [a, b, ..] = (xf * g.xf).as_coeffs();
-                    let w = g.size.0 * a.hypot(b);
-                    if w.is_finite() && w > 0.0 {
-                        out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+        } else if let Content::Text(tfr) = &it.content {
+            let cs = self.composed(tfr.story, page);
+            if let Some(ft) = cs.frame(it.id) {
+                for (object, transform, _, clips) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                    if !hidden_by_cells(&clips) {
+                        self.visit_item(object, transform, page, clip, stack, f);
                     }
                 }
-                Content::Text(tfr) => {
-                    let cs = self.composed(tfr.story, page);
-                    if let Some(ft) = cs.frame(it.id) {
-                        for (object, transform, ..) in anchored_objects(ft, xf * self.doc.text_local(it)) {
-                            self.measure(object, transform, page, clip, stack, out);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         stack.pop();
     }
+}
+
+/// Whether the cells that clip an anchored object (`clips`, from [`anchored_objects`]) hide it
+/// entirely, as they hide a nested table's object outside its container cell: the export leaves
+/// it out.
+fn hidden_by_cells(clips: &[BezPath]) -> bool {
+    clips.iter().map(|p| p.bounding_box()).reduce(|a, b| a.intersect(b)).is_some_and(|r| r.area() <= 0.0)
 }
 
 /// The top-level items the export draws on spread `si`, back to front, each with its parent's
