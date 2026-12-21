@@ -1071,14 +1071,15 @@ impl TableStyle {
     }
 
     /// Whether `t` holds its own value for attribute `a` of this style: where [`Self::differs`]
-    /// finds it, and on a fill pattern also counts, colours or tints of its own that paint like
-    /// this style's (every row one colour, reached with other counts), so a move keeps them.
+    /// finds it, and on a fill pattern that paints also counts, colours or tints of its own that
+    /// paint like this style's (every row one colour, reached with other counts), so a move keeps
+    /// them. A pattern that paints nothing takes the style's like no fills does.
     pub(super) fn holds_own(&self, a: TableAttr, t: &Table) -> bool {
         let o = &t.options;
         self.differs_in(a, t)
             || match a {
-                TableAttr::RowFills => o.alt_rows.is_some() && !self.row_fill_attrs().overridden_in(&o.alt_rows).is_empty(),
-                TableAttr::ColumnFills => o.alt_cols.is_some() && !self.column_fills.overridden_in(&o.alt_cols).is_empty(),
+                TableAttr::RowFills => fill_look(&o.alt_rows).is_some() && !self.row_fill_attrs().overridden_in(&o.alt_rows).is_empty(),
+                TableAttr::ColumnFills => fill_look(&o.alt_cols).is_some() && !self.column_fills.overridden_in(&o.alt_cols).is_empty(),
                 _ => false,
             }
     }
