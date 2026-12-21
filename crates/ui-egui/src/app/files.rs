@@ -6,6 +6,13 @@ use crate::Inbox;
 #[cfg(test)]
 use crate::test_window;
 
+/// A folder's Document Fonts warnings, held until all handed-over folders are imported so a
+/// later folder does not replace the alert of an earlier one.
+struct FontWarnings {
+    label: String,
+    result: Value,
+}
+
 impl DesignApp {
     /// Ask the host for a file to open (`open`) or place (`place`). A native dialog answers on a
     /// later frame ([`Self::open_picked`]); in a browser the file arrives through the inbox.
@@ -235,7 +242,7 @@ impl DesignApp {
     /// Take the folders handed over out of `inbox` and import each (see [`Self::import_folder`]):
     /// a folder's files arrive with a `folder:` purpose and its batch, named by their paths in it.
     /// Two folders handed over at once stay two.
-    fn import_folders(&mut self, inbox: &crate::Inbox) {
+    fn import_folders(&mut self, inbox: &crate::Inbox) -> (Vec<FontWarnings>, Vec<String>) {
         let folders: Vec<ImportedFile> = {
             let mut files = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (folders, rest) = std::mem::take(&mut *files).into_iter().partition(|f| f.request.purpose.starts_with("folder:"));
@@ -243,19 +250,67 @@ impl DesignApp {
             folders
         };
         let mut folders = folders;
+        let (mut warnings, mut errors): (Vec<FontWarnings>, Vec<String>) = (Vec::new(), Vec::new());
         while let Some((purpose, batch)) = folders.first().map(|f| (f.request.purpose.clone(), f.request.batch)) {
             let (folder, rest): (Vec<ImportedFile>, Vec<ImportedFile>) =
                 folders.into_iter().partition(|f| f.request.purpose == purpose && f.request.batch == batch);
             folders = rest;
             let Some(first) = folder.first() else { continue };
-            let request = ImportRequest { purpose: purpose.trim_start_matches("folder:").to_string(), ..first.request.clone() };
+            // A dialog open before a folder cancels it and the folders after it. Document Fonts
+            // warnings do not open a dialog until all folders are imported (see
+            // `show_folder_warnings`), so they do not cancel the folders that follow.
             if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
                 self.status(crate::i18n::tr(&self.ui.language, "Folder cancelled while a dialog is open; choose it again"));
-                continue;
+                break;
             }
-            if let Err(e) = self.import_folder(&request, folder) {
-                self.status(e);
+            let request = ImportRequest { purpose: purpose.trim_start_matches("folder:").to_string(), ..first.request.clone() };
+            if let Err(e) = self.import_folder(&request, folder, &mut warnings) {
+                errors.push(e);
             }
+        }
+        (warnings, errors)
+    }
+
+    /// Show the warnings of all the folders' imports together and keep the folders' errors and the
+    /// status set by the files imported in the same drain: one alert keeps every warning, and the
+    /// status line names each folder and its warnings. An alert from another import stays up; the
+    /// warnings still go to the status line.
+    fn show_folder_reports(&mut self, warnings: &[FontWarnings], errors: &[String]) {
+        let (mut all_warnings, mut all_items, mut warning_status) = (Vec::new(), Vec::new(), Vec::new());
+        for w in warnings {
+            let items = w.result.get("warningItems").and_then(Value::as_array);
+            let mut texts = Vec::new();
+            for (i, warning) in w.result.get("warnings").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                let Some(text) = warning.as_str().filter(|t| !t.is_empty()) else { continue };
+                texts.push(text.to_string());
+                all_warnings.push(json!(text));
+                all_items.push(items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null));
+            }
+            if !texts.is_empty() {
+                warning_status.push(format!("{}: {}", w.label, texts.join("; ")));
+            }
+        }
+        // Each folder error once: `run` already put a failed command's error in the status.
+        let mut parts: Vec<String> = Vec::new();
+        let current = std::mem::take(&mut self.ui.status);
+        if !current.is_empty() {
+            parts.push(current);
+        }
+        for e in errors {
+            if !parts.iter().any(|p| p.contains(e.as_str())) {
+                parts.push(e.clone());
+            }
+        }
+        if !warning_status.is_empty() {
+            parts.push(warning_status.join("; "));
+        }
+        let status = parts.join("; ");
+        if !all_warnings.is_empty() && self.ui.dialog.as_ref().is_none_or(|d| d.id == "findFont") {
+            let files: Vec<&str> = warnings.iter().map(|w| w.label.as_str()).collect();
+            self.show_warnings("Import Warnings", &files.join("; "), &json!({"warnings": all_warnings, "warningItems": all_items}));
+        }
+        if !status.is_empty() {
+            self.status(status);
         }
     }
 
@@ -263,13 +318,39 @@ impl DesignApp {
     /// opens its document with the `Document Fonts` beside it; `documentFonts` gives its fonts to
     /// the document that asked; `drop` does the first when the folder holds a document, else the
     /// second for the active document.
-    fn import_folder(&mut self, request: &ImportRequest, files: Vec<ImportedFile>) -> Result<Value, String> {
+    fn import_folder(&mut self, request: &ImportRequest, files: Vec<ImportedFile>, warnings: &mut Vec<FontWarnings>) -> Result<Value, String> {
         let list: Vec<Value> = files.iter().map(|f| json!({"path": f.name, "base64": designcraft_engine::cmd::base64_encode(&f.bytes)})).collect();
         let has_document =
             files.iter().any(|f| opens_as_document(&f.name) && !f.name.rsplit(['/', '\\']).next().is_some_and(|n| n.starts_with("._")));
         let folder = files.first().and_then(|f| f.name.split(['/', '\\']).next()).unwrap_or_default().to_string();
         if request.purpose == "package" || (request.purpose == "drop" && has_document) {
-            return self.open_named_file("file.openPackage", json!({"files": list}), folder);
+            let r = self.run("file.openPackage", json!({"files": list}));
+            match &r {
+                Err(e) => {
+                    if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
+                        self.session.reset_find_scope();
+                    }
+                    self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Can't Open the File", "file": folder, "message": e})));
+                }
+                Ok(result)
+                    if result
+                        .get("warnings")
+                        .and_then(Value::as_array)
+                        .is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|t| !t.is_empty()))) =>
+                {
+                    // A warning about a frame offers Show: show it now, while the document it
+                    // names is active, and let the alert stop the folders and files after it.
+                    // Plain warnings join the folder reports, shown after the other deliveries.
+                    let links_frame = result.get("warningItems").and_then(Value::as_array).is_some_and(|items| items.iter().any(|i| !i.is_null()));
+                    if links_frame {
+                        self.show_warnings("Import Warnings", &folder, result);
+                    } else {
+                        warnings.push(FontWarnings { label: folder, result: result.clone() });
+                    }
+                }
+                Ok(_) => {}
+            }
+            return r;
         }
         // The document that asked, which needn't be the active one any more; a dropped folder of
         // fonts is for the active one.
@@ -281,11 +362,19 @@ impl DesignApp {
         let r = self.run("font.loadDocumentFonts", json!({"files": list, "index": index}))?;
         let faces = r.get("documentFonts").and_then(Value::as_u64).unwrap_or(0);
         let title = self.session.documents().get(index).map(|d| d.title()).unwrap_or_default();
-        self.status(
-            crate::i18n::tr(&self.ui.language, "{count} document fonts loaded for “{title}”")
-                .replace("{count}", &faces.to_string())
-                .replace("{title}", &title),
-        );
+        let loaded = crate::i18n::tr(&self.ui.language, "{count} document fonts loaded for “{title}”")
+            .replace("{count}", &faces.to_string())
+            .replace("{title}", &title);
+        // Font files skipped by the load (damaged, oversized or surplus) are reported, not dropped.
+        // The loaded count and document stay in the status and the alert, so a partial load is clear.
+        let skipped: Vec<&str> =
+            r.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|w| !w.is_empty()).collect();
+        if skipped.is_empty() {
+            self.status(loaded);
+        } else {
+            let label = if folder.is_empty() { loaded } else { format!("{loaded} ({folder})") };
+            warnings.push(FontWarnings { label, result: r.clone() });
+        }
         // Find Font, if open, lists the fonts again: the missing ones may be found now.
         if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont") {
             d.fields.remove("_fonts");
@@ -369,13 +458,22 @@ impl DesignApp {
             }
         }
         let Some(inbox) = self.services.inbox.clone() else { return };
-        self.import_folders(&inbox);
+        // Only a status message set in this drain joins the folder reports: an earlier report
+        // must not be carried forward and repeated.
+        let previous_status = std::mem::take(&mut self.ui.status);
+        let (warnings, errors) = self.import_folders(&inbox);
         let files = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let files = self.relink_from_inbox(files);
         // A browser delivers one Place's files together. Several go to the place cursor, even a
         // PDF first with a frame selected, as a native batch's do.
         let batch = files.iter().filter(|f| f.request.purpose == "place").count() > 1;
         self.import_delivered(files, batch);
+        // The folders' warnings show after the other deliveries: their alert must not cancel an
+        // unrelated file that came in the same drain, and the status keeps that file's message.
+        self.show_folder_reports(&warnings, &errors);
+        if self.ui.status.is_empty() {
+            self.ui.status = previous_status;
+        }
     }
 
     /// Imports `files` in the order they came; placed ones are added to the place cursor when
@@ -684,7 +782,8 @@ impl DesignApp {
 
     /// Relink graphics from delivered files, returning the files left to import. Files chosen
     /// to relink (`relink:{asset}`, `relinkFiles`) relink, each request's files in one undo step;
-    /// every other file (a dropped one too) is placed or opened as before.
+    /// every other file (a dropped one too) is placed or opened as before. A relink waits when a
+    /// dialog is open, as an import does: it must not make another document active behind an alert.
     fn relink_from_inbox(&mut self, files: Vec<ImportedFile>) -> Vec<ImportedFile> {
         let mut rest = Vec::new();
         // (request, files) in arrival order; a request's files arrive together.
@@ -700,6 +799,10 @@ impl DesignApp {
             }
         }
         for (request, batch) in batches {
+            if self.ui.dialog.is_some() {
+                self.status(crate::i18n::tr(&self.ui.language, "Relink cancelled while a dialog is open; choose the files again"));
+                continue;
+            }
             if self.activate_import_target(&request).is_err() {
                 continue;
             }
@@ -1064,6 +1167,62 @@ pub(crate) mod browser_import_tests {
     fn deliver(app: &mut DesignApp, request: ImportRequest, name: &str, bytes: Vec<u8>) {
         app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request, name: name.into(), bytes });
         app.drain_inbox();
+    }
+
+    /// A relink handed over with a package folder whose frame warning opens an alert does not
+    /// activate the relink's document behind the alert: Show stays with the package's document.
+    #[test]
+    fn a_package_frame_warning_stops_a_relink_in_the_same_drain() {
+        let mut app = app();
+        let b64 = designcraft_engine::cmd::base64_encode(&image());
+        app.run("file.place", json!({"name": "a.svg", "base64": b64, "x": 50, "y": 50})).unwrap();
+        let aid = make_missing(&mut app);
+        let target = app.session.active().map(|d| d.uid);
+        // An IDML whose text story has a GREP style that can't compile: its warning names the
+        // story's frame, so the package folder shows the warning alert at once.
+        let idml = {
+            let mut s = designcraft_engine::Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+            let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = doc.stories.iter().find(|(_, st)| !st.frames.is_empty()).map(|(id, _)| *id).expect("a story with a frame");
+            let mut story = doc.stories.remove(&sid).expect("the story");
+            let owned = std::sync::Arc::make_mut(&mut story);
+            owned.id = designcraft_doc::StoryId(2);
+            owned.paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: String::new(), pattern: "(".into() }]);
+            doc.stories.insert(designcraft_doc::StoryId(2), story);
+            for i in 0..doc.spreads.len() {
+                let spread = std::sync::Arc::make_mut(&mut doc.spreads[i]);
+                for k in 0..spread.items.len() {
+                    let item = std::sync::Arc::make_mut(spread.items.get_mut(k).unwrap());
+                    if let designcraft_doc::Content::Text(tf) = &mut item.content {
+                        tf.story = designcraft_doc::StoryId(2);
+                    }
+                }
+            }
+            designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true })
+        };
+        app.services.inbox.as_ref().unwrap().lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 1, ..Default::default() },
+                name: "Pack/Pack.idml".into(),
+                bytes: idml,
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "relinkFiles".into(), target, ..Default::default() },
+                name: "a.svg".into(),
+                bytes: image(),
+            },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "{}", app.ui.status);
+        assert_eq!(app.session.active().map(|d| d.title()), Some("Pack".to_string()), "the package stays active: {}", app.ui.status);
+        assert!(app.session.documents()[0].doc.assets[&aid].data.is_empty(), "the relink waits: {}", app.ui.status);
+        assert!(app.ui.status.contains("Relink cancelled while a dialog is open"), "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().expect("the package's frame warning alert");
+        assert_eq!(d.id, "alert");
+        let lines = d.fields.get("lines").and_then(serde_json::Value::as_array).expect("warning lines");
+        assert!(lines.iter().any(|l| l["item"].is_u64()), "a frame-linked warning offers Show: {lines:?}");
     }
 
     /// A document chosen or dropped in the browser is titled by its file name less one extension,
@@ -2112,6 +2271,262 @@ mod folder_tests {
         assert!(!app.session.active().unwrap().is_dirty());
     }
 
+    /// Font files skipped by a folder's Document Fonts load are reported in an alert, and the
+    /// fonts that do load still reach the document that asked.
+    #[test]
+    fn skipped_document_font_files_show_an_alert() {
+        const FAMILY: &str = "UI Package Warnings Family";
+        let (mut app, _) = app_with_folder(vec![
+            ("Issue/Document Fonts/f.ttf".into(), font(FAMILY)),
+            ("Issue/Document Fonts/broken.ttf".into(), b"not a font".to_vec()),
+        ]);
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        assert!(missing(&mut app, FAMILY));
+        app.pick_folder("documentFonts").unwrap();
+        app.drain_inbox();
+        assert!(!missing(&mut app, FAMILY), "the good font loads");
+        let d = app.ui.dialog.as_ref().expect("the skipped file is reported");
+        assert_eq!(d.id, "alert");
+        assert_eq!(d.s("title"), "Import Warnings");
+        assert!(d.s("message").contains("broken.ttf"), "{}", d.s("message"));
+        assert!(d.s("file").contains("1 document fonts loaded for “Issue”"), "{}", d.s("file"));
+        assert!(app.ui.status.contains("1 document fonts loaded for “Issue”"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+    }
+
+    /// A folder whose Document Fonts load reports warnings does not cancel another folder handed
+    /// over at the same time: both loads still run.
+    #[test]
+    fn a_warnings_alert_does_not_cancel_the_next_folder() {
+        const FIRST: &str = "UI Package First Family";
+        const SECOND: &str = "UI Package Second Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FIRST));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        for (batch, folder, family) in [(1, "First", FIRST), (2, "Second", SECOND)] {
+            inbox.lock().unwrap().extend([
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{folder}/Document Fonts/{family}.ttf"),
+                    bytes: font(family),
+                },
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{folder}/Document Fonts/broken.ttf"),
+                    bytes: b"not a font".to_vec(),
+                },
+            ]);
+        }
+        app.drain_inbox();
+        assert!(!app.ui.status.contains("cancelled"), "{}", app.ui.status);
+        for folder in ["First", "Second"] {
+            assert!(app.ui.status.contains(&format!("1 document fonts loaded for “Issue” ({folder})")), "{}", app.ui.status);
+            assert!(app.ui.status.contains(&format!("{folder}/Document Fonts/broken.ttf")), "{}", app.ui.status);
+        }
+        let d = app.ui.dialog.as_ref().expect("the folders' warning alert");
+        for folder in ["First", "Second"] {
+            assert!(d.s("file").contains(&format!("1 document fonts loaded for “Issue” ({folder})")), "{}", d.s("file"));
+            assert!(d.s("message").contains(&format!("{folder}/Document Fonts/broken.ttf")), "{}", d.s("message"));
+        }
+    }
+
+    /// A folder error stays in the status line when another folder in the same hand-over shows
+    /// Document Fonts warnings.
+    #[test]
+    fn a_folder_error_stays_when_another_folder_warns() {
+        const FAMILY: &str = "UI Package Error Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target: Some(999), ..Default::default() },
+                name: "Gone/Document Fonts/g.ttf".into(),
+                bytes: font("UI Package Gone Family"),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 2, target, ..Default::default() },
+                name: "Issue/Document Fonts/f.ttf".into(),
+                bytes: font(FAMILY),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 2, target, ..Default::default() },
+                name: "Issue/Document Fonts/broken.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+        ]);
+        app.drain_inbox();
+        assert!(app.ui.status.contains("Import cancelled: the originating document has closed"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        assert!(app.ui.dialog.as_ref().is_some_and(|d| d.s("message").contains("broken.ttf")));
+    }
+
+    /// A folder's Document Fonts warnings do not cancel an ordinary file handed over in the same
+    /// drain: the file still opens, and the warning alert shows after it.
+    #[test]
+    fn a_folder_warning_does_not_cancel_an_unrelated_file() {
+        const FAMILY: &str = "UI Package Drain Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let other = designcraft_engine::cmd::to_bytes(&s.doc().unwrap().doc).unwrap();
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/f.ttf".into(),
+                bytes: font(FAMILY),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/broken.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+            ImportedFile { request: ImportRequest { purpose: "open".into(), ..Default::default() }, name: "Other.designcraft".into(), bytes: other },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "the unrelated file opens: {}", app.ui.status);
+        assert!(!app.ui.status.contains("cancelled"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the folder's warning alert: status={} dialog=None", app.ui.status));
+        assert!(d.s("message").contains("broken.ttf"), "{}", d.s("message"));
+    }
+
+    /// An alert raised by one folder stops the folders after it, so its diagnostic stays up.
+    #[test]
+    fn a_folder_alert_stops_the_next_folder() {
+        const FAMILY: &str = "UI Package Stopped Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let inbox = app.services.inbox.clone().unwrap();
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 1, ..Default::default() },
+                name: "Bad/Bad.designcraft".into(),
+                bytes: b"not a document".to_vec(),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Good/Good.designcraft".into(),
+                bytes: document_bytes(FAMILY),
+            },
+        ]);
+        app.drain_inbox();
+        assert!(app.session.documents().is_empty(), "the folder after the alert does not open");
+        assert!(app.ui.status.contains("Folder cancelled while a dialog is open"), "{}", app.ui.status);
+        assert!(app.ui.dialog.as_ref().is_some_and(|d| d.id == "alert"));
+    }
+
+    /// Warnings from a package folder and a font-only folder in the same hand-over stay together
+    /// in the final alert and status.
+    #[test]
+    fn a_package_folder_warning_stays_with_a_font_folder_warning() {
+        const FAMILY: &str = "UI Package Aggregate Family";
+        const PACKAGE: &str = "UI Package Inside Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let fonts = |batch: u64, target: Option<u64>| ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() };
+        inbox.lock().unwrap().extend([
+            ImportedFile { request: fonts(1, target), name: "Issue/Document Fonts/f.ttf".into(), bytes: font(FAMILY) },
+            ImportedFile { request: fonts(1, target), name: "Issue/Document Fonts/broken-a.ttf".into(), bytes: b"not a font".to_vec() },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Pack/Pack.designcraft".into(),
+                bytes: document_bytes(PACKAGE),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Pack/Document Fonts/p.ttf".into(),
+                bytes: font(PACKAGE),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Pack/Document Fonts/broken-b.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the folders' warning alert: status={}", app.ui.status));
+        assert_eq!(d.id, "alert");
+        for broken in ["broken-a.ttf", "broken-b.ttf"] {
+            assert!(d.s("message").contains(broken), "{broken}: {}", d.s("message"));
+            assert!(app.ui.status.contains(broken), "{broken}: {}", app.ui.status);
+        }
+    }
+
+    /// A folder with no font files reports its error once in the status line, not twice.
+    #[test]
+    fn a_font_folder_error_is_shown_once() {
+        const FAMILY: &str = "UI Package Empty Folder Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        inbox.lock().unwrap().push(ImportedFile {
+            request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+            name: "Issue/Document Fonts/notes.txt".into(),
+            bytes: b"not a font".to_vec(),
+        });
+        app.drain_inbox();
+        assert!(!app.ui.status.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        for part in app.ui.status.split("; ") {
+            assert!(seen.insert(part), "status part twice: {}", app.ui.status);
+        }
+        assert!(app.ui.dialog.is_none(), "no warning alert: {:?}", app.ui.dialog.as_ref().map(|d| &d.fields));
+    }
+
+    /// A folder's warnings keep the error of an ordinary file imported in the same drain.
+    #[test]
+    fn a_folder_warning_keeps_an_ordinary_file_error() {
+        const FAMILY: &str = "UI Package Ordinary Error Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/f.ttf".into(),
+                bytes: font(FAMILY),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/broken.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "styles".into(), target: Some(999), ..Default::default() },
+                name: "Styles.idml".into(),
+                bytes: b"not a style".to_vec(),
+            },
+        ]);
+        app.drain_inbox();
+        assert!(app.ui.status.contains("Import cancelled: the originating document has closed"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        assert!(app.ui.dialog.as_ref().is_some_and(|d| d.s("message").contains("broken.ttf")));
+    }
+
     /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
     /// document open, nothing happens but a message. A zipped package dropped opens too.
     #[test]
@@ -2181,6 +2596,97 @@ mod folder_tests {
         assert!(app.ui.status.contains("“A”"), "{}", app.ui.status);
         app.run("file.activate", json!({"index": 0})).unwrap();
         assert!(!missing(&mut app, FAMILY), "A has them");
+    }
+
+    /// A folder warning report replaces the earlier one in the status line: reports of earlier
+    /// drains are not carried forward.
+    #[test]
+    fn folder_warnings_do_not_repeat_in_later_drains() {
+        const FIRST: &str = "UI Package Repeat First Family";
+        const SECOND: &str = "UI Package Repeat Second Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FIRST));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let folder = |batch: u64, label: &str, family: &str| {
+            [
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{label}/Document Fonts/{family}.ttf"),
+                    bytes: font(family),
+                },
+                ImportedFile {
+                    request: ImportRequest { purpose: "folder:documentFonts".into(), batch, target, ..Default::default() },
+                    name: format!("{label}/Document Fonts/broken.ttf"),
+                    bytes: b"not a font".to_vec(),
+                },
+            ]
+        };
+        inbox.lock().unwrap().extend(folder(1, "First", FIRST));
+        app.drain_inbox();
+        assert!(app.ui.status.contains("First") && app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        // Find Font stays open, so the second folder's report goes to the status line only.
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("findFont", json!({"_fonts": []})));
+        inbox.lock().unwrap().extend(folder(2, "Second", SECOND));
+        app.drain_inbox();
+        assert!(app.ui.status.contains("Second") && app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("First"), "the earlier report is not carried forward: {}", app.ui.status);
+    }
+
+    /// A package folder warning that names a frame shows its alert at once, while its document
+    /// is active, so Show targets that document and the next folder does not open behind it.
+    #[test]
+    fn a_package_frame_warning_shows_at_once() {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+        {
+            let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = doc.stories.iter().find(|(_, s)| !s.frames.is_empty()).map(|(id, _)| *id).expect("a story with a frame");
+            // Story 2: the imported story takes id 2, and its IDML Self id `u2` then matches the
+            // numeric story warning ("story 2 …"), so the warning links to the story's frame.
+            let mut story = doc.stories.remove(&sid).expect("the story");
+            let owned = std::sync::Arc::make_mut(&mut story);
+            owned.id = designcraft_doc::StoryId(2);
+            owned.paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: String::new(), pattern: "(".into() }]);
+            doc.stories.insert(designcraft_doc::StoryId(2), story);
+            for i in 0..doc.spreads.len() {
+                let spread = std::sync::Arc::make_mut(&mut doc.spreads[i]);
+                for k in 0..spread.items.len() {
+                    let item = std::sync::Arc::make_mut(spread.items.get_mut(k).unwrap());
+                    if let designcraft_doc::Content::Text(tf) = &mut item.content {
+                        tf.story = designcraft_doc::StoryId(2);
+                    }
+                }
+            }
+        }
+        let idml = designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let (mut app, _) = app_with_folder(Vec::new());
+        let inbox = app.services.inbox.clone().unwrap();
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 1, ..Default::default() },
+                name: "Pack/Pack.idml".into(),
+                bytes: idml,
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Next/Next.designcraft".into(),
+                bytes: document_bytes("UI Package Next Family"),
+            },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 1, "the next folder does not open: {}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the frame warning's alert: status={}", app.ui.status));
+        assert_eq!(d.id, "alert");
+        assert_eq!(d.s("title"), "Import Warnings");
+        let lines = d.fields.get("lines").and_then(serde_json::Value::as_array).expect("warning lines");
+        assert!(
+            lines.iter().any(|l| l["item"].is_u64() && l["text"].as_str().is_some_and(|t| t.contains("GREP style not applied"))),
+            "a frame-linked warning offers Show: {lines:?}"
+        );
     }
 }
 
