@@ -154,3 +154,16 @@ fn all_documents_first_change_counts_only_the_first_match() {
     assert_eq!(r["count"], 1);
     assert!(story_text(&s, 0, a) == "x" || story_text(&s, 0, b) == "x", "one match is left");
 }
+
+/// A `found` or `first` flag of the wrong type is refused: dropped, it would make Change a Change All.
+#[test]
+fn change_flags_of_the_wrong_type_are_refused() {
+    let mut s = Session::new();
+    let a = open_with(&mut s, "cat and cat");
+    s.execute("text.select", &json!({"story": a, "anchor": 0, "focus": 3})).unwrap();
+    for (flag, scope) in [("found", "document"), ("found", "allDocuments"), ("first", "document"), ("first", "allDocuments")] {
+        let e = s.execute("find.change", &json!({"find": "cat", "change": "dog", flag: "true", "scope": scope})).unwrap_err().to_string();
+        assert!(e.contains(flag), "{flag} {scope}: {e}");
+    }
+    assert_eq!(story_text(&s, 0, a), "cat and cat");
+}

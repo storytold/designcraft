@@ -480,8 +480,8 @@ fn number_param(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
     }
 }
 
-/// The flag `p[key]`, absent or null as `None`; any other value is refused (a dropped `selected`
-/// would widen Change to every matching object).
+/// The flag `p[key]`, absent or null as `None`; any other value is refused (a dropped `selected`,
+/// `found` or `first` would widen a Change to every match).
 pub(super) fn bool_param(p: &Value, key: &str, cmd: &str) -> Result<Option<bool>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),

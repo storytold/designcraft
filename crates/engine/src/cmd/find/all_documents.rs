@@ -65,7 +65,7 @@ pub(super) fn check(s: &Session, re: &Search) -> Result<()> {
 /// after. `first` stops after the first document with a change.
 pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let one = one_document(p);
-    let first_only = super::bool_or(p, "first", false);
+    let first_only = super::objects::bool_param(p, "first", "find.change")?.unwrap_or(false);
     let start = s.doc()?.uid;
     // The request itself is checked against the active document (a glyph Change needs its
     // `changeGlyph`, Change to must parse), whether or not any document has a match.

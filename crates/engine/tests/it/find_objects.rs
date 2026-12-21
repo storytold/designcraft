@@ -89,6 +89,8 @@ fn bad_object_criteria_and_changes_are_refused_without_a_change() {
         let e = s.execute("find.changeObjects", &p).unwrap_err().to_string();
         assert!(e.contains(named), "{p}: {e}");
     }
+    let select = s.execute("find.objects", &json!({"select": "false"})).unwrap_err().to_string();
+    assert!(select.contains("select"), "{select}");
 
     assert_eq!(*s.doc().unwrap().doc, before, "nothing changed");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step");

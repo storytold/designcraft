@@ -861,7 +861,7 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<(
     let re = search(p, d)?;
     let grep = bool_or(p, "grep", false) && re.re.is_some();
     let rep = replacement(p, re.re.is_some())?;
-    let first_only = bool_or(p, "first", false);
+    let first_only = objects::bool_param(p, "first", "find.change")?.unwrap_or(false);
     let format_only = format_only(p)?;
     let deep = clip.slice.as_ref().map(|(sl, _)| sl).filter(|sl| sl.table_tree_depth() > 0);
     let clip_len = clip.text().formatted_len.unwrap_or(0);
@@ -906,7 +906,8 @@ fn format_only(p: &Value) -> Result<bool> {
 
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
     // Change All in every document; Change (`found`) acts on the active one's selection.
-    if all_documents::requested(p) && !bool_or(p, "found", false) {
+    let found_only = objects::bool_param(p, "found", "find.change")?.unwrap_or(false);
+    if all_documents::requested(p) && !found_only {
         return all_documents::change(s, p);
     }
     let rewritten = change_request(&s.doc()?.doc, p)?;
@@ -917,7 +918,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let grep = bool_or(p, "grep", false) && re.re.is_some();
     let rep = replacement(p, re.re.is_some())?;
     let clip = change_clipboard(s, p, &rep)?;
-    let first_only = bool_or(p, "first", false);
+    let first_only = objects::bool_param(p, "first", "find.change")?.unwrap_or(false);
     let attrs = p.get("attrs").cloned();
     let over = char_overrides(attrs.as_ref())?;
     // A null attribute clears that override on the found text.
@@ -933,7 +934,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let targets = context.targets.clone();
     // Change: only the text Find Next found, the selection, while it is still a match (as Find
     // Next defines one), with its replacement.
-    let (found, found_out) = if bool_or(p, "found", false) {
+    let (found, found_out) = if found_only {
         let st = s.doc()?;
         let selected = st.selection.text.filter(|t| st.selection.cells.is_none() && !t.is_caret()).map(|t| (t.story, t.cell, t.range()));
         // A selection that is no longer a match changes nothing; a replacement that can't be made
