@@ -285,6 +285,16 @@ fn a_cell_gradient_goes_to_the_selected_cells_only() {
             assert_eq!(new, old, "a cell outside the selection is unchanged");
         }
     }
+    // The same gradient again, or a colour the cells already have, changes nothing and records no undo step.
+    let undo = |s: &Session| s.doc().unwrap().history.undo.len();
+    let steps = undo(&s);
+    s.execute("object.gradient", &json!({"cells": true, "angle": 90})).unwrap();
+    assert_eq!(undo(&s), steps, "a repeated gradient makes no undo step");
+    s.execute("object.color", &json!({"color": "#ff0000", "cells": true})).unwrap();
+    let steps = undo(&s);
+    assert!(steps > 0, "the first colour is an undo step");
+    s.execute("object.color", &json!({"color": "#ff0000", "cells": true})).unwrap();
+    assert_eq!(undo(&s), steps, "a repeated colour makes no undo step");
     check(&s);
 }
 
@@ -2468,6 +2478,40 @@ fn a_new_table_takes_the_paragraph_indents_into_account() {
 }
 
 #[test]
+fn a_table_inserted_past_a_caption_fits_the_indents_of_the_paragraph_it_goes_into() {
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let first = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+        s.execute("table.options", &json!({"story": sid, "table": first, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let at = story(&s).para_ranges()[story(&s).caption_paras(first)[0]].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"leftIndent": 100}})).unwrap();
+        // The caret at the anchor paragraph's captioned edge: the new table goes past the caption.
+        let st = story(&s);
+        let anchor = st.para_ranges()[st.paras.iter().position(|p| p.table == Some(first)).unwrap()].clone();
+        let edge = if position == "before" { anchor.start } else { anchor.end };
+        s.execute("text.select", &json!({"story": sid, "anchor": edge})).unwrap();
+
+        let made = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(doc::StoryId(sid)).unwrap();
+        let indents = |id: u64| {
+            let pf = st.paras.iter().find(|p| p.table == Some(id)).unwrap();
+            let (pp, _) = d.styles.resolve_para(pf);
+            pp.left_indent + pp.right_indent
+        };
+        assert!(indents(made) > indents(first), "{position}: the new table's paragraph takes the caption paragraph's indent");
+        // The first table spans its paragraph's text column.
+        let column = st.tables[&first].width() + indents(first);
+        let width = st.tables[&made].width();
+        assert!(width + indents(made) <= column + 1e-6, "{position}: the {width} pt table fits its paragraph's {column} pt column less its indents");
+        check(&s);
+    }
+}
+
+#[test]
 fn a_drawn_table_fits_its_new_frame() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
@@ -2494,6 +2538,26 @@ fn a_drawn_table_fits_its_new_frame() {
         assert!(insets > 0.0 && row.height > insets, "row {r}: {} pt for {insets} pt of insets", row.height);
     }
     check(&s);
+}
+
+#[test]
+fn a_drawn_frame_of_the_insert_row_height_holds_rows_with_a_first_baseline_minimum() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Low", "firstBaselineMin": 60})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Low", "body": "Low"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2, "tableStyle": "Low"});
+    // A point to spare, as the table cursor's click gives.
+    let row = crate::cmd::table::insert_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2) + 1.0;
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2, "tableStyle": "Low"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = doc::StoryId(made["story"].as_u64().unwrap());
+    assert!(
+        doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()].cells.iter().all(|c| c.first_baseline_min > 0.0),
+        "the cells take the cell style's minimum"
+    );
+    assert!(crate::compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
 }
 
 #[test]
@@ -3145,6 +3209,59 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
 }
 
 #[test]
+fn moving_a_before_caption_of_a_table_that_ends_the_story_keeps_text_ranges_inside_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // Nothing after the table's paragraph, so the table ends the story.
+    let st = story(&s);
+    let a = st.paras.iter().position(|p| p.table == Some(tid)).unwrap();
+    let end = st.para_ranges()[a].end;
+    if end < st.len() {
+        s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": st.len()})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+    }
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let at = story(&s).para_ranges()[story(&s).caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    let anchor = st.para_ranges()[st.paras.iter().position(|p| p.table == Some(tid)).unwrap()].clone();
+    assert_eq!(anchor.end, st.len(), "the table ends the story");
+    // One link on the caption's text, one that ends at the anchor paragraph's start.
+    for (from, to, url) in [(cap.start, cap.end, "https://example.org/cap"), (cap.start + 1, anchor.start, "https://example.org/edge")] {
+        s.execute("text.select", &json!({"story": sid, "anchor": from, "focus": to})).unwrap();
+        s.execute("hyperlink.create", &json!({"url": url})).unwrap();
+    }
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    assert_eq!(&st.text[cap.clone()], "Cap", "the caption's text moves with it");
+    let links: Vec<(usize, usize)> = s
+        .doc()
+        .unwrap()
+        .doc
+        .hyperlinks
+        .iter()
+        .filter_map(|h| match h.source {
+            doc::HyperlinkSource::Text { start, end, .. } => Some((start, end)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 2, "both links stay");
+    for &(start, end) in &links {
+        assert!(start <= end && end <= st.len(), "link {start}..{end} lies within the story of {} bytes", st.len());
+    }
+    assert!(
+        links.iter().any(|&(start, end)| start <= cap.start && end >= cap.end),
+        "a link still covers the caption's text: {links:?}, caption {cap:?}"
+    );
+    check(&s);
+}
+
+#[test]
 fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
@@ -3164,6 +3281,36 @@ fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
     s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
     assert_eq!(story(&s).caption_paras(tid).len(), 1, "the caption moved");
     assert_eq!(held(&s), before, "a selection on the footnote still finds it");
+    check(&s);
+}
+
+#[test]
+fn a_moved_caption_holding_the_only_footnotes_keeps_all_their_ids() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // A footnote outside the caption takes the lowest id, then goes, so the caption's two
+    // footnotes hold the story's only ids and they don't start at the lowest.
+    s.execute("text.select", &json!({"story": sid, "anchor": 0})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Gone"})).unwrap();
+    let st = story(&s);
+    let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+    let mark = doc::FOOTNOTE_REF.len_utf8();
+    for (k, text) in ["First", "Second"].into_iter().enumerate() {
+        s.execute("text.select", &json!({"story": sid, "anchor": at + k * mark})).unwrap();
+        s.execute("footnote.insert", &json!({"text": text})).unwrap();
+    }
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": mark})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let ids = |s: &Session| story(s).notes.iter().map(|n| (n.text.text.clone(), n.id)).collect::<Vec<_>>();
+    let before = ids(&s);
+    assert_eq!(before.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+    assert!(before.iter().all(|n| n.1 > 1), "the caption's footnotes don't hold the lowest id");
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    assert_eq!(story(&s).caption_paras(tid).len(), 1, "the caption moved");
+    assert_eq!(ids(&s), before, "each footnote keeps its id");
     check(&s);
 }
 
@@ -3671,51 +3818,40 @@ fn a_combined_resize_that_ends_within_the_cell_limit_is_not_refused_for_its_orde
 
 #[test]
 fn table_options_never_cuts_a_table_larger_than_its_caps_below_the_asked_count() {
-    let (mut s, sid, _) = session_with_frame();
-    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
-    // Longer and wider than Table Options' caps, as an imported table can be, within the table limits.
-    s.edit(|d, _| {
-        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
-        t.insert_rows(0, 597);
-        t.insert_cols(0, 247, 10.0);
-        Ok(())
-    })
-    .unwrap();
-    let size = |s: &Session| {
-        let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-        (t.body_rows().len(), t.ncols())
-    };
-    let (rows, cols) = size(&s);
-    assert!(rows > crate::cmd::table::MAX_BODY_ROWS as usize && cols > crate::cmd::table::MAX_COLUMNS as usize);
-    s.execute("table.options", &json!({"table": tid, "bodyRows": rows, "columns": cols})).unwrap();
-    assert_eq!(size(&s), (rows, cols), "the table's own counts remove nothing");
-    s.execute("table.options", &json!({"table": tid, "bodyRows": rows - 10, "columns": cols - 10})).unwrap();
-    assert_eq!(size(&s), (rows - 10, cols - 10), "a shrink removes only what was asked");
-    let before = size(&s);
-    assert!(s.execute("table.options", &json!({"table": tid, "columns": cols + 10})).is_err(), "a count past the cap and the table is refused");
-    assert_eq!(size(&s), before);
+    use crate::cmd::table::{MAX_BODY_ROWS, MAX_COLUMNS};
+    // Longer, then wider, than Table Options' caps, as an imported table can be.
+    for (add_rows, add_cols) in [(MAX_BODY_ROWS as usize, 0), (0, MAX_COLUMNS as usize)] {
+        let (mut s, sid, _) = session_with_frame();
+        let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+            t.insert_rows(0, add_rows);
+            t.insert_cols(0, add_cols, 10.0);
+            Ok(())
+        })
+        .unwrap();
+        let size = |s: &Session| {
+            let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap();
+            (t.body_rows().len(), t.ncols())
+        };
+        let (rows, cols) = size(&s);
+        let long = rows > MAX_BODY_ROWS as usize;
+        assert!(long || cols > MAX_COLUMNS as usize);
+        s.execute("table.options", &json!({"table": tid, "bodyRows": rows, "columns": cols})).unwrap();
+        assert_eq!(size(&s), (rows, cols), "the table's own counts remove nothing");
+        let shrunk = if long { (rows - 10, cols) } else { (rows, cols - 10) };
+        s.execute("table.options", &json!({"table": tid, "bodyRows": shrunk.0, "columns": shrunk.1})).unwrap();
+        assert_eq!(size(&s), shrunk, "a shrink removes only what was asked");
+        let past = if long { json!({"table": tid, "bodyRows": rows + 10}) } else { json!({"table": tid, "columns": cols + 10}) };
+        assert!(s.execute("table.options", &past).is_err(), "a count past the cap and the table is refused");
+        assert_eq!(size(&s), shrunk);
+    }
 }
 
 #[test]
-fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
-    let (mut s, sid, _) = session_with_frame();
-    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
-    // 250 rows of 1000 columns fill the cell limit; at one column a header row fits.
-    s.edit(|d, _| {
-        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
-        t.insert_rows(0, 247);
-        t.insert_cols(0, 997, 10.0);
-        Ok(())
-    })
-    .unwrap();
-    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-    assert_eq!(t.nrows() * t.ncols(), designcraft_doc::MAX_TABLE_CELLS);
-    s.execute("table.options", &json!({"table": tid, "columns": 1, "headerRows": 1})).unwrap();
-    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-    assert_eq!((t.ncols(), t.header_rows()), (1, 1));
-    assert!(t.nrows() > 250, "the header row was added");
-
-    // 2500 rows of 100 columns, halved in width: 125,050 cells at the end.
+fn header_rows_added_with_a_shrink_are_checked_at_the_final_size() {
+    // 2500 rows of 100 columns fill the cell limit: a header row added with a shrink fits only
+    // at the final size, not at the old one.
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
     s.edit(|d, _| {
@@ -3725,10 +3861,22 @@ fn a_header_row_added_with_a_column_shrink_is_checked_at_the_final_width() {
         Ok(())
     })
     .unwrap();
-    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "columns": 50})).unwrap();
-    let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().clone();
-    assert_eq!((t.ncols(), t.header_rows()), (50, 1));
-    assert!(t.nrows() > 2500, "the header row was added");
+    let table = |s: &Session| {
+        let t = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap();
+        (t.nrows(), t.ncols(), t.header_rows())
+    };
+    let (rows, cols, _) = table(&s);
+    assert_eq!(rows * cols, designcraft_doc::MAX_TABLE_CELLS);
+    // One body row fewer: the same number of rows in the end.
+    s.execute("table.options", &json!({"table": tid, "headerRows": 1, "bodyRows": rows - 1})).unwrap();
+    assert_eq!(table(&s), (rows, cols, 1));
+    // The old table stays out of memory: one copy of the table at a time.
+    s.execute("edit.history.clear", &json!({})).unwrap();
+    // Half the columns: 2501 rows of 50 (125,050 cells).
+    s.execute("table.options", &json!({"table": tid, "headerRows": 2, "columns": cols / 2})).unwrap();
+    let (nrows, ncols, header) = table(&s);
+    assert_eq!((ncols, header), (cols / 2, 2));
+    assert!(nrows > rows, "the header row was added");
 }
 
 #[test]

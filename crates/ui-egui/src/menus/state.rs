@@ -187,12 +187,16 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             app.session.selection_has_list(if id == "list.bullets" { designcraft_doc::ListType::Bullets } else { designcraft_doc::ListType::Numbers })
         }
         "window.controlBar" => app.ui.control_bar && app.ui.hidden_panels == 0,
-        "window.controlBarMode" => match params.get("mode").and_then(Value::as_str) {
-            Some("character") => !app.ui.control_bar_para_mode,
-            Some("paragraph") => app.ui.control_bar_para_mode,
-            None => app.ui.control_bar_para_mode,
-            Some(_) => return None,
-        },
+        "window.controlBarMode" => {
+            let table = crate::selection_context::control_bar_mode(app) == crate::state::ControlBarMode::Table;
+            match params.get("mode").and_then(Value::as_str) {
+                Some("character") => !table && !app.ui.control_bar_para_mode,
+                Some("paragraph") => !table && app.ui.control_bar_para_mode,
+                Some("table") => table,
+                None => app.ui.control_bar_para_mode,
+                Some(_) => return None,
+            }
+        }
         "window.controlBarDock" => match params.get("dock").and_then(Value::as_str) {
             Some("top") => app.ui.control_bar_dock == crate::ControlBarDock::Top,
             Some("bottom") => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
@@ -334,6 +338,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         });
     }
     if id.starts_with("fit.") || id == "object.clearFittingOptions" {
+        if app.session.active().is_some_and(|st| st.selection.anchored.is_some()) {
+            return id == "fit.contentProportionally" && enabled(app, "object.fit");
+        }
         let command = if id == "object.clearFittingOptions" { id } else { "object.fit" };
         return enabled(app, command)
             && (id == "fit.frameToContent"

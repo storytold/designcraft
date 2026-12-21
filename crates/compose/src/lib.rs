@@ -2339,10 +2339,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
             *restores += 1;
             let tail = straddles || matches!(state, Some(ForceTo::Tail(..)));
             if give_up {
-                force_col[head] = false;
-                if tail {
-                    line_cap[head] = None;
-                }
+                keep_chain_in_place(head, force_to, force_col, line_cap);
             } else if let Some(n) = straddle_cap {
                 line_cap[head] = Some(n);
             } else if !tail {
@@ -5435,9 +5432,12 @@ impl ForceTo {
 }
 
 /// Gives up a replayed chain headed by `head`: it is laid where it was before, and stays there.
+/// A head is replayed only when it had no line cap (a capped head is replayed as a tail, which
+/// sets its cap), so any cap it has now came from the replay: a cap set in the column it was sent
+/// to, or the tail's own.
 fn keep_chain_in_place(head: usize, force_to: &mut [Option<ForceTo>], force_col: &mut [bool], line_cap: &mut [Option<usize>]) {
     force_col[head] = false;
-    if matches!(force_to[head], Some(ForceTo::Tail(..))) {
+    if force_to[head].and_then(ForceTo::dest).is_some() {
         line_cap[head] = None;
     }
     force_to[head] = Some(ForceTo::Stay);

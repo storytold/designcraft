@@ -272,6 +272,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Tables | Graphic cells | P2 | D |
 | Tables | Table styles & cell styles | P1 | D |
 | Tables | Table panel | P1 | D |
+| Tables | Control bar table mode | P0 | D | partial (window) |
 | Tables | Overset cells | P1 | D |
 | Tables | Tables spanning frames | P1 | D |
 | Tables | Sort table rows | P2 | D |

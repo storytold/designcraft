@@ -2833,6 +2833,66 @@ fn a_right_click_on_the_page_opens_the_canvas_menu_and_its_rows_run() {
 }
 
 #[test]
+fn proportional_fitting_contains_the_selected_anchored_image() {
+    use designcraft_doc::ItemId;
+    use designcraft_geom::Rect;
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let host = app.run("frame.create", json!({"rect": [36, 36, 200, 200], "content": "text", "text": "Before and after."})).unwrap();
+    let doc = &app.session.doc().unwrap().doc;
+    let story = doc.item(ItemId(host["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+    let frame = app.run("frame.create", json!({"rect": [236, 36, 256, 96]})).unwrap();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": frame["id"]})).unwrap();
+    app.run("object.fit", json!({"mode": "fillProportionally", "ids": [frame["id"]]})).unwrap();
+    app.run("anchored.insert", json!({"ids": [frame["id"]], "story": story.0, "pos": 7})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [270, 36, 290, 96]})).unwrap();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": other["id"]})).unwrap();
+    app.run("anchored.select", json!({"story": story.0, "index": 0})).unwrap();
+
+    let object = |app: &DesignApp| app.session.doc().unwrap().doc.story(story).unwrap().objects[0].clone();
+    let before = object(&app);
+    let picture_bounds = |item: &designcraft_doc::Item| {
+        let graphic = item.graphic().unwrap();
+        graphic.xf.transform_rect_bbox(Rect::new(0.0, 0.0, graphic.size.0, graphic.size.1))
+    };
+    assert!(picture_bounds(&before.item).width() > before.item.inner_bounds().width());
+    let page_item = |app: &DesignApp| app.session.doc().unwrap().doc.item(ItemId(other["id"].as_u64().unwrap())).unwrap().clone();
+    let page_before = page_item(&app);
+    app.run("object.fit", json!({"id": other["id"], "mode": "fitContentToFrame"})).unwrap();
+    let page_after = page_item(&app);
+    assert_ne!(page_after.content, page_before.content);
+    assert_eq!(picture_bounds(&page_after), page_after.inner_bounds());
+    assert_eq!(object(&app).item.content, before.item.content);
+    assert!(menu_enabled(&app, "fit.contentProportionally"));
+    assert!(!menu_enabled(&app, "fit.frameToContent"));
+    run_ui(&mut app, "fit.contentProportionally", &json!({})).unwrap().unwrap();
+
+    let after = object(&app);
+    assert_eq!(after.item.path, before.item.path);
+    assert_eq!(after.item.xf, before.item.xf);
+    assert_eq!(after.position, before.position);
+    let frame = after.item.inner_bounds();
+    let picture = picture_bounds(&after.item);
+    assert!(picture.x0 >= frame.x0 - 1e-8 && picture.x1 <= frame.x1 + 1e-8);
+    assert!(picture.y0 >= frame.y0 - 1e-8 && picture.y1 <= frame.y1 + 1e-8);
+    assert!((picture.width() - frame.width()).abs() < 1e-8);
+    assert!((picture.width() / picture.height() - 2.0).abs() < 1e-8);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(object(&app).item.content, before.item.content);
+
+    let layer = before.item.layer.0;
+    for (flag, unavailable) in [("locked", true), ("visible", false)] {
+        app.run("layer.set", json!({"id": layer, flag: unavailable})).unwrap();
+        assert!(app.session.doc().unwrap().selection.anchored.is_some());
+        assert!(!menu_enabled(&app, "fit.contentProportionally"));
+        app.run("layer.set", json!({"id": layer, flag: !unavailable})).unwrap();
+        assert!(menu_enabled(&app, "fit.contentProportionally"));
+    }
+}
+
+#[test]
 fn frame_context_menus_share_the_existing_fitting_submenu() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
@@ -4836,6 +4896,94 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Preferences stays open");
     assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
+}
+
+/// A 3×2 table in a text frame, its first column "first", "second", "third" and its first row's second cell "other",
+/// the first cell selected; and the `table.insert` result naming it.
+fn table_menu_app() -> (DesignApp, Value) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+    let made = app.run("table.insert", json!({"rows": 3, "cols": 2})).unwrap();
+    for (r, c, text) in [(0, 0, "first"), (1, 0, "second"), (2, 0, "third"), (0, 1, "other")] {
+        app.run("table.setCell", json!({"row": r, "col": c, "text": text})).unwrap();
+    }
+    select_cells(&mut app, &made, [0, 0], [0, 0]);
+    (app, made)
+}
+
+fn select_cells(app: &mut DesignApp, made: &Value, rows: [usize; 2], cols: [usize; 2]) {
+    app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": rows, "cols": cols})).unwrap();
+}
+
+fn menu_table(app: &DesignApp, made: &Value) -> designcraft_doc::Table {
+    let story = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let id = made["table"].as_u64().unwrap();
+    (**app.session.active().unwrap().doc.story(story).unwrap().tables.get(&id).unwrap()).clone()
+}
+
+fn journal_calls(app: &DesignApp, from: usize, id: &str) -> Vec<Value> {
+    app.session.journal[from..].iter().filter(|(command, _)| command == id).map(|(_, params)| params.clone()).collect()
+}
+
+fn undo_len(app: &DesignApp) -> usize {
+    app.session.active().unwrap().history.undo.len()
+}
+
+/// Table › Insert Row Below, Insert Column Right, Delete › Row and Column, Merge Cells and Unmerge Cells (the Table
+/// panel's buttons before): each changes that table, keeps its identity, sends its command once with no parameters
+/// and is one undo step that Undo reverses.
+#[test]
+fn table_menu_insert_delete_merge_and_unmerge_keep_command_payloads_and_one_step_undo() {
+    for command in ["table.insertRowBelow", "table.insertColumnRight", "table.deleteRow", "table.deleteColumn", "table.merge", "table.unmerge"] {
+        let (mut app, made) = table_menu_app();
+        if matches!(command, "table.merge" | "table.unmerge") {
+            select_cells(&mut app, &made, [0, 1], [0, 1]);
+        }
+        if command == "table.unmerge" {
+            app.run("table.merge", json!({})).unwrap();
+        }
+        let before = menu_table(&app, &made);
+        let undo = undo_len(&app);
+        let journal = app.session.journal.len();
+        assert!(menu_enabled(&app, command), "{command} is enabled in the table");
+        activate(&mut app, command, &Value::Null);
+        let after = menu_table(&app, &made);
+        assert_ne!(after, before, "{command} changes the actual table");
+        assert_eq!(after.id, before.id);
+        assert_eq!(journal_calls(&app, journal, command), [json!({})], "{command}");
+        assert_eq!(undo_len(&app), undo + 1, "{command} is one Undo");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(menu_table(&app, &made), before, "Undo restores {command}");
+    }
+}
+
+/// Table › Convert Cell to Text Cell turns a graphic cell back into a text cell with its text, as one undo step; Convert
+/// Cell to Graphic Cell… only asks for a file and changes nothing until one is picked.
+#[test]
+fn table_menu_graphic_cell_request_is_nonediting_and_text_conversion_is_undoable() {
+    let (mut app, made) = table_menu_app();
+    let png = designcraft_render::Rendered { width: 2, height: 2, pixels: [255, 0, 0, 255].repeat(4) }.to_png();
+    app.run("table.placeGraphic", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
+    let before = menu_table(&app, &made);
+    assert!(before.cell(0, 0).unwrap().graphic.is_some());
+    let undo = undo_len(&app);
+    let journal = app.session.journal.len();
+    assert!(menu_enabled(&app, "table.textCell"));
+    activate(&mut app, "table.textCell", &Value::Null);
+    assert!(menu_table(&app, &made).cell(0, 0).unwrap().graphic.is_none());
+    assert_eq!(menu_table(&app, &made).cell(0, 0).unwrap().text, before.cell(0, 0).unwrap().text);
+    assert_eq!(journal_calls(&app, journal, "table.textCell"), [json!({})]);
+    assert_eq!(undo_len(&app), undo + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(menu_table(&app, &made), before);
+    let asked = app.asked.len();
+    activate(&mut app, "app.graphicCell", &Value::Null);
+    assert_eq!(app.asked.len(), asked + 1, "the file request is queued, never shown by this headless fixture");
+    assert_eq!(menu_table(&app, &made), before);
+    assert_eq!(undo_len(&app), undo);
+    assert!(journal_calls(&app, journal, "table.placeGraphic").is_empty());
 }
 
 #[test]

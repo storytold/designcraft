@@ -300,7 +300,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         border: border.is_some() && !keep_border,
     };
     let release = (what.row_fills || what.column_fills || what.row_strokes || what.column_strokes || what.border).then_some(what);
-    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?.clone();
+    let current = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(CMD, "no table"))?;
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let stroke_order: Option<StrokeOrder> = enum_param(p, "strokeOrder", "bestJoins, rowsInFront, columnsInFront or legacy")?;
@@ -320,25 +320,34 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             moves.cols.push(Shift::of(before, t.ncols(), at, at));
             Ok(())
         };
-        // Columns first when they shrink, so the cell limit of the rows the header, footer and
-        // body counts add sees the final width; when they grow, last. The counts shift different
-        // axes, so their order changes nothing else.
+        let set_body = |t: &mut Table, moves: &mut Moves, n: usize| -> Result<()> {
+            let (body, before) = (t.body_rows(), t.nrows());
+            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
+            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+            Ok(())
+        };
+        // Every shrink before any growth, so the cell limit each growth checks sees the final
+        // size: columns that go, then header and footer counts that drop (their rows turn into
+        // body rows), then body rows that go; then header and footer rows that come, body rows
+        // that come, and columns that come.
         let shrink = columns.filter(|&n| n < t.ncols());
         if let Some(n) = shrink {
             set_columns(t, moves, n)?;
         }
-        // Header and footer counts before the body count: lowering one turns rows into body rows,
-        // which the body count then settles.
-        if header_rows.is_some() || footer_rows.is_some() {
-            let h = t.header_rows();
-            let header = header_rows.unwrap_or(h);
-            t.set_header_footer_counts(header, footer_rows.unwrap_or(t.footer_rows())).map_err(|e| bad(CMD, e))?;
+        let (h, f) = (t.header_rows(), t.footer_rows());
+        let (header, footer) = (header_rows.unwrap_or(h), footer_rows.unwrap_or(f));
+        if header < h || footer < f {
+            t.set_header_footer_counts(header.min(h), footer.min(f)).map_err(|e| bad(CMD, e))?;
+        }
+        if let Some(n) = body_rows.filter(|&n| n < t.body_rows().len()) {
+            set_body(t, moves, n)?;
+        }
+        if header > h || footer > f {
+            t.set_header_footer_counts(header, footer).map_err(|e| bad(CMD, e))?;
             moves.rows.push(Shift::Insert(0, header.saturating_sub(h)));
         }
-        if let Some(n) = body_rows {
-            let (body, before) = (t.body_rows(), t.nrows());
-            t.set_body_row_count(n).map_err(|e| bad(CMD, e))?;
-            moves.rows.push(Shift::of(before, t.nrows(), body.end, body.start + n));
+        if let Some(n) = body_rows.filter(|&n| n > t.body_rows().len()) {
+            set_body(t, moves, n)?;
         }
         if let Some(n) = columns.filter(|_| shrink.is_none()) {
             set_columns(t, moves, n)?;
@@ -402,11 +411,13 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"options": t.options}))
     };
+    // The edit runs once, on a copy, which then replaces the table: a large table is copied once.
     // A call that changes nothing (a repeat) leaves the table, and the undo history, alone.
-    let mut trial = current.clone();
-    let mut out = apply(&mut trial, &mut Moves::default())?;
-    if trial != current {
-        out = edit_table_following(s, &g, apply)?;
+    let mut table = current.clone();
+    let mut moves = Moves::default();
+    let mut out = apply(&mut table, &mut moves)?;
+    if table != *current {
+        replace_table_following(s, &g, table, &moves)?;
     }
     if let Some(c) = &caption {
         super::caption::apply(s, &g, c)?;
@@ -483,17 +494,18 @@ impl Moves {
     }
 }
 
-/// `edit_table` for an edit that may insert or delete rows and columns: the selection follows
-/// the cells it was in, and only a selection in removed cells moves to a neighbour.
-fn edit_table_following<T>(s: &mut Session, g: &Tgt, f: impl FnOnce(&mut Table, &mut Moves) -> Result<T>) -> Result<T> {
+/// Replace the target table with `table`, an edited copy, in one edit that may have inserted or
+/// deleted rows and columns (`moves`): the selection follows the cells it was in, and only a
+/// selection in removed cells moves to a neighbour.
+fn replace_table_following(s: &mut Session, g: &Tgt, table: Table, moves: &Moves) -> Result<()> {
     s.edit(|d, sel| {
         let st = d.story_mut(g.story).ok_or_else(|| bad(CMD, "no story"))?;
-        let t = st.find_table_mut(g.table).ok_or_else(|| bad(CMD, "no table"))?;
-        let mut moves = Moves::default();
-        let r = f(t, &mut moves)?;
+        // The slot itself, not `find_table_mut`, which would copy the table only to overwrite it.
+        let slot = st.table_host_mut(g.table).and_then(|host| host.tables.get_mut(&g.table)).ok_or_else(|| bad(CMD, "no table"))?;
+        *slot = std::sync::Arc::new(table);
         moves.follow(sel, g.story, g.table);
         clamp_selection(d, sel);
-        Ok(r)
+        Ok(())
     })
 }
 

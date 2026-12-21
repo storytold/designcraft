@@ -161,12 +161,28 @@ fn gradient_swatch(
 fn gradient_cells(s: &mut Session, edit: &GradientEdit, angle: Option<f64>) -> Result<Value> {
     const ID: &str = "object.gradient";
     let sel = s.doc()?.selection.cells.ok_or_else(|| bad(ID, "select table cells"))?;
-    s.edit(|d, _| {
+    // The selected owner cells, the first one's fill and its gradient, and that gradient after the edit.
+    let plan = |d: &designcraft_doc::Document| {
         let t = d.story(sel.story).and_then(|x| x.find_table(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
         let owners = t.selected_owners(sel.range);
         let cur_name = owners.first().and_then(|&(r, c)| t.cell(r, c)).map(|c| c.fill.clone()).ok_or_else(|| bad(ID, "select table cells"))?;
         let cur = designcraft_color::swatch::resolve_gradient(&d.swatches, &cur_name).cloned();
         let g = edit.apply(cur.as_ref());
+        let unchanged = cur.as_ref() == Some(&g)
+            && owners.iter().all(|&(r, c)| {
+                t.cell(r, c)
+                    .is_some_and(|cell| cell.fill == cur_name && cell.fill_tint == 1.0 && angle.is_none_or(|a| cell.gradient_angle == Some(a)))
+            });
+        Ok::<_, crate::EngineError>((owners, cur_name, cur, g, unchanged))
+    };
+    // Every selected cell has this gradient already: no edit, so no undo step.
+    if let (_, name, _, g, true) = plan(&s.doc()?.doc)? {
+        let mut out = gradient_json(&name, &g);
+        out["cells"] = json!(true);
+        return Ok(out);
+    }
+    s.edit(|d, _| {
+        let (owners, cur_name, cur, g, _) = plan(d)?;
         let name = gradient_swatch(d, cur_name, cur.as_ref(), &g);
         let t = d.story_mut(sel.story).and_then(|x| x.find_table_mut(sel.table)).ok_or_else(|| bad(ID, "no table"))?;
         for (r, c) in owners {
@@ -239,7 +255,12 @@ fn color_cells(s: &mut Session, p: &Value, color: designcraft_color::Color, stro
     if stroke {
         crate::cmd::table::check_stroke_edges(p.get("edges"), "object.color")?;
     }
-    let name = s.edit(|d, _| Ok(color_swatch(d, color)))?;
+    // A swatch that exists already needs no edit, so a colour the cells have makes no undo step.
+    let existing = existing_color_swatch(&s.doc()?.doc, color);
+    let name = match existing {
+        Some(name) => name,
+        None => s.edit(|d, _| Ok(color_swatch(d, color)))?,
+    };
     let cell = if stroke {
         let mut st = json!({"color": name, "tint": 1.0});
         if let Some(e) = p.get("edges").filter(|e| !e.is_null()) {
@@ -258,24 +279,10 @@ fn color_cells(s: &mut Session, p: &Value, color: designcraft_color::Color, stro
 /// 0-255 RGB), else a new unnamed one (hidden from the Swatches panel until Add to Swatches):
 /// values a fraction of a percent apart would otherwise add hidden "C=0 M=50 Y=100 K=0 2" twins.
 fn color_swatch(d: &mut designcraft_doc::Document, color: designcraft_color::Color) -> String {
-    let shown = value_name(color);
-    let process = |w: &&Swatch| match &w.value {
-        SwatchValue::Color { color: c, color_type: designcraft_color::ColorType::Process } => Some(*c),
-        _ => None,
-    };
-    let existing = d
-        .swatches
-        .iter()
-        .find(|w| process(w) == Some(color))
-        .or_else(|| {
-            d.swatches
-                .iter()
-                .find(|w| process(w).is_some_and(|c| std::mem::discriminant(&c) == std::mem::discriminant(&color) && value_name(c) == shown))
-        })
-        .map(|w| w.name.clone());
-    if let Some(n) = existing {
+    if let Some(n) = existing_color_swatch(d, color) {
         return n;
     }
+    let shown = value_name(color);
     let name = Styles::unique_name(|n| d.swatch(n).is_some(), &shown);
     d.swatches.push(Swatch {
         name: name.clone(),
@@ -285,6 +292,24 @@ fn color_swatch(d: &mut designcraft_doc::Document, color: designcraft_color::Col
         hidden: true,
     });
     name
+}
+
+/// The process swatch [`color_swatch`] reuses for this colour, if there is one.
+fn existing_color_swatch(d: &designcraft_doc::Document, color: designcraft_color::Color) -> Option<String> {
+    let shown = value_name(color);
+    let process = |w: &&Swatch| match &w.value {
+        SwatchValue::Color { color: c, color_type: designcraft_color::ColorType::Process } => Some(*c),
+        _ => None,
+    };
+    d.swatches
+        .iter()
+        .find(|w| process(w) == Some(color))
+        .or_else(|| {
+            d.swatches
+                .iter()
+                .find(|w| process(w).is_some_and(|c| std::mem::discriminant(&c) == std::mem::discriminant(&color) && value_name(c) == shown))
+        })
+        .map(|w| w.name.clone())
 }
 
 fn color_items(d: &mut designcraft_doc::Document, ids: &[designcraft_doc::ItemId], name: &str, stroke: bool) {

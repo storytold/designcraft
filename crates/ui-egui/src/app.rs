@@ -239,6 +239,13 @@ impl DesignApp {
         self.ui.status = s.into();
     }
 
+    /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
+    /// line shows it and the polite live region says it on the next frame.
+    pub fn status_announced(&mut self, s: impl Into<String>) {
+        self.status(s);
+        self.ui.status_announce = Some(self.ui.status.clone());
+    }
+
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
@@ -374,6 +381,14 @@ impl DesignApp {
         // Presentation began first) lapses instead of taking focus later, unasked.
         if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
             self.ui.control_bar_focus_pending = false;
+        }
+        // Settled every frame, drawn or not, so a hidden Control panel doesn't bring back a stale choice.
+        crate::selection_context::settle_table_choice(self);
+        // A hidden Control panel announces nothing on its return, and a choice made meanwhile doesn't silence the
+        // next change.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_last_mode = None;
+            self.ui.control_bar_mode_chosen = false;
         }
         if !presenting {
             chrome::app_bar(self, ui);

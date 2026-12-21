@@ -588,6 +588,20 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
                     extent.bottom = extent.bottom.max(y);
                     extent.align_bottom = extent.align_bottom.max(y);
                 }
+                // A cut after an earlier line of a box ends the box there with its reach below the
+                // text (`trim_cut_decos`), so that line is charged the bottom the box gets then.
+                if deco.role == DecoRole::Box {
+                    let on: Vec<usize> = by_para.range(paras.clone()).flat_map(|(_, v)| v.iter().copied()).collect();
+                    if let (Some(&first), Some((&last, kept))) = (on.first(), on.split_last()) {
+                        let (from, to) = (f.lines[first].baseline, f.lines[last].baseline);
+                        for &k in kept {
+                            let cut = Spread { top: 0.0, bottom: f.lines[k].baseline - to, from, to }.y(y);
+                            if let Some(extent) = extents.get_mut(k) {
+                                extent.bottom = extent.bottom.max(cut);
+                            }
+                        }
+                    }
+                }
             }
             let trailing = trailing_inset(cell);
             let align = extents.iter().map(|e| e.align_height(trailing)).fold(0.0, f64::max);
@@ -714,6 +728,12 @@ fn footer_shows(
             }
             parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
         })
+}
+
+/// The depth of the last footer rows `footer` below rows ending at `end`: theirs when `end` ends
+/// the body, else none.
+fn closing(end: usize, body_end: usize, footer: f64) -> f64 {
+    if end == body_end { footer } else { 0.0 }
 }
 
 /// The height of a table set whole in one fragment, which shows no header rows with Skip First
@@ -895,11 +915,18 @@ pub(crate) fn place_table(
         Some(b) => b + if cur.after_table { 0.0 } else { cur.pending } + o.space_before,
         None => col.y0,
     };
+    // Table rows do not add story footnotes; cell-local notes are composed separately.
+    let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
+        let note_w = notes.area(&cols[cur.fi], cur.col).map_or(col.width(), |a| a.width());
+        let column = crate::notes::NoteColumn { frame_index: cur.fi, column_index: cur.col, width: note_w, frame: &frames[cur.fi] };
+        notes.reserve(doc, column, &[], opts)
+    };
+    let mut reserve = column_reserve(notes, cur, col);
     // A keep-all anchor makes a table atomic: it moves to the first following column (in any
     // frame) that holds it whole, at the widths composed for this column (a narrower column
     // would need the table recomposed). When none does, it splits from here, as other tables do.
     let whole_height = whole_shown_height(&heights, header, body_end, o);
-    if pp.keep_all_lines && y + whole_height > col.y1 + 0.01 {
+    if pp.keep_all_lines && y + whole_height > col.y1 - reserve + 0.01 {
         let here = cur.clone();
         let mut found = None;
         while found.is_none() {
@@ -908,13 +935,15 @@ pub(crate) fn place_table(
                 break;
             }
             let c = col_rect(cur);
-            if c.y0 + whole_height <= c.y1 + 0.01 && pp.left_indent + total_w + pp.right_indent <= c.width() + 0.01 {
-                found = Some(c);
+            let c_reserve = column_reserve(notes, cur, c);
+            if c.y0 + whole_height <= c.y1 - c_reserve + 0.01 && pp.left_indent + total_w + pp.right_indent <= c.width() + 0.01 {
+                found = Some((c, c_reserve));
             }
         }
         match found {
-            Some(c) => {
+            Some((c, c_reserve)) => {
                 col = c;
+                reserve = c_reserve;
                 y = c.y0;
                 // The table sits in this column: its offset is this column's, and its cells are
                 // set for the page (and side of the spine) of the frame it landed in.
@@ -956,9 +985,12 @@ pub(crate) fn place_table(
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
     // The footer rows of a fragment that ends before body row `next` (else the column's own
     // prediction, `here`). The next fragment holds at least row `next`'s group, below the header
-    // rows where they repeat there. (No `if` or `match` here: `place_table` is at its complexity
-    // limit.)
-    let need = |next: usize| (sum(0, header), sum(next, group_end[next].min(body_end)));
+    // rows where they repeat there, and above the last footer rows when the group ends the body.
+    // (No `if` or `match` here: `place_table` is at its complexity limit.)
+    let need = |next: usize| {
+        let end = group_end[next].min(body_end);
+        (sum(0, header), sum(next, end) + closing(end, body_end, last_footer_h))
+    };
     let footer_before = |cur: &Cursor, next: usize, here: bool| {
         table.rows.get(next).filter(|_| next < body_end).map_or(here, |row| {
             let to = (row.start != StartParagraph::Anywhere).then_some((row.start, doc));
@@ -983,13 +1015,6 @@ pub(crate) fn place_table(
     let mut header_here = !o.skip_first_header;
     place_rows(shown(header_here, 0..header), &mut y, false, &mut frag_rows);
     let mut footer_here = footer_in(cur);
-    // Table rows do not add story footnotes; cell-local notes are composed separately.
-    let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
-        let note_w = notes.area(&cols[cur.fi], cur.col).map_or(col.width(), |a| a.width());
-        let column = crate::notes::NoteColumn { frame_index: cur.fi, column_index: cur.col, width: note_w, frame: &frames[cur.fi] };
-        notes.reserve(doc, column, &[], opts)
-    };
-    let mut reserve = column_reserve(notes, cur, col);
     let mut r = header;
     let mut forced: Option<StartParagraph> = None;
     let mut loose = 0;
@@ -1003,7 +1028,9 @@ pub(crate) fn place_table(
                 break;
             }
         } else {
-            let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
+            // Below a spanning paragraph the column starts under it (`col.y0`), with that
+            // paragraph's baseline still the last one, so only the position tells a column top.
+            let at_col_top = (top - col.y0).abs() < 1e-6;
             // A row its start option has just moved needs no further move.
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
@@ -2955,6 +2982,36 @@ mod height_tests {
         }
     }
 
+    /// In a turned cell the tint of generated text runs along the turned text, from where its
+    /// first glyph is drawn to where its last one ends.
+    #[test]
+    fn a_turned_cell_s_generated_text_tint_runs_along_the_text() {
+        use crate::hidden::{MarkKind, frame_marks};
+        for rotation in [90.0, 180.0, 270.0] {
+            let mut table = single_table(text_cell(&format!("Page {} here", designcraft_doc::story::PAGE_NUMBER), 4.0));
+            table.cells[0].rotation = rotation;
+            let cs = compose_table(table, 400.0);
+            let cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
+            let marks = frame_marks("\u{FFFC}", &cs.frames[0]);
+            let tint = marks.iter().find(|m| m.kind == MarkKind::Tint).unwrap_or_else(|| panic!("{marks:?}"));
+            let (l, run): (_, Vec<_>) = cell.text.frames[0]
+                .lines
+                .iter()
+                .find_map(|l| {
+                    let run: Vec<_> = l.glyphs.iter().filter(|g| g.byte == tint.byte).collect();
+                    (!run.is_empty()).then_some((l, run))
+                })
+                .expect("the generated glyphs");
+            let (first, last) = (run[0], run[run.len() - 1]);
+            assert!(last.x + last.adv - first.x > 1.0, "the page number has width");
+            let start = cell.text_xf() * Point::new(first.x, l.baseline + first.y);
+            let end = cell.text_xf() * Point::new(last.x + last.adv, l.baseline + last.y);
+            let (s, e) = tint.span();
+            assert!((s - start).hypot() < 1e-6, "turned {rotation}: the tint starts at {s:?}, its text at {start:?}");
+            assert!((e - end).hypot() < 1e-6, "turned {rotation}: the tint ends at {e:?}, its text at {end:?}");
+        }
+    }
+
     /// An At Least row stops at its maximum on a whole line, and nothing of the cut cell, its
     /// footnote and the separator included, is drawn below the row (#3187's regression).
     #[test]
@@ -3003,6 +3060,27 @@ mod height_tests {
         assert!(shading.rect.y1 >= last.baseline, "it reaches the last line kept");
         assert!(placed.origin.y + shading.rect.y1 <= placed.rect.y1 + 0.01, "and ends inside the cell");
         assert!(frame.decos.iter().all(|d| d.role != DecoRole::RuleBelow), "the rule below is overset with the paragraph's end");
+    }
+
+    /// Shading that reaches far below its text keeps that reach below the last line a row maximum
+    /// keeps, so the lines kept leave room for it.
+    #[test]
+    fn a_cut_paragraph_s_shading_offset_stays_inside_the_capped_row() {
+        let text = (1..=50).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\u{2028}");
+        let mut cell = text_cell(&text, 4.0);
+        cell.text.format_paras(0..cell.text.len(), |p| {
+            p.para.shading_on = Some(true);
+            p.para.shading_offsets = Some([0.0, 0.0, 40.0, 0.0]);
+        });
+        let mut table = single_table(cell);
+        table.rows[0].max_height = 120.0;
+        let composed = compose_table(table, 1000.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset);
+        let frame = &placed.text.frames[0];
+        assert!(!frame.lines.is_empty(), "some lines are kept");
+        let shading = frame.decos.iter().find(|d| d.role == DecoRole::Box).expect("the shading of the lines kept");
+        assert!(placed.origin.y + shading.rect.y1 <= placed.rect.y1 + 0.01, "the shading ends inside the row");
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod story;
 pub mod styles;
 pub mod swatches;
 pub mod table;
+pub(crate) mod table_counts;
 pub mod table_styles;
 pub mod tabs;
 pub mod typography;
@@ -32,6 +33,9 @@ mod color_panel_tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_tests;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod table_style_panel_tests;
 
 use designcraft_doc::{Content, StrokeAlign, WrapMode};
 use designcraft_geom::Rect;

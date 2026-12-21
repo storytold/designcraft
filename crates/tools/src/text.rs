@@ -241,13 +241,58 @@ struct BorderDrag {
     horizontal_drag: bool,
 }
 
-/// The row or column border of a table near canvas point `pos`, in an unlocked text frame.
-fn border_at(cx: &ToolContext, pos: Point) -> Option<BorderDrag> {
-    let (_, id) = cx.hit(pos)?;
-    let it = cx.doc.item(id)?;
-    if it.locked {
-        return None;
+/// The first table part `part` finds at canvas point `pos`, asking the frames of the spread there
+/// frontmost first. A table wider than its frame overflows it, so a frame with tables is asked even
+/// where `pos` lies outside its outline. An item under `pos`, or a table body there, hides what lies
+/// behind it. A part found in a locked frame gives `None` and also hides what lies behind it.
+fn table_part_at<T>(cx: &ToolContext, pos: Point, mut part: impl FnMut(&designcraft_doc::Item) -> Option<T>) -> Option<T> {
+    let tol = cx.tol(4.0);
+    let (sr, sp) = cx.layout.spread_containing(pos, tol)?;
+    let spread = cx.doc.spread(sr)?;
+    let is_parent = matches!(sr, SpreadRef::Parent(_));
+    let mut items: Vec<&designcraft_doc::Item> = spread.items.iter().map(std::sync::Arc::as_ref).collect();
+    items.sort_by_key(|it| cx.doc.layer_rank(it.layer));
+    for it in items.into_iter().rev() {
+        let layer = cx.doc.layer(it.layer);
+        if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) || (is_parent && it.locked) {
+            continue;
+        }
+        if let Some(found) = part(it) {
+            return (!it.locked).then_some(found);
+        }
+        if designcraft_doc::edit_hit(it, sp, tol) || over_table_body(cx, it, pos) {
+            return None;
+        }
     }
+    None
+}
+
+/// Whether canvas point `pos` lies on a table that text frame `it` lays out, inside the frame or
+/// overflowing it.
+fn over_table_body(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> bool {
+    let Some(sid) = it.text_frame().map(|tf| tf.story) else { return false };
+    if cx.doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
+        return false;
+    }
+    let Some(xf) = cx.item_canvas_xf(it.id).map(|x| x * cx.doc.text_xf(it)) else { return false };
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return false;
+    }
+    let local = xf.inverse() * pos;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    cs.frames.iter().find(|f| f.frame == it.id).is_some_and(|f| f.tables.iter().any(|t| t.rect.contains(local)))
+}
+
+/// The row or column border of a table near canvas point `pos`, in an unlocked text frame. The far
+/// border of a table wider than its frame counts too.
+fn border_at(cx: &ToolContext, pos: Point) -> Option<BorderDrag> {
+    table_part_at(cx, pos, |it| border_in(cx, it, pos))
+}
+
+/// The row or column border near canvas point `pos` of a table that text frame `it` lays out.
+fn border_in(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> Option<BorderDrag> {
+    let id = it.id;
     let sid = it.text_frame()?.story;
     let story = cx.doc.story(sid)?;
     if story.tables.is_empty() {
@@ -324,13 +369,15 @@ struct CornerDrag {
 }
 
 /// The lower-end corner of a one-fragment table near canvas point `pos`, in an unlocked text
-/// frame. It wins over the bottom and end edges that meet there.
+/// frame. It wins over the bottom and end edges that meet there. The corner of a table wider than
+/// its frame counts too.
 fn corner_at(cx: &ToolContext, pos: Point) -> Option<CornerDrag> {
-    let (_, id) = cx.hit(pos)?;
-    let it = cx.doc.item(id)?;
-    if it.locked {
-        return None;
-    }
+    table_part_at(cx, pos, |it| corner_in(cx, it, pos))
+}
+
+/// The lower-end corner near canvas point `pos` of a one-fragment table that text frame `it` lays out.
+fn corner_in(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> Option<CornerDrag> {
+    let id = it.id;
     let sid = it.text_frame()?.story;
     let story = cx.doc.story(sid)?;
     if story.tables.is_empty() {
@@ -390,25 +437,35 @@ fn whole_rows_or_cols(cx: &ToolContext) -> bool {
 }
 
 /// Is canvas point `pos` over a cell of the selected whole rows or columns (where a press starts
-/// dragging them)?
+/// dragging them)? Cells of a table wider than its frame count where they overflow it too.
 fn over_selected_tracks(cx: &ToolContext, pos: Point) -> bool {
+    selected_tracks_frame(cx, pos).is_some()
+}
+
+/// The unlocked text frame laying out the cell of the selected whole rows or columns under canvas
+/// point `pos`, inside the frame or where the table overflows it.
+fn selected_tracks_frame(cx: &ToolContext, pos: Point) -> Option<ItemId> {
     if !whole_rows_or_cols(cx) {
-        return false;
+        return None;
     }
-    let Some(ts) = cx.selection.cells else { return false };
-    let Some((_, id)) = cx.hit(pos) else { return false };
-    let Some(it) = cx.doc.item(id) else { return false };
-    if it.text_frame().map(|t| t.story) != Some(ts.story) {
-        return false;
-    }
-    let Some(xf) = cx.item_canvas_xf(id).map(|x| x * cx.doc.text_xf(it)) else { return false };
-    let det = xf.determinant().abs();
-    if !(det.is_finite() && det > 1e-12) {
-        return false;
-    }
-    let cs = cx.cache.get(cx.doc, ts.story, None);
-    let Some(fi) = cs.frames.iter().position(|f| f.frame == id) else { return false };
-    compose::hit_cell(&cs, fi, xf.inverse() * pos).is_some_and(|(table, r, c, _)| table == ts.table && ts.range.contains(r, c))
+    let ts = cx.selection.cells?;
+    table_part_at(cx, pos, |it| {
+        let sid = it.text_frame()?.story;
+        if cx.doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
+            return None;
+        }
+        let xf = cx.item_canvas_xf(it.id)? * cx.doc.text_xf(it);
+        let det = xf.determinant().abs();
+        if !(det.is_finite() && det > 1e-12) {
+            return None;
+        }
+        let cs = cx.cache.get(cx.doc, sid, None);
+        let fi = cs.frames.iter().position(|f| f.frame == it.id)?;
+        // A cell of any table here ends the search: only the selected tracks' cells start a drag.
+        compose::hit_cell(&cs, fi, xf.inverse() * pos)
+            .map(|(table, r, c, _)| (sid == ts.story && table == ts.table && ts.range.contains(r, c)).then_some(it.id))
+    })
+    .flatten()
 }
 
 impl TypeTool {
@@ -613,6 +670,16 @@ impl TypeTool {
                 cursor: e.cursor,
             });
             return vec![Action::Begin("Select Table".into()), edge_select_preview(e.story, e.hit.table, e.frame, axis, range)];
+        }
+        // A press on the selected whole rows or columns, also where their table overflows its
+        // frame: wait to see whether this is a drag.
+        if ev.click_count() == 1
+            && !ev.mods.shift
+            && let Some(fid) = selected_tracks_frame(cx, ev.pos)
+        {
+            let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
+            self.cell_drag = Some((fid.0, sp));
+            return vec![];
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
         // becomes one, unless it's locked: then the press draws a new text frame over it.
@@ -960,7 +1027,7 @@ impl Tool for TypeTool {
         if let Some(c) = self.edge.as_ref().map(|e| e.cursor).or_else(|| if self.start.is_none() { edge_at(cx, p).map(|e| e.cursor) } else { None }) {
             return c;
         }
-        if self.start.is_none() && over_selected_tracks(cx, p) {
+        if self.start.is_none() && !m.shift && over_selected_tracks(cx, p) {
             return Cursor::Move;
         }
         Cursor::Text

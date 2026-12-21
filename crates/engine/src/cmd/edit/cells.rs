@@ -254,6 +254,12 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         // anchored in their text and the tables nested in them, as a text paste brings them; the
         // copy may come from another document.
         move |d| {
+            // Only the cells land: the target keeps its table style, so the copy's doesn't come along.
+            for t in slice.tables.values_mut() {
+                if !t.style.is_empty() {
+                    Arc::make_mut(t).style.clear();
+                }
+            }
             super::adopt_text(d, &mut slice, &source);
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));

@@ -817,7 +817,8 @@ fn delete_question(lang: &str, kind: StyleKind, names: &[String]) -> String {
 }
 
 /// Whether anything in the document uses one of `names`: text and tables are looked for in every story and in the
-/// text of its table cells, footnotes and endnotes, where the engine's delete reassigns them too.
+/// text of its table cells, footnotes and endnotes, where the engine's delete reassigns them too. A cell style is
+/// also in use by a linked cell without a style name that its table style's regions give it.
 fn in_use(doc: &designcraft_doc::Document, kind: StyleKind, names: &[String]) -> bool {
     let named = |s: &str| names.iter().any(|n| n == s);
     if kind == StyleKind::Object {
@@ -830,7 +831,16 @@ fn in_use(doc: &designcraft_doc::Document, kind: StyleKind, names: &[String]) ->
                 || match kind {
                     StyleKind::Paragraph => s.paras.iter().any(|f| named(&f.style)),
                     StyleKind::Character => s.chars.iter().any(|r| named(&r.format.style)),
-                    StyleKind::Cell => s.tables.values().any(|t| t.cells.iter().any(|c| named(&c.style))),
+                    StyleKind::Cell => s.tables.values().any(|t| {
+                        // A linked cell that stores no style name (as an IDML import leaves one) takes the region
+                        // styles its place gives it.
+                        let regions = doc.styles.table_style_of(t);
+                        let nc = t.columns.len().max(1);
+                        t.cells.iter().enumerate().any(|(i, c)| {
+                            named(&c.style)
+                                || (c.style.is_empty() && !c.unlinked && regions.region_styles(t, i / nc, i % nc).iter().any(|n| named(n)))
+                        })
+                    }),
                     StyleKind::Table => s.tables.values().any(|t| named(&t.style)),
                     StyleKind::Object => false,
                 };
@@ -1463,6 +1473,7 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             }
         }
     });
+    status_line(ui, d, &lang);
     if let Some(on) = set_all {
         for (key, _) in LOAD_KINDS {
             for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -2095,5 +2106,30 @@ pub(crate) mod tests {
         assert!(root < g, "[Root] comes first: {rows:?}");
         assert!(g < g_s && g_s < copy, "a subgroup follows its parent, before the next top-level group: {rows:?}");
         assert!(copy < copy_s, "{rows:?}");
+    }
+
+    /// A linked cell that stores no style name, as an IDML import leaves one, uses the region style its table style
+    /// gives it, so deleting that cell style asks where its cells go.
+    #[test]
+    fn cells_without_a_style_name_use_their_region_style_for_delete() {
+        let mut app = app_of();
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "text": ""})).unwrap();
+        app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 3, "cols": 2, "headerRows": 1})).unwrap();
+        app.run("style.cell.create", json!({"name": "Heading", "vj": "center"})).unwrap();
+        app.run("style.cell.create", json!({"name": "Unused", "vj": "bottom"})).unwrap();
+        app.run("style.table.create", json!({"name": "Grid", "header": "Heading"})).unwrap();
+        app.run("style.table.apply", json!({"name": "Grid", "table": made["table"]})).unwrap();
+        let (sid, tid) = (made["story"].as_u64().unwrap(), made["table"].as_u64().unwrap());
+        app.session
+            .edit(|d, _| {
+                let t = d.story_mut(designcraft_doc::StoryId(sid)).and_then(|st| st.find_table_mut(tid)).unwrap();
+                t.cells.iter_mut().for_each(|c| c.style.clear());
+                Ok(())
+            })
+            .unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        assert!(in_use(doc, StyleKind::Cell, &["Heading".to_owned()]), "the header cells take Heading from the table style");
+        assert!(!in_use(doc, StyleKind::Cell, &["Unused".to_owned()]), "no region gives Unused");
     }
 }

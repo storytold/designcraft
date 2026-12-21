@@ -21,7 +21,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Move Pages to Document…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is); an undo step in each document",
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
             has_other_document,
             move_to_document
         ),
@@ -30,7 +30,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Copy Pages from Document",
             [],
             None,
-            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many, droppedActions?: as `layout.pages.moveToDocument`} — as `layout.pages.moveToDocument` brings them",
+            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many, droppedActions?: as `layout.pages.moveToDocument`, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — as `layout.pages.moveToDocument` brings them",
             has_other_document,
             copy_from_document
         ),
@@ -126,6 +126,9 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(n) = copied.get("droppedActions") {
         out["droppedActions"] = n.clone();
     }
+    if let Some(w) = copied.get("warnings") {
+        out["warnings"] = w.clone();
+    }
     Ok(out)
 }
 
@@ -148,15 +151,21 @@ fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
     let source = crate::cmd::object::CopySource::other(&src, s.documents().get(from).and_then(|st| st.path.as_deref()), s.doc()?.path.as_deref());
     s.edit(|d, _| {
         let mut op = CopiedFieldNames::from_source(source);
-        let page = copy_pages(d, &src, &pages, at, &mut op)?;
-        Ok(crate::cmd::object::with_dropped_actions(json!({"page": page, "pages": distinct_pages(&pages)}), &op))
+        let (page, warnings) = copy_pages(d, &src, &pages, at, &mut op)?;
+        let mut out = crate::cmd::object::with_dropped_actions(json!({"page": page, "pages": distinct_pages(&pages)}), &op);
+        // Only when a shortcut was not kept.
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     })
 }
 
 /// Copy pages `pages` of `src` (in their order) into `d` before its page `at`, with the objects on
-/// them and what those need; returns the index of the first copy. `op` names `src` for the copies' button
-/// actions and counts the ones they lost.
-pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize, op: &mut CopiedFieldNames) -> Result<usize> {
+/// them and what those need; returns the index of the first copy and a sentence for each shortcut
+/// of an incoming style that was not kept. `op` names `src` for the copies' button actions and
+/// counts the ones they lost.
+pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize, op: &mut CopiedFieldNames) -> Result<(usize, Vec<String>)> {
     let mut pages = pages.to_vec();
     pages.sort_unstable();
     pages.dedup();
@@ -224,11 +233,12 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     let mut roots = new;
     let copies_of_parents: HashSet<SpreadId> = copied_parents.iter().filter_map(|id| parents.get(id).copied()).collect();
     roots.extend(d.parents.iter().filter(|sp| copies_of_parents.contains(&sp.id)).flat_map(|sp| sp.items.iter().map(|it| it.id)));
-    adopt_styles(d, src, &roots)?;
-    copies
+    let dropped = adopt_styles(d, src, &roots)?;
+    let first = copies
         .first()
         .and_then(|(_, id)| d.pages().find(|(_, _, pg)| pg.id == *id).map(|(abs, _, _)| abs))
-        .ok_or_else(|| bad(COPY, "inserting a page failed"))
+        .ok_or_else(|| bad(COPY, "inserting a page failed"))?;
+    Ok((first, dropped))
 }
 
 /// Change `it` and its members, down to [`MAX_DEPTH`] groups.
@@ -495,8 +505,9 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut Cop
 
 /// The styles the objects `roots` of `d` (copied from `src`) use, with their text, tables and
 /// anchored objects: the ones `d` has no style of that name for come from `src`, with the styles
-/// they are based on or name and the swatches those use.
-fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()> {
+/// they are based on or name and the swatches those use. Returns a sentence for each shortcut of an
+/// incoming cell or table style that was not kept.
+fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<Vec<String>> {
     let mut used = UsedStyles::default();
     let mut stories: Vec<StoryId> = Vec::new();
     for id in roots {
@@ -552,13 +563,13 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
         claiming.push((StyleKind::Cell, c.name.clone()));
         styles.cell.push(c.clone());
     }
-    crate::cmd::style::drop_taken_shortcuts(&mut styles, &claiming);
+    let dropped = crate::cmd::style::drop_taken_shortcuts(&mut styles, &claiming);
     if styles != *mine {
         *d.styles_mut() = styles;
     }
     let paragraph: Vec<String> = used.paragraph.into_iter().collect();
     let character: Vec<String> = used.character.into_iter().collect();
-    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], COPY)?;
+    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], &[], COPY)?;
     d.adopt_style_swatches(src, &mine);
     // The conditions of the text, and of the paragraph and character styles that came with it.
     let mut conditions = used.conditions;
@@ -567,7 +578,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
     conditions.extend(new_paragraph.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     conditions.extend(new_character.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     adopt_conditions(d, src, &conditions);
-    Ok(())
+    Ok(dropped)
 }
 
 /// The conditions `names` that `src` defines and `d` does not, with their visibility: text under

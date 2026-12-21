@@ -25,7 +25,7 @@ mod table;
 mod text_attrs;
 
 use common::pkg_root;
-pub(crate) use common::uid;
+pub(crate) use common::{tint_value, uid};
 use designmap::{CONTAINER, metadata_xmp};
 pub(crate) use item::corner_names;
 #[cfg(test)]

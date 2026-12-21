@@ -102,11 +102,11 @@ pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: boo
             continue;
         }
         if !overrides.contains(&a) {
-            changed |= from.move_attr(&to, a, cell, &blank);
+            changed |= from.move_attr(&to, a, cell, &blank, true);
         } else if a == CellAttr::ParagraphStyle {
             changed |= move_paragraph_styles(&from, &to, cell, &blank);
         } else if let Some((from, to)) = from.keeping_overrides(&to, a, cell) {
-            changed |= from.move_attr(&to, a, cell, &blank);
+            changed |= from.move_attr(&to, a, cell, &blank, false);
         }
     }
     changed
@@ -164,11 +164,12 @@ pub fn table_overrides(ts: &TableStyle, t: &Table) -> Vec<TableAttr> {
 
 /// [`restyle_cell`] for table options: moves `t` from the resolved table style `old` to `new`.
 /// On an overridden border side or fill or stroke pattern only the attributes `t` holds its own
-/// values for keep them. Cells and `t.style` are left as they are. True when a value changed.
+/// values for keep them; a fill pattern that paints like `old`'s keeps its own counts, colours
+/// and tints too. Cells and `t.style` are left as they are. True when a value changed.
 pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bool) -> bool {
     let blank = TableOptions::default();
     let old = &table_base(old, new, &blank);
-    let overrides = if keep { old.differs(t) } else { Vec::new() };
+    let overrides: Vec<TableAttr> = if keep { TableAttr::ALL.into_iter().filter(|&a| old.holds_own(a, t)).collect() } else { Vec::new() };
     let mut changed = false;
     for a in TableAttr::ALL {
         if !(old.sets(a) || new.sets(a)) {

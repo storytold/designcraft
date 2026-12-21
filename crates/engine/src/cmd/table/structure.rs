@@ -44,15 +44,23 @@ fn table_style_in(
 
 /// The least row height of the table `table.insert` with parameters `p` makes in `doc`, with `header` and `footer`
 /// rows and `cols` columns: the largest top plus bottom cell inset with one line of the cell's paragraph style, under
-/// the table style the table takes, so a frame drawn for the table can be made tall enough for its rows. A drawn
-/// frame's cells start on the default paragraph style; a cell style with a paragraph style puts its cells on that.
+/// the table style the table takes, and the cell's first baseline minimum, so a frame drawn for the table can be made
+/// tall enough for its rows. A drawn frame's cells start on the paragraph style of the new frame's first paragraph: the
+/// default text frame object style's paragraph style when it sets one, else the default paragraph style; a cell style
+/// with a paragraph style puts its cells on that.
 pub fn insert_row_height(doc: &designcraft_doc::Document, p: &Value, header: usize, footer: usize, cols: usize) -> f64 {
     // Region styles differ by row kind and by first, middle or last column only, so a table with
     // at most one row of each kind and three columns holds every cell look of the full one.
     let mut table = Table::new(0, 1, cols.clamp(1, 3), header.min(1), footer.min(1), 100.0);
+    // `frame.create` restyles the new frame's text with its object style, and the cells copy the caret's paragraph.
+    let base = doc
+        .styles
+        .object_style(&doc.styles.default_text_frame)
+        .and_then(|os| os.paragraph_style.clone())
+        .unwrap_or_else(|| doc.styles.default_paragraph.clone());
     for c in &mut table.cells {
         if let Some(para) = c.text.paras.first_mut() {
-            para.style = doc.styles.default_paragraph.clone();
+            para.style = base.clone();
         }
     }
     // A style `table.insert` refuses makes no table; the default cell's insets stand in.
@@ -72,7 +80,9 @@ pub fn insert_row_height(doc: &designcraft_doc::Document, p: &Value, header: usi
         .iter()
         .map(|c| {
             let style = c.text.paras.first().map_or(doc.styles.default_paragraph.as_str(), |para| para.style.as_str());
-            c.insets[0] + c.insets[2] + line(style)
+            // A first baseline minimum moves the line down from its own first baseline by at
+            // most the minimum.
+            c.insets[0] + c.insets[2] + line(style) + c.first_baseline_min.max(0.0)
         })
         .fold(0.0, f64::max)
 }
@@ -93,6 +103,18 @@ fn rect_arg(p: &Value) -> Result<Option<[f64; 4]>> {
         return Err(bad("table.insert", "`rect` must be at least 1 pt wide and high"));
     }
     Ok(Some(r))
+}
+
+/// Where `table.insert` at `t` puts the table: the selected text it replaces, or for a caret at
+/// another table's captioned edge, the point past that caption, so the caption stays next to its
+/// table.
+fn insert_range(s: &Session, t: &TextSel) -> std::ops::Range<usize> {
+    let r = t.range();
+    if !r.is_empty() {
+        return r;
+    }
+    let at = s.active().and_then(|st| st.doc.text_story(t.story, t.cell)).map_or(r.start, |st| st.table_insert_point(r.start));
+    at..at
 }
 
 /// The first column's width and the text area's height of text frame `frame` (inside its insets).
@@ -201,7 +223,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // With `rect`, everything is checked before the frame is made, so a refusal leaves no frame.
     // The frame and the table are one undo step: a command run by an undoable one is part of it.
-    let (t, width, area_height, frame) = match rect {
+    let (t, at, width, area_height, frame) = match rect {
         Some(r) => {
             let sr = crate::cmd::spread_param(p, "table.insert")?;
             if s.doc()?.doc.spread(sr).is_none() {
@@ -224,12 +246,16 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             let t = TextSel { story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(fid)), cell: None };
             // Composition sets the table inside the new paragraph's indents.
             let w = (w - para_indents(s, &t)).max(3.0 * cols as f64);
-            (t, w, Some(h), Some(fid))
+            (t, insert_range(s, &t), w, Some(h), Some(fid))
         }
         None => {
             let Some(t) = caret else { return Err(bad("table.insert", "no insertion point")) };
-            let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &t, cols));
-            (t, width, None, None)
+            let at = insert_range(s, &t);
+            // The table's paragraph is split from the one at the insertion point, and composition
+            // sets the table inside that paragraph's indents.
+            let width =
+                p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &TextSel { anchor: at.start, focus: at.start, ..t }, cols));
+            (t, at, width, None, None)
         }
     };
     s.edit(|d, sel| {
@@ -258,14 +284,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(h) = area_height {
             share_drawn_height(&mut table, h);
         }
-        let r = t.range();
-        // A caret at another table's captioned edge inserts past that caption.
-        let r = if r.is_empty() {
-            let at = st.table_insert_point(r.start);
-            at..at
-        } else {
-            r
-        };
+        let r = at.clone();
         let len0 = st.len();
         st.delete(r.clone());
         st.insert_table(r.start, table);

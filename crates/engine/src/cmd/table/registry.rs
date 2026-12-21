@@ -70,7 +70,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Delete Cell Style",
             [],
             None,
-            "{name, replaceWith?: cell style (default [None], which keeps the cells' look), preserveFormatting?: bool (default true; read only with [None]: false returns the attributes the style set and a cell did not override to a new cell's values, paragraph styles kept)} — its cells, the table styles naming it and the styles based on it take the replacement",
+            "{name, replaceWith?: cell style (default [None], which keeps the cells' look), preserveFormatting?: bool (default true; read only with [None]: false returns the attributes the style set and a cell did not override to a new cell's values, paragraph styles kept)} — its cells, the table styles naming it and the styles based on it take the replacement; the styles based on it, and a replacement based on it, keep their look: each holds what it inherited and a new cell's values for what its new parent adds, and the cells on them stay as they are",
             has_doc,
             cell_style_delete
         ),
@@ -115,7 +115,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Delete Table Style",
             [],
             None,
-            "{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look), preserveFormatting?: bool (default true; read only with [Basic Table]: false returns the options the style set and a table did not override to a new table's values, and strips the region cell styles it gave cells the same way)} — its tables and the styles based on it take the replacement",
+            "{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look), preserveFormatting?: bool (default true; read only with [Basic Table]: false returns the options the style set and a table did not override to a new table's values, and strips the region cell styles it gave cells the same way)} — its tables and the styles based on it take the replacement; the styles based on it, and a replacement based on it, keep their look: each holds what it inherited and a new table's values for what its new parent adds, and the tables on them stay as they are",
             has_doc,
             table_style_delete
         ),

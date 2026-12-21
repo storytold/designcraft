@@ -48,7 +48,7 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `engine.commands` | — | Every command: id, label, menu path, shortcut, params doc, enabled |
 | `document.inspect` | — | Pages, spreads, items, stories (overset), styles, swatches, selection |
 | `object.levels` (through `engine.execute`) | `{ids?, content?}` | Transparency per level of the named or selected objects (with the Type tool and no `ids`: the frames showing the text): `{count, available, levels}`. `available` lists the levels every target has, in Effects panel order (`object`, `stroke`, `fill`, `text`; `graphic` alone for a Direct Selection of a placed graphic). `levels` has one entry per level any target has: `{level, opacity, blend, effects, mixed: {opacity, blend, effects}}`, where `effects` names the effects turned on (`dropShadow`, `innerGlow`, …) and a value the targets differ in is `null` with its `mixed` flag true. `content` stands for the Direct Selection of the graphic (default: the selection's). `object.opacity`, `object.effects`, the single-effect commands and `object.clearEffects` take `level` to edit one |
-| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, hidden and shown plates, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), list panel selections (`listSelections`: `paragraphStyles`, `characterStyles`, `objectStyles`, `swatches` as names and `layers` as layer ids, each the active document's selected rows in the order they were picked; empty arrays when none) |
+| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, hidden and shown plates, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), list panel selections (`listSelections`: `paragraphStyles`, `characterStyles`, `objectStyles`, `swatches` as names and `layers` as layer ids, each the active document's selected rows in the order they were picked; empty arrays when none), the Control panel's mode (`controlBar.mode`: `page`, `text`, `table` or `object`) |
 | `ui.docking` | — | The panel layout in use, the focused panel and the docking hit rects (see Shared panel docking) |
 | `ui.menu.list` / `ui.tool.list` | — | Menu tree / Tools panel groups |
 | `ui.tool.select` | `{tool}` | Select a tool (`selection`, `type`, `rectangleFrame`, …) |
@@ -142,6 +142,18 @@ reports `applies: "app"`), so a pick always shows; else the suite's. `window.con
 DesignCraft's own field while it sets one, else the suite's. `ui.set` follows the same rule. The Appearance menu's rows always change DesignCraft's own choice
 (`scope: "app"`); Preferences' Appearance group chooses with its Apply to row.
 `window.theme {theme: null, scope: "app"}` clears DesignCraft's own choice, so it follows the suite in every field.
+
+## Control panel
+
+`ui.inspect` reports the controls the Control panel shows as `controlBar.mode`: `page` with the Page tool, `table`
+while cells are selected (or the table controls were chosen inside the table), `text` for text and the insertion
+point, `object` otherwise. `window.controlBarMode {mode}` picks among them:
+
+| `mode` | Result |
+|---|---|
+| `character`, `paragraph` | The text controls with A or ¶ (`"character"` or `"paragraph"`). Inside a table the text controls stay chosen while the selection stays in that table |
+| `table` | The Table Formatting Controls while the insertion point or a cell selection is in a table: `{mode: "table"}`, held while the selection stays in that table. Outside a table it is an error and nothing changes |
+| none | Toggles A and ¶ |
 
 ## Shared panel docking
 

@@ -612,7 +612,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.controlBarMode",
         "Control: Switch Character/Paragraph Controls",
         Some("Cmd+Alt+7"),
-        "{mode?: character|paragraph (default: toggle)} → the text Control panel's mode (\"character\" or \"paragraph\")",
+        "{mode?: character|paragraph|table (default: toggle character and paragraph)} → the text Control panel's mode (\"character\" or \"paragraph\"), or {mode: \"table\"}: inside a table (the insertion point or a cell selection) the choice holds for that table until the selection leaves it; \"table\" is an error outside a table",
     ),
     (
         "window.controlBarFocus",

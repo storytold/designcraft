@@ -15088,6 +15088,24 @@ fn a_spanning_heading_stays_above_a_kept_table_that_is_still_in_its_frame() {
 }
 
 #[test]
+fn a_kept_row_run_taller_than_a_column_below_a_spanning_paragraph_breaks_there() {
+    // The columns below the spanning paragraph start under it, so the top of each is an empty
+    // column for the run: it breaks there instead of running out of columns.
+    let frames = [Rect::new(0.0, 0.0, 600.0, 200.0)];
+    let (mut d, sid, ids, i) = kept_table_story(&frames, 0, true, 11, 180.0);
+    d.item_mut(ids[0]).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i - 1].para.keep_with_next = None;
+    st.paras[i].para.keep_all_lines = None;
+    st.table_mut(77).unwrap().rows.iter_mut().for_each(|r| r.keep_with_next = true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let columns: std::collections::BTreeSet<u32> = cs.frames[0].tables.iter().map(|t| t.column).collect();
+    assert!(columns.len() > 1, "the run breaks across the columns below the paragraph: {columns:?}");
+}
+
+#[test]
 fn a_moved_kept_table_is_aligned_in_the_column_it_lands_in() {
     let table_x = |align: Align, from: f64, to: f64, width: f64| {
         let frames = [Rect::new(0.0, 0.0, from, 130.0), Rect::new(0.0, 160.0, to, 460.0)];
@@ -15197,6 +15215,65 @@ fn a_kept_paragraph_that_started_in_an_earlier_column_stays_when_its_table_moves
     let total = cs.frames.iter().flat_map(|f| &f.lines).filter(|l| l.para == i - 1).count();
     let in_third = cs.frames.iter().find(|f| f.frame == third).map_or(0, |f| f.lines.iter().filter(|l| l.para == i - 1).count());
     assert!(in_third >= 1 && in_third < total, "only the last lines move, not the whole paragraph");
+}
+
+#[test]
+fn kept_table_moves_whole_when_footnotes_shrink_its_column() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    // Tall enough for the intro line and the 96 pt table without footnotes, too short once the footnote area is reserved.
+    let (first, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 400.0, 125.0), lid, "Intro line with a note.", ParaFormat::default()).unwrap();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 170.0, 400.0, 470.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(10, "A footnote that reserves space at the foot of the first column.", ParaFormat::default());
+    let end = st.len();
+    let mut table = designcraft_doc::Table::new(77, 4, 2, 0, 0, 200.0);
+    for row in &mut table.rows {
+        row.height = 24.0;
+    }
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    st.paras[i].para.keep_all_lines = Some(true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(cs.frame(first).unwrap().notes.len(), 1);
+    let fragments: Vec<_> = cs.frames.iter().flat_map(|f| &f.tables).collect();
+    assert_eq!(fragments.len(), 1, "the kept table must not split across columns");
+    assert!(fragments[0].first && fragments[0].last);
+    assert_eq!(frames_of_table(&cs), vec![second], "the table moves whole to the next frame when the footnote reserve leaves no room");
+}
+
+#[test]
+fn kept_table_skips_target_column_whose_footnote_area_leaves_no_room() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    // 120 pt tall holds the 96 pt table at column top without footnotes, but a spanning footnote in column 0
+    // reserves space at the bottom of column 1 too, leaving less than 96 pt in column 1.
+    let (first, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 420.0, 120.0), lid, "Filler 0\nFiller 1\nFiller 2", ParaFormat::default()).unwrap();
+    d.item_mut(first).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.footnote_options.span_columns = true;
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 160.0, 220.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(6, "A spanning footnote that runs across both columns at the foot of the first frame.", ParaFormat::default());
+    let end = st.len();
+    let mut table = designcraft_doc::Table::new(77, 4, 2, 0, 0, 160.0);
+    for row in &mut table.rows {
+        row.height = 24.0;
+    }
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    st.paras[i].para.keep_all_lines = Some(true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(cs.frame(first).unwrap().notes.len(), 1);
+    let fragments: Vec<_> = cs.frames.iter().flat_map(|f| &f.tables).collect();
+    assert_eq!(fragments.len(), 1, "the kept table must not land in a column whose footnote reserve forces a split");
+    assert!(fragments[0].first && fragments[0].last);
+    assert_eq!(frames_of_table(&cs), vec![second], "the table skips column 1 of the first frame and lands whole in the second frame");
 }
 
 /// Custom footnote marks: the reference and the footnote text show the user's mark, each mark in
@@ -17529,6 +17606,29 @@ fn footer_rows_follow_where_the_table_continues() {
     assert_eq!(frags.len(), 2, "one fragment per column");
     assert!(frags[0].cell(3, 0).is_none(), "the first column ends with no footer");
     assert!(frags[1].cell(0, 0).is_none() && frags[1].cell(3, 0).is_some(), "the second column: no header, the footer");
+
+    // The same with a 30 pt footer and a second frame: the second column can't hold the 80 pt
+    // row with the last footer under it, so the table goes on in frame 2 and frame 1's one
+    // fragment ends with the footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([30.0, 30.0, 80.0, 30.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.header_break = Break::OncePerFrame;
+    t.options.footer_break = Break::OncePerFrame;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the 80 pt row goes on in frame 2");
+    assert!(frags[0].1.cell(3, 0).is_some(), "frame 1 ends with the footer");
 }
 
 #[test]

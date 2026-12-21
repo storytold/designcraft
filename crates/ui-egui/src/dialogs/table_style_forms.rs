@@ -126,12 +126,6 @@ fn table_look(t: &designcraft_doc::Table) -> TableStyle {
     TableStyle::from_table(&t.options)
 }
 
-/// The delete dialog of cell style (`cell`) or table style `name`.
-pub(crate) fn open_delete(app: &mut DesignApp, cell: bool, name: &str) {
-    let kind = if cell { designcraft_doc::StyleKind::Cell } else { designcraft_doc::StyleKind::Table };
-    style_forms::open_delete(app, kind, &[name.to_owned()]);
-}
-
 /// The document a dialog edits: its `(uid, identity_epoch)`. A dialog opened on one document never reads or
 /// changes the styles of another, whichever is active when it is shown or confirmed.
 fn active_document(app: &DesignApp) -> Option<(u64, u64)> {
@@ -1124,7 +1118,7 @@ mod tests {
             let mut app = app_of();
             app.run("style.cell.create", json!({"name": "Shaded"})).unwrap();
             app.run("style.cell.create", json!({"name": "Plain"})).unwrap();
-            super::open_delete(&mut app, true, "Shaded");
+            super::style_forms::open_delete(&mut app, designcraft_doc::StyleKind::Cell, &["Shaded".to_owned()]);
             app
         };
         let mut h = open(setup());
@@ -1147,7 +1141,7 @@ mod tests {
         app.run("style.table.create", json!({"name": "Data"})).unwrap();
         app.run("style.table.create", json!({"name": "Ruled"})).unwrap();
         app.run("style.table.create", json!({"name": "Boxed", "basedOn": "Ruled"})).unwrap();
-        super::open_delete(&mut app, false, "Ruled");
+        super::style_forms::open_delete(&mut app, designcraft_doc::StyleKind::Table, &["Ruled".to_owned()]);
         let mut h = open(app);
         choose(&mut h, "Replace with:", "Data");
         click(&mut h, Role::Button, "OK");

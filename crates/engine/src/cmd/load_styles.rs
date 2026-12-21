@@ -588,23 +588,28 @@ pub(crate) fn load_styles(doc: &mut Document, src: &Document, asked: &Asked, con
     Ok(report)
 }
 
-/// Bring the paragraph, character and cell styles named `paragraph`, `character` and `cell` that
-/// `src` has into `doc`, with the styles, swatches and lists they name, where `doc` has none of
-/// that name: a style `doc` already has keeps its definition (pages moved from another document,
-/// cells pasted from one).
+/// Bring the paragraph, character, cell and table styles named `paragraph`, `character`, `cell`
+/// and `table` that `src` has into `doc`, with the styles, swatches and lists they name, where
+/// `doc` has none of that name: a style `doc` already has keeps its definition (pages moved from
+/// another document, cells pasted from one).
 pub(crate) fn adopt_used(
     doc: &mut Document,
     src: &Document,
     paragraph: &[String],
     character: &[String],
     cell: &[String],
+    table: &[String],
     command: &str,
 ) -> Result<()> {
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let cell: Vec<String> = cell.iter().filter(|n| *n != NO_CELL_STYLE && src.styles.cell.iter().any(|c| &c.name == *n)).cloned().collect();
-    let asked =
-        Asked::none().with(StyleKind::Paragraph, Some(paragraph)).with(StyleKind::Character, Some(character)).with(StyleKind::Cell, Some(cell));
+    let table: Vec<String> = table.iter().filter(|n| *n != NO_TABLE_STYLE && src.styles.table.iter().any(|t| &t.name == *n)).cloned().collect();
+    let asked = Asked::none()
+        .with(StyleKind::Paragraph, Some(paragraph))
+        .with(StyleKind::Character, Some(character))
+        .with(StyleKind::Cell, Some(cell))
+        .with(StyleKind::Table, Some(table));
     // The copied text names the styles as `src` does, so they come in under those names, however deep their groups.
     let loaded = merge(doc, src, &asked, &Conflicts::all(Conflict::UseExisting), &HashMap::new(), false)?;
     if let Some(looped) = &loaded.looped {

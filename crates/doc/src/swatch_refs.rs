@@ -15,11 +15,13 @@ use crate::styles::{AltFillsAttrs, AltStrokesAttrs, CellStrokeAttrs};
 use crate::table::{AltFills, AltStrokes, Cell, CellStroke, Table, TableOptions};
 use crate::{Document, ItemId};
 
-/// The paragraph and character styles a paste or copy from another document brought in, by name.
+/// The paragraph and character styles a paste or copy from another document brought in, by name,
+/// and the hidden swatches that came in under new names, as the name in the source → the name here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdoptedStyles {
     pub paragraph: BTreeSet<String>,
     pub character: BTreeSet<String>,
+    pub swatches: std::collections::BTreeMap<String, String>,
 }
 
 /// How deep into groups the walks here go: past it a hostile document's nesting is left alone
@@ -102,29 +104,37 @@ impl Names<'_> {
             }
         }
         for c in &mut styles.cell {
-            n.o(&mut c.fill);
-            if let Some(s) = &mut c.stroke {
-                n.cell_stroke(s);
-            }
-            for s in &mut c.strokes {
-                n.stroke_attrs(s);
-            }
+            n.cell_style(c);
         }
         for t in &mut styles.table {
-            if let Some(b) = &mut t.border {
-                n.cell_stroke(b);
-            }
-            for b in &mut t.borders {
-                n.stroke_attrs(b);
-            }
-            if let Some(f) = &mut t.alt_rows {
-                n.alt_fills(f);
-            }
-            n.alt_fill_attrs(&mut t.row_fills);
-            n.alt_fill_attrs(&mut t.column_fills);
-            n.alt_stroke_attrs(&mut t.row_strokes);
-            n.alt_stroke_attrs(&mut t.column_strokes);
+            n.table_style(t);
         }
+    }
+
+    fn cell_style(&self, c: &mut crate::styles::CellStyle) {
+        self.o(&mut c.fill);
+        if let Some(s) = &mut c.stroke {
+            self.cell_stroke(s);
+        }
+        for s in &mut c.strokes {
+            self.stroke_attrs(s);
+        }
+    }
+
+    fn table_style(&self, t: &mut crate::styles::TableStyle) {
+        if let Some(b) = &mut t.border {
+            self.cell_stroke(b);
+        }
+        for b in &mut t.borders {
+            self.stroke_attrs(b);
+        }
+        if let Some(f) = &mut t.alt_rows {
+            self.alt_fills(f);
+        }
+        self.alt_fill_attrs(&mut t.row_fills);
+        self.alt_fill_attrs(&mut t.column_fills);
+        self.alt_stroke_attrs(&mut t.row_strokes);
+        self.alt_stroke_attrs(&mut t.column_strokes);
     }
 
     fn s(&self, v: &mut String) {
@@ -472,38 +482,8 @@ impl Document {
             }
         }
         // The swatches those are built from, from `src`.
-        let mut needed = BTreeSet::new();
-        let mut renamed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        let mut todo: Vec<String> = used.into_inner().into_iter().collect();
-        while let Some(name) = todo.pop() {
-            let Some(w) = src.swatch(&name) else { continue };
-            if let Some(here) = self.swatch(&name) {
-                if !w.hidden || here.value == w.value || renamed.contains_key(&name) {
-                    continue;
-                }
-                let taken = |n: &str| self.swatch(n).is_some() || renamed.values().any(|r| r == n) || src.swatch(n).is_some();
-                let free = crate::styles::Styles::unique_name(taken, &name);
-                renamed.insert(name.clone(), free);
-            } else if !needed.insert(name.clone()) {
-                continue;
-            }
-            match &w.value {
-                SwatchValue::Tint { base, .. } => todo.push(base.clone()),
-                SwatchValue::Gradient { gradient } => todo.extend(gradient.stops.iter().filter_map(|s| s.swatch.clone())),
-                _ => {}
-            }
-        }
-        // In `src`'s order, so they line up in the Swatches panel as they did there.
-        let mut added = 0;
-        for w in &src.swatches {
-            if let Some(new) = renamed.get(&w.name) {
-                self.swatches.push(Swatch { name: new.clone(), ..w.clone() });
-                added += 1;
-            } else if needed.contains(&w.name) && self.swatch(&w.name).is_none() {
-                self.swatches.push(w.clone());
-                added += 1;
-            }
-        }
+        let mut renamed = std::collections::BTreeMap::new();
+        let added = self.take_swatches(src, used.into_inner(), &mut renamed);
         let changed = !renamed.is_empty();
         if changed {
             let rename = |v: &mut String| {
@@ -512,15 +492,6 @@ impl Document {
                 }
             };
             let r = Names { visit: &rename };
-            let new: BTreeSet<&String> = renamed.values().collect();
-            let from_src: BTreeSet<&String> = needed.iter().collect();
-            for w in self.swatches.iter_mut().filter(|w| new.contains(&w.name) || from_src.contains(&w.name)) {
-                match &mut w.value {
-                    SwatchValue::Tint { base, .. } => r.s(base),
-                    SwatchValue::Gradient { gradient } => gradient.stops.iter_mut().for_each(|s| r.o(&mut s.swatch)),
-                    _ => {}
-                }
-            }
             for it in items.iter_mut() {
                 r.item(it, 0);
             }
@@ -551,7 +522,117 @@ impl Document {
         if added > 0 {
             self.refresh_gradient_stops();
         }
-        (changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1 })
+        (changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1, swatches: renamed })
+    }
+
+    /// Bring from `src` the swatches that the styles added since `before` name (styles brought
+    /// from `src` after the paste's own swatches came), and give those styles the new names of
+    /// the hidden swatches that came under one: the paste's (`renamed`, name there → name here)
+    /// and those only the styles name. So the styles name the copied swatches, never this
+    /// document's of the same name.
+    pub fn adopt_swatches_of_styles_since(
+        &mut self,
+        src: &Document,
+        before: &crate::styles::Styles,
+        renamed: &std::collections::BTreeMap<String, String>,
+    ) {
+        let mut since = (*self.styles).clone();
+        since.paragraph.retain(|s| before.para(&s.name).is_none());
+        since.character.retain(|s| before.char_style(&s.name).is_none());
+        since.object.retain(|s| before.object_style(&s.name).is_none());
+        since.cell.retain(|s| !before.cell.iter().any(|b| b.name == s.name));
+        since.table.retain(|s| !before.table.iter().any(|b| b.name == s.name));
+        let used = RefCell::new(BTreeSet::new());
+        let collect = |v: &mut String| {
+            used.borrow_mut().insert(v.clone());
+        };
+        // Collecting changes nothing, but the walk takes what it visits mutably.
+        Names { visit: &collect }.styles(&mut since);
+        let mut renamed = renamed.clone();
+        let added = self.take_swatches(src, used.into_inner(), &mut renamed);
+        if !renamed.is_empty() {
+            let rename = |v: &mut String| {
+                if let Some(new) = renamed.get(v.as_str()) {
+                    *v = new.clone();
+                }
+            };
+            let n = Names { visit: &rename };
+            let styles = self.styles_mut();
+            for p in styles.paragraph.iter_mut().filter(|s| before.para(&s.name).is_none()) {
+                n.para(&mut p.para);
+                n.chars(&mut p.chars);
+            }
+            for c in styles.character.iter_mut().filter(|s| before.char_style(&s.name).is_none()) {
+                n.chars(&mut c.chars);
+            }
+            for c in styles.cell.iter_mut().filter(|s| !before.cell.iter().any(|b| b.name == s.name)) {
+                n.cell_style(c);
+            }
+            for t in styles.table.iter_mut().filter(|s| !before.table.iter().any(|b| b.name == s.name)) {
+                n.table_style(t);
+            }
+        }
+        // An adopted gradient's stops show this document's colour for a swatch it already had.
+        if added > 0 {
+            self.refresh_gradient_stops();
+        }
+    }
+
+    /// Copy from `src` the swatches in `used`, with the swatches they are built from (a tint's
+    /// base, a gradient's stop swatches), in `src`'s order so they line up in the Swatches panel
+    /// as they did there. One this document lacks comes as it is. A hidden one this document has
+    /// with another value comes under a free name, added to `renamed` (name there → name here),
+    /// which may already hold renames from the same source; those are kept, not added again. The
+    /// added swatches' own references follow `renamed`. Returns how many were added.
+    fn take_swatches(&mut self, src: &Document, used: BTreeSet<String>, renamed: &mut std::collections::BTreeMap<String, String>) -> usize {
+        let mut needed = BTreeSet::new();
+        let mut fresh = BTreeSet::new();
+        let mut todo: Vec<String> = used.into_iter().collect();
+        while let Some(name) = todo.pop() {
+            let Some(w) = src.swatch(&name) else { continue };
+            if let Some(here) = self.swatch(&name) {
+                if !w.hidden || here.value == w.value || renamed.contains_key(&name) {
+                    continue;
+                }
+                let taken = |n: &str| self.swatch(n).is_some() || renamed.values().any(|r| r == n) || src.swatch(n).is_some();
+                let free = crate::styles::Styles::unique_name(taken, &name);
+                renamed.insert(name.clone(), free);
+                fresh.insert(name.clone());
+            } else if !needed.insert(name.clone()) {
+                continue;
+            }
+            match &w.value {
+                SwatchValue::Tint { base, .. } => todo.push(base.clone()),
+                SwatchValue::Gradient { gradient } => todo.extend(gradient.stops.iter().filter_map(|s| s.swatch.clone())),
+                _ => {}
+            }
+        }
+        let mut added = BTreeSet::new();
+        for w in &src.swatches {
+            if let Some(new) = renamed.get(&w.name).filter(|_| fresh.contains(&w.name)) {
+                self.swatches.push(Swatch { name: new.clone(), ..w.clone() });
+                added.insert(new.clone());
+            } else if needed.contains(&w.name) && self.swatch(&w.name).is_none() {
+                self.swatches.push(w.clone());
+                added.insert(w.name.clone());
+            }
+        }
+        if !renamed.is_empty() {
+            let rename = |v: &mut String| {
+                if let Some(new) = renamed.get(v.as_str()) {
+                    *v = new.clone();
+                }
+            };
+            let r = Names { visit: &rename };
+            for w in self.swatches.iter_mut().filter(|w| added.contains(&w.name)) {
+                match &mut w.value {
+                    SwatchValue::Tint { base, .. } => r.s(base),
+                    SwatchValue::Gradient { gradient } => gradient.stops.iter_mut().for_each(|s| r.o(&mut s.swatch)),
+                    _ => {}
+                }
+            }
+        }
+        added.len()
     }
 
     /// Copy from `src` the swatches that this document's styles name and its styles `before` did

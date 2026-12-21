@@ -3878,6 +3878,63 @@ fn corner_drag_previews_resize_table() {
     assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeTable"), "{up:?}");
 }
 
+/// A table wider than its frame overflows it. Its far column border and lower-end corner lie
+/// outside the frame's outline and still start a resize, unless another object covers them.
+#[test]
+fn overflowing_table_border_and_corner_start_resizes() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 300.0, 400.0), layer, "", ParaFormat::default()).unwrap();
+    let tid = d.alloc();
+    d.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(tid, 3, 3, 0, 0, 360.0));
+    let c = Cache::new();
+    let cs = c.get(&d, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    let (r, last) = (frag.rect, frag.cell(1, 2).unwrap().rect);
+    let it = d.item(id).unwrap();
+    let inner = d.text_xf(it);
+    let (corner_in, border_in) = (Point::new(r.x1 + 1.0, r.y1 + 1.0), Point::new(last.x1 + 1.0, (last.y0 + last.y1) / 2.0));
+    let drag = |d: &Document, at: Point| {
+        let (s, l) = (Selection::default(), CanvasLayout::new(d, false));
+        let cx = ctx(d, &s, &c, &l);
+        let xf = cx.item_canvas_xf(id).unwrap() * inner;
+        let (from, to) = (xf * at, xf * Point::new(at.x + 20.0, at.y + 10.0));
+        let mut t = create("type");
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, from.x, from.y));
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y))
+    };
+    let previewed = |a: &[Action]| match a.last() {
+        Some(Action::Preview(cmd, _)) => cmd.clone(),
+        _ => String::new(),
+    };
+    // Both points lie outside the frame (right edge at 300) by more than the hit tolerance.
+    assert!((inner * corner_in).x > 310.0 && (inner * border_in).x > 310.0, "the table overflows the frame: {r:?}");
+    assert_eq!(previewed(&drag(&d, corner_in)), "table.resizeTable");
+    let a = drag(&d, border_in);
+    assert_eq!(previewed(&a), "table.resizeBorder", "{a:?}");
+    assert!(matches!(a.last(), Some(Action::Preview(_, p)) if p["index"] == 2), "{a:?}");
+    // With the last column selected, a press on its overflowing cell drags the column.
+    {
+        let cells = designcraft_doc::TableSel { story: sid, table: tid, range: designcraft_doc::CellRange::new(0, 2, 2, 2) };
+        let (s, l) = (Selection { cells: Some(cells), ..Default::default() }, CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let xf = cx.item_canvas_xf(id).unwrap() * inner;
+        let (from, to) = (xf * last.center(), xf * Point::new(last.center().x, r.y0 + 2.0));
+        assert!((inner * last.center()).x > 310.0, "the cell lies outside the frame");
+        let mut t = create("type");
+        assert_eq!(t.cursor(&cx, from, Mods::default()), Cursor::Move);
+        assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, from.x, from.y)).is_empty());
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y));
+        let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y));
+        assert!(matches!(&up[..], [Action::Exec(cmd, p)] if cmd == "table.dropCells" && p["frame"] == id.0), "{up:?}");
+    }
+    // An object in front of the overflowing part takes the press.
+    let (corner, border) = (inner * corner_in, inner * border_in);
+    add_rect(&mut d, Rect::new(corner.x - 10.0, border.y - 10.0, corner.x + 10.0, corner.y + 10.0));
+    assert_ne!(previewed(&drag(&d, corner_in)), "table.resizeTable");
+    assert_ne!(previewed(&drag(&d, border_in)), "table.resizeBorder");
+}
+
 /// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,
 /// while rejecting anchors on the pasteboard boundary for a disjoint marquee outside it and
 /// ignoring guides placed outside the spread's pasteboard.
