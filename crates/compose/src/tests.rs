@@ -15075,6 +15075,24 @@ fn a_spanning_heading_stays_above_a_kept_table_that_is_still_in_its_frame() {
 }
 
 #[test]
+fn a_kept_row_run_taller_than_a_column_below_a_spanning_paragraph_breaks_there() {
+    // The columns below the spanning paragraph start under it, so the top of each is an empty
+    // column for the run: it breaks there instead of running out of columns.
+    let frames = [Rect::new(0.0, 0.0, 600.0, 200.0)];
+    let (mut d, sid, ids, i) = kept_table_story(&frames, 0, true, 11, 180.0);
+    d.item_mut(ids[0]).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i - 1].para.keep_with_next = None;
+    st.paras[i].para.keep_all_lines = None;
+    st.table_mut(77).unwrap().rows.iter_mut().for_each(|r| r.keep_with_next = true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let columns: std::collections::BTreeSet<u32> = cs.frames[0].tables.iter().map(|t| t.column).collect();
+    assert!(columns.len() > 1, "the run breaks across the columns below the paragraph: {columns:?}");
+}
+
+#[test]
 fn a_moved_kept_table_is_aligned_in_the_column_it_lands_in() {
     let table_x = |align: Align, from: f64, to: f64, width: f64| {
         let frames = [Rect::new(0.0, 0.0, from, 130.0), Rect::new(0.0, 160.0, to, 460.0)];
