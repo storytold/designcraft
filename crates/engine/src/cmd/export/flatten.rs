@@ -228,7 +228,8 @@ pub(super) fn threaded_within(d: &designcraft_doc::Document, it: &designcraft_do
 /// reach takes in its objects' reach before its own effects grow it, so it can only be too large.
 /// Glyphs that overhang a text frame are not counted.
 fn effects_reach(it: &designcraft_doc::Item) -> designcraft_geom::Rect {
-    fn reach(x: &designcraft_doc::Item, parent: designcraft_geom::Affine, depth: usize) -> designcraft_geom::Rect {
+    // None: a group that prints nothing, which adds nothing to the group holding it.
+    fn reach(x: &designcraft_doc::Item, parent: designcraft_geom::Affine, depth: usize) -> Option<designcraft_geom::Rect> {
         let xf = parent * x.xf;
         // A group has no stroke of its own; its local bounds would take in states and objects that don't print.
         let s = if x.is_group() || x.stroke.is_none() { 0.0 } else { x.stroke.extent() };
@@ -239,14 +240,16 @@ fn effects_reach(it: &designcraft_doc::Item) -> designcraft_geom::Rect {
         }
         if depth <= MAX_STAND_IN_DEPTH {
             for c in printed_children(x) {
-                add(reach(c, xf, depth + 1));
+                if let Some(b) = reach(c, xf, depth + 1) {
+                    add(b);
+                }
             }
         }
         let o = designcraft_render::effect_outset_through(x, xf) + 2.0;
-        // A group that prints nothing paints nothing: only its place counts.
-        r.unwrap_or_else(|| xf.transform_rect_bbox(designcraft_geom::Rect::ZERO)).inflate(o, o)
+        r.map(|r| r.inflate(o, o))
     }
-    reach(it, designcraft_geom::Affine::IDENTITY, 0)
+    // A group that prints nothing paints nothing: only its place counts.
+    reach(it, designcraft_geom::Affine::IDENTITY, 0).unwrap_or_else(|| it.xf.transform_rect_bbox(designcraft_geom::Rect::ZERO))
 }
 
 /// Whether the renderer draws `asset` into an effects image: a raster too large to decode in full
