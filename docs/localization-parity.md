@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-02 · **Change:** minor (Estonian document language and hyphenation; clarified the Japanese unit-name observation and which labels have shipped) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-30 · **Change:** minor (Russian hyphenation (hyph-ru); Estonian document language and hyphenation; clarified the Japanese unit-name observation and which labels have shipped) · **Target:** Adobe InDesign 2026 (21.6)
 
 Per-language status of the DesignCraft interface and of document typesetting in each script.
 Script-specific typesetting detail: [cjk.md](cjk.md), [cjk-typography.md](cjk-typography.md),
