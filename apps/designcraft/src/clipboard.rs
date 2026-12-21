@@ -167,14 +167,15 @@ fn read_image(clipboard: &mut Clipboard) -> Option<ClipboardImage> {
         }
     };
     if let Some(flavor) = flavor {
-        return match &*flavor.mime {
-            PDF => Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
-            EPS => Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
+        match &*flavor.mime {
+            PDF => return Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
+            EPS => return Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
             _ => {
-                let image = flavor.rgba8_image()?;
-                Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba })
+                if let Some(image) = flavor.rgba8_image().filter(craft_platform::clipboard::ClipboardImage::is_whole) {
+                    return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+                }
             }
-        };
+        }
     }
     first_image_file(&clipboard.read_files().ok().flatten()?)
 }
@@ -313,6 +314,7 @@ mod tests {
     struct PdfAndBitmap {
         pdf: Vec<u8>,
         bitmap: bool,
+        files: Vec<PathBuf>,
     }
 
     impl ClipboardBackend for PdfAndBitmap {
@@ -321,8 +323,11 @@ mod tests {
         }
 
         fn read(&mut self, mimes: &[&str], _: u64) -> Result<Option<Flavor>, ClipboardError> {
-            if mimes.contains(&PDF) {
+            if !self.pdf.is_empty() && mimes.contains(&PDF) {
                 return Ok(Some(Flavor::new(PDF, self.pdf.clone())));
+            }
+            if !self.files.is_empty() && mimes.contains(&BITMAP) {
+                return Ok(Some(Flavor::new(RGBA8, [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat())));
             }
             let mut rgba8 = [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
             rgba8.extend([255; 8]);
@@ -334,17 +339,17 @@ mod tests {
         }
 
         fn read_files(&mut self, _: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-            Ok(None)
+            Ok((!self.files.is_empty()).then(|| self.files.clone()))
         }
 
         fn has(&mut self, mimes: &[&str]) -> bool {
-            mimes.contains(&PDF) || (self.bitmap && mimes.contains(&BITMAP))
+            (!self.pdf.is_empty() && mimes.contains(&PDF)) || ((self.bitmap || !self.files.is_empty()) && mimes.contains(&BITMAP))
         }
     }
 
     #[test]
     fn a_pdf_that_is_too_large_or_unreadable_leaves_the_bitmap_beside_it_to_paste() {
-        let pasted = |pdf: &[u8], bitmap| read_image(&mut clipboard(PdfAndBitmap { pdf: pdf.to_vec(), bitmap }));
+        let pasted = |pdf: &[u8], bitmap| read_image(&mut clipboard(PdfAndBitmap { pdf: pdf.to_vec(), bitmap, files: Vec::new() }));
         let pdf = {
             let mut s = designcraft_engine::Session::new();
             s.execute("file.new", &serde_json::json!({})).unwrap();
@@ -429,11 +434,16 @@ mod tests {
         std::fs::write(&png, b"png bytes").unwrap();
         let picked = first_image_file(&[text, missing, png.clone()]);
         let none = first_image_file(&[dir.join("a.txt")]);
+        let fallback = read_image(&mut clipboard(PdfAndBitmap { pdf: Vec::new(), bitmap: false, files: vec![png] }));
         let _ = std::fs::remove_dir_all(&dir);
         match picked {
             Some(ClipboardImage::File { name, bytes }) => assert_eq!((name.as_str(), bytes.as_slice()), ("Photo.PNG", b"png bytes".as_slice())),
             _ => panic!("the image file is picked"),
         }
         assert!(none.is_none());
+        assert!(
+            matches!(fallback, Some(ClipboardImage::File { name, .. }) if name == "Photo.PNG"),
+            "the copied file outlasts an unreadable bitmap offer"
+        );
     }
 }
