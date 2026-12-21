@@ -40,7 +40,8 @@ pub fn shortcuts(app: &mut DesignApp, ctx: &egui::Context) {
     if ctx.text_edit_focused() || keys_taken(app, ctx) {
         return;
     }
-    let typing = app.session.wants_text();
+    // Nothing is typed in Presentation, so a text caret left from before doesn't keep letters from their shortcuts.
+    let typing = app.session.wants_text() && app.ui.screen_mode != ScreenMode::Presentation;
     let keys = ctx.input_mut(|i| take_keys(app, i, typing));
     run_keys(app, ctx, keys, typing);
 }
@@ -55,7 +56,8 @@ pub fn forwarded_shortcuts(app: &mut DesignApp, ctx: &egui::Context, events: Vec
         return;
     }
     app.sync_keymap();
-    let typing = app.session.wants_text();
+    // Nothing is typed in Presentation, so a text caret left from before doesn't keep letters from their shortcuts.
+    let typing = app.session.wants_text() && app.ui.screen_mode != ScreenMode::Presentation;
     // The keymap dispatches from an input state: the main window's, with the floating window's
     // keys and modifiers in place of its own.
     let mut input = ctx.input(|i| i.clone());
@@ -100,8 +102,8 @@ pub(super) fn keys_taken(app: &DesignApp, ctx: &egui::Context) -> bool {
 /// The key presses [`take_keys`] took from an input, run by [`run_keys`] once the input is
 /// released: commands may read the context.
 struct Keys {
-    /// Presentation keys in order: `None` leaves Presentation, `Some(step)` moves through the spreads.
-    presentation: Vec<Option<isize>>,
+    /// Presentation keys in order.
+    presentation: Vec<PresentationKey>,
     hits: Vec<craft_keymap::Hit>,
     /// The text styles whose shortcuts were pressed.
     styles: Vec<StylePress>,
@@ -112,7 +114,7 @@ struct Keys {
 /// Takes the presentation keys and the command, panel and tool shortcuts out of `input`'s key
 /// presses.
 fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Keys {
-    let presentation = if app.ui.screen_mode == ScreenMode::Presentation { presentation_keys(input) } else { Vec::new() };
+    let presentation = if app.ui.screen_mode == ScreenMode::Presentation { presentation_keys(app, input, typing) } else { Vec::new() };
     let contexts: &[&str] = if typing { &[crate::keys::TEXT_CONTEXT] } else { &[] };
     let active = craft_keymap::Active { panel: None, contexts, typing };
     let native = &app.native_shortcuts;
@@ -180,15 +182,26 @@ struct StylePress {
 
 /// Runs what [`take_keys`] took, then Esc's return to the Selection tool.
 fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) {
-    for step in keys.presentation {
-        match step {
-            None => {
+    for key in keys.presentation {
+        match key {
+            // A second Esc in the same pass must not enter Presentation again.
+            PresentationKey::Leave if app.ui.screen_mode == ScreenMode::Presentation => {
                 let _ = app.run("view.togglePresentation", json!({}));
             }
-            Some(step) => crate::canvas::step_spread(app, step),
+            PresentationKey::Leave => {}
+            PresentationKey::Step(step) => crate::canvas::step_spread(app, step),
+            PresentationKey::Background(bg) => {
+                let _ = app.run("view.presentationBackground", json!({"color": bg.name()}));
+            }
         }
     }
     for hit in keys.hits {
+        // No editing, tool or panel change while presenting, also after a Shift+W earlier in the pass: the press was taken
+        // and does nothing.
+        let presenting = app.ui.screen_mode == ScreenMode::Presentation;
+        if presenting && (!hit.cycle.is_empty() || !super::state::presentation_allows(app, &crate::keys::runs(&hit.command).0)) {
+            continue;
+        }
         if !hit.cycle.is_empty() {
             // Tools sharing a key: the press after the group's current tool selects the next one.
             let current = app.session.tool_id();
@@ -215,7 +228,7 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
     // A style shortcut applies the style as a menu item does.
     // App commands run first; one that changed the active document (Close, Next Window) leaves the style unapplied.
     for press in keys.styles {
-        if app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
+        if app.ui.screen_mode == ScreenMode::Presentation || app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
             continue;
         }
         let id = if press.paragraph { "style.paragraph.apply" } else { "style.character.apply" };
@@ -227,31 +240,37 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
     }
 }
 
+/// A key press Presentation takes.
+enum PresentationKey {
+    /// Leave Presentation for the mode it was entered from.
+    Leave,
+    /// Move through the spreads: ±1, or `isize::MIN` / `isize::MAX` for the first and last.
+    Step(isize),
+    Background(crate::PresentationBackground),
+}
+
 /// Takes the Presentation keys out of `input`. Presentation hides every control, so Esc always
 /// leaves it, and only that: the canvas must not also see the press and switch tools or deselect.
-/// The arrow keys, Page Up/Down, Home and End go through the spreads.
-fn presentation_keys(input: &mut egui::InputState) -> Vec<Option<isize>> {
-    let mut steps = Vec::new();
-    for e in input.events.clone() {
-        let egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } = e else { continue };
-        if key == egui::Key::Escape {
-            input.consume_key(modifiers, key);
-            steps.push(None);
-            continue;
+/// The arrow keys, Page Up/Down, Home and End go through the spreads, and B, W and G set the
+/// background: no tool or command (W's Preview toggle) sees those presses, and the canvas doesn't
+/// see the letter they typed once Presentation ends in the same pass.
+fn presentation_keys(app: &DesignApp, input: &mut egui::InputState, typing: bool) -> Vec<PresentationKey> {
+    use crate::PresentationBackground as Bg;
+    app.key_dispatcher.take_presses(input, typing, |e| {
+        let egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } = e else { return None };
+        match key {
+            egui::Key::Escape => Some(PresentationKey::Leave),
+            _ if modifiers.command || modifiers.alt => None,
+            egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::PageDown => Some(PresentationKey::Step(1)),
+            egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::PageUp => Some(PresentationKey::Step(-1)),
+            egui::Key::Home => Some(PresentationKey::Step(isize::MIN)),
+            egui::Key::End => Some(PresentationKey::Step(isize::MAX)),
+            // Shift+W stays Toggle Presentation's, and a Control chord its command's (macOS).
+            _ if modifiers.shift || modifiers.ctrl => None,
+            egui::Key::B => Some(PresentationKey::Background(Bg::Black)),
+            egui::Key::W => Some(PresentationKey::Background(Bg::White)),
+            egui::Key::G => Some(PresentationKey::Background(Bg::Gray)),
+            _ => None,
         }
-        if !modifiers.command && !modifiers.alt {
-            let step = match key {
-                egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::PageDown => Some(1),
-                egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::PageUp => Some(-1),
-                egui::Key::Home => Some(isize::MIN),
-                egui::Key::End => Some(isize::MAX),
-                _ => None,
-            };
-            if let Some(step) = step {
-                input.consume_key(modifiers, key);
-                steps.push(Some(step));
-            }
-        }
-    }
-    steps
+    })
 }

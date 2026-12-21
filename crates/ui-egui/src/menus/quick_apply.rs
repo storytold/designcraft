@@ -464,6 +464,8 @@ const NOT_SEARCHED: &[&str] = &[
     "app.agentSettings",
     // The Special Characters panel's view, which its menu sets.
     "window.specialCharactersView",
+    // The Presentation background, which B, W and G set while presenting.
+    "view.presentationBackground",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",

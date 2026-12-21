@@ -315,7 +315,45 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
 /// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
+    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || (presentation_allows(app, id) && menu_enabled(app, id))
+}
+
+/// The commands keys and the macOS menu bar run while presenting: screen modes and Presentation's own, zoom and fit,
+/// pages and spreads, the display quality, Save and Quit. None of them changes the document; Go to Page, Save and Quit
+/// may open their dialogs.
+const PRESENTATION_COMMANDS: &[&str] = &[
+    "view.screenMode",
+    "view.togglePreview",
+    "view.togglePresentation",
+    "view.presentationBackground",
+    "view.zoomIn",
+    "view.zoomOut",
+    "view.zoom",
+    "view.actualSize",
+    "view.fitPage",
+    "view.fitSpread",
+    "view.entirePasteboard",
+    "view.firstPage",
+    "view.lastPage",
+    "view.nextPage",
+    "view.previousPage",
+    "view.nextSpread",
+    "view.previousSpread",
+    "view.goBack",
+    "view.goForward",
+    "view.goToPage",
+    "view.typicalDisplay",
+    "view.highQualityDisplay",
+    "view.fastDisplay",
+    "app.save",
+    "app.quit",
+];
+
+/// Whether a key or the macOS menu bar may run command `id` now. Presentation is for viewing: there they run only
+/// [`PRESENTATION_COMMANDS`] and the window controls; editing, tools, panels and the other View commands wait until it
+/// ends. Automation (`DesignApp::run`, the control channel) is not limited.
+pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
+    app.ui.screen_mode != crate::ScreenMode::Presentation || PRESENTATION_COMMANDS.contains(&id) || is_window_control(id)
 }
 
 #[cfg(test)]

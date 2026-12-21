@@ -1878,31 +1878,35 @@ fn the_canvas_takes_egui_focus_when_nothing_else_has_it() {
     assert_ne!(app.ui.screen_mode, ScreenMode::Presentation, "Escape left Presentation");
 }
 
+/// One pass of the whole window with `events`, as the screen mode and Presentation key tests run it.
+fn key_frame(ctx: &egui::Context, app: &mut crate::DesignApp, events: Vec<egui::Event>) {
+    let input =
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        app.logic(&ui.ctx().clone());
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+}
+
+/// A press and release of `k` with `modifiers`.
+fn key_press(k: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    vec![
+        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers },
+        egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers },
+    ]
+}
+
 #[test]
-fn escape_and_shift_w_leave_presentation_for_the_previous_mode() {
-    // Presentation hides every control, so the keyboard must get out of it (#493).
+fn screen_mode_and_presentation_keys() {
+    // Presentation hides every control, so the keyboard must get out of it (#493). Its own keys
+    // (B, W, G) must not reach the shortcuts outside it, such as W's Preview toggle (#2455).
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", &json!({})).unwrap();
     app.session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap();
     let ctx = crate::test_window::context();
-    let frame = |app: &mut crate::DesignApp, events: Vec<egui::Event>| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
-            events,
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            app.logic(&ui.ctx().clone());
-            app.ui(ui);
-        });
-        out.textures_delta.clear();
-    };
-    let key = |k: egui::Key, modifiers: egui::Modifiers| {
-        vec![
-            egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers },
-            egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers },
-        ]
-    };
+    let frame = |app: &mut crate::DesignApp, events: Vec<egui::Event>| key_frame(&ctx, app, events);
+    let key = key_press;
     let selected = |app: &crate::DesignApp| app.session.active().map(|d| d.selection.items.len()).unwrap_or(0);
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
@@ -1922,14 +1926,89 @@ fn escape_and_shift_w_leave_presentation_for_the_previous_mode() {
     frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
     assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "Shift+W leaves Presentation for the previous mode");
 
-    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    // In Presentation, B, W and G set the background, and nothing else sees the press.
+    use crate::PresentationBackground as Bg;
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
+    for (k, bg) in [(egui::Key::W, Bg::White), (egui::Key::G, Bg::Gray), (egui::Key::B, Bg::Black)] {
+        frame(&mut app, key(k, egui::Modifiers::NONE));
+        assert_eq!(app.ui.presentation_background, bg, "{k:?} in Presentation");
+        assert_eq!(app.ui.screen_mode, ScreenMode::Presentation, "{k:?} stays in Presentation");
+        assert_eq!(app.session.tool_id(), "rectangleFrame", "{k:?} is not a tool shortcut in Presentation");
+    }
+    assert_eq!(app.run("view.presentationBackground", json!({"color": "gray"})), Ok(json!("gray")));
+    assert!(app.run("view.presentationBackground", json!({"color": "red"})).is_err());
+    assert_eq!(app.ui.presentation_background, Bg::Gray, "a colour it doesn't know changes nothing");
+    frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
+    assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "Esc returns to the mode Presentation was entered from");
+
+    // Outside Presentation, W switches between Normal and Preview.
     frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
-    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "W from any mode but Normal goes to Normal");
+    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "W leaves Preview for Normal");
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
+    assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "W goes from Normal to Preview");
+    assert_eq!(app.ui.presentation_background, Bg::Gray, "W outside Presentation leaves its background");
+    // Back to Normal, where Esc's usual meaning is checked.
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
 
     // Outside Presentation, Esc keeps its usual meaning.
     frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
     assert_eq!(app.ui.screen_mode, ScreenMode::Normal);
     assert_eq!(app.session.tool_id(), "selection");
+}
+
+#[test]
+fn presentation_is_for_viewing() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    app.session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap();
+    let ctx = crate::test_window::context();
+    let frame = |app: &mut crate::DesignApp, events: Vec<egui::Event>| key_frame(&ctx, app, events);
+    let key = key_press;
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+
+    // Presentation is for viewing: a tool key, Undo by key or menu bar and Show/Hide Guides do nothing there; a display
+    // quality shortcut still works.
+    let frames = |app: &crate::DesignApp| app.session.active().map_or(0, |d| d.doc.spreads.iter().map(|s| s.items.len()).sum::<usize>());
+    let count = frames(&app);
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
+    let guides = app.ui.guides;
+    let tool = app.session.tool_id().to_string();
+    frame(&mut app, key(egui::Key::P, egui::Modifiers::NONE));
+    frame(&mut app, key(egui::Key::Z, command_modifier()));
+    crate::menus::activate_native(&mut app, &ctx, "edit.undo", &Value::Null);
+    frame(&mut app, key(egui::Key::Semicolon, command_modifier()));
+    frame(&mut app, key(egui::Key::Z, command_modifier() | egui::Modifiers::ALT | egui::Modifiers::SHIFT));
+    assert_eq!(app.session.tool_id(), tool, "P picks no tool in Presentation");
+    assert_eq!(frames(&app), count, "Undo doesn't run in Presentation");
+    assert_eq!(app.ui.guides, guides, "Show/Hide Guides doesn't run in Presentation");
+    assert_eq!(app.ui.display_quality, designcraft_render::DisplayQuality::Fast, "Fast Display runs in Presentation");
+    assert!(!native_menu_enabled(&app, &ctx, "edit.undo"), "the menu bar greys Undo in Presentation");
+    assert!(native_menu_enabled(&app, &ctx, "view.zoomIn"), "and keeps the viewing items");
+    assert!(!native_menu_enabled(&app, &ctx, "view.rotateSpread"), "but not Rotate Spread, which is saved with the document");
+    // Two Esc presses in one pass leave once.
+    let mut escapes = key(egui::Key::Escape, egui::Modifiers::NONE);
+    escapes.extend(key(egui::Key::Escape, egui::Modifiers::NONE));
+    frame(&mut app, escapes);
+    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "a second Esc doesn't enter Presentation again");
+    // A tool key after Shift+W in the same pass comes once Presentation has begun.
+    let mut enter_then_tool = key(egui::Key::W, egui::Modifiers::SHIFT);
+    enter_then_tool.extend(key(egui::Key::P, egui::Modifiers::NONE));
+    frame(&mut app, enter_then_tool);
+    assert_eq!(app.ui.screen_mode, ScreenMode::Presentation);
+    assert_eq!(app.session.tool_id(), tool, "P after Shift+W in one pass picks no tool");
+    frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
+    frame(&mut app, key(egui::Key::Z, command_modifier()));
+    assert!(frames(&app) < count, "Undo runs once Presentation ends");
+
+    // A text caret from before Presentation types nothing there: Shift+W still leaves it.
+    let made = app.run("frame.create", json!({"rect": [36, 236, 300, 400], "content": "text"})).unwrap();
+    app.session.set_tool("type");
+    app.run("text.select", json!({"story": made["story"].as_u64().unwrap(), "anchor": 0, "focus": 0})).unwrap();
+    assert!(app.session.wants_text());
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
+    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "Shift+W leaves Presentation with a text caret");
 }
 
 #[test]
@@ -2544,6 +2623,16 @@ fn native_editing_items_are_enabled_for_a_focused_field() {
         assert!(native_menu_enabled(&app, &ctx, id), "{id}");
     }
     assert!(!native_menu_enabled(&app, &ctx, "edit.duplicate"), "other items follow the document");
+    // A field in a dialog over a presentation keeps its editing items, and the menu bar's Undo goes to the field.
+    app.ui.screen_mode = ScreenMode::Presentation;
+    for id in ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"] {
+        assert!(native_menu_enabled(&app, &ctx, id), "{id} in Presentation");
+    }
+    assert!(!native_menu_enabled(&app, &ctx, "edit.duplicate"), "the document's items stay off in Presentation");
+    activate_native(&mut app, &ctx, "edit.undo", &Value::Null);
+    assert!(!app.synthetic.is_empty(), "Undo is sent to the focused field in Presentation");
+    app.synthetic.clear();
+    app.ui.screen_mode = ScreenMode::Normal;
     app.ui.palette = None;
     native_frame(&mut app, &ctx, vec![], None);
     native_frame(&mut app, &ctx, vec![], None);

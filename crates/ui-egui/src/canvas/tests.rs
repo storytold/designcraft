@@ -1025,6 +1025,22 @@ fn right_click(h: &mut Harness<'_, DesignApp>, p: Pos2) {
     h.run_steps(3);
 }
 
+#[test]
+fn presentation_click_shows_the_next_spread_and_right_click_the_previous() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    let mut h = harness(app);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
+    let middle = h.state().canvas_rect.unwrap().center();
+    click(&mut h, middle);
+    h.run_steps(2);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(1)), "a click shows the next spread");
+    right_click(&mut h, middle);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)), "a right-click shows the previous spread");
+    assert!(!crate::canvas::context_menu_open(&h.ctx), "Presentation opens no context menu");
+}
+
 fn new_document() -> Harness<'static, DesignApp> {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
