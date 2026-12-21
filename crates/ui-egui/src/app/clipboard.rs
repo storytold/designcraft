@@ -69,9 +69,20 @@ impl DesignApp {
         let into = id == "edit.pasteInto";
         let caret_paste = typing && !into;
         let objects_only = into || (id == "edit.pasteInPlace" && !typing);
+        let into_target = || {
+            params.get("id").and_then(Value::as_u64).is_some_and(|id| {
+                self.session.active().is_some_and(|state| {
+                    let doc = &state.doc;
+                    doc.find(designcraft_doc::ItemId(id))
+                        .and_then(|location| doc.item_at(&location))
+                        .is_some_and(|frame| !frame.is_group() && !frame.is_text_frame())
+                })
+            })
+        };
         // Whether copies made elsewhere (another DesignCraft, another Craft app) are read too.
         let elsewhere = match id {
-            "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" => true,
+            "edit.paste" | "edit.pasteInPlace" => true,
+            "edit.pasteInto" if !typing || into_target() => true,
             "edit.pasteWithoutFormatting" if typing => false,
             _ => return Pasted::Params { params, dropped: Vec::new() },
         };
@@ -93,7 +104,7 @@ impl DesignApp {
             return Pasted::Params { params, dropped };
         }
         if objects_only {
-            if self.clipboard_is_elsewhere() || (into && self.own_text_copy()) {
+            if self.clipboard_is_elsewhere() || self.own_text_copy() {
                 return Pasted::Nothing;
             }
             return Pasted::Params { params, dropped: Vec::new() };
@@ -661,6 +672,20 @@ mod tests {
     }
 
     #[test]
+    fn paste_in_place_after_copying_text_does_not_paste_earlier_objects() {
+        let (mut app, _, _, _) = copied();
+        let text = app.session.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "Copied text"})).unwrap();
+        app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
+        app.session.execute("text.select", &json!({"story": text["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        app.session.active_mut().unwrap().selection = Default::default();
+        let before = app.session.active().unwrap().doc.spreads[0].items.len();
+        assert!(app.run("edit.pasteInPlace", json!({})).is_err());
+        assert_eq!(app.session.active().unwrap().doc.spreads[0].items.len(), before);
+    }
+
+    #[test]
     fn craft_objects_with_nothing_designcraft_can_paste_leave_the_svg_beside_them_to_paste() {
         let (mut app, clip) = app_over(None);
         let nothing =
@@ -706,6 +731,8 @@ mod tests {
         app.run("edit.copy", json!({})).unwrap();
         app.finish_copy();
         assert!(clip.borrow().objects.is_some(), "the worker wrote the table for other apps");
+        assert!(matches!(app.with_system_clipboard("edit.pasteInto", json!({})), Pasted::Params { .. }));
+        assert_eq!(clip.borrow().object_reads, 0);
         assert_eq!(paste_at_caret(&mut app), [3]);
         assert_eq!(clip.borrow().object_reads, 0, "the copy's own slice, not its craft-objects");
     }
