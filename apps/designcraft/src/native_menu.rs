@@ -218,7 +218,9 @@ impl NativeMenu {
         if self.keys.iter().any(|(id, sc)| shortcut(app, id) != *sc) {
             let events = std::mem::replace(&mut self.events, channel().1);
             *self = Self::build_bar(app, events);
-            return;
+            // The new items start enabled: the refresh below greys them as the app is now.
+            self.last_refresh = now;
+            self.presenting = presenting;
         }
         self.refresh_recent(app);
         for (cmd, params, h) in self.items.values() {

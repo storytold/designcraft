@@ -40,7 +40,8 @@ pub fn shortcuts(app: &mut DesignApp, ctx: &egui::Context) {
     if ctx.text_edit_focused() || keys_taken(app, ctx) {
         return;
     }
-    let typing = app.session.wants_text();
+    // Nothing is typed in Presentation, so a text caret left from before doesn't keep letters from their shortcuts.
+    let typing = app.session.wants_text() && app.ui.screen_mode != ScreenMode::Presentation;
     let keys = ctx.input_mut(|i| take_keys(app, i, typing));
     run_keys(app, ctx, keys, typing);
 }
@@ -55,7 +56,8 @@ pub fn forwarded_shortcuts(app: &mut DesignApp, ctx: &egui::Context, events: Vec
         return;
     }
     app.sync_keymap();
-    let typing = app.session.wants_text();
+    // Nothing is typed in Presentation, so a text caret left from before doesn't keep letters from their shortcuts.
+    let typing = app.session.wants_text() && app.ui.screen_mode != ScreenMode::Presentation;
     // The keymap dispatches from an input state: the main window's, with the floating window's
     // keys and modifiers in place of its own.
     let mut input = ctx.input(|i| i.clone());

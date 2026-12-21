@@ -2163,8 +2163,9 @@ mod folder_tests {
         app.run("file.new", json!({})).unwrap();
         app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
         let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
         let dropped = |purpose: &str, name: &str, bytes: Vec<u8>| ImportedFile {
-            request: ImportRequest { purpose: purpose.into(), ..Default::default() },
+            request: ImportRequest { purpose: purpose.into(), target, ..Default::default() },
             name: name.into(),
             bytes,
         };

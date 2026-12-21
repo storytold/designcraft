@@ -104,8 +104,11 @@ impl DesignApp {
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
             let mut output = take_output(ctx);
-            // `.crafttheme` files dropped on a window install into the suite's library.
-            self.appearance.take_dropped(&mut output);
+            // `.crafttheme` files dropped on a window install into the suite's library; one dropped on a presentation is
+            // let go, as other files are.
+            if self.ui.screen_mode != crate::ScreenMode::Presentation {
+                self.appearance.take_dropped(&mut output);
+            }
             self.run_fired(output.fired);
             let mut input = self.frame_input();
             self.appearance.frame(ctx, &mut input);

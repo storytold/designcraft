@@ -2000,6 +2000,15 @@ fn presentation_is_for_viewing() {
     frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
     frame(&mut app, key(egui::Key::Z, command_modifier()));
     assert!(frames(&app) < count, "Undo runs once Presentation ends");
+
+    // A text caret from before Presentation types nothing there: Shift+W still leaves it.
+    let made = app.run("frame.create", json!({"rect": [36, 236, 300, 400], "content": "text"})).unwrap();
+    app.session.set_tool("type");
+    app.run("text.select", json!({"story": made["story"].as_u64().unwrap(), "anchor": 0, "focus": 0})).unwrap();
+    assert!(app.session.wants_text());
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
+    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "Shift+W leaves Presentation with a text caret");
 }
 
 #[test]
