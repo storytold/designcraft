@@ -82,7 +82,9 @@ pub(crate) fn link_action<'b>(
 ) -> Option<(&'b ButtonAction, Option<usize>)> {
     use ButtonAction as A;
     let total = doc.page_count();
-    let here = sheets.get(sheet).and_then(|sh| sheet_page(doc, sh));
+    // Page steps count from the button's own page; a button on no page (the pasteboard) counts
+    // from the sheet's first page.
+    let here = doc.page_of_item(id).or_else(|| sheets.get(sheet).and_then(|sh| sheet_page(doc, sh)));
     let release = exported_actions(id, button, reported).filter(|(e, _)| matches!(e, ButtonEvent::ReleaseOrTap | ButtonEvent::Release));
     release.map(|(_, a)| a).find_map(|a| {
         let page = match a {
