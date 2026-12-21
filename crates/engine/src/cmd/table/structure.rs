@@ -45,15 +45,22 @@ fn table_style_in(
 /// The least row height of the table `table.insert` with parameters `p` makes in `doc`, with `header` and `footer`
 /// rows and `cols` columns: the largest top plus bottom cell inset with one line of the cell's paragraph style, under
 /// the table style the table takes, and the cell's first baseline minimum, so a frame drawn for the table can be made
-/// tall enough for its rows. A drawn frame's cells start on the default paragraph style; a cell style with a paragraph
-/// style puts its cells on that.
+/// tall enough for its rows. A drawn frame's cells start on the paragraph style of the new frame's first paragraph: the
+/// default text frame object style's paragraph style when it sets one, else the default paragraph style; a cell style
+/// with a paragraph style puts its cells on that.
 pub fn insert_row_height(doc: &designcraft_doc::Document, p: &Value, header: usize, footer: usize, cols: usize) -> f64 {
     // Region styles differ by row kind and by first, middle or last column only, so a table with
     // at most one row of each kind and three columns holds every cell look of the full one.
     let mut table = Table::new(0, 1, cols.clamp(1, 3), header.min(1), footer.min(1), 100.0);
+    // `frame.create` restyles the new frame's text with its object style, and the cells copy the caret's paragraph.
+    let base = doc
+        .styles
+        .object_style(&doc.styles.default_text_frame)
+        .and_then(|os| os.paragraph_style.clone())
+        .unwrap_or_else(|| doc.styles.default_paragraph.clone());
     for c in &mut table.cells {
         if let Some(para) = c.text.paras.first_mut() {
-            para.style = doc.styles.default_paragraph.clone();
+            para.style = base.clone();
         }
     }
     // A style `table.insert` refuses makes no table; the default cell's insets stand in.
