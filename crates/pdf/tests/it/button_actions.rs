@@ -106,6 +106,37 @@ fn an_anchored_hidden_until_triggered_button_is_hidden_or_reported() {
     assert!(text.contains("(Back)") || reported(back, "goToFirstPage"), "the parent-page button is in the PDF or reported: {issues:?}");
 }
 
+/// A button that starts hidden but sits where the PDF can't hide it (anchored in text, or on a
+/// parent page) is drawn visible; the export says so even when no action names it.
+#[test]
+fn a_hidden_until_triggered_button_the_pdf_cant_hide_is_reported() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ParaFormat};
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 300.0, 400.0, 500.0), lid, "Host text", ParaFormat::default()).unwrap();
+    let hidden_button = |id, name: &str, r| {
+        let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
+        it.name = name.into();
+        it.button = Some(Button { events: Vec::new() });
+        it.hidden_until_triggered = true;
+        it
+    };
+    let (pop, back) = (ItemId(d.alloc()), ItemId(d.alloc()));
+    let it = hidden_button(pop, "Pop", Rect::new(0.0, 0.0, 60.0, 30.0));
+    d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 }));
+    // On the parent page that page 1 shows (a facing-pages parent has a left and a right page).
+    let (ppi, ppage) = d.shown_parent_pages(SpreadRef::Doc(0), 0).into_iter().last().expect("page 1 shows a parent page");
+    let pb = d.parents[ppi].pages[ppage].bounds();
+    let it = hidden_button(back, "Back", Rect::new(pb.x0 + 72.0, pb.y0 + 600.0, pb.x0 + 200.0, pb.y0 + 640.0));
+    d.insert_item(SpreadRef::Parent(ppi), it, None).unwrap();
+    assert!(d.spreads[0].pages[0].show_parent_items && d.anchored_item(pop).is_some(), "the page shows its parent, and Pop is anchored");
+
+    let (report, _) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
+    let names = |name: &str| report.warnings.iter().any(|w| w.contains(&format!("\"{name}\"")) && w.contains("hidden until triggered"));
+    assert!(names("Pop"), "the anchored button is drawn visible, and the export says so: {:?}", report.warnings);
+    assert!(names("Back"), "so is the parent-page one: {:?}", report.warnings);
+}
+
 /// A Show/Hide with one target gone is skipped whole, as the preview skips it and as the export
 /// warning says.
 #[test]

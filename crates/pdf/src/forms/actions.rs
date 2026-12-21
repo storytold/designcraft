@@ -130,6 +130,12 @@ pub(crate) fn any_hidden_field(doc: &Document, sheets: &[Sheet]) -> bool {
     found
 }
 
+/// Whether `it` starts hidden until triggered: a button, form field or multi-state object with the
+/// flag, which an interactive PDF draws behind a show/hide group that starts off.
+pub(crate) fn starts_hidden(it: &Item) -> bool {
+    it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty())
+}
+
 /// The items of the exported pages that need an optional content group, each with whether it
 /// shows when the file opens: the targets of show/hide actions, and buttons, form fields and
 /// multi-state objects that are hidden until triggered.
@@ -140,7 +146,7 @@ pub(crate) fn show_groups(doc: &Document, sheets: &[Sheet]) -> Vec<(ItemId, bool
     let reported = reported(doc);
     visit(doc, sheets, |_, _, it| {
         present.insert(it.id);
-        if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) {
+        if starts_hidden(it) {
             hidden.insert(it.id);
         }
         if let Some(b) = &it.button {
@@ -165,7 +171,7 @@ pub(crate) fn never_shown<'d>(doc: &'d Document, sheets: &[Sheet]) -> Vec<&'d It
     let mut shown = HashSet::new();
     let reported = reported(doc);
     visit(doc, sheets, |_, _, it| {
-        if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) && seen.insert(it.id) {
+        if starts_hidden(it) && seen.insert(it.id) {
             hidden.push(it);
         }
         if let Some(b) = &it.button {
