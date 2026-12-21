@@ -233,6 +233,13 @@ impl DesignApp {
         self.ui.status = s.into();
     }
 
+    /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
+    /// line shows it and the polite live region says it on the next frame.
+    pub fn status_announced(&mut self, s: impl Into<String>) {
+        self.status(s);
+        self.ui.status_announce = Some(self.ui.status.clone());
+    }
+
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {

@@ -36,21 +36,21 @@ pub struct TableCursor {
     pub drag: Option<(u8, SpreadRef, Point, Pos2)>,
 }
 
-/// Arm the table cursor with the dialog's `table.insert` parameters, and say so in the status bar (the live region).
+/// Arm the table cursor with the dialog's `table.insert` parameters, and say so in the status bar and the live region.
 pub(crate) fn arm(app: &mut DesignApp, params: Value) -> Result<(), String> {
     let doc = app.session.active().map(|st| st.uid).ok_or("no document open")?;
     let tool = app.session.tool_id().to_string();
     app.ui.table_cursor = Some(TableCursor { params, doc, tool, drag: None });
     let text = crate::i18n::tr(&app.ui.language, "Drag to draw the table, or press Esc to cancel.").to_string();
-    app.status(text);
+    app.status_announced(text);
     Ok(())
 }
 
-/// Disarm the table cursor without an edit.
+/// Disarm the table cursor without an edit, and say so in the status bar and the live region.
 pub(crate) fn disarm(app: &mut DesignApp) {
     if app.ui.table_cursor.take().is_some() {
         let text = crate::i18n::tr(&app.ui.language, "Create Table canceled.").to_string();
-        app.status(text);
+        app.status_announced(text);
     }
 }
 
