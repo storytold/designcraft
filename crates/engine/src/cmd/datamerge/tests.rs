@@ -853,6 +853,63 @@ fn a_merge_reads_a_repeated_image_once_not_once_per_record() {
 }
 
 #[test]
+fn a_merge_preserves_embedded_metadata_on_a_shared_image() {
+    let dir = scratch("image-metadata-shared");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let shared = dir.join("shared-xmp.png");
+    let base = designcraft_images::png_from_rgba(2, 2, vec![128; 16]).unwrap();
+    let xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+        r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Harbour Dawn</rdf:li></rdf:Alt></dc:title>"#,
+        r#"<dc:creator><rdf:Seq><rdf:li>Jane Doe</rdf:li></rdf:Seq></dc:creator>"#,
+        r#"</rdf:Description></rdf:RDF></x:xmpmeta>"#
+    );
+    let mut chunk_data = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+    chunk_data.extend_from_slice(xmp.as_bytes());
+    let mut crc = 0xffff_ffffu32;
+    for &b in b"iTXt".iter().chain(&chunk_data) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    let mut chunk = Vec::with_capacity(chunk_data.len() + 12);
+    chunk.extend_from_slice(&(chunk_data.len() as u32).to_be_bytes());
+    chunk.extend_from_slice(b"iTXt");
+    chunk.extend_from_slice(&chunk_data);
+    chunk.extend_from_slice(&(!crc).to_be_bytes());
+    let split = base.len() - 12;
+    let mut png = Vec::with_capacity(base.len() + chunk.len());
+    png.extend_from_slice(&base[..split]);
+    png.extend_from_slice(&chunk);
+    png.extend_from_slice(&base[split..]);
+    std::fs::write(&shared, &png).unwrap();
+
+    let rows: String = (0..25).map(|_| format!("{}\n", shared.display())).collect();
+    write(&data.join("many.csv"), &format!("@Photo\n{rows}"));
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"path": data.join("many.csv")}));
+    let frame = exec(&mut s, "frame.create", json!({"rect": [36.0, 36.0, 80.0, 80.0], "content": "graphic"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "item": frame["id"]}));
+
+    let (r, seen) = crate::io::touched(|| exec(&mut s, "data.merge", json!({})));
+    assert_eq!(r["records"], 25);
+    let reads = seen.iter().filter(|p| p.ends_with("shared-xmp.png")).count();
+    assert!(reads <= 2, "the image is read once for the merge, not once per record: {reads} reads for 25 records");
+
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    assert_eq!(doc.assets.len(), 1, "shared image should deduplicate to one asset");
+    let meta = doc.assets.values().next().unwrap().metadata.as_ref().expect("embedded metadata preserved");
+    assert_eq!(meta.title.as_deref(), Some("Harbour Dawn"));
+    assert_eq!(meta.creator.as_deref(), Some("Jane Doe"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn images_resolve_in_order_and_roles_win() {
     let dir = scratch("images");
     let data = dir.join("data");

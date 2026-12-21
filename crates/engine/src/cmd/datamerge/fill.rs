@@ -204,7 +204,14 @@ pub struct Sources<'a> {
     pub images: &'a ImageCache,
 }
 
-/// Image files read during one merge: the bytes by path, and the total read so far.
+/// Cached bytes and extracted metadata for one image file read during a merge.
+#[derive(Clone)]
+struct CachedImage {
+    bytes: designcraft_doc::AssetData,
+    metadata: Option<designcraft_doc::ImageMetadata>,
+}
+
+/// Image files read during one merge: bytes and extracted metadata by path, and the total read so far.
 #[derive(Default)]
 pub struct ImageCache {
     inner: std::cell::RefCell<ImageCacheInner>,
@@ -212,7 +219,7 @@ pub struct ImageCache {
 
 #[derive(Default)]
 struct ImageCacheInner {
-    files: std::collections::HashMap<PathBuf, designcraft_doc::AssetData>,
+    files: std::collections::HashMap<PathBuf, CachedImage>,
     bytes: usize,
 }
 
@@ -221,20 +228,32 @@ struct ImageCacheInner {
 const MAX_CACHED_IMAGE_BYTES: usize = 256 << 20;
 
 impl ImageCache {
-    /// The bytes of `path`, reading it once per merge. `read` is called only on a miss.
-    fn get_or_read(&self, path: &Path, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<designcraft_doc::AssetData> {
+    /// The bytes and extracted metadata of `path`, reading and parsing it once per merge.
+    fn get_or_read(&self, path: &Path, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<CachedImage> {
+        self.get_or_read_with(path, read, designcraft_images::extract_metadata)
+    }
+
+    /// `get_or_read` with a caller-supplied metadata extractor (used directly by tests).
+    fn get_or_read_with(
+        &self,
+        path: &Path,
+        read: impl FnOnce() -> Option<Vec<u8>>,
+        extract: impl FnOnce(&[u8]) -> Option<designcraft_doc::ImageMetadata>,
+    ) -> Option<CachedImage> {
         if let Some(found) = self.inner.borrow().files.get(path) {
             return Some(found.clone());
         }
         let bytes = read()?;
         let len = bytes.len();
-        let bytes = designcraft_doc::AssetData::embedded(bytes);
+        // Parse metadata once on cache miss rather than per record (#1595).
+        let metadata = extract(&bytes);
+        let cached = CachedImage { bytes: designcraft_doc::AssetData::embedded(bytes), metadata };
         let mut inner = self.inner.borrow_mut();
         if inner.bytes.saturating_add(len) <= MAX_CACHED_IMAGE_BYTES {
             inner.bytes = inner.bytes.saturating_add(len);
-            inner.files.insert(path.to_path_buf(), bytes.clone());
+            inner.files.insert(path.to_path_buf(), cached.clone());
         }
-        Some(bytes)
+        Some(cached)
     }
 }
 
@@ -587,10 +606,11 @@ fn create_link(doc: &mut designcraft_doc::Document, anchor: PlaceholderAnchor, d
     true
 }
 
-/// An image file named by a cell: where it was found, its bytes, its pixel size and its natural size.
+/// An image file named by a cell: path, cached bytes, extracted metadata, pixel size and natural size.
 struct LoadedImage {
     path: PathBuf,
     bytes: designcraft_doc::AssetData,
+    metadata: Option<designcraft_doc::ImageMetadata>,
     pixels: (u32, u32),
     natural: (f64, f64),
 }
@@ -602,7 +622,7 @@ fn load_image(cell: &str, sources: &Sources) -> Option<LoadedImage> {
     cands.iter().find_map(|p| {
         // Read once per merge: many records naming one file is the normal case, and reading it
         // per record is the amplification (#1595).
-        let bytes = images.get_or_read(p, || {
+        let cached = images.get_or_read(p, || {
             // Refuse huge files before reading them; a too-large image counts as missing.
             let len = crate::io::metadata(p).ok()?.len();
             if len == 0 || len > super::MAX_IMAGE_FILE_BYTES {
@@ -612,9 +632,9 @@ fn load_image(cell: &str, sources: &Sources) -> Option<LoadedImage> {
         })?;
         // A file that does not decode leaves the search going, so a valid image at a later
         // candidate is still found.
-        let raw = bytes.embedded_bytes()?;
+        let raw = cached.bytes.embedded_bytes()?;
         let (pixels, natural) = designcraft_render::image_size(raw).zip(designcraft_render::natural_size(raw, 0))?;
-        Some(LoadedImage { path: p.clone(), bytes, pixels, natural })
+        Some(LoadedImage { path: p.clone(), bytes: cached.bytes, metadata: cached.metadata, pixels, natural })
     })
 }
 
@@ -630,7 +650,6 @@ fn add_image_asset(doc: &mut designcraft_doc::Document, image: LoadedImage, fiel
     let link = options.link_images.then(|| image.path.to_string_lossy().into_owned());
     let raw = image.bytes.embedded_bytes().map_or(&[][..], |b| b.as_slice());
     let mime = designcraft_render::image_mime(raw).to_string();
-    let metadata = designcraft_images::extract_metadata(raw);
     doc.add_asset(Asset {
         id: fresh,
         name,
@@ -640,7 +659,7 @@ fn add_image_asset(doc: &mut designcraft_doc::Document, image: LoadedImage, fiel
         // copied per record (#1595).
         data: image.bytes,
         pixels: Some(image.pixels),
-        metadata,
+        metadata: image.metadata,
         ..Default::default()
     })
 }
@@ -916,5 +935,46 @@ mod image_path_tests {
         let found = image_candidates("/img/x.png", Some(data), Some(doc));
         assert_eq!(found, [Path::new("/img/x.png").to_path_buf(), data.join("img").join("x.png"), doc.join("img").join("x.png")]);
         assert!(image_candidates("//192.0.2.1/img/x.png", Some(data), Some(doc)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod image_cache_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::ImageCache;
+
+    #[test]
+    fn image_cache_extracts_metadata_once_per_path() {
+        let cache = ImageCache::default();
+        let path = Path::new("/work/photo.png");
+        let expected = designcraft_doc::ImageMetadata { title: Some("Harbour Dawn".into()), creator: Some("Jane Doe".into()), ..Default::default() };
+        let mut reads = 0;
+        let mut extracts = 0;
+        let mut results = Vec::new();
+        for _ in 0..3 {
+            let got = cache
+                .get_or_read_with(
+                    path,
+                    || {
+                        reads += 1;
+                        Some(b"fake-image-bytes".to_vec())
+                    },
+                    |_| {
+                        extracts += 1;
+                        Some(expected.clone())
+                    },
+                )
+                .unwrap();
+            results.push(got);
+        }
+        assert_eq!(reads, 1, "image file should be read once");
+        assert_eq!(extracts, 1, "metadata should be extracted once per cached path");
+        let first_bytes = results[0].bytes.embedded_bytes().unwrap();
+        for hit in &results {
+            assert_eq!(hit.metadata.as_ref(), Some(&expected));
+            assert!(Arc::ptr_eq(first_bytes, hit.bytes.embedded_bytes().unwrap()));
+        }
     }
 }
