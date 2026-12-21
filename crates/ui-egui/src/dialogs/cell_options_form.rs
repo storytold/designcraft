@@ -237,7 +237,9 @@ fn rows_columns_tab(lang: &str, ui: &mut Ui, d: &mut Dialog) {
         });
         GroupBox::new(tr("Keep Options"), None).id_salt("cell_options_keep_box").show(ui, |ui, _| {
             FieldGroup::new(tr("Keep Options")).id_salt("cell_options_keep").show(ui, |ui, _| {
-                field(ui, &tr("Start Row"), "start", |ui| select(ui, d, "start", &tr("Start Row"), &starts, true));
+                // A table nested in a cell takes no Start Row (`_startRow`).
+                let start_row = d.fields.get("_startRow").and_then(Value::as_bool).unwrap_or(true);
+                field(ui, &tr("Start Row"), "start", |ui| select(ui, d, "start", &tr("Start Row"), &starts, start_row));
             });
             check(ui, d, "keepWithNext", &tr("Keep with Next Row"));
         });

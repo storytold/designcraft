@@ -731,6 +731,10 @@ pub struct Session {
     active: Option<usize>,
     /// An undoable command is running: the commands it runs are part of its undo step.
     in_undo_step: bool,
+    /// The undo step label the running command asks for in place of its own (a break character
+    /// typed in a table cell records a Start Row change, not typing). Only the outermost
+    /// command's choice is kept.
+    pub(crate) step_label: Option<&'static str>,
     /// Scripts running one inside another, and the steps the outermost may still run
     /// ([`script::MAX_SCRIPT_DEPTH`], [`script::MAX_SCRIPT_STEPS`]).
     pub(crate) script_depth: usize,
@@ -844,6 +848,7 @@ impl Session {
             docs: vec![],
             active: None,
             in_undo_step: false,
+            step_label: None,
             script_depth: 0,
             script_steps: 0,
             prefs: Prefs::default(),
@@ -1122,8 +1127,12 @@ impl Session {
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
+        let outer_label = self.step_label.take();
         let ran = (spec.run)(self, params);
         self.in_undo_step = nested;
+        if nested {
+            self.step_label = outer_label;
+        }
         let r = match ran {
             Ok(r) => r,
             Err(e) => {
@@ -1331,6 +1340,7 @@ impl Session {
         before_pb: Option<Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>>,
         nested: bool,
     ) {
+        let label = if nested { None } else { self.step_label.take() };
         if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
@@ -1339,7 +1349,7 @@ impl Session {
             && !nested
         {
             let pasteboard_bounds = before_pb.unwrap_or_else(|| st.pasteboard_bounds.clone());
-            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection, pasteboard_bounds };
+            let entry = HistoryEntry { label: label.unwrap_or(spec.label).to_string(), doc: old, selection, pasteboard_bounds };
             self.record_undo_entry(entry);
         }
     }
