@@ -7,6 +7,13 @@ fn app_with_document_object() -> DesignApp {
     app.run("object.fill", json!({"swatch": "[Black]"})).unwrap();
     // Exercise the production texture cache without starting a background thread.
     app.canvas.worker_started = true;
+    // The font scan `DesignApp::new` starts changes the display key when it finishes, which
+    // replaces the canvas at once: wait for it before the first frame.
+    let started = std::time::Instant::now();
+    while !designcraft_fonts::FontDb::global().system_fonts_cataloged() {
+        assert!(started.elapsed().as_secs() < 60, "the font catalog finishes");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     app
 }
 
