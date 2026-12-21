@@ -225,7 +225,11 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
             Some(c) => table_anchor(st, c.table),
         };
         let cs = s.cache.get(d, t.story, None);
-        let placed = placed_cell_pages(d, &s.cache, t.story, &cs);
+        // Only a table cell uses a cell's placement page; ordinary text and footnotes do not.
+        let placed = match t.cell {
+            Some(c) if c.table != designcraft_doc::FOOTNOTE_TABLE => placed_cell_pages(d, &s.cache, t.story, &cs),
+            _ => Default::default(),
+        };
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };
         let at = instances(&text.text, range.clone(), None);
         let values: std::collections::HashMap<usize, String> = at
