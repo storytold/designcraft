@@ -150,7 +150,25 @@ fn a_linked_file_that_changed_or_went_since_opening_is_no_edit() {
         }
         let (out, result) = o.export(json!({}));
         assert_eq!(result["original"], json!({"kept": true, "patchedStories": 0}), "{change}: {result}");
-        assert!(out == o.package, "{change}");
+        if change == "replaced" {
+            // The replacement is output data, not a document edit. Require the exact new
+            // bytes at both placements and every other byte of every part unchanged.
+            let data = designcraft_idml::base64_encode(&std::fs::read(&image).unwrap());
+            let contents = format!("<Contents><![CDATA[{data}]]></Contents>");
+            let mut restored = parts(&out);
+            let mut copies = 0;
+            for (_, part) in &mut restored {
+                let xml = std::str::from_utf8(part).unwrap();
+                copies += xml.matches(&contents).count();
+                *part = xml.replace(&contents, "").into_bytes();
+            }
+            assert_eq!(copies, 2);
+            let expected = replace_xml(&o.package, "StoredState=\"Normal\"", "StoredState=\"Embedded\"");
+            assert!(restored == parts(&expected), "{change}");
+            assert!(result["warnings"].to_string().contains("has changed"));
+        } else {
+            assert!(out == o.package, "{change}");
+        }
     }
     o.type_into_a_story();
     let (out, result) = o.export(json!({}));
@@ -345,9 +363,13 @@ fn two_spellings_of_one_link_inside_a_story_stay_one_graphic() {
 
 /// `package` with the link ending in `name` naming `uri_end` instead.
 fn relinked(package: &[u8], name: &str, uri_end: &str) -> Vec<u8> {
+    replace_xml(package, &format!("/{name}\""), &format!("/{uri_end}\""))
+}
+
+fn replace_xml(package: &[u8], from: &str, to: &str) -> Vec<u8> {
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (part, bytes) in parts(package) {
-        let text = String::from_utf8(bytes).unwrap().replace(&format!("/{name}\""), &format!("/{uri_end}\""));
+        let text = String::from_utf8(bytes).unwrap().replace(from, to);
         // The package's first entry is its type, stored as it is.
         let method = if part == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
         out.start_file(part, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
@@ -395,4 +417,70 @@ fn reverting_idml_exports_the_package_now_on_disk() {
     let (out, result) = o.export(json!({}));
     assert_eq!(result["original"]["kept"], true, "warnings: {}", result["warnings"]);
     assert!(out == updated);
+}
+
+#[test]
+fn exported_links_reopen_away_from_the_source_package() {
+    let mut source = Opened::with_linked_image("portable-source");
+    let destination = Opened::new("portable-destination");
+    let image = source.dir.join("logo.png");
+    let expected = std::fs::read(&image).unwrap();
+    // Remove the image before reopening so an absolute link cannot mask a missing embed.
+    let export = |o: &mut Opened, name: &str, mut params: Value| {
+        let path = destination.dir.join(name);
+        params["path"] = json!(path);
+        let report = o.session.execute("file.exportIdml", &params).unwrap();
+        (path, report)
+    };
+    let default = export(&mut source, "default.idml", json!({}));
+    source.type_into_a_story();
+    let explicit = export(&mut source, "true.idml", json!({"embedImages": true}));
+    let linked = export(&mut source, "false.idml", json!({"embedImages": false}));
+    std::fs::remove_file(image).unwrap();
+    source.reopen(source.package.clone());
+    let missing = export(&mut source, "missing.idml", json!({}));
+    for ((path, report), embed) in [(default, true), (explicit, true), (linked, false), (missing, false)] {
+        let mut reopened = Session::new();
+        reopened.execute("file.open", &json!({"path": path})).unwrap();
+        let doc = &reopened.doc().unwrap().doc;
+        let mut count = 0;
+        for graphic in doc.placed_items().into_iter().filter_map(|item| item.graphic()) {
+            let asset = &doc.assets[&graphic.asset];
+            if asset.name != "logo.png" {
+                continue;
+            }
+            if embed {
+                assert_eq!(asset.data.embedded_bytes().map(|b| b.as_slice()), Some(expected.as_slice()), "{path:?}: {report}");
+            } else {
+                assert!(asset.link.as_deref().is_some_and(|p| p.ends_with("logo.png")), "{path:?}");
+                assert!(asset.data.embedded_bytes().is_none_or(|b| b.is_empty()), "{path:?}");
+            }
+            count += 1;
+        }
+        assert_eq!(count, 2, "{path:?}");
+        if path.ends_with("false.idml") {
+            assert_eq!(report["original"]["kept"], false);
+        } else {
+            assert_eq!(report["original"]["kept"], true, "{report}");
+        }
+    }
+}
+
+#[test]
+fn an_unpatchable_link_rebuilds_with_a_preservation_notice() {
+    let mut source = Opened::with_linked_image("unpatchable");
+    let image = std::fs::read(source.dir.join("logo.png")).unwrap();
+    // A valid alternative spelling outside the byte patcher's supported form.
+    source.reopen(replace_xml(&source.package, "StoredState=\"Normal\"", "StoredState='Normal'"));
+    let (bytes, result) = source.export(json!({}));
+    assert_eq!(result["original"]["kept"], false);
+    let warnings = result["warnings"].to_string();
+    assert!(warnings.contains("original IDML package is not preserved") && warnings.contains("embedding linked images"), "{warnings}");
+    let doc = designcraft_idml::import_idml(&bytes).unwrap();
+    let graphics: Vec<_> =
+        doc.placed_items().into_iter().filter_map(|item| item.graphic()).filter(|g| doc.assets[&g.asset].name == "logo.png").collect();
+    assert_eq!(graphics.len(), 2);
+    for g in graphics {
+        assert_eq!(doc.assets[&g.asset].data.embedded_bytes().unwrap().as_slice(), image);
+    }
 }

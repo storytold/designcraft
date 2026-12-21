@@ -15,9 +15,11 @@ use designcraft_doc::{AssetData, CharRun, Document, LinkedSource, Story, StoryId
 
 use crate::Imported;
 
+mod images;
 mod parts;
 mod text;
 
+pub use images::embed_links;
 use text::TextChange;
 
 const MAX_NAMED: usize = 3;

@@ -127,7 +127,7 @@ impl Unkept {
 }
 
 /// The IDML package a document was opened from, as it was opened, with the document it gave and
-/// what reading it again needs. Linked files are not read again: they may have changed or gone
+/// what reading it again needs. Comparison uses stand-ins for linked files: they may have changed or gone
 /// since, which is no change of the document.
 pub struct OpenedPackage {
     bytes: Vec<u8>,
@@ -186,7 +186,7 @@ pub struct OverlayReport {
 }
 
 /// `doc` as an IDML package made from `source`, the package it was opened from: parts nothing
-/// changed in are copied as they are and text edits are patched in. When anything else changed,
+/// changed in are copied as they are and text edits and readable linked images are patched in. When anything else changed,
 /// the whole document is written by DesignCraft's IDML writer, and a warning names the cause.
 pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Vec<u8>, OverlayReport)> {
     let import = |bytes: &[u8]| {
@@ -204,9 +204,48 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
         Ok(imported)
     };
     match designcraft_idml::overlay_export::export_over_original(doc, &source.opened, &source.bytes, &source.stories, &import) {
-        Ok(out) => Ok((out.bytes, OverlayReport { kept: true, patched_stories: out.patched_stories, warnings: notices(source) })),
+        Ok(out) => {
+            let mut warnings = notices(source);
+            match embed_read_links(doc, source, out.bytes, &mut warnings) {
+                Ok(bytes) => Ok((bytes, OverlayReport { kept: true, patched_stories: out.patched_stories, warnings })),
+                Err(cause) => rewrite(doc, source, &ExportOptions::default(), cause),
+            }
+        }
         Err(cause) => rewrite(doc, source, &ExportOptions::default(), &cause.to_string()),
     }
+}
+
+/// Read the same resolved assets the writer would use. A preview is not the linked file:
+/// if the original disappeared, keep the link so it can still be repaired.
+fn embed_read_links(
+    doc: &Document,
+    source: &OpenedPackage,
+    bytes: Vec<u8>,
+    warnings: &mut Vec<String>,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    if source.read_links.is_empty() {
+        return Ok(bytes);
+    }
+    let linked: HashMap<_, _> =
+        doc.assets.values().filter(|a| a.storage == designcraft_doc::Storage::Linked).filter_map(|a| Some((a.link.as_deref()?, a))).collect();
+    let mut files = HashMap::new();
+    let mut remaining = 64usize << 20;
+    for (uri, (path, _)) in &source.read_links {
+        let asset = linked.get(path.as_str()).ok_or("a linked image needs the full writer to be embedded")?;
+        let Ok((data, changed)) = asset.data.load_for_output() else {
+            warnings.push(format!("the linked file `{}` is unavailable and was left as a link", asset.name));
+            continue;
+        };
+        if changed {
+            warnings.push(format!("the linked file `{}` has changed; the file on disk is used", asset.name));
+        }
+        remaining = remaining.checked_sub(data.len()).ok_or("embedding large linked images requires a new package")?;
+        files.insert(uri.as_str(), data);
+    }
+    if files.is_empty() {
+        return Ok(bytes);
+    }
+    designcraft_idml::overlay_export::embed_links(&bytes, &files).map_err(|_| "embedding linked images requires a new package")
 }
 
 /// A stand-in isn't the file's bytes, so reading again can keep apart what opening made one
