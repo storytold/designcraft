@@ -344,6 +344,37 @@ fn convert_variable_to_text_uses_the_page_each_table_cell_is_placed_on() {
     assert_eq!(d.text_story(sid, Some(other)).unwrap().text, c.to_string(), "a cell on page 1 is not converted");
 }
 
+/// #4638 review: the instance selected in the repeated footer copy on page 1 converts to the
+/// value that copy shows (page 1's Alpha), not the value of the row's own page (page 3's
+/// Epsilon). A table-cell selection whose frame does not hold the cell falls back to the cell's
+/// own page, as in `convert_variable_to_text_uses_the_page_each_table_cell_is_placed_on`.
+#[test]
+fn convert_variable_to_text_uses_the_selected_copy_of_a_repeated_footer_row() {
+    let (mut s, ..) = running_heads();
+    let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
+    let (sid, table) = table_across_pages_in(&mut s, [72, 300, 400, 420]);
+    s.execute("table.options", &json!({"story": sid.0, "table": table, "footerRows": 1, "repeatFooter": true})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let cs = s.cache.get(&d, sid, None);
+    let frame = cs
+        .frames
+        .iter()
+        .find(|ft| ft.tables.iter().any(|frag| frag.table == table && frag.cells.iter().any(|cell| cell.row == 7 && cell.repeated)))
+        .unwrap()
+        .frame;
+    let cell = designcraft_doc::CellAddr { table, row: 7, col: 0 };
+    s.doc_mut().unwrap().selection = designcraft_doc::Selection::text(designcraft_doc::TextSel {
+        story: sid,
+        anchor: 0,
+        focus: c.len_utf8(),
+        frame: Some(frame),
+        cell: Some(cell),
+    });
+    s.execute("variables.convertToText", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_story(sid, Some(cell)).unwrap().text, "Alpha", "the page 1 copy");
+}
+
 /// #4638: a cell on a later page that holds a nested table shows that page's running header
 /// in the nested cells; Convert All to Text writes that value there too.
 #[test]

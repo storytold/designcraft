@@ -237,7 +237,11 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
             .map(|&(pos, i)| {
                 let page = match t.cell {
                     Some(c) if c.table != designcraft_doc::FOOTNOTE_TABLE => {
-                        placed.get(&(c.table, c.row, c.col)).copied().unwrap_or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos)))
+                        // The selected frame's copy of the cell (a repeated footer row shows a copy on
+                        // each page) is what the user sees selected; fall back to the cell's own page.
+                        selected_cell_page(d, &s.cache, t.story, &cs, t.frame, c).unwrap_or_else(|| {
+                            placed.get(&(c.table, c.row, c.col)).copied().unwrap_or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos)))
+                        })
                     }
                     _ => shown_page(d, &cs, anchor.unwrap_or(pos)),
                 };
@@ -293,6 +297,26 @@ fn frame_page(
     let x = parent.transform_rect_bbox(item.bounds()).center().x;
     let sp = d.spread(spread)?;
     Some(d.first_page_of_spread(si) + sp.page_at_x(x).unwrap_or(0))
+}
+
+/// The page the cell `c` is shown on in `frame`, when `cs` places that cell in a fragment of
+/// that frame: the copy the user selected (a repeated header or footer row shows a copy on each
+/// page). `None` when the frame does not hold that cell.
+fn selected_cell_page(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    cs: &designcraft_compose::ComposedStory,
+    frame: Option<designcraft_doc::ItemId>,
+    c: designcraft_doc::CellAddr,
+) -> Option<Option<usize>> {
+    let frame = frame?;
+    let ft = cs.frames.iter().find(|ft| ft.frame == frame)?;
+    let shows = ft.tables.iter().any(|frag| frag.table == c.table && frag.cells.iter().any(|cell| cell.row == c.row && cell.col == c.col));
+    if !shows {
+        return None;
+    }
+    Some(frame_page(d, cache, sid, frame))
 }
 
 /// The page each cell of every table in `cs` is shown on, by `(table id, row, col)`.
