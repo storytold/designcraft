@@ -248,14 +248,15 @@ pub(crate) fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> 
     };
     let Some(params) = params else { return Ok(Value::Null) };
     // `ink.options` names inks, and the draft holds differences from the inks as the dialog listed them: after any
-    // change to the document's inks (a rename, a new swatch, a spot deleted and made again under its name) a name
-    // could denote another ink, or the draft could undo the change. An ink listed the same in every field takes it.
+    // change to the listed inks (a rename, a new swatch, a spot deleted and made again under its name, or new color
+    // settings giving spots other default densities) a name could denote another ink, or the draft could undo the
+    // change. An ink listed the same in every field takes it.
     let now = match app.run("ink.list", json!({})) {
         Ok(now) => now,
         Err(e) => return keep_open(app, d, e),
     };
     if d.fields.get("list") != Some(&now) {
-        return keep_open(app, d, tr("The document's inks changed after the Ink Manager opened. Cancel, then open it again."));
+        return keep_open(app, d, tr("The document's inks or the color settings changed after the Ink Manager opened. Cancel, then open it again."));
     }
     match app.run("ink.options", params) {
         Ok(v) => Ok(v),
