@@ -301,6 +301,33 @@ fn a_paste_into_its_source_file_opened_again_keeps_actions_on_objects_left_behin
     assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
 }
 
+/// An object drawn after the last save is not in the file: opened again, the file gives its id to the next object
+/// drawn, so a paste must not point an action at that object.
+#[test]
+fn a_paste_into_its_source_file_opened_again_drops_actions_on_objects_never_saved() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-reopen-unsaved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.designcraft").to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let shower = frame(&mut s, 72.0);
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    let target = frame(&mut s, 200.0);
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.set", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.close", &json!({})).unwrap();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let other = frame(&mut s, 300.0);
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r} (new object {other}, unsaved target {target})");
+    let pasted = r["ids"][0].as_u64().unwrap();
+    assert!(kinds(&events(&mut s, pasted), "releaseOrTap").is_empty(), "{:?}", events(&mut s, pasted));
+}
+
 /// Two documents made in the same second (always, on the web) with different titles: a copy from one that is
 /// closed before the paste is still another document's copy in the other.
 #[test]

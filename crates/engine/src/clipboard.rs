@@ -30,11 +30,19 @@ pub(crate) struct ClipOrigin {
     pub(crate) path: Option<String>,
     /// The source's text anchors when copied, id to name.
     pub(crate) anchors: std::collections::HashMap<u64, String>,
+    /// The source as last saved when copied: the objects its file held.
+    pub(crate) saved: Arc<Document>,
 }
 
 impl ClipOrigin {
-    pub(crate) fn new(clip: &Arc<Document>, uid: u64, path: Option<String>, anchors: std::collections::HashMap<u64, String>) -> Self {
-        ClipOrigin { clip: Arc::downgrade(clip), uid, path, anchors }
+    pub(crate) fn new(
+        clip: &Arc<Document>,
+        uid: u64,
+        path: Option<String>,
+        anchors: std::collections::HashMap<u64, String>,
+        saved: Arc<Document>,
+    ) -> Self {
+        ClipOrigin { clip: Arc::downgrade(clip), uid, path, anchors, saved }
     }
 
     /// Whether this is the origin of `snap`. A clone of the copy's snapshot shares its clipping; a clipping
