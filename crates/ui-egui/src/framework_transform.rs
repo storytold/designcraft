@@ -301,8 +301,9 @@ impl<'a> Number<'a> {
     }
 
     /// A placed field draws its up and down step halves before its box, as a measure field always does, so the boxes
-    /// and arrows of a column of fields line up whatever kind each is. A half steps as an arrow press does: by the
-    /// field's step, else the unit's step for a length and 1 for anything else.
+    /// and arrows of a column of fields line up whatever kind each is. A half steps once from the value as it is (ten
+    /// times with Shift), as a measure field's halves do: by the field's step, else the unit's step for a length and 1
+    /// for anything else. A blank value takes no step.
     pub(crate) fn steps_outside(mut self) -> Self {
         self.steps_outside = true;
         self
