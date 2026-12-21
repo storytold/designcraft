@@ -1,5 +1,6 @@
 //! Load Styles: the paragraph, character, object, cell and table styles of another document (`.designcraft` or IDML)
-//! come into this one, in their groups, with the styles, swatches, lists, composite fonts and mojikumi tables they name.
+//! come into this one, in their groups, with the styles, swatches, stroke styles, lists, composite fonts and mojikumi
+//! tables they name.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -7,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use designcraft_color::{Swatch, SwatchValue};
 use designcraft_doc::{
     AltFillsAttrs, AltStrokesAttrs, CellStroke, CellStrokeAttrs, CellStyle, CharAttrs, CharacterStyle, Document, Effects, MAX_GROUP_DEPTH,
-    NO_CELL_STYLE, NO_CHAR_STYLE, NO_OBJECT_STYLE, NO_PARA_STYLE, NO_TABLE_STYLE, NumberedList, ObjectStyle, ParaAttrs, ParagraphStyle, StyleKind,
-    Styles, Table, TableStyle, group_of, leaf_of, resolve_cell_style, restyle_table, restyle_table_cells, style_settings,
+    NO_CELL_STYLE, NO_CHAR_STYLE, NO_OBJECT_STYLE, NO_PARA_STYLE, NO_TABLE_STYLE, NumberedList, ObjectStyle, ParaAttrs, ParagraphStyle,
+    StrokeStyleDef, StrokeType, StyleKind, Styles, Table, TableStyle, group_of, leaf_of, resolve_cell_style, restyle_table, restyle_table_cells,
+    style_settings,
 };
 use serde_json::{Value, json};
 
@@ -32,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Styles…",
             [],
             None,
-            "{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], object?: [name], cell?: [name], table?: [name], conflicts?: redefine|useExisting|autoRename, conflictsFor?: {kind: {name: redefine|useExisting|autoRename}}} — styles of another document (.designcraft or .idml): the named ones of each kind (`[]`: none); without a list, every paragraph and character style and no object, cell or table style. The styles, swatches, lists, composite fonts and mojikumi tables they name come along where this document has none: a table style brings its based-on chain and the cell styles of its regions, a cell style its based-on chain and its paragraph style, an object style its based-on chain, its paragraph style and the swatches of its fill, stroke and effects. A loaded style keeps its group (`Group/Name`), and a group this document lacks is made; groups nested deeper than 32 levels are cut at that depth. A style this document defines differently under the same name takes the loaded definition (redefine, the default: the cells, tables and items using a redefined cell, table or object style take it and keep their overrides), stays as it is (useExisting), or the loaded one gets a new name in its group (autoRename; the loaded styles that name it follow). `conflicts` decides for every such style, `conflictsFor` for the ones it names → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, object: {…}, cell: {…}, table: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own",
+            "{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], object?: [name], cell?: [name], table?: [name], conflicts?: redefine|useExisting|autoRename, conflictsFor?: {kind: {name: redefine|useExisting|autoRename}}} — styles of another document (.designcraft or .idml): the named ones of each kind (`[]`: none); without a list, every paragraph and character style and no object, cell or table style. The styles, swatches, stroke styles, lists, composite fonts and mojikumi tables they name come along where this document has none: a table style brings its based-on chain and the cell styles of its regions, a cell style its based-on chain and its paragraph style, an object style its based-on chain, its paragraph style, the swatches of its fill, stroke and effects, and its stroke's stroke style. A loaded style keeps its group (`Group/Name`), and a group this document lacks is made; groups nested deeper than 32 levels are cut at that depth. A style this document defines differently under the same name takes the loaded definition (redefine, the default: the cells, tables and items using a redefined cell, table or object style take it and keep their overrides), stays as it is (useExisting), or the loaded one gets a new name in its group (autoRename; the loaded styles that name it follow). `conflicts` decides for every such style, `conflictsFor` for the ones it names → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, object: {…}, cell: {…}, table: {…}, swatches: [name], strokeStyles?: [the stroke styles that came], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own",
             has_doc,
             load
         ),
@@ -241,11 +243,53 @@ fn table_refs(s: &TableStyle) -> Vec<(StyleKind, String)> {
 }
 
 fn char_swatches(c: &CharAttrs) -> impl Iterator<Item = &String> {
-    [&c.fill, &c.stroke, &c.underline_color, &c.strikethrough_color].into_iter().flatten()
+    [&c.fill, &c.stroke, &c.underline_color, &c.strikethrough_color, &c.kenten_fill, &c.kenten_stroke, &c.ruby_fill, &c.ruby_stroke]
+        .into_iter()
+        .flatten()
 }
 
 fn para_swatches(p: &ParaAttrs) -> impl Iterator<Item = &String> {
-    p.rule_above.iter().chain(&p.rule_below).map(|r| &r.color).chain(&p.shading_color).chain(&p.border_color)
+    p.rule_above
+        .iter()
+        .chain(&p.rule_below)
+        .flat_map(|r| [&r.color, &r.gap_color])
+        .chain(&p.shading_color)
+        .chain(&p.border_color)
+        .chain(&p.border_gap_color)
+}
+
+/// The stroke style of the document a stroke type names, if it names one.
+fn named_stroke(kind: &StrokeType) -> Option<&String> {
+    match kind {
+        StrokeType::Style { name } => Some(name),
+        _ => None,
+    }
+}
+
+/// The stroke styles a paragraph's rules and border are drawn with.
+fn para_stroke_styles(p: &ParaAttrs) -> impl Iterator<Item = &String> {
+    p.rule_above.iter().chain(&p.rule_below).map(|r| &r.kind).chain(&p.border_type).filter_map(named_stroke)
+}
+
+fn edge_stroke_style(e: &CellStrokeAttrs) -> Option<&String> {
+    e.kind.as_ref().and_then(named_stroke)
+}
+
+/// The stroke styles a cell style's edges are drawn with.
+fn cell_stroke_styles(c: &CellStyle) -> Vec<&String> {
+    let mut out: Vec<&String> = c.stroke.iter().filter_map(|s| named_stroke(&s.kind)).collect();
+    out.extend(c.strokes.iter().filter_map(edge_stroke_style));
+    out
+}
+
+/// The stroke styles a table style's border and alternating strokes are drawn with.
+fn table_stroke_styles(t: &TableStyle) -> Vec<&String> {
+    let mut out: Vec<&String> = t.border.iter().filter_map(|s| named_stroke(&s.kind)).collect();
+    out.extend(t.borders.iter().filter_map(edge_stroke_style));
+    for s in [&t.row_strokes, &t.column_strokes] {
+        out.extend([&s.first_stroke, &s.next_stroke].into_iter().filter_map(edge_stroke_style));
+    }
+    out
 }
 
 fn effect_swatches(e: &Effects) -> [&String; 7] {
@@ -576,6 +620,7 @@ pub(crate) fn adopt_used(
 struct Loaded {
     styles: Styles,
     swatches: Vec<Swatch>,
+    stroke_styles: Vec<StrokeStyleDef>,
     lists: Vec<NumberedList>,
     report: Value,
     /// A style is added, replaced or renamed.
@@ -600,6 +645,7 @@ impl Loaded {
             // document already had takes this document's colour.
             d.refresh_gradient_stops();
         }
+        d.stroke_styles.extend(self.stroke_styles);
         d.settings.lists.extend(self.lists);
         if self.restyle {
             restyle_tables(d, &before);
@@ -747,6 +793,12 @@ fn merge(
     let dropped = super::style::drop_taken_shortcuts(&mut m.styles, &m.claiming);
 
     let swatches = missing_swatches(doc, src, std::mem::take(&mut m.swatches));
+    // A stroke style the document already has keeps its definition, as a swatch does.
+    let stroke_styles: Vec<StrokeStyleDef> = {
+        let mut seen = HashSet::new();
+        let has = |n: &str| doc.stroke_styles.iter().any(|s| s.name == n);
+        src.stroke_styles.iter().filter(|s| m.stroke_styles.contains(&s.name) && !has(&s.name) && seen.insert(s.name.as_str())).cloned().collect()
+    };
     let lists: Vec<NumberedList> = {
         let mut seen = HashSet::new();
         let has = |n: &str| doc.settings.lists.iter().any(|l| l.name == n);
@@ -757,6 +809,9 @@ fn merge(
         report.insert(kind.id().to_string(), k.report());
     }
     report.insert("swatches".into(), json!(swatches.iter().map(|w| &w.name).collect::<Vec<_>>()));
+    if !stroke_styles.is_empty() {
+        report.insert("strokeStyles".into(), json!(stroke_styles.iter().map(|s| &s.name).collect::<Vec<_>>()));
+    }
     // Only when the import had something to say.
     if !m.warnings.is_empty() {
         report.insert("warnings".into(), json!(m.warnings));
@@ -767,7 +822,7 @@ fn merge(
     let changes = |kind: StyleKind| m.kinds.get(slot(kind)).is_some_and(Kind::changes);
     let restyle = changes(StyleKind::Cell) || changes(StyleKind::Table);
     let changed = KINDS.into_iter().any(changes);
-    Ok(Loaded { styles: m.styles, swatches, lists, report: Value::Object(report), changed, restyle, redefined: m.redefined, looped })
+    Ok(Loaded { styles: m.styles, swatches, stroke_styles, lists, report: Value::Object(report), changed, restyle, redefined: m.redefined, looped })
 }
 
 /// A load in progress: the document's styles with the loaded ones put in so far, and what they name.
@@ -776,6 +831,7 @@ struct Merge<'a> {
     kinds: [Kind; 5],
     styles: Styles,
     swatches: HashSet<String>,
+    stroke_styles: HashSet<String>,
     lists: HashSet<String>,
     /// Font families the loaded text styles set, some of them composite fonts.
     fonts: BTreeSet<String>,
@@ -796,6 +852,7 @@ impl<'a> Merge<'a> {
             kinds,
             styles,
             swatches: HashSet::new(),
+            stroke_styles: HashSet::new(),
             lists: HashSet::new(),
             fonts: BTreeSet::new(),
             mojikumi: BTreeSet::new(),
@@ -825,6 +882,7 @@ impl<'a> Merge<'a> {
             p.nested_line_styles.iter_mut().flatten().for_each(|l| chars.follow(&mut l.style));
             p.drop_cap_style.iter_mut().chain(&mut p.bullet_char_style).chain(&mut p.number_char_style).for_each(|n| chars.follow(n));
             self.swatches.extend(char_swatches(&style.chars).chain(para_swatches(&style.para)).cloned());
+            self.stroke_styles.extend(para_stroke_styles(&style.para).cloned());
             self.lists.extend(style.para.list_name.iter().cloned());
             self.fonts.extend(style.chars.font_family.iter().cloned());
             self.mojikumi.extend(style.para.mojikumi.iter().cloned());
@@ -868,6 +926,7 @@ impl<'a> Merge<'a> {
             style.based_on.iter_mut().for_each(|n| objects.follow(n));
             style.paragraph_style.iter_mut().for_each(|n| para.follow(n));
             self.swatches.extend(object_swatches(&style).into_iter().cloned());
+            self.stroke_styles.extend(style.stroke.as_ref().and_then(|s| named_stroke(&s.kind)).cloned());
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Object, &theirs.name, &style.name);
             if action == Action::Replace
                 && let Some(old) = self.styles.object_style(&style.name)
@@ -891,6 +950,7 @@ impl<'a> Merge<'a> {
             style.based_on.iter_mut().for_each(|n| cells.follow(n));
             style.paragraph_style.iter_mut().for_each(|n| para.follow(n));
             self.swatches.extend(cell_swatches(&style).into_iter().cloned());
+            self.stroke_styles.extend(cell_stroke_styles(&style).into_iter().cloned());
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Cell, &theirs.name, &style.name);
             let name = style.name.clone();
             self.loaded.push((StyleKind::Cell, name.clone()));
@@ -913,6 +973,7 @@ impl<'a> Merge<'a> {
                 region.iter_mut().for_each(|n| cells.follow(n));
             }
             self.swatches.extend(table_swatches(&style).into_iter().cloned());
+            self.stroke_styles.extend(table_stroke_styles(&style).into_iter().cloned());
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Table, &theirs.name, &style.name);
             let name = style.name.clone();
             self.loaded.push((StyleKind::Table, name.clone()));

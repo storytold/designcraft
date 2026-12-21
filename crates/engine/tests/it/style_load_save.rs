@@ -2,7 +2,7 @@
 //! loading back.
 
 use designcraft_color::{Color, Swatch};
-use designcraft_doc::{ItemId, ParaFormat, SpreadRef, StyleKind, Styles};
+use designcraft_doc::{CellStroke, CellStrokeAttrs, ItemId, ParaFormat, Rule, SpreadRef, Stroke, StrokeType, StyleKind, Styles};
 use designcraft_engine::Session;
 use designcraft_engine::cmd::{base64_encode, to_bytes};
 use designcraft_geom::Rect;
@@ -97,6 +97,63 @@ fn saved_styles_load_back() {
     assert!(st.para("Body").is_some(), "the style it is based on was saved with it");
     assert!(st.para("Unsaved").is_none(), "a style not chosen stays out of the file");
     assert!(st.groups_of(StyleKind::Paragraph).iter().any(|g| g == "Heads"), "the group came with it");
+}
+
+/// A saved style drawn with a stroke style of the document brings that stroke style, so it draws the same where it is
+/// loaded; a stroke style the loading document already has keeps its own definition.
+#[test]
+fn saved_styles_bring_the_stroke_styles_they_draw_with() {
+    let mut src = new_doc();
+    for name in ["Rails", "Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band", "Column", "Mine"] {
+        src.execute("strokeStyle.new", &json!({"name": name, "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
+    }
+    for (kind, name) in [("object", "Card"), ("object", "Tag"), ("paragraph", "Ruled"), ("cell", "Boxed"), ("table", "Framed")] {
+        src.execute(&format!("style.{kind}.create"), &json!({"name": name})).unwrap();
+    }
+    let named = |n: &str| StrokeType::Style { name: n.into() };
+    src.edit(|d, _| {
+        for name in ["Gap", "RuleGap", "Ruby"] {
+            d.swatches.push(Swatch::color(name, Color::cmyk(0.0, 0.5, 0.0, 0.0)));
+        }
+        let st = d.styles_mut();
+        let card = st.object.iter_mut().find(|o| o.name == "Card").unwrap();
+        card.stroke = Some(Stroke { swatch: "[Black]".into(), weight: 2.0, kind: named("Rails"), ..Stroke::default() });
+        let tag = st.object.iter_mut().find(|o| o.name == "Tag").unwrap();
+        tag.stroke = Some(Stroke { swatch: "[Black]".into(), weight: 1.0, kind: named("Wire"), ..Stroke::default() });
+        let ruled = st.paragraph.iter_mut().find(|p| p.name == "Ruled").unwrap();
+        ruled.para.rule_above = Some(Rule { on: true, kind: named("Rule"), ..Rule::default() });
+        ruled.para.border_type = Some(named("Box"));
+        ruled.para.border_gap_color = Some("Gap".into());
+        ruled.para.rule_below = Some(Rule { on: true, kind: named("Below"), gap_color: "RuleGap".into(), ..Rule::default() });
+        ruled.chars.ruby_fill = Some("Ruby".into());
+        let boxed = st.cell.iter_mut().find(|c| c.name == "Boxed").unwrap();
+        boxed.strokes[0] = CellStrokeAttrs { weight: Some(1.0), kind: Some(named("Edge")), ..CellStrokeAttrs::default() };
+        let framed = st.table.iter_mut().find(|t| t.name == "Framed").unwrap();
+        boxed.stroke = Some(CellStroke { kind: named("Cell"), ..CellStroke::default() });
+        framed.border = Some(CellStroke { kind: named("Border"), ..CellStroke::default() });
+        framed.row_strokes.first_stroke.kind = Some(named("Band"));
+        framed.column_strokes.next_stroke.kind = Some(named("Column"));
+        framed.borders[0] = CellStrokeAttrs { weight: Some(1.0), kind: Some(named("Frame")), ..CellStrokeAttrs::default() };
+        Ok(())
+    })
+    .unwrap();
+    let saved = src.execute("style.save", &json!({})).unwrap();
+    let file = saved["base64"].as_str().unwrap();
+
+    let mut s = new_doc();
+    s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.5]]})).unwrap();
+    let mine = s.doc().unwrap().doc.stroke_styles.clone();
+    let r = s.execute("style.load", &json!({"base64": file, "object": ["Card", "Tag"], "cell": ["Boxed"], "table": ["Framed"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let has = |n: &str| d.stroke_styles.iter().any(|x| x.name == n);
+    for n in ["Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band", "Column"] {
+        assert!(has(n), "the stroke style {n} came with the style drawn with it: {r}");
+    }
+    for n in ["Gap", "RuleGap", "Ruby"] {
+        assert!(d.swatch(n).is_some(), "the swatch {n} came with the paragraph style using it: {r}");
+    }
+    assert!(!has("Mine"), "a stroke style no loaded style uses stays out");
+    assert_eq!(d.stroke_styles.iter().find(|x| x.name == "Rails"), mine.first(), "the document's own Rails is kept");
 }
 
 /// Load Styles cuts groups nested deeper than 32 levels, but pages moved to another document bring the styles their

@@ -112,8 +112,8 @@ fn deepest_first(st: &Styles, kind: StyleKind, doomed: &[Doomed]) -> Vec<usize> 
     order
 }
 
-/// Delete `doomed` in one undo step, and with `group` every stored group path under it; without
-/// `group`, the groups the styles were in stay stored. The caret's pending character style follows
+/// Delete `doomed` in one undo step, and with `group` every stored group path under it (the group it is in stays
+/// stored); without `group`, the groups the styles were in stay stored. The caret's pending character style follows
 /// its replacement.
 fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Option<&str>) -> Result<Deleted> {
     if kind == StyleKind::Object && doomed.iter().any(|x| !x.preserve) {
@@ -131,6 +131,11 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
         let done: Vec<_> = done.into_iter().flatten().collect();
         if let Some(g) = group {
             d.styles_mut().groups.remove_tree(kind, g);
+            // The group it was in stays, as it does when the group moves out.
+            let parent = group_of(g);
+            if !parent.is_empty() && check_group_path(parent).is_ok() {
+                d.styles_mut().groups.add(kind, parent);
+            }
         } else {
             // A group stays when its last style goes, as it does when its styles move out.
             for Doomed { name, .. } in doomed {

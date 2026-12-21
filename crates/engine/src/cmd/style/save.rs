@@ -84,8 +84,8 @@ fn asked(d: &Document, kinds: &[StyleKind], names: Vec<(StyleKind, Vec<String>)>
 
 /// `style.save`: a document with one empty page whose styles are the chosen ones and everything they need (based-on
 /// chains, next styles, the character styles paragraph styles name, region cell styles, the paragraph styles of cell
-/// and object styles, swatches, numbered lists, composite fonts, mojikumi tables, export tags and their groups), as
-/// Load Styles brings them, written to `path` or returned.
+/// and object styles, swatches, stroke styles, numbered lists, composite fonts, mojikumi tables, export tags and their
+/// groups), as Load Styles brings them, written to `path` or returned.
 pub(super) fn save_styles(s: &mut Session, p: &Value) -> Result<Value> {
     let d = &s.doc()?.doc;
     let kinds = kinds_param(p)?;
