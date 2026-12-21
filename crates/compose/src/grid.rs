@@ -53,16 +53,19 @@ fn boxes(g: &Glyph) -> ((f64, f64), (f64, f64)) {
     ((top, bottom), (top + inset_top * 2.0 * half, bottom - inset_bottom * 2.0 * half))
 }
 
-/// The character a line is measured by: its largest. Of an upright and a turned character of one
-/// size, which a vertical line can hold together, the one that is wider across the line.
+/// The character a line is measured by: its largest. A vertical line can hold upright and turned
+/// characters of one size together, and upright ones of several widths: of those it is the one
+/// that is widest across the line, wherever it stands. A horizontal line's are one box high.
 fn largest(line: &[Glyph]) -> Option<&Glyph> {
     let across = |g: &Glyph| {
         let (top, bottom) = boxes(g).0;
         bottom - top
     };
-    line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| {
+    let glyphs = || line.iter().filter(|g| g.adv > 0.0);
+    let mixed = glyphs().any(|g| g.upright);
+    glyphs().max_by(|a, b| {
         let by_size = a.size.total_cmp(&b.size);
-        if a.upright == b.upright { by_size } else { by_size.then_with(|| across(a).total_cmp(&across(b))) }
+        if mixed { by_size.then_with(|| across(a).total_cmp(&across(b))) } else { by_size }
     })
 }
 

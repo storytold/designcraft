@@ -826,4 +826,72 @@ mod vertical {
             assert!(first.len() == 3 && first.iter().zip(&last).all(|(a, b)| close(*a, *b)), "{r:?}: 漢A {first:?}, A漢 {last:?}");
         }
     }
+    /// Of several characters of one size the widest across the line is the one it is measured by,
+    /// wherever it stands: a narrower upright character after a turned one took its place, and
+    /// the line a row fewer (noted in review).
+    #[test]
+    fn a_mixed_line_is_measured_by_its_widest_character_wherever_it_stands() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom] {
+            let lines = |wide: std::ops::Range<usize>, narrow: std::ops::Range<usize>| {
+                let (mut d, sid, fid) = doc_with("漢A漢\n漢A漢\n漢A漢", Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.v_scale = Some(1.2);
+                });
+                // Each line is 8 bytes with its break: two ideographs of 3 bytes around a letter.
+                for line in 0..3 {
+                    st.format_chars(line * 8 + wide.start..line * 8 + wide.end, |f| f.over.h_scale = Some(1.6));
+                    st.format_chars(line * 8 + narrow.start..line * 8 + narrow.end, |f| f.over.h_scale = Some(0.8));
+                }
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                all_lines(&cs).iter().map(|l| l.baseline).collect::<Vec<f64>>()
+            };
+            let (first, last) = (lines(0..3, 4..7), lines(4..7, 0..3));
+            assert!(first.len() == 3 && first.iter().zip(&last).all(|(a, b)| close(*a, *b)), "{r:?}: wide first {first:?}, wide last {last:?}");
+        }
+    }
+
+    /// An upright character of a face without an ideographic em box fills the face's em box, and
+    /// so does the mark of an empty paragraph there: it was placed by the face's ascender and
+    /// descender, off the place of a character typed in it (noted in review).
+    #[test]
+    fn an_empty_paragraph_of_upright_roman_text_sits_where_a_character_typed_in_it_does() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom] {
+            let second = |text: &str| {
+                let lines = grid_lines(text, ParaAttrs { rotate_roman: Some(true), ..aligned(r) }, |d, sid| {
+                    upright(d, sid);
+                    let st = d.story_mut(sid).unwrap();
+                    let n = st.text.len();
+                    st.format_chars(0..n, |f| f.over.font_family = Some("Inter".into()));
+                });
+                lines.0[1].baseline
+            };
+            assert!(close(second("AB\n\nCD"), second("AB\nX\nCD")), "{r:?}: empty {} typed {}", second("AB\n\nCD"), second("AB\nX\nCD"));
+        }
+    }
+
+    /// An upright character wider than it is tall reaches further across its row than its face's
+    /// descender: a justified line keeps that box in the frame (noted in review).
+    #[test]
+    fn a_justified_line_of_wide_upright_characters_keeps_its_box_in_the_frame() {
+        for extent in (560..=640).map(|e| f64::from(e) / 2.0) {
+            let lines = composed("漢字\n漢字", extent, designcraft_doc::VerticalJustification::Bottom, |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(1.2);
+                    f.over.v_scale = Some(0.8);
+                });
+            });
+            // The character is 12 pt wide across the line, about the middle of its em box.
+            let left = em_centre_of(lines.last().unwrap()) + 6.0;
+            assert!(left <= extent + EPS, "{extent} pt: the box ends at {left}");
+        }
+    }
 }

@@ -2657,6 +2657,14 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
         (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
             .then(|| {
+                // Placed by the proportions the shaper gives the glyphs, as [`line_reference`]
+                // does: upright ones fill the face's em box.
+                let (asc, desc) = if f.vertical {
+                    let (top, bottom) = mark_em.face.em_box();
+                    (top, -bottom)
+                } else {
+                    (asc, desc)
+                };
                 let (top, bottom) = em_box(&mark_em.face, mark_em.height, asc, desc);
                 if f.vertical && mark_em.width != mark_em.height {
                     let (mid, half) = ((top + bottom) / 2.0, mark_em.width.abs() / 2.0);
@@ -3012,7 +3020,6 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let row_fit = row_bottom.filter(|_| {
         f.vertical && f.opts.path.is_none() && reserve <= 0.0 && !line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom))
     });
-    let row_fit = row_fit.map(|bottom| bottom.min(desc));
     let fit_descent = match row_fit {
         Some(bottom) => bottom,
         None if f.opts.path.is_some()
