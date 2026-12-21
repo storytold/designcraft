@@ -38,8 +38,8 @@ struct Ink {
     /// The typed density, else the default.
     neutral_density: Option<f64>,
     default_neutral_density: Option<f64>,
-    /// The spot whose plate it prints on, which may itself be aliased or converted.
-    alias: Option<String>,
+    /// The spot swatch its alias chain ends at, as the plates follow it, when that isn't itself.
+    alias_end: Option<String>,
     to_process: bool,
     /// The inks of the same ink `ink.list` lists, at most a few of them.
     duplicates: Vec<Duplicate>,
@@ -197,22 +197,17 @@ impl State {
         match ink.kind.as_str() {
             "process" => (tr("Process"), false),
             "spot" => {
-                // As the plates print: the alias chain first, then the conversion of the ink at its end.
-                let mut end = at;
-                for _ in 0..self.inks.len() {
-                    let Some(alias) = &self.inks[end].alias else { break };
-                    let Some(next) = self.inks.iter().position(|o| &o.name == alias) else {
-                        // An alias the list doesn't hold prints on its own plate.
-                        return (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(alias)), true);
-                    };
-                    end = next;
-                }
-                if self.all || self.edits.get(end).is_some_and(|e| e.to_process) {
+                // As the plates print: the end of the alias chain, then the draft's conversion of the spot there. An
+                // end with no spot row is a process ink, whose plate it prints on even with every spot converted.
+                let end = ink.alias_end.as_deref().unwrap_or(&ink.name);
+                let converted = |r: usize| self.all || self.edits.get(r).is_some_and(|e| e.to_process);
+                let row = self.inks.iter().position(|o| o.name == end && o.spot());
+                if row.is_some_and(converted) {
                     (tr("Prints as process"), true)
-                } else if end == at {
+                } else if ink.alias_end.is_none() {
                     (tr("Spot"), false)
                 } else {
-                    (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(&self.inks[end].name)), true)
+                    (tr("Prints on {target}").replace("{target}", &crate::rtl::isolate(end)), true)
                 }
             }
             _ => (tr("Placed"), false),
@@ -235,12 +230,6 @@ pub(crate) fn open(app: &mut DesignApp) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// Each ink of an `ink.list` result by name and kind, in order.
-fn identities(list: &Value) -> Vec<(Option<&str>, Option<&str>)> {
-    let inks = list.get("inks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    inks.iter().map(|ink| (ink.get("name").and_then(Value::as_str), ink.get("kind").and_then(Value::as_str))).collect()
-}
-
 /// OK: one `ink.options` with every change, or nothing when nothing changed. An unusable density, inks that changed
 /// since the dialog opened, or a call the engine refuses keep the dialog open with its edits and say why. A draft of
 /// another document, or of one reverted since, or one that can't be read, closes with the reason on the status line.
@@ -260,13 +249,16 @@ pub(crate) fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> 
         }
     };
     let Some(params) = params else { return Ok(Value::Null) };
-    // `ink.options` names inks; a rename or a new swatch since the dialog opened could give a name to another ink.
+    // `ink.options` names inks, and the draft holds differences from the inks as the dialog listed them: after any
+    // change to the listed inks (a rename, a new swatch, a spot deleted and made again under its name, or new color
+    // settings giving spots other default densities) a name could denote another ink, or the draft could undo the
+    // change. An ink listed the same in every field takes it.
     let now = match app.run("ink.list", json!({})) {
         Ok(now) => now,
         Err(e) => return keep_open(app, d, e),
     };
-    if d.fields.get("list").map(identities) != Some(identities(&now)) {
-        return keep_open(app, d, tr("The document's inks changed after the Ink Manager opened. Cancel, then open it again."));
+    if d.fields.get("list") != Some(&now) {
+        return keep_open(app, d, tr("The document's inks or the color settings changed after the Ink Manager opened. Cancel, then open it again."));
     }
     match app.run("ink.options", params) {
         Ok(v) => Ok(v),
@@ -570,6 +562,62 @@ mod tests {
             state.edits[2].density = bad.into();
             assert!(state.params().is_err() && !state.valid(), "`{bad}` is refused");
         }
+    }
+
+    /// The type column follows the alias chain as the plates do: an alias to a missing swatch is ignored, a chain
+    /// stops at the last spot it reached, a spot named as a process ink takes its plate, and of two aliases making a
+    /// loop the first holds.
+    #[test]
+    fn the_type_column_names_the_plate_the_alias_chain_ends_on() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for name in ["Gold", "Navy", "Teal", "Cyan", "Alpha", "Beta"] {
+            app.run("swatch.create", json!({"name": name, "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+        }
+        let aliases = [("Gold", "Bronze"), ("Navy", "Gold"), ("Teal", "Cyan"), ("Alpha", "Beta"), ("Beta", "Alpha")];
+        app.session
+            .edit(|d, _| {
+                d.inks.aliases = aliases.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+                Ok(())
+            })
+            .unwrap();
+        open(&mut app).unwrap();
+        let mut state = State::of(app.ui.dialog.as_ref().unwrap()).unwrap();
+        let text = |state: &State, name: &str| state.type_text("en", state.inks.iter().position(|i| i.name == name).unwrap());
+        let note_on = |state: &State, name: &str, target: &str| {
+            let (text, note) = text(state, name);
+            assert!(note && text.contains(target), "{name}: {text}");
+        };
+        assert!(!text(&state, "Gold").1 && !text(&state, "Beta").1, "{:?} {:?}", text(&state, "Gold"), text(&state, "Beta"));
+        note_on(&state, "Navy", "Gold");
+        note_on(&state, "Teal", "Cyan");
+        note_on(&state, "Alpha", "Beta");
+
+        // All spots to process: a spot aliased to a process ink still prints on that ink's plate.
+        state.all = true;
+        note_on(&state, "Teal", "Cyan");
+        assert!(text(&state, "Gold").1, "{:?}", text(&state, "Gold"));
+        assert_eq!(text(&state, "Navy"), text(&state, "Gold"), "a chain ending on a spot prints as process");
+    }
+
+    /// OK applies the draft only to the inks it was made from: a spot deleted and made again under its name since
+    /// the dialog opened keeps the dialog open and keeps its own settings.
+    #[test]
+    fn ok_refuses_a_draft_of_an_ink_made_again_since_it_opened() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("swatch.create", json!({"name": "Gold", "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+        open(&mut app).unwrap();
+        let mut d = app.ui.dialog.clone().expect("the Ink Manager opened");
+        let mut state = State::of(&d).unwrap();
+        let gold = state.inks.iter().position(|i| i.name == "Gold").unwrap();
+        state.edits[gold].print = false;
+        state.store(&mut d);
+        app.run("swatch.delete", json!({"name": "Gold"})).unwrap();
+        app.run("swatch.create", json!({"name": "Gold", "spot": true, "color": {"c": 100, "m": 0, "y": 0, "k": 60}})).unwrap();
+        assert!(confirm(&mut app, &d).is_err() && app.ui.dialog.as_ref().is_some_and(|d| d.id == ID));
+        let list = app.run("ink.list", json!({})).unwrap();
+        assert!(list["inks"].as_array().unwrap().iter().any(|i| i["name"] == "Gold" && i["print"] == true), "{list}");
     }
 
     /// The keyboard reaches a row's print toggle and density field: Space on the row flips its print, Right moves from

@@ -294,19 +294,13 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
     }
     let mut sep = app.ui.separations.clone().unwrap_or_default();
     let mut on = app.ui.separations.is_some();
-    // Names given by the plate the current spread prints by that name (a spot named `cyan` is not
-    // process Cyan), as the panel's plate rows send them; a name the spread doesn't print is kept
-    // as given. With no document open there is no spot to tell apart, and a process ink's name
-    // is put in title case.
-    let open = app.session.active().is_some();
+    // Names given are stored by the plate the current spread prints by that name (a spot named
+    // `cyan` is not process Cyan), as the panel's plate rows send them. A name the spread doesn't
+    // print, or any name with no spread separated, is stored by its PDF name, a process ink's in
+    // title case, so one ink is always stored under one name.
     let names_given = matches!(p.get("plate"), Some(Value::String(_))) || matches!(p.get("hide"), Some(Value::Array(_)));
-    let sheet = if open && names_given { crate::separations::current_sheet(app).ok() } else { None };
-    let same = |a: &str, b: &str| sheet.as_ref().map_or_else(|| designcraft_engine::separations::same_ink(a, b), |sheet| sheet.same_ink(a, b));
-    let plate_name = |s: &str| match &sheet {
-        Some(sheet) => sheet.ink(s).and_then(|id| sheet.plates.inks.get(id)).map_or_else(|| s.to_string(), |ink| ink.name().to_string()),
-        None if open => s.to_string(),
-        None => process_name(s),
-    };
+    let sheet = if app.session.active().is_some() && names_given { crate::separations::current_sheet(app).ok() } else { None };
+    let plate_name = |s: &str| crate::separations::stored_name_on(sheet.as_deref(), s);
     match p.get("plate") {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("all") || s.is_empty() => {
             sep.plate = None;
@@ -338,7 +332,7 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
             sep.hidden.clear();
             for name in names {
                 let name = plate_name(name);
-                if !sep.hidden.iter().any(|h| same(h, &name)) {
+                if !sep.hidden.contains(&name) {
                     sep.hidden.push(name);
                 }
             }
@@ -376,7 +370,7 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         match crate::separations::current_sheet(app) {
             Ok(sheet) => {
                 if let Some(name) = &sep.plate
-                    && sheet.ink(name).is_none()
+                    && sheet.named(name).is_none()
                 {
                     warning = Some(format!("this spread prints no `{name}` plate"));
                 }
@@ -392,11 +386,6 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         out["warning"] = json!(w);
     }
     Ok(out)
-}
-
-/// A process ink's name in title case (`cyan` is `Cyan`); any other name as given.
-fn process_name(s: &str) -> String {
-    ["Cyan", "Magenta", "Yellow", "Black"].into_iter().find(|n| n.eq_ignore_ascii_case(s)).map_or_else(|| s.to_string(), str::to_string)
 }
 
 /// File › Export PDF…: ask for a path, export through `file.exportPdf` and write the bytes with the

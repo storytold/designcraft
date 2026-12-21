@@ -125,16 +125,6 @@ fn process_in_any_case(name: &str) -> Option<Process> {
     Process::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
 }
 
-/// Whether plate names `a` and `b` denote the same ink without a sheet to read them against: a
-/// process ink by its name in any case, a spot ink by its normalized name. With a sheet, use
-/// [`Sheet::same_ink`], which tells a spot named `cyan` from process Cyan.
-pub fn same_ink(a: &str, b: &str) -> bool {
-    match (process_in_any_case(a), process_in_any_case(b)) {
-        (None, None) => craft_prepress::normalize_name(a) == craft_prepress::normalize_name(b),
-        (pa, pb) => pa == pb,
-    }
-}
-
 impl Sheet {
     /// The ink a plate name denotes: the plate of that exact name (after
     /// [`craft_prepress::normalize_name`]: process `Cyan`, or a spot named `cyan`), else a process
@@ -150,30 +140,21 @@ impl Sheet {
         self.plates.inks.lookup(name)
     }
 
-    /// Whether plate names `a` and `b` denote the same ink, as [`Sheet::ink`] reads them. Two
-    /// names this sheet doesn't print compare as [`same_ink`] does.
-    pub fn same_ink(&self, a: &str, b: &str) -> bool {
-        match (self.ink(a), self.ink(b)) {
-            (Some(x), Some(y)) => x == y,
-            (None, None) => same_ink(a, b),
-            _ => false,
-        }
-    }
-
     /// Every plate: name and whether it's a spot ink, process inks first.
     pub fn inks(&self) -> Vec<(String, bool)> {
         self.plates.inks.iter().map(|(_, ink)| (ink.name().to_string(), ink.is_spot())).collect()
     }
 
     /// Which plates a view shows, indexed by [`InkId::index`] with one entry per ink of the sheet:
-    /// with `plate`, that ink alone; otherwise every ink not in `hidden`. `plate` reads as
-    /// [`Sheet::ink`] reads it; `hidden` holds stored names, read as [`Sheet::named`] reads them,
-    /// and a name the sheet doesn't print is ignored. A `plate` the
-    /// sheet doesn't print shows every ink, as the composite, whatever `hidden` holds.
+    /// with `plate`, that ink alone; otherwise every ink not in `hidden`. `plate` and `hidden` hold
+    /// stored names, read as [`Sheet::named`] reads them, so a picked spot `cyan` never shows
+    /// process Cyan on a spread without that spot. A hidden name the sheet doesn't print is
+    /// ignored; a `plate` the sheet doesn't print shows every ink, as the composite, whatever
+    /// `hidden` holds.
     pub fn shown(&self, plate: Option<&str>, hidden: &[String]) -> Vec<bool> {
         let n = self.plates.inks.len();
         if let Some(plate) = plate {
-            return match self.ink(plate) {
+            return match self.named(plate) {
                 Some(id) => (0..n).map(|i| i == id.index()).collect(),
                 None => vec![true; n],
             };

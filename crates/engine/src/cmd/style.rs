@@ -462,7 +462,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Ink Manager",
             [],
             None,
-            "{} → {allToProcess, inks: [{name, kind: process|spot|other, spot: bool, print: bool, neutralDensity: number|null, defaultNeutralDensity: number|null, plate: ink|null (null: prints as process), process: bool (prints as process), alias?, toProcess: bool, duplicates: [{name, reason: sameName|sameColor}], moreDuplicates: number}]} — every ink: the process inks, the spot swatches in Swatches panel order, then other inks with settings (a placed graphic's spot inks); `duplicates`: spot inks printing the same ink on plates of their own, at most 8, with `moreDuplicates` counting the rest",
+            "{} → {allToProcess, inks: [{name, kind: process|spot|other, spot: bool, print: bool, neutralDensity: number|null, defaultNeutralDensity: number|null, plate: ink|null (null: prints as process), process: bool (prints as process), alias?, aliasEnd? (the spot swatch its alias chain ends at, converted or not, when not itself), toProcess: bool, duplicates: [{name, reason: sameName|sameColor}], moreDuplicates: number}]} — every ink: the process inks, the spot swatches in Swatches panel order, then other inks with settings (a placed graphic's spot inks); `duplicates`: spot inks printing the same ink on plates of their own, at most 8, with `moreDuplicates` counting the rest",
             has_doc,
             |s, _| Ok(ink_list_json(&s.doc()?.doc))
         ),
@@ -582,6 +582,7 @@ fn is_spot_swatch(w: &Swatch) -> bool {
 
 fn ink_list_json(d: &designcraft_doc::Document) -> Value {
     use designcraft_pdf::inks::{DuplicateReason, InkKind};
+    let set = designcraft_pdf::inks::ink_set(d);
     let inks: Vec<Value> = designcraft_pdf::inks::ink_list(d)
         .into_iter()
         .map(|i| {
@@ -614,8 +615,14 @@ fn ink_list_json(d: &designcraft_doc::Document) -> Value {
                 "duplicates": duplicates,
                 "moreDuplicates": i.more_duplicates,
             });
-            if let (Some(alias), Some(o)) = (i.alias, v.as_object_mut()) {
-                o.insert("alias".into(), json!(alias));
+            let end = matches!(i.kind, InkKind::Spot).then(|| designcraft_pdf::inks::spot_output(d, &set, &i.name).0).filter(|end| *end != i.name);
+            if let Some(o) = v.as_object_mut() {
+                if let Some(end) = end {
+                    o.insert("aliasEnd".into(), json!(end));
+                }
+                if let Some(alias) = i.alias {
+                    o.insert("alias".into(), json!(alias));
+                }
             }
             v
         })

@@ -147,7 +147,10 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             match (params.get("plate"), params.get("inkLimit")) {
                 (Some(Value::Null), _) => sep.is_none(),
                 (Some(Value::String(s)), _) if s == "all" => sep.is_some_and(|x| x.plate.is_none()),
-                (Some(Value::String(s)), _) => sep.and_then(|x| x.plate.as_deref()).is_some_and(|p| p.eq_ignore_ascii_case(s)),
+                (Some(Value::String(s)), _) => sep.and_then(|x| x.plate.as_deref()).is_some_and(|p| {
+                    // Checked when picking `s` now would keep the plate already picked.
+                    p == crate::separations::stored_name_on(crate::separations::cached_sheet(app).as_deref(), s)
+                }),
                 (None, Some(v)) => sep.and_then(|x| x.ink_limit).is_some_and(|l| Some(f64::from(l)) == v.as_f64()),
                 _ => false,
             }
