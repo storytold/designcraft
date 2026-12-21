@@ -2,7 +2,9 @@
 //! checks (the document, the commands, the undo steps and what the panel shows) and runs them in a window whose context has
 //! the craft UI runtime installed and the app's framework flag on, so the panel draws its framework body. Where the old
 //! test named a native control (the paragraph panel's `☰` menu button and its padded or ticked row labels) the successor
-//! names the framework control (the `Paragraph` menu button; a row is named without a tick, and its state is its toggle).
+//! names the framework control. The Paragraph panel's menu is the dock's panel menu on its tab strip, which this window
+//! does not draw: those successors run the menu's rows through `window.paragraphMenu` and read its checks from
+//! `paragraph_menu::panel_menu`; `panel_docking::tests::paragraph_panel_menu_is_on_its_tab_strip` drives the menu itself.
 //! The old tests stay until each one is deleted with its native body.
 
 use egui_kittest::{
@@ -466,7 +468,7 @@ fn stroke_panel_with_no_selection_edits_default_stroke_for_pencil_tool() {
 
 /// The Paragraph panel on a First Line Only paragraph: Align to Baseline Grid shows pressed
 /// and keeps First Line Only, and the panel menu checks Only Align First Line to Grid.
-/// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_keeps_first_line_only() {
     let mut app = text_app();
@@ -483,7 +485,7 @@ fn paragraph_panel_keeps_first_line_only() {
     assert_eq!(row.checked, Some(true), "the panel menu checks Only Align First Line to Grid");
 }
 
-/// Successor of `paragraph_panel_menu_toggles_ignore_optical_margin` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_menu_toggles_ignore_optical_margin` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_menu_toggles_ignore_optical_margin() {
     let mut h = panel_harness(text_app(), paragraph_panel);
@@ -500,7 +502,7 @@ fn paragraph_panel_menu_toggles_ignore_optical_margin() {
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["ignoreOpticalMargin"], false);
 }
 
-/// Successor of `paragraph_panel_menu_define_lists_opens_its_dialog` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_menu_define_lists_opens_its_dialog` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_menu_define_lists_opens_its_dialog() {
     let mut h = panel_harness(text_app(), paragraph_panel);
@@ -510,7 +512,7 @@ fn paragraph_panel_menu_define_lists_opens_its_dialog() {
     assert!(h.state_mut().ui.dialog.is_some(), "Define Lists");
 }
 
-/// Successor of `paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu() {
     let mut h = panel_harness(text_app(), paragraph_panel);

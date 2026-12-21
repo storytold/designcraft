@@ -453,10 +453,12 @@ pub struct UiState {
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
     pub special_characters_grid: bool,
     /// The Paragraph panel menu for the selection: the rows its group's menu lists and their states on the framework's
-    /// board. Read at the start of each frame after a pass in which the dock asked for the rows, else `None`.
+    /// board. Read at the start of each frame when the dock asked for the rows in the last frame that drew the window,
+    /// else `None`.
     #[serde(skip)]
     pub paragraph_menu: Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>,
-    /// The dock asked for the Paragraph panel's menu rows in the pass so far.
+    /// The dock asked for the Paragraph panel's menu rows in the last frame that drew the window (cleared as a frame's
+    /// first pass starts).
     #[serde(skip)]
     pub paragraph_menu_asked: bool,
     /// Edit › Color Settings (re-applied at start).
