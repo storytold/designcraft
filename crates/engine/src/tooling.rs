@@ -434,9 +434,7 @@ impl Session {
     /// Apply `cmd` on top of the interaction's snapshot (replacing the previous preview).
     pub fn preview(&mut self, cmd: &str, params: Value) -> Result<()> {
         let st = self.doc_mut()?;
-        let uid = st.uid;
         let Some(it) = st.interaction.clone() else { return Err(EngineError::Other("no interaction".into())) };
-        let owner = (uid, it.id);
         st.doc = it.doc.clone();
         st.selection = it.selection.clone();
         // A preview that fails or changes nothing shows the snapshot under the snapshot's
@@ -444,7 +442,7 @@ impl Session {
         st.revision = it.revision;
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
-        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd)));
+        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd), true));
         if r.is_ok() {
             if let Some(st) = self.active_mut()
                 && let Some(i) = st.interaction.as_mut()
@@ -460,29 +458,22 @@ impl Session {
             }
             // Journal only the committed result.
             self.journal.pop();
-        } else {
+        } else if let Some(st) = self.active_mut()
+            && let Some(i) = st.interaction.as_mut()
+        {
             // A failed preview restored the starting snapshot: drop any earlier preview's pending
-            // journal and Transform Again records owned by this interaction so release does not
-            // publish a discarded edit.
-            if let Some(st) = self.active_mut()
-                && let Some(i) = st.interaction.as_mut()
-            {
-                i.preview = None;
-            }
-            if self.transforms.2 == Some(owner) {
-                self.transforms.0.pop();
-                self.transforms.2 = None;
-            }
+            // journal record so release does not publish a discarded edit.
+            i.preview = None;
         }
         r.map(|_| ())
     }
 
     pub fn commit_interaction(&mut self) -> Result<()> {
         let st = self.doc_mut()?;
-        let uid = st.uid;
         let Some(it) = st.interaction.take() else { return Ok(()) };
-        let owner = (uid, it.id);
-        if !Arc::ptr_eq(&it.doc, &st.doc) {
+        let changed = !Arc::ptr_eq(&it.doc, &st.doc);
+        let content_selection = it.selection.content;
+        if changed {
             // Previews skip the live caption refresh, so the committed change brings captions up
             // to date here, in the same undo step, and auto-sizes the caption frames it changed.
             if crate::cmd::captions::has_live(&st.doc) {
@@ -502,11 +493,10 @@ impl Session {
             self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
+            if changed {
+                self.record_transform(&c, &p, content_selection);
+            }
             self.journal.push((c, p));
-        }
-        // The interaction's last preview is the transform to repeat; the next one starts afresh.
-        if self.transforms.2 == Some(owner) {
-            self.transforms.2 = None;
         }
         Ok(())
     }
@@ -515,16 +505,11 @@ impl Session {
         if let Some(st) = self.active_mut()
             && let Some(it) = st.interaction.take()
         {
-            let owner = (st.uid, it.id);
             // Nothing changed: the document goes back to the state and revision it began with.
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
-            if self.transforms.2 == Some(owner) {
-                self.transforms.0.pop();
-                self.transforms.2 = None;
-            }
         }
     }
 
@@ -536,15 +521,10 @@ impl Session {
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
             && let Some(it) = st.interaction.take()
         {
-            let owner = (uid, it.id);
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
-            if self.transforms.2 == Some(owner) {
-                self.transforms.0.pop();
-                self.transforms.2 = None;
-            }
         }
     }
 }

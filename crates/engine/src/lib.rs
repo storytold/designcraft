@@ -759,9 +759,8 @@ pub struct Session {
     pub loaded_queue: std::collections::VecDeque<LoadedGraphic>,
     pub(crate) untitled: u32,
     /// Transforms applied to the current selection, oldest first (Transform Again / Sequence
-    /// Again), with the selection they were applied to and the `(doc_uid, interaction_id)` of the
-    /// open interaction whose preview recorded the last entry, if any.
-    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, Option<(u64, u64)>),
+    /// Again), with the selection they were applied to.
+    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>),
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -1063,10 +1062,10 @@ impl Session {
         {
             self.settle_selection_gesture();
         }
-        self.guarded(id, |s| s.execute_unguarded(id, params, spec))
+        self.guarded(id, |s| s.execute_unguarded(id, params, spec, false))
     }
 
-    fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {
+    fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>, in_preview: bool) -> Result<Value> {
         let spec = spec.ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         // The crate's own tests are the audit of the params descriptions (#776): a key a test
         // passes that its command's description doesn't name fails the test.
@@ -1125,7 +1124,10 @@ impl Session {
             {
                 st.active_layer = st.doc.working_layer();
             }
-            self.record_transform(id, params, doc_changed);
+            if !in_preview && doc_changed {
+                let content_sel = before.as_ref().is_some_and(|(_, _, sel)| sel.content);
+                self.record_transform(id, params, content_sel);
+            }
             // A stabilized Entire Book TOC ran these passes on each candidate already.
             if !stabilized_toc {
                 self.layout_after_edit(spec, before.as_ref());
@@ -1405,37 +1407,22 @@ impl Session {
         }
     }
 
-    /// Remember a move/rotate/scale/shear/flip for Transform Again.
-    fn record_transform(&mut self, id: &str, params: &Value, doc_changed: bool) {
-        let owner = self.active().and_then(|st| st.interaction.as_ref().map(|it| (st.uid, it.id)));
-        // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
-        // is not what it commits.
-        if id == "transform.resize"
-            && let Some(owner) = owner
-        {
-            let (list, _, was_live) = &mut self.transforms;
-            if *was_live == Some(owner) && list.last().is_some_and(|l| l.0 == "transform.shear") {
-                list.pop();
-                *was_live = None;
-            }
-            return;
-        }
+    /// Remember a committed move/rotate/scale/shear/flip for Transform Again.
+    pub(crate) fn record_transform(&mut self, id: &str, params: &Value, content_selection: bool) {
         if !matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip") {
             return;
         }
         let Some(st) = self.active() else { return };
-        if !doc_changed {
-            // A lock-skipped no-op must not replace Transform Again history; inside an interaction
-            // whose preview was just reset to the starting snapshot, drop its superseded entry.
-            if owner.is_some() && self.transforms.2 == owner {
-                self.transforms.0.pop();
-                self.transforms.2 = None;
-            }
-            return;
-        }
         let sel = st.selection.items.clone();
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
+            if id == "transform.move" && o.get("content").and_then(Value::as_bool).is_none() {
+                let explicit = o.contains_key("ids") || o.contains_key("id");
+                let copy = o.get("copy").and_then(Value::as_bool).unwrap_or(false);
+                if !explicit && !copy && content_selection {
+                    o.insert("content".into(), Value::Bool(true));
+                }
+            }
             o.remove("ids");
             o.remove("id");
             // A shear's origin is a point on the spread: Transform Again repeats it about the
@@ -1445,15 +1432,12 @@ impl Session {
                 o.remove("origin");
             }
         }
-        let (list, on, was_live) = &mut self.transforms;
+        let (list, on) = &mut self.transforms;
         if *on != sel {
             list.clear();
             *on = sel;
-        } else if owner.is_some() && *was_live == owner && list.last().is_some_and(|l| l.0 == id) {
-            list.pop();
         }
         list.push((id.to_string(), p));
-        *was_live = owner;
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

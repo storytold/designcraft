@@ -1685,6 +1685,26 @@ fn renumber_anchored_in(
     complete
 }
 
+/// Whether `root` has at least one visible non-group leaf and every such leaf is in `moved`
+/// (or descends from an id in `moved`). When true for a Flex Layout child group, moving `moved`
+/// rigidly translates the whole group, which Flex Layout will snap back unless the container reorders.
+fn all_shown_leaves_covered(root: &Item, moved: &HashSet<ItemId>) -> bool {
+    let mut stack = vec![root];
+    let mut any = false;
+    while let Some(it) = stack.pop() {
+        if moved.contains(&it.id) {
+            any = true;
+            continue;
+        }
+        if it.is_group() {
+            stack.extend(it.shown_children().map(Arc::as_ref));
+        } else {
+            return false;
+        }
+    }
+    any
+}
+
 fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "transform.move";
     let ids = targets(s, p)?;
@@ -1717,7 +1737,7 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let mut flex_before: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut flex_orig_xf: HashMap<ItemId, Affine> = HashMap::new();
-        let mut moved_flex: Vec<(ItemId, ItemId)> = Vec::new();
+        let mut flex_candidates: Vec<(ItemId, ItemId, ItemId)> = Vec::new();
         let mut moved: Vec<u64> = Vec::new();
         for id in &ids {
             let loc = d.find(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
@@ -1726,13 +1746,13 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if !copy
                 && delta.hypot() > 1e-9
-                && let Some(cid) = super::flex::parent_container(d, *id)
+                && let Some((flex_child, cid)) = super::flex::ancestor_container(d, *id)
             {
                 flex_before
                     .entry(cid)
                     .or_insert_with(|| d.item(cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default());
                 flex_orig_xf.entry(*id).or_insert_with(|| d.item(*id).map_or(Affine::IDENTITY, |it| it.xf));
-                moved_flex.push((*id, cid));
+                flex_candidates.push((*id, flex_child, cid));
             }
             if let Some(target) = to
                 && !copy
@@ -1760,35 +1780,49 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         // An object dragged inside a Flex Layout takes the place it was dropped on; if a
         // container's order didn't change, restore its children (Flex Layout would put them back)
         // and refuse only when nothing else in the selection moved.
-        if !moved_flex.is_empty() {
-            for (id, _) in &moved_flex {
-                super::flex::drop_in_container(d, *id);
-            }
-            let unchanged: HashSet<ItemId> = flex_before
-                .iter()
-                .filter_map(|(cid, before)| {
-                    let after: Vec<ItemId> = d.item(*cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default();
-                    (after == *before).then_some(*cid)
-                })
-                .collect();
-            if !unchanged.is_empty() {
-                let mut reverted: HashSet<u64> = HashSet::new();
-                for (id, cid) in &moved_flex {
-                    if unchanged.contains(cid) {
-                        if let Some(&old_xf) = flex_orig_xf.get(id)
-                            && let Some(it) = d.item_mut(*id)
-                        {
-                            it.xf = old_xf;
-                        }
-                        reverted.insert(id.0);
-                    }
+        if !flex_candidates.is_empty() {
+            let moved_set: HashSet<ItemId> = moved.iter().copied().map(ItemId).collect();
+            let mut seen_children: HashSet<ItemId> = HashSet::new();
+            let mut covered_children: Vec<(ItemId, ItemId)> = Vec::new();
+            for &(_, flex_child, cid) in &flex_candidates {
+                if seen_children.insert(flex_child)
+                    && d.item(flex_child).is_some_and(|ch| all_shown_leaves_covered(ch, &moved_set))
+                {
+                    covered_children.push((flex_child, cid));
                 }
-                moved.retain(|id| !reverted.contains(id));
-                if moved.is_empty() {
-                    return Err(bad(
-                        ID,
-                        "objects in a Flex Layout are positioned by their container; drag past another object to reorder or edit the Flex Layout settings",
-                    ));
+            }
+            if !covered_children.is_empty() {
+                for &(flex_child, _) in &covered_children {
+                    super::flex::drop_in_container(d, flex_child);
+                }
+                let touched_containers: HashSet<ItemId> = covered_children.iter().map(|&(_, cid)| cid).collect();
+                let unchanged: HashSet<ItemId> = touched_containers
+                    .into_iter()
+                    .filter(|cid| {
+                        let after: Vec<ItemId> = d.item(*cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default();
+                        flex_before.get(cid).is_some_and(|before| *before == after)
+                    })
+                    .collect();
+                if !unchanged.is_empty() {
+                    let covered_set: HashSet<ItemId> = covered_children.iter().map(|&(fc, _)| fc).collect();
+                    let mut reverted: HashSet<u64> = HashSet::new();
+                    for &(id, flex_child, cid) in &flex_candidates {
+                        if covered_set.contains(&flex_child) && unchanged.contains(&cid) {
+                            if let Some(&old_xf) = flex_orig_xf.get(&id)
+                                && let Some(it) = d.item_mut(id)
+                            {
+                                it.xf = old_xf;
+                            }
+                            reverted.insert(id.0);
+                        }
+                    }
+                    moved.retain(|id| !reverted.contains(id));
+                    if moved.is_empty() {
+                        return Err(bad(
+                            ID,
+                            "objects in a Flex Layout are positioned by their container; drag past another object to reorder or edit the Flex Layout settings",
+                        ));
+                    }
                 }
             }
         }
@@ -1820,13 +1854,15 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
     }
     s.edit(|doc, _| {
         let mut moved = Vec::new();
+        let mut frame_moved: HashSet<ItemId> = HashSet::new();
+        let mut flex_descendants: Vec<ItemId> = Vec::new();
         for id in ids {
             let loc = doc.find(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
             if is_locked_at(doc, &loc) {
                 continue;
             }
             let parent = doc.parent_xf(&loc);
-            let is_flex_child = super::flex::parent_container(doc, *id).is_some();
+            let flex_ancestor = super::flex::ancestor_container(doc, *id);
             let it = doc.item_mut(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
             let nested = it.has_nested_items();
             let inv = |m: Affine| {
@@ -1852,14 +1888,23 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
                     }
                 }
                 _ => {
-                    if d.hypot() > 1e-9 && is_flex_child {
-                        return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
+                    if d.hypot() > 1e-9
+                        && let Some((flex_child, _)) = flex_ancestor
+                    {
+                        if flex_child == *id {
+                            return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
+                        }
+                        flex_descendants.push(flex_child);
                     }
                     let local = inv(parent)?;
                     it.xf = Affine::translate(local) * it.xf;
+                    frame_moved.insert(*id);
                 }
             }
             moved.push(id.0);
+        }
+        if d.hypot() > 1e-9 && flex_descendants.iter().any(|&fc| doc.item(fc).is_some_and(|ch| all_shown_leaves_covered(ch, &frame_moved))) {
+            return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
         }
         Ok(json!({"moved": moved.len(), "ids": moved}))
     })
@@ -2141,7 +2186,7 @@ fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bo
 
 fn transform_again(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
-    let (list, _, _) = &s.transforms;
+    let (list, _) = &s.transforms;
     if list.is_empty() {
         return Err(bad("transform.again", "no transform to repeat"));
     }
@@ -10345,5 +10390,123 @@ mod transform_guard_tests {
         // Transform Again must still repeat the applied +30 move, not the skipped commands.
         s.execute("transform.again", &json!({"ids": [free]})).unwrap();
         assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 70.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flex_child_group_members_reverted_when_all_moved_but_single_member_moves() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a1 = s.execute("frame.create", &json!({"rect": [0, 0, 40, 50]})).unwrap()["id"].as_u64().unwrap();
+        let a2 = s.execute("frame.create", &json!({"rect": [50, 0, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        let g = s.execute("object.group", &json!({"ids": [a1, a2]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [110, 0, 210, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [g, b]})).unwrap();
+        let c = s.execute("flex.add", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [300, 200, 360, 250]})).unwrap()["id"].as_u64().unwrap();
+
+        // Moving all visible members of a flex child group without reordering is refused.
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("transform.move", &json!({"ids": [a1, a2], "dx": 15, "dy": 0})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+
+        // Moving all members with a free companion moves only the free item; group members revert.
+        let a1_before = super::distribution_bounds(&s.doc().unwrap().doc, ItemId(a1)).unwrap();
+        let a2_before = super::distribution_bounds(&s.doc().unwrap().doc, ItemId(a2)).unwrap();
+        let r = s.execute("transform.move", &json!({"ids": [a1, a2, free], "dx": 15, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [free]}));
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(super::distribution_bounds(d, ItemId(a1)).unwrap(), a1_before);
+        assert_eq!(super::distribution_bounds(d, ItemId(a2)).unwrap(), a2_before);
+        assert!((d.item(ItemId(free)).unwrap().bounds().x0 - 315.0).abs() < 1e-6);
+
+        // Moving a single member inside the flex child group still edits its internal geometry.
+        let g_width_before = d.item(ItemId(g)).unwrap().bounds().width();
+        let r = s.execute("transform.move", &json!({"ids": [a1], "dx": 15, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [a1]}));
+        let g_width_after = s.doc().unwrap().doc.item(ItemId(g)).unwrap().bounds().width();
+        assert!(g_width_after < g_width_before);
+
+        // Moving all members past a sibling reorders the flex child group inside the container.
+        let r = s.execute("transform.move", &json!({"ids": [a1, a2], "dx": 250, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 2, "ids": [a1, a2]}));
+        let order: Vec<u64> = s.doc().unwrap().doc.item(ItemId(c)).unwrap().children().iter().map(|ch| ch.id.0).collect();
+        assert_eq!(order, [b, g]);
+
+        // Content-mode move on all non-graphic members of the flex child group is refused.
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("transform.move", &json!({"ids": [a1, a2], "dx": 15, "dy": 0, "content": true})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    }
+
+    #[test]
+    fn direct_locked_move_during_open_preview_keeps_preview_transform_again() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        let locked = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.lock", &json!({"ids": [locked]})).unwrap();
+
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [free], "dx": 25, "dy": 0})).unwrap();
+        let r = s.execute("transform.move", &json!({"ids": [locked], "dx": 10, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 0, "ids": []}));
+        s.commit_interaction().unwrap();
+
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 35.0).abs() < 1e-6);
+        s.execute("transform.again", &json!({"ids": [free]})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 60.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn canceling_concurrent_previews_in_two_docs_leaves_neither_in_transform_again() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        let uid_a = s.doc().unwrap().uid;
+        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [a], "dx": 25, "dy": 0})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(a, b);
+        s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [b], "dx": 5, "dy": 0})).unwrap();
+
+        s.cancel_interaction_of(uid_a);
+        s.cancel_interaction();
+
+        assert!(s.execute("transform.again", &json!({"ids": [b]})).is_err());
+        s.set_active(0);
+        assert!(s.execute("transform.again", &json!({"ids": [a]})).is_err());
+    }
+
+    #[test]
+    fn transform_again_preserves_implicit_content_mode_in_flex_child() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        let g = s.execute("frame.create", &json!({"rect": [0, 0, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": g})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [110, 0, 210, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [g, b]})).unwrap();
+        s.execute("flex.add", &json!({})).unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        let frame_before = s.doc().unwrap().doc.item(ItemId(g)).unwrap().bounds();
+        let gfx_x_before = s.doc().unwrap().doc.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x;
+        s.execute("selection.set", &json!({"ids": [g], "content": true})).unwrap();
+        s.execute("transform.move", &json!({"dx": 10, "dy": 0})).unwrap();
+        let gfx_x_after_move = s.doc().unwrap().doc.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x;
+        assert!((gfx_x_after_move - gfx_x_before - 10.0).abs() < 1e-6);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(g)).unwrap().bounds(), frame_before);
+
+        s.execute("transform.again", &json!({})).unwrap();
+        let gfx_x_after_repeat = s.doc().unwrap().doc.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x;
+        assert!((gfx_x_after_repeat - gfx_x_after_move - 10.0).abs() < 1e-6);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(g)).unwrap().bounds(), frame_before);
     }
 }
