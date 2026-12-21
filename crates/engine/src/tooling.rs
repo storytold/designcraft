@@ -428,6 +428,8 @@ impl Session {
         if let Some(open) = &st.interaction {
             return Err(EngineError::Other(format!("{} is in progress", open.label)));
         }
+        // The snapshot every preview starts from allocates above the ids handed out before.
+        st.allocate_above_floor();
         st.interaction = Some(Interaction {
             label: label.into(),
             doc: st.doc.clone(),
@@ -515,6 +517,7 @@ impl Session {
             && let Some(it) = st.interaction.take()
         {
             // Nothing changed: the document goes back to the state and revision it began with.
+            st.remember_ids();
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
@@ -534,6 +537,7 @@ impl Session {
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
             && let Some(it) = st.interaction.take()
         {
+            st.remember_ids();
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;

@@ -189,6 +189,8 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         fresh.disk_version = Some(disk_version);
         fresh.fonts = fonts;
         fresh.uid = uid;
+        // The file's ids may be below those this session handed out since it was saved.
+        fresh.id_floor = s.doc()?.id_floor.max(s.doc()?.doc.next_id);
         crate::cmd::native_links::start(&mut fresh, links);
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());

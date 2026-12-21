@@ -161,6 +161,10 @@ pub struct DocState {
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
+    /// The highest id handed out by a state of this document that undo, redo or a rollback has since
+    /// replaced. Edits allocate above it, so no id is allocated twice in a session. Not part of any
+    /// document state.
+    pub(crate) id_floor: u64,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -268,6 +272,7 @@ impl DocState {
             page_removed_at: Arc::new(std::collections::HashMap::new()),
             pasteboard_bounds,
             pasteboard_revision: 0,
+            id_floor: 0,
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
@@ -416,6 +421,7 @@ impl DocState {
             page_removed_at: Arc::clone(&self.page_removed_at),
             pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
             pasteboard_revision: self.pasteboard_revision,
+            id_floor: self.id_floor,
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
@@ -470,6 +476,23 @@ impl DocState {
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.doc, &self.saved_doc)
+    }
+    /// Before another state of this document replaces the current one: the ids it handed out stay
+    /// taken ([`Self::id_floor`]).
+    pub(crate) fn remember_ids(&mut self) {
+        self.id_floor = self.id_floor.max(self.doc.next_id);
+    }
+    /// Before an edit: the document allocates above [`Self::id_floor`]. Not an edit itself, so a
+    /// saved document stays saved.
+    pub(crate) fn allocate_above_floor(&mut self) {
+        if self.doc.next_id >= self.id_floor {
+            return;
+        }
+        let saved = Arc::ptr_eq(&self.doc, &self.saved_doc);
+        Arc::make_mut(&mut self.doc).next_id = self.id_floor;
+        if saved {
+            self.saved_doc = Arc::clone(&self.doc);
+        }
     }
     pub fn title(&self) -> String {
         self.path
@@ -1199,6 +1222,7 @@ impl Session {
         let Some(st) = self.active_mut() else { return };
         st.preview_record = None;
         let Some(stash) = st.preview_stash.take() else { return };
+        st.remember_ids();
         st.doc = stash;
         st.bump_revision();
     }
@@ -1342,6 +1366,15 @@ impl Session {
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
+        // A command that may edit allocates above every id handed out before. Undo, redo and the
+        // History panel put back exact states, so they leave the document as it is.
+        if (spec.undoable || spec.journal)
+            && !matches!(id, "edit.undo" | "edit.redo")
+            && !id.starts_with("edit.history.")
+            && let Some(st) = self.active_mut()
+        {
+            st.allocate_above_floor();
+        }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let before_pb = self.active().map(|d| d.pasteboard_bounds.clone());
         let before_revision = self.active().map(|d| d.revision);
@@ -1400,6 +1433,7 @@ impl Session {
                 && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
                 && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc, listed)
             {
+                st.remember_ids();
                 st.doc = old.clone();
                 st.selection = selection.clone();
                 if let Some(revision) = before_revision {
@@ -1768,6 +1802,7 @@ impl Session {
         let defer_shrink = self.in_undo_step;
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
+        doc.next_id = doc.next_id.max(st.id_floor);
         let mut sel = st.selection.clone();
         let anchored = sel.anchored;
         let anchored_id = anchored.and_then(|a| a.object(&doc)).map(|o| o.item.id);

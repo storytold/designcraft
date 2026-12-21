@@ -405,6 +405,92 @@ fn a_paste_after_a_revert_drops_actions_on_objects_left_behind() {
     assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r}");
 }
 
+/// Undo takes objects away but not their ids: an object made after the undo never gets the id of one a copy still
+/// names, so the pasted action can't act on it.
+#[test]
+fn a_paste_after_undo_gave_a_target_id_to_a_new_object_does_not_target_it() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let target = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    let shower = frame(&mut s, 200.0);
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": false}]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    while undo_depth(&s) > 0 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+
+    let new = frame(&mut s, 300.0);
+    s.execute("button.set", &json!({"ids": [new], "action": "nextPage"})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = r["ids"][0].as_u64().unwrap();
+    let actions = button(&mut s, pasted)["events"][0]["actions"].clone();
+    let targets: Vec<u64> = actions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a["action"]["targets"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t["id"].as_u64())
+        .collect();
+    assert!(!targets.contains(&new), "the paste acts on {new}, made after the undo: {actions}");
+}
+
+/// The same for a cross-reference: a text anchor made after an undo never takes the id of one a copied
+/// cross-reference names.
+#[test]
+fn a_cross_reference_pasted_after_undo_does_not_find_an_anchor_made_after_it() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let text_frame = |s: &mut Session, y: f64, text: &str| {
+        let r = s.execute("frame.create", &json!({"rect": [36.0, y, 300.0, y + 60.0], "content": "text", "text": text})).unwrap();
+        (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap())
+    };
+    let anchor_at_start = |s: &mut Session, story: u64, name: &str| {
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("anchor.create", &json!({"name": name})).unwrap();
+        let anchors = s.execute("anchor.list", &json!({})).unwrap();
+        anchors.as_array().unwrap().iter().find(|a| a["name"] == name).unwrap()["id"].as_u64().unwrap()
+    };
+    let (_, destination) = text_frame(&mut s, 36.0, "Destination paragraph");
+    let first = anchor_at_start(&mut s, destination, "first");
+    let (referrer, story) = text_frame(&mut s, 120.0, "See ");
+    s.execute("text.select", &json!({"story": story, "anchor": 4, "focus": 4})).unwrap();
+    s.execute("xref.insert", &json!({"anchor": first})).unwrap();
+    s.execute("selection.set", &json!({"ids": [referrer]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    while undo_depth(&s) > 0 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+
+    let (_, unrelated) = text_frame(&mut s, 36.0, "Unrelated paragraph");
+    let later = anchor_at_start(&mut s, unrelated, "later");
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["ids"][0].as_u64().unwrap())).and_then(|i| i.text_frame()).unwrap().story.0;
+    let xrefs = s.execute("xref.list", &json!({})).unwrap();
+    let pasted_xref = xrefs.as_array().unwrap().iter().find(|x| x["story"] == pasted).cloned().unwrap();
+    assert_ne!(pasted_xref["target"].as_u64(), Some(later), "the pasted cross-reference finds the anchor made after the undo: {pasted_xref}");
+}
+
+/// A file saved after an undo keeps the ids the undo put aside taken, so the file opened again doesn't give them
+/// to new objects either.
+#[test]
+fn a_file_saved_after_undo_does_not_reuse_the_ids_undo_put_aside() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-undo-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("u.designcraft").to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let undone = frame(&mut s, 72.0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let new = frame(&mut s, 200.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(new > undone, "the reopened file gives {new} to a new object; undo put aside {undone}");
+}
+
 /// A clipboard manager may take the clipboard over, so a copy comes back as the private flavour: pasted into the
 /// document it came from, it keeps its actions on objects left behind.
 #[test]
