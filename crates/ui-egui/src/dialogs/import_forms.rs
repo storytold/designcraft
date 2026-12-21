@@ -205,20 +205,24 @@ pub(crate) fn is_cell_range(text: &str) -> bool {
 /// by one sheet chooses that sheet too (the Sheet list's own change, which would put that sheet's
 /// used range in Cell Range, happens only when the list itself changes). Placing looks up the
 /// chosen sheet's own names first, so a workbook-wide name that sheet also keeps puts its sheet
-/// and cells in instead.
+/// and cells in instead. So does a name a chart sheet keeps: the Sheet list has no chart sheets.
 fn pick_name(d: &mut Dialog, entry: &Value) {
     let Some(name) = entry["name"].as_str() else { return };
     d.fields.insert("rangeChosen".into(), json!(true));
     let chosen = d.s("sheet");
     let shadowed = entry["sheet"].is_null()
         && entries(d, "names").iter().any(|n| n["sheet"] == chosen.as_str() && n["name"].as_str().is_some_and(|o| o.eq_ignore_ascii_case(name)));
-    if shadowed && let Some((sheet, cells)) = entry["range"].as_str().and_then(split_range) {
+    let listed = entry["sheet"].as_str().filter(|s| entries(d, "sheets").iter().any(|x| x["name"] == *s));
+    let unlisted = entry["sheet"].is_string() && listed.is_none();
+    if (shadowed || unlisted)
+        && let Some((sheet, cells)) = entry["range"].as_str().and_then(split_range)
+    {
         d.fields.insert("sheet".into(), json!(sheet));
         d.fields.insert("range".into(), json!(cells));
         return;
     }
     d.fields.insert("range".into(), json!(name));
-    if let Some(sheet) = entry["sheet"].as_str() {
+    if let Some(sheet) = listed {
         d.fields.insert("sheet".into(), json!(sheet));
     }
 }
@@ -573,5 +577,19 @@ mod tests {
         pick_name(&mut d, &entry);
         let range = d.s("range");
         assert_eq!(range_param(&d, &range), json!(range), "the picked name's cells");
+    }
+
+    /// A name a chart sheet keeps (not in the Sheet list) puts the worksheet and cells it names in, never the chart
+    /// sheet, which placing would refuse.
+    #[test]
+    fn a_range_name_kept_by_a_chart_sheet_chooses_the_worksheet_it_names() {
+        let names = json!([{"name": "Totals", "sheet": "Chart1", "range": "Data!A1:B2"}]);
+        let mut d = Dialog::new(
+            "spreadsheetImportOptions",
+            json!({"sheets": [{"name": "Main", "usedRange": "A1:C3"}, {"name": "Data", "usedRange": "A1:B9"}], "names": names, "sheet": "Main", "range": "A1:C3"}),
+        );
+        let entry = entries(&d, "names").swap_remove(0);
+        pick_name(&mut d, &entry);
+        assert_eq!((d.s("sheet"), d.s("range")), ("Data".to_owned(), "A1:B2".to_owned()));
     }
 }
