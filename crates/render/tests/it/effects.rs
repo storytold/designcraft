@@ -642,6 +642,41 @@ fn spread_keeps_the_shadow_of_glyphs_overhanging_their_frame() {
     }
 }
 
+/// The Text level's inner glow follows the glyphs past their frame: descenders that hang far
+/// below the frame's bottom edge get the glow on their edges too.
+#[test]
+fn a_text_level_inner_glow_reaches_glyphs_overhanging_their_frame() {
+    let text = |glow: bool| {
+        let mut d = doc();
+        let lid = d.default_layer();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 60.0, 150.0, 80.0), lid, "gyp", ParaFormat::default()).unwrap();
+        let it = d.item_mut(fid).unwrap();
+        let tf = it.text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.first_baseline_min = 20.0;
+        let g = &mut it.levels.text.effects.inner_glow;
+        g.on = glow;
+        g.size = 2.0;
+        g.opacity = 1.0;
+        d.story_mut(sid).unwrap().format_chars(0..3, |f| {
+            f.over.font_family = Some("Source Serif 4".into());
+            f.over.size = Some(70.0);
+        });
+        d
+    };
+    let ink = |img: &Rendered, y: u32| (0..SIZE).any(|x| lum(img.pixel(x, y)) < 384);
+    let plain = render(&text(false));
+    // Well past the frame's bottom (80 pt) and the few points of slack round it.
+    let far = 92;
+    assert!(ink(&plain, far), "the descenders reach well below the frame");
+    let d = text(true);
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        let lit = (far..SIZE).any(|y| (0..SIZE).any(|x| lum(img.pixel(x, y)) > lum(plain.pixel(x, y)) + 60));
+        assert!(lit, "{threads} threads: the inner glow lightens the overhanging descenders");
+    }
+}
+
 /// A group of rectangles (spread space, cyan) on the first spread.
 fn group_of(d: &mut Document, rects: &[Rect]) -> ItemId {
     let lid = d.default_layer();
