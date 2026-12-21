@@ -431,21 +431,34 @@ pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
 }
 
 /// Whether every body row the Start Row command targets, other than rows inside cells merged
-/// across rows, starts at `start`; `None` without a table target.
+/// across rows, starts at `start`; `None` without a table target or for a table nested in a cell,
+/// which takes no Start Row. A caret in a cell addresses its owner cell's row, as the break
+/// character does.
 fn start_row_checked(app: &DesignApp, start: designcraft_doc::StartParagraph) -> Option<bool> {
     let st = app.session.active()?;
-    let (story, table, rows) = match (st.selection.cells, st.selection.text) {
-        (Some(c), _) => (c.story, c.table, Some((c.range.r0, c.range.r1))),
+    let (story, table) = match (st.selection.cells, st.selection.text) {
+        (Some(c), _) => (c.story, c.table),
         // Footnote text is addressed as a cell too, but isn't in a table.
         (None, Some(t)) => match t.cell {
-            Some(c) if c.footnote_id().is_none() => (t.story, c.table, Some((c.row, c.row))),
+            Some(c) if c.footnote_id().is_none() => (t.story, c.table),
             Some(_) => return None,
-            None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?, None),
+            None => (t.story, st.doc.story(t.story)?.table_at(t.focus)?),
         },
         (None, None) => return None,
     };
-    let t = st.doc.story(story)?.find_table(table)?;
-    let (r0, r1) = rows.unwrap_or((0, t.rows.len().saturating_sub(1)));
+    let host = st.doc.story(story)?;
+    if !host.takes_row_start(table) {
+        return None;
+    }
+    let t = host.find_table(table)?;
+    let (r0, r1) = match (st.selection.cells, st.selection.text.and_then(|t| t.cell)) {
+        (Some(c), _) => (c.range.r0, c.range.r1),
+        (None, Some(c)) => {
+            let (row, _) = t.owner(c.row, c.col);
+            (row, row)
+        }
+        (None, None) => (0, t.rows.len().saturating_sub(1)),
+    };
     let groups = t.row_group_starts();
     let mut body = (r0..=r1)
         .zip(t.rows.get(r0..=r1)?)
@@ -524,17 +537,22 @@ mod tests {
         assert_eq!(checked(&app, "type.para", &json!({"attrs": {"align": "left"}})), None);
     }
 
+    /// A table nested in a cell takes no Start Row: the item stays unchecked and the command is
+    /// refused. The table that holds it still takes one.
     #[test]
-    fn start_row_is_checked_for_the_nested_table_it_changed() {
+    fn start_row_is_unchecked_and_refused_in_a_nested_table() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({})).unwrap();
         let sid = app.run("frame.create", json!({"rect": [72, 72, 372, 672], "content": "text", "caret": false})).unwrap()["story"].clone();
         app.run("text.select", json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
-        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        let outer = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].clone();
         // The caret is in the new table's first cell, so this table nests there and keeps the caret.
         app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
         let next_frame = json!({"start": "nextFrame"});
         assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(false));
+        assert!(app.run("table.setKeepOptions", next_frame.clone()).is_err());
+        assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(false));
+        app.run("table.select", json!({"story": sid, "table": outer, "rows": [1, 1], "cols": [0, 1]})).unwrap();
         app.run("table.setKeepOptions", next_frame.clone()).unwrap();
         assert_eq!(checked(&app, "table.setKeepOptions", &next_frame), Some(true));
     }

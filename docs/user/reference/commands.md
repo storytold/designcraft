@@ -4509,7 +4509,7 @@ How to read an entry:
 **Get Table**
 
 ```text
-{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, headerRows, footerRows, bodyRows, headerColumns, headerColumnsSide, cells (text, spans, fill, tables: ids of the tables anchored in the cell), options, caption: {position, paragraphs: [{index, text}]}, parent ({table, row, col} of the cell holding a nested table, else null), oversetCells: [[row, col], …] (owner cells whose contents don't fit, from the composed table). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, headerRows, footerRows, bodyRows, headerColumns, headerColumnsSide, cells (text, spans, fill, style, unlinked: true when the cell's link to its styles is broken, tables: ids of the tables anchored in the cell), options, caption: {position, paragraphs: [{index, text}]}, parent ({table, row, col} of the cell holding a nested table, else null), oversetCells: [[row, col], …] (owner cells whose contents don't fit, from the composed table). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
 ```
 
 ### `table.getCellDiagonal`
@@ -4781,7 +4781,7 @@ How to read an entry:
 **Cell Options**
 
 ```text
-{fill?: swatch, tint?: 0..1, fillOverprint?: bool, insets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} (0..8640; an object sets only the sides it names), graphicInsets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} | null (a graphic cell's content-box insets; null follows insets), clipText?: bool, clipGraphic?: bool (Clip Contents to Cell for text and graphic cells), vj? | verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit?: pt 0..8640, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation, clockwise), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, overprint?: bool, gapOverprint?: bool, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint?, overprint?, gapOverprint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, rowOptions?: {height?: 0..10000, mode?: atLeast|exactly, maxHeight?: 0..10000, keepWithNext?: bool, start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage} (the target rows), columnOptions?: {width?: 3..10000} (the target columns), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns; one undo step
+{fill?: swatch, tint?: 0..1, fillOverprint?: bool, insets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} (0..8640; an object sets only the sides it names), graphicInsets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} | null (a graphic cell's content-box insets; null follows insets), clipText?: bool, clipGraphic?: bool (Clip Contents to Cell for text and graphic cells), vj? | verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit?: pt 0..8640, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation, clockwise), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, overprint?: bool, gapOverprint?: bool, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint?, overprint?, gapOverprint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, rowOptions?: {height?: 0..10000, mode?: atLeast|exactly, maxHeight?: 0..10000, keepWithNext?: bool, start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage (a table in a story's text, not one nested in a cell)} (the target rows), columnOptions?: {width?: 3..10000} (the target columns), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns; one undo step
 ```
 
 ### `table.setColumnWidth`
@@ -4797,7 +4797,7 @@ How to read an entry:
 **Keep Options**
 
 ```text
-{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped, start? (the Start Row set, when any row took it)} — Start Row and Keep with Next Row of the target body rows; Start Row skips a row inside cells merged across rows, which moves with the row above
+{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped (header and footer rows), merged (rows inside cells merged across rows that Start Row skips: they move with the row above), start? (the Start Row set, when it changed a row)} — Start Row and Keep with Next Row of the target body rows; Start Row applies to a table in a story's text, not one nested in a cell
 ```
 
 ### `table.setRowHeight`
@@ -4903,7 +4903,7 @@ How to read an entry:
 **Type**
 
 ```text
-{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a table body cell sets the row's Start Row instead
+{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead
 ```
 
 ### `text.move`

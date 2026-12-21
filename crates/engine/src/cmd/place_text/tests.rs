@@ -927,7 +927,7 @@ fn a_refreshed_table_takes_the_new_shape_when_rows_go_and_columns_come() {
         story
     }
     let (mut story, from) = (sheet(6, 2), sheet(2, 5));
-    let (_, replaced) = super::refresh::refresh(&mut story, 1, &from).unwrap();
+    let (_, replaced) = super::refresh::refresh(&designcraft_doc::Styles::default(), &mut story, 1, &from).unwrap();
     let (t, f) = (&story.tables[&1], &from.tables[&1]);
     assert_eq!((t.nrows(), t.ncols()), (f.nrows(), f.ncols()), "the file's shape");
     let last = |t: &designcraft_doc::Table| t.cell(t.nrows() - 1, t.ncols() - 1).unwrap().text.text.clone();

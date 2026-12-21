@@ -58,46 +58,61 @@ pub(super) fn set_keep_options(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A break character typed at a table-cell caret: the caret row starts in the next column, frame
 /// or page instead of the character going into the cell. `None` when the caret row is a header or
-/// footer row, where the character is typed as usual.
+/// footer row, or the table is nested in a cell, where the character is typed as usual.
 pub(crate) fn start_caret_row(s: &mut Session, start: StartParagraph) -> Option<Result<Value>> {
     const CMD: &str = "text.insert";
     let g = {
         let st = s.doc().ok()?;
         let t = st.selection.text?;
         let c = t.cell.filter(|c| c.footnote_id().is_none())?;
-        let table = st.doc.story(t.story)?.find_table(c.table)?;
+        let story = st.doc.story(t.story)?;
+        if !story.takes_row_start(c.table) {
+            return None;
+        }
+        let table = story.find_table(c.table)?;
         let (row, col) = table.owner(c.row, c.col);
         if table.rows.get(row)?.kind != RowKind::Body {
             return None;
         }
         Tgt { story: t.story, table: c.table, range: CellRange::cell(row, col) }
     };
-    Some(keep_options(s, &g, Some(start), None, CMD).map(|mut out| {
+    let r = keep_options(s, &g, Some(start), None, CMD).map(|mut out| {
         out["startRow"] = json!(start);
         out
-    }))
+    });
+    // The step is the Start Row change, not typing.
+    s.step_label = crate::cmd::find_command("table.setKeepOptions").map(|c| c.label);
+    Some(r)
 }
 
+/// The error for a Start Row on a table that can't take one ([`designcraft_doc::Story::takes_row_start`]).
+pub(crate) const NESTED_START_ROW: &str = "Start Row applies to tables in a story's text";
+
 /// Set Start Row and Keep with Next Row on the body rows of the target range. Header and footer
-/// rows repeat in every fragment, so they are skipped; so is a row inside cells merged across
-/// rows for Start Row, since the merged rows move as one. Rows that already match are left alone,
-/// and nothing is edited when none differs.
+/// rows repeat in every fragment, so they are skipped (`skipped`); so is a row inside cells merged
+/// across rows for Start Row (`merged`), since the merged rows move as one. A Start Row on a
+/// nested table is refused. Rows that already match are left alone, and nothing is edited when
+/// none differs. `start` in the result is the Start Row this call set on some row.
 fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
     let (r0, r1) = (g.range.r0, g.range.r1);
     let groups = {
-        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
+        let story = s.doc()?.doc.story(g.story).ok_or_else(|| bad(cmd, "no table"))?;
+        let t = story.find_table(g.table).ok_or_else(|| bad(cmd, "no table"))?;
+        if start.is_some() && !story.takes_row_start(g.table) {
+            return Err(bad(cmd, NESTED_START_ROW));
+        }
         t.row_group_starts()
     };
     let start_at = |r: usize| start.filter(|_| groups.get(r).copied().unwrap_or(false));
-    let differs = |r: usize, row: &Row| {
-        row.kind == RowKind::Body && (start_at(r).is_some_and(|v| row.start != v) || keep.is_some_and(|v| row.keep_with_next != v))
-    };
-    let (body, applies, changed, starts) = {
+    let start_differs = |r: usize, row: &Row| start_at(r).is_some_and(|v| row.start != v);
+    let differs = |r: usize, row: &Row| row.kind == RowKind::Body && (start_differs(r, row) || keep.is_some_and(|v| row.keep_with_next != v));
+    let (body, applies, merged, changed, starts) = {
         let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
         let rows = || (r0..=r1).zip(&t.rows[r0..=r1]).filter(|(_, row)| row.kind == RowKind::Body);
         let applies = rows().filter(|&(r, _)| keep.is_some() || start_at(r).is_some()).count();
-        let starts = rows().any(|(r, _)| start_at(r).is_some());
-        (rows().count(), applies, rows().filter(|&(r, row)| differs(r, row)).count(), starts)
+        let merged = rows().filter(|&(r, _)| start.is_some() && start_at(r).is_none()).count();
+        let starts = rows().any(|(r, row)| start_differs(r, row));
+        (rows().count(), applies, merged, rows().filter(|&(r, row)| differs(r, row)).count(), starts)
     };
     if body == 0 {
         return Err(bad(cmd, "Start Row applies to body rows"));
@@ -121,8 +136,9 @@ fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: O
             Ok(())
         })?;
     }
-    let mut out = json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - applies});
-    // The Start Row that took effect: none when every target row is inside cells merged across rows.
+    let mut out = json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - body, "merged": merged});
+    // The Start Row this call set: none when every target row already had it, or is inside cells
+    // merged across rows. The window announces a Start Row change only with it.
     if starts {
         out["start"] = json!(start);
     }

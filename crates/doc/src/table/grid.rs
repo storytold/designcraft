@@ -168,6 +168,19 @@ impl Table {
         selected.into_iter().collect()
     }
 
+    /// [`Self::selected_owners`], each with the positions its merged area covers, owner first:
+    /// a command that formats the owner formats them too, so an unmerge shows the same look.
+    pub fn selected_areas(&self, range: CellRange) -> Vec<Vec<(usize, usize)>> {
+        let (nr, nc) = (self.nrows(), self.ncols());
+        self.selected_owners(range)
+            .into_iter()
+            .map(|(r, c)| {
+                let (rs, cs) = self.cell(r, c).map_or((1, 1), |x| (x.row_span.max(1) as usize, x.col_span.max(1) as usize));
+                (r..(r + rs).min(nr)).flat_map(|rr| (c..(c + cs).min(nc)).map(move |cc| (rr, cc))).collect()
+            })
+            .collect()
+    }
+
     /// The owning (top-left) cell address of grid position (r, c).
     pub fn owner(&self, r: usize, c: usize) -> (usize, usize) {
         self.owners().get(r * self.ncols() + c).copied().unwrap_or((r, c))

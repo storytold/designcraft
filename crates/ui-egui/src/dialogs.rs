@@ -3995,7 +3995,7 @@ pub fn cell_options_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog,
     fields.insert("seed".into(), Value::Object(fields.clone()));
     if let Value::Object(given) = params {
         for (k, v) in given {
-            if matches!(k.as_str(), "seed" | "document" | "cells" | "edges" | "_overset" | "_graphicCells" | "_cellCount") {
+            if matches!(k.as_str(), "seed" | "document" | "cells" | "edges" | "_overset" | "_graphicCells" | "_cellCount" | "_startRow") {
                 continue;
             }
             if k == "diagonal" {
@@ -4026,6 +4026,12 @@ pub fn cell_options_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog,
         _ => 0,
     };
     fields.insert("_cellCount".into(), json!(count));
+    // A table nested in a cell takes no Start Row.
+    let start_row = match (opts["story"].as_u64(), opts["table"].as_u64()) {
+        (Some(sid), Some(tid)) => st.doc.story(designcraft_doc::StoryId(sid)).is_some_and(|story| story.takes_row_start(tid)),
+        _ => false,
+    };
+    fields.insert("_startRow".into(), json!(start_row));
     fields.insert("document".into(), document);
     fields.insert("cells".into(), cells);
     let mut d = Dialog::new("cellOptions", Value::Object(fields));

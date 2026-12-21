@@ -533,6 +533,16 @@ pub struct UiState {
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
     pub special_characters_grid: bool,
+    /// The Paragraph panel menu for the selection: the rows its group's menu lists and their states on the framework's
+    /// board. Read at the start of each frame when the dock asked for the rows in the last frame that drew the window,
+    /// else `None`; when the dock asks for them in a frame that began with `None`, they are read in the pass, and their
+    /// states reach the board the frame after.
+    #[serde(skip)]
+    pub paragraph_menu: Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>,
+    /// The dock asked for the Paragraph panel's menu rows in the last frame that drew the window (cleared as a frame's
+    /// first pass starts).
+    #[serde(skip)]
+    pub paragraph_menu_asked: bool,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -843,6 +853,8 @@ impl Default for UiState {
             style_announcement: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
+            paragraph_menu: None,
+            paragraph_menu_asked: false,
             color_settings: None,
             color_profiles: Vec::new(),
             last_relink_folder: None,

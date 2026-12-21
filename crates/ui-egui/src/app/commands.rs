@@ -228,11 +228,12 @@ impl DesignApp {
     }
 }
 
-/// What a Start Row change says in the status bar.
+/// What a Start Row change says in the status bar: only a change, which the result names in
+/// `start` (a typed break character's result also has `startRow`).
 fn row_start_message(id: &str, result: &Value) -> Option<&'static str> {
     let start = match id {
         "table.setKeepOptions" => result.get("start")?,
-        "text.insert" => result.get("startRow")?,
+        "text.insert" => result.get("startRow").and(result.get("start"))?,
         _ => return None,
     };
     Some(match start.as_str()? {
@@ -244,4 +245,21 @@ fn row_start_message(id: &str, result: &Value) -> Option<&'static str> {
         "nextEvenPage" => "Row starts on next even page",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A break character that set no new Start Row (the row had it already) is not announced.
+    #[test]
+    fn only_a_start_row_change_is_announced() {
+        let unchanged = json!({"rows": [1, 1], "changed": 0, "skipped": 0, "merged": 0, "startRow": "nextFrame"});
+        assert_eq!(row_start_message("text.insert", &unchanged), None);
+        assert_eq!(row_start_message("table.setKeepOptions", &unchanged), None);
+        let set = json!({"rows": [1, 1], "changed": 1, "skipped": 0, "merged": 0, "start": "nextFrame", "startRow": "nextFrame"});
+        assert!(row_start_message("text.insert", &set).is_some());
+        assert!(row_start_message("table.setKeepOptions", &set).is_some());
+        assert_eq!(row_start_message("text.insert", &json!({"start": "nextFrame"})), None, "typing that set no Start Row");
+    }
 }

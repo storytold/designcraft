@@ -193,3 +193,154 @@ fn a_tables_own_counts_survive_a_style_edit_when_the_patterns_look_the_same() {
     assert_eq!((fills.first, fills.next), (2, 2), "the table's own counts stay");
     assert_eq!(fills.next_color, "[Paper]", "the style's new colour reaches the table");
 }
+
+/// The region style a cell takes from its table style follows the cell's position: a command that
+/// moves a cell into another region (row conversion, header count, a column inserted in front of a
+/// column region) gives it the new region's style, and later edits of that style reach it. A cell
+/// style applied to a cell directly stays through the move.
+#[test]
+fn converted_rows_take_the_region_style_of_their_new_region() {
+    struct Case {
+        name: &'static str,
+        /// Commands before the table style is applied (`T` stands for the table id).
+        before: &'static [(&'static str, &'static str)],
+        table_style: &'static str,
+        /// The cell given a direct style, the command that moves it, and where both cells are after.
+        direct: (usize, usize),
+        moves: (&'static str, &'static str),
+        moved_to: (usize, usize),
+        direct_to: (usize, usize),
+        region: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "convertRowsToHeader",
+            before: &[],
+            table_style: "Data",
+            direct: (0, 1),
+            moves: ("table.convertRowsToHeader", r#"{"rows": [0, 0]}"#),
+            moved_to: (0, 0),
+            direct_to: (0, 1),
+            region: "Head",
+        },
+        Case {
+            name: "convertRowsToBody",
+            before: &[("table.convertRowsToHeader", r#"{"rows": [0, 0]}"#)],
+            table_style: "Data",
+            direct: (0, 1),
+            moves: ("table.convertRowsToBody", r#"{"rows": [0, 0]}"#),
+            moved_to: (0, 0),
+            direct_to: (0, 1),
+            region: "Body",
+        },
+        Case {
+            name: "table.options headerRows down",
+            before: &[("table.options", r#"{"headerRows": 2}"#)],
+            table_style: "Data",
+            direct: (1, 1),
+            moves: ("table.options", r#"{"headerRows": 1}"#),
+            moved_to: (1, 0),
+            direct_to: (1, 1),
+            region: "Body",
+        },
+        Case {
+            name: "insertColumn left of a left-column region",
+            before: &[],
+            table_style: "Sided",
+            direct: (1, 0),
+            moves: ("table.insertColumn", r#"{"where": "left", "row": 0, "col": 0}"#),
+            moved_to: (0, 1),
+            direct_to: (1, 1),
+            region: "Body",
+        },
+    ];
+    for case in cases {
+        let (mut s, sid, table) = with_table(4);
+        s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 6})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Paper]", "insets": 9})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Side", "fill": CYAN, "insets": 3})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Note", "fill": "[Registration]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Head"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Sided", "body": "Body", "leftColumn": "Side"})).unwrap();
+        let with_table_id = |p: &str| {
+            let mut p: serde_json::Value = serde_json::from_str(p).unwrap();
+            p["table"] = json!(table);
+            p
+        };
+        for (id, p) in case.before {
+            s.execute(id, &with_table_id(p)).unwrap();
+        }
+        s.execute("style.table.apply", &json!({"name": case.table_style, "table": table})).unwrap();
+        let (dr, dc) = case.direct;
+        s.execute("style.cell.apply", &json!({"name": "Note", "table": table, "row": dr, "col": dc})).unwrap();
+
+        s.execute(case.moves.0, &with_table_id(case.moves.1)).unwrap();
+        let (r, c) = case.moved_to;
+        let found = s.execute("table.styleOverrides", &json!({"table": table, "row": r, "col": c})).unwrap();
+        let cells = &found["cells"];
+        assert_eq!(
+            (cells["region"].as_str(), cells["style"].as_str()),
+            (Some(case.region), Some(case.region)),
+            "{}: the moved cell takes its new region",
+            case.name
+        );
+        let region_fill = if case.region == "Head" { "[Paper]" } else { "[Black]" };
+        assert_eq!(cell(&s, sid, table, r, c).fill, region_fill, "{}: with the region's fill", case.name);
+        let (dr, dc) = case.direct_to;
+        assert_eq!(cell(&s, sid, table, dr, dc).style, "Note", "{}: a directly applied style stays", case.name);
+
+        s.execute("style.cell.edit", &json!({"name": case.region, "insets": 15})).unwrap();
+        assert_eq!(cell(&s, sid, table, r, c).insets, [15.0; 4], "{}: an edit of the new region reaches the moved cell", case.name);
+        assert_eq!(cell(&s, sid, table, dr, dc).fill, "[Registration]", "{}: the direct style's fill stays", case.name);
+    }
+}
+
+/// Applying the style a cell or table already has changes nothing, so it makes no undo step: one
+/// Undo after a repeated apply takes back the first apply.
+#[test]
+fn reapplying_the_same_style_makes_no_undo_step() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].style, "", "one undo takes back the table style");
+
+    s.execute("style.cell.create", &json!({"name": "Note", "fill": "[Paper]"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Note", "table": table, "row": 0, "col": 0})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Note", "table": table, "row": 0, "col": 0})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(cell(&s, sid, table, 0, 0).style, "Note", "one undo takes back the cell style");
+}
+
+/// Apply and Break Link on a merged cell reach the cells it covers, as style edits do, so an
+/// unmerge shows the covered cells like the owner.
+#[test]
+fn cell_style_commands_reach_the_cells_a_merge_covers() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Note", "fill": "[Paper]"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Body", "table": table})).unwrap();
+    s.execute("table.merge", &json!({"table": table, "rows": [1, 1], "cols": [0, 1]})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Note", "table": table, "row": 1, "col": 0})).unwrap();
+    s.execute("style.cell.breakLink", &json!({"table": table, "row": 1, "col": 0})).unwrap();
+    s.execute("table.unmerge", &json!({"table": table, "row": 1, "col": 0})).unwrap();
+    let (owner, uncovered) = (cell(&s, sid, table, 1, 0), cell(&s, sid, table, 1, 1));
+    assert_eq!(uncovered.fill, owner.fill, "the covered cell took the applied style's look");
+    assert_eq!(owner.fill, "[Paper]");
+    assert!(uncovered.unlinked && owner.unlinked, "and its link was broken with the owner's");
+}
+
+/// `table.get` tells a cell whose link to its styles is broken from a cell without a style.
+#[test]
+fn table_get_reports_unlinked_cells() {
+    let (mut s, _, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Body", "table": table, "row": 0, "col": 0})).unwrap();
+    s.execute("style.cell.breakLink", &json!({"table": table, "row": 0, "col": 0})).unwrap();
+    let cells = s.execute("table.get", &json!({"table": table})).unwrap()["cells"].clone();
+    let at = |r: u64, c: u64| cells.as_array().unwrap().iter().find(|x| x["row"] == r && x["col"] == c).unwrap().clone();
+    assert_eq!(at(0, 0)["unlinked"], json!(true));
+    assert_eq!(at(1, 1)["unlinked"], serde_json::Value::Null, "a cell without a style is not unlinked");
+}

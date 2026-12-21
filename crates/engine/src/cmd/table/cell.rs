@@ -416,6 +416,9 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(RowEdit::parse(v, ID)?),
         None => None,
     };
+    if rows.as_ref().is_some_and(|r| r.start.is_some()) && !doc.story(g.story).is_some_and(|st| st.takes_row_start(g.table)) {
+        return Err(bad(ID, super::sizing::NESTED_START_ROW));
+    }
     let column_width = column_width_in(p, ID)?;
     let vj = match str_param(p, "vj").or_else(|| str_param(p, "verticalJustification")) {
         Some("top") => Some(VerticalJustification::Top),

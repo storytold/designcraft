@@ -9,7 +9,7 @@ use designcraft_doc::{
     BASIC_TABLE, Cell, CellAttr, CellChain, NO_CELL_STYLE, NO_TABLE_STYLE, TableAttr, restyle_cell, restyle_table, table_overrides,
 };
 
-use super::target::{Tgt, edit_table, target};
+use super::target::{Tgt, edit_table_styles, target};
 use super::{Document, Result, Session, Table, Value, bad, json};
 
 const CELL_CLEAR: &str = "style.cell.clearOverrides";
@@ -28,20 +28,23 @@ fn table_style_name(t: &Table) -> &str {
     if t.style.is_empty() { BASIC_TABLE } else { &t.style }
 }
 
-/// A copy of the target table with `f` run on each target owner cell and the chain that cell has
-/// now, and the number of cells `f` changed.
+/// A copy of the target table with `f` run on each target owner cell, and on the cells its merged
+/// area covers, with the chain that cell has now; and the number of owner cells whose area `f`
+/// changed.
 fn change_cells(s: &Session, g: &Tgt, cmd: &str, mut f: impl FnMut(&mut Cell, &CellChain) -> bool) -> Result<(Table, usize)> {
     let d = &s.doc()?.doc;
     let before = table(d, g, cmd)?;
     let mut t = before.clone();
     let mut n = 0;
-    for (r, c) in before.selected_owners(g.range) {
-        let chain = CellChain::of_cell(&d.styles, before, r, c);
-        if let Some(cell) = t.cell_mut(r, c)
-            && f(cell, &chain)
-        {
-            n += 1;
+    for area in before.selected_areas(g.range) {
+        let mut changed = false;
+        for (r, c) in area {
+            let chain = CellChain::of_cell(&d.styles, before, r, c);
+            if let Some(cell) = t.cell_mut(r, c) {
+                changed |= f(cell, &chain);
+            }
         }
+        n += usize::from(changed);
     }
     Ok((t, n))
 }
@@ -49,7 +52,7 @@ fn change_cells(s: &Session, g: &Tgt, cmd: &str, mut f: impl FnMut(&mut Cell, &C
 /// Puts `t` in place of the target table when `n` cells changed (one undo step), and reports `n`.
 fn commit_cells(s: &mut Session, g: &Tgt, cmd: &str, t: Table, n: usize) -> Result<Value> {
     if n > 0 {
-        edit_table(s, g, cmd, |slot| {
+        edit_table_styles(s, g, cmd, |slot| {
             *slot = t;
             Ok(())
         })?;
@@ -57,7 +60,7 @@ fn commit_cells(s: &mut Session, g: &Tgt, cmd: &str, t: Table, n: usize) -> Resu
     Ok(json!({"cells": n}))
 }
 
-/// `style.cell.clearOverrides`: each target owner cell takes its styles' values for every
+/// `style.cell.clearOverrides`: each target owner cell, and the cells it covers, takes its styles' values for every
 /// attribute they define.
 pub(super) fn cell_clear_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, CELL_CLEAR)?;
@@ -74,7 +77,7 @@ pub(super) fn table_clear_overrides(s: &mut Session, p: &Value) -> Result<Value>
     let ts = d.styles.table_style_of(&t);
     let changed = restyle_table(&mut t, &ts, &ts, false);
     if changed {
-        edit_table(s, &g, TABLE_CLEAR, |slot| {
+        edit_table_styles(s, &g, TABLE_CLEAR, |slot| {
             *slot = t;
             Ok(())
         })?;
@@ -122,7 +125,7 @@ fn reset(cell: &mut Cell, a: CellAttr, blank: &Cell) -> bool {
     }
 }
 
-/// `style.cell.clearUndefined`: in each target owner cell, every attribute but `paragraphStyle`
+/// `style.cell.clearUndefined`: in each target owner cell, and the cells it covers, every attribute but `paragraphStyle`
 /// that none of its styles defines takes a new cell's value. A cell with no style resets them all.
 pub(super) fn cell_clear_undefined(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, CELL_UNDEFINED)?;
@@ -134,7 +137,7 @@ pub(super) fn cell_clear_undefined(s: &mut Session, p: &Value) -> Result<Value> 
     commit_cells(s, &g, CELL_UNDEFINED, t, n)
 }
 
-/// `style.cell.breakLink`: each target owner cell with a cell style, direct or from its table's
+/// `style.cell.breakLink`: each target owner cell, and each cell it covers, with a cell style, direct or from its table's
 /// regions, keeps its values, loses its style name and is unlinked from the region styles, so
 /// later edits of those styles leave it alone.
 pub(super) fn cell_break_link(s: &mut Session, p: &Value) -> Result<Value> {
@@ -161,7 +164,7 @@ pub(super) fn table_break_link(s: &mut Session, p: &Value) -> Result<Value> {
     if table(&s.doc()?.doc, &g, TABLE_BREAK)?.style == NO_TABLE_STYLE {
         return Err(bad(TABLE_BREAK, "the table has no table style"));
     }
-    edit_table(s, &g, TABLE_BREAK, |t| {
+    edit_table_styles(s, &g, TABLE_BREAK, |t| {
         t.style = NO_TABLE_STYLE.into();
         Ok(json!({}))
     })
