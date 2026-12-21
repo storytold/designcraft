@@ -624,6 +624,29 @@ mod tests {
         assert!(node(&h, "Row Height", FIELDS).is_focused(), "the field keeps the keyboard");
     }
 
+    /// The keyboard a refused Enter gives back is taken again on the very next pass only: a field that is not drawn
+    /// then (the bar changed mode) does not take the keyboard when it comes back later.
+    #[test]
+    fn a_refused_enter_does_not_take_the_keyboard_back_once_the_field_was_away() {
+        let (app, made) = table_app(3, 2);
+        let mut h = harness(app);
+        let doc = h.state_mut().app.session.active_mut().unwrap();
+        std::sync::Arc::make_mut(&mut doc.doc).settings.vertical_units = designcraft_geom::Unit::Picas;
+        idle(&mut h, 3);
+        let field = node(&h, "Row Height", FIELDS).rect().center();
+        click_at(&mut h, field);
+        event(&mut h, Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+        event(&mut h, Event::Text("abc".into()));
+        event(&mut h, Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        // The pass after Enter shows the Page tool's controls, so the Row Height field is not drawn.
+        h.state_mut().app.session.set_tool("page");
+        idle(&mut h, 3);
+        h.state_mut().app.session.set_tool("type");
+        select(&mut h, &made, [0, 0], [0, 0]);
+        idle(&mut h, 3);
+        assert!(!node(&h, "Row Height", FIELDS).is_focused(), "the field did not take the keyboard on its return");
+    }
+
     #[test]
     fn a_committed_field_is_one_undo_step_and_an_equal_value_is_none() {
         let (app, made) = table_app(3, 2);
