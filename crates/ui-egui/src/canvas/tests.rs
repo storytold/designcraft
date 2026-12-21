@@ -6379,3 +6379,51 @@ fn a_clicked_tables_frame_fits_the_default_text_frame_styles_paragraph_style() {
     assert!(table.cells.iter().all(|c| c.text.paras[0].style == "Big"), "the cells take the frame style's paragraph style");
     assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
 }
+
+/// With the table cursor armed, Enter places a table of the click size: its frame's top left is at the pointer over a
+/// page, and with the pointer away from the canvas at the top-left margin corner of the page in view. The caret goes to
+/// the first cell, as after a click.
+#[test]
+fn enter_places_the_armed_table_cursors_table() {
+    let mut h = new_document();
+    let page = h.state().session.doc().unwrap().doc.spreads[0].pages[0].clone();
+    let at = Point::new(page.bounds().x0 + 100.0, page.bounds().y0 + 150.0);
+    let screen = {
+        let app = h.state();
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+        let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+        xf.to_screen(slot.xf * at)
+    };
+    let enter = |h: &mut Harness<'_, DesignApp>| {
+        for pressed in [true, false] {
+            h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+        }
+        h.run_steps(2);
+    };
+    let newest = |h: &Harness<'_, DesignApp>| {
+        let doc = &h.state().session.doc().unwrap().doc;
+        (doc.spreads[0].items.len(), doc.spreads[0].items.last().map(|it| it.bounds()))
+    };
+    let corner_near = |r: Option<designcraft_geom::Rect>, p: Point| r.is_some_and(|r| (r.x0 - p.x).abs() < 0.5 && (r.y0 - p.y).abs() < 0.5);
+
+    table_cursor::arm(h.state_mut(), json!({"rows": 2, "cols": 2})).unwrap();
+    h.hover_at(screen);
+    h.step();
+    enter(&mut h);
+    let (n, frame) = newest(&h);
+    assert_eq!(n, 1, "Enter makes one table frame");
+    assert!(corner_near(frame, at), "the frame's top left {frame:?} is at the pointer {at:?}");
+    assert!(h.state().ui.table_cursor.is_none(), "placing the table disarms the cursor");
+    let caret = h.state().session.active().unwrap().selection.text.and_then(|t| t.cell).map(|c| (c.row, c.col));
+    assert_eq!(caret, Some((0, 0)), "the caret is in the first cell");
+
+    table_cursor::arm(h.state_mut(), json!({"rows": 2, "cols": 2})).unwrap();
+    h.hover_at(pos2(2.0, 2.0));
+    h.step();
+    enter(&mut h);
+    let (n, frame) = newest(&h);
+    let margin = page.margin_rect();
+    assert_eq!(n, 2, "Enter without the pointer over the canvas makes a table too");
+    assert!(corner_near(frame, Point::new(margin.x0, margin.y0)), "the frame's top left {frame:?} is at the margin corner {margin:?}");
+}
