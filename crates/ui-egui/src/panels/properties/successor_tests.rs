@@ -788,7 +788,7 @@ fn character_panel_edits_each_scale_as_a_percentage_and_the_skew() {
 /// Two fields to a row when the panel has the room, with vertical scale before horizontal; one to a row when not.
 #[test]
 fn character_scale_fields_share_a_row_only_when_the_panel_has_room() {
-    for (width, beside) in [(320.0, true), (200.0, false)] {
+    for (width, beside) in [(260.0, true), (160.0, false)] {
         let mut h = panel_harness_at_width(text_app(), character_panel, width);
         h.run_steps(3);
         let vertical = field_rect(&h, "Vertical Scale");
@@ -798,10 +798,22 @@ fn character_scale_fields_share_a_row_only_when_the_panel_has_room() {
         } else {
             assert!(vertical.bottom() <= horizontal.top(), "{width}: {vertical:?}, {horizontal:?}");
         }
-        // Every field stays inside the panel.
-        for label in ["Font Size", "Leading", "Kerning", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"] {
-            assert!(field_rect(&h, label).right() <= width, "{width}: {label} runs past the panel");
+        // Every field stays inside the panel, and no two overlap.
+        let labels = ["Font Size", "Leading", "Kerning", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"];
+        let rects = labels.map(|label| field_rect(&h, label));
+        for (label, r) in labels.iter().zip(&rects) {
+            assert!(r.left() >= 0.0 && r.right() <= width, "{width}: {label} runs past the panel: {r:?}");
         }
+        for (i, a) in rects.iter().enumerate() {
+            for (j, b) in rects.iter().enumerate().skip(i + 1) {
+                assert!(!a.intersects(*b), "{width}: {} overlaps {}", labels[i], labels[j]);
+            }
+        }
+        // The scale and shift fields sit apart from the size and spacing fields: the gap between the groups is wider
+        // than the one between two rows of a group.
+        let row_gap = if beside { rects[2].top() - rects[0].bottom() } else { rects[1].top() - rects[0].bottom() };
+        let group_gap = vertical.top() - rects[3].bottom();
+        assert!(group_gap > row_gap, "{width}: the groups are {group_gap} apart, rows {row_gap}");
     }
 }
 
@@ -817,6 +829,11 @@ fn character_scale_fields_follow_the_current_text_selection() {
     // The selection's character attributes come from the first selected character.
     let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
     assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
+    // Other text shows its own value.
+    h.state_mut().run("text.select", json!({"story": story.0, "anchor": 2, "focus": 3})).unwrap();
+    h.run_steps(3);
+    let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
+    assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(100.0), "{displayed}");
 
     h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
     h.run_steps(3);
@@ -838,7 +855,7 @@ fn a_character_field_draft_does_not_move_to_other_selected_text() {
     let chars_at = |app: &mut DesignApp, from: usize| {
         select(app, from);
         let chars = text_attrs(app).unwrap()["chars"].clone();
-        (chars["hScale"].as_f64(), chars["size"].as_f64())
+        (chars["hScale"].as_f64(), chars["size"].as_f64(), chars["kerning"].clone())
     };
     let initial = [chars_at(&mut app, 0), chars_at(&mut app, 3)];
     assert_eq!(initial[0], initial[1], "both characters show the same values");
@@ -846,7 +863,7 @@ fn a_character_field_draft_does_not_move_to_other_selected_text() {
     let mut h = panel_harness(app, character_panel);
     h.run_steps(3);
     let undo = undo_steps(h.state());
-    for label in ["Horizontal Scale", "Font Size"] {
+    for label in ["Horizontal Scale", "Font Size", "Kerning"] {
         let at = field_rect(&h, label);
         type_field_draft(&mut h, at, "50");
         h.run_steps(2);
@@ -858,6 +875,22 @@ fn a_character_field_draft_does_not_move_to_other_selected_text() {
         assert_eq!(undo_steps(h.state()), undo, "{label}: the dropped draft made no change");
         select(h.state_mut(), 0);
         h.run_steps(2);
+    }
+}
+
+/// Tab moves through the Character panel's fields in reading order: across each row, then down.
+#[test]
+fn tab_walks_the_character_fields_in_reading_order() {
+    let mut h = panel_harness(text_app(), character_panel);
+    h.run_steps(3);
+    let order = ["Font Size", "Leading", "Kerning", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"];
+    named_field(&h, order[0]).focus();
+    h.run_steps(2);
+    for pair in order.windows(2) {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let focused = h.query_all_by(|n| is_field(n) && n.is_focused()).next().and_then(|n| n.accesskit_node().label());
+        assert_eq!(focused.as_deref(), Some(pair[1]), "Tab from {}", pair[0]);
     }
 }
 
