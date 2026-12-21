@@ -157,11 +157,14 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     vec![composers, options, dialogs, lists, direction]
 }
 
-/// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog.
+/// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog. A UI command's dialog opens
+/// by running it, which gives its refusal back (`select text or a text frame`); an engine command's dialog (Define
+/// Lists…) opens through the menus' activation.
 fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) -> Result<Value, String> {
     match action {
         ParagraphAction::Attrs(attrs) => app.run("type.para", json!({"attrs": attrs})),
         ParagraphAction::Direction(dir) => app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true})),
+        ParagraphAction::Command(id) if crate::menus::ui_label(id).is_some() => app.run(id, json!({})),
         ParagraphAction::Command(id) => {
             crate::menus::activate(app, id, &Value::Null);
             Ok(Value::Null)
@@ -883,13 +886,16 @@ mod framework_tests {
     }
 
     #[test]
-    fn the_paragraph_menus_dialog_rows_follow_the_menus_without_text() {
+    fn the_paragraph_menus_dialog_rows_refuse_without_text() {
         let mut app = document();
         let menu = super::panel_menu(&mut app);
         let row = menu.iter().flatten().find(|e| e.row == "Hyphenation…").expect("the menu has Hyphenation…");
         assert!(!row.enabled, "Hyphenation… has no text to act on");
         let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Hyphenation…"})).expect("a UI command");
         assert!(ran.is_err() && app.ui.dialog.is_none(), "the row is refused: {ran:?}");
+        // A dialog the menus offer without text gives back its refusal.
+        let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Keep Options…"})).expect("a UI command");
+        assert!(ran.is_err() && app.ui.dialog.is_none(), "Keep Options… opens nothing without text: {ran:?}");
     }
 
     #[test]
