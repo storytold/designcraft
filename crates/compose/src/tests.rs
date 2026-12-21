@@ -2081,6 +2081,29 @@ fn optical_kerning_leaves_dash_pairs_alone() {
 }
 
 #[test]
+fn optical_kerning_does_not_overtighten_prose_lines() {
+    use designcraft_doc::Kerning;
+    let line = "Adams, R. K. (2017). The evolution of artificial";
+    for family in ["Source Serif 4", "Source Sans 3"] {
+        let measure = |kerning: Kerning| {
+            let (mut d, sid, _) = doc_with(line, Rect::new(0.0, 0.0, 2000.0, 200.0), ParaAttrs::default());
+            d.story_mut(sid).unwrap().format_chars(0..line.len(), |f| {
+                f.over.font_family = Some(family.into());
+                f.over.size = Some(10.0);
+                f.over.kerning = Some(kerning);
+            });
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let l = &cs.frames[0].lines[0];
+            l.end_x - l.x0
+        };
+        let none_w = measure(Kerning::None);
+        let optical_w = measure(Kerning::Optical);
+        let rel = (optical_w - none_w) / none_w;
+        assert!((-0.02..=0.015).contains(&rel), "{family}: optical {optical_w:.2} vs none {none_w:.2} ({:+.2}%)", rel * 100.0);
+    }
+}
+
+#[test]
 fn hyphen_limit_is_a_hard_constraint() {
     let text = CORPUS.join(" ");
     for limit in [1u32, 2] {

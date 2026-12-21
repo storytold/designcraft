@@ -45,14 +45,14 @@ const DEEP: f64 = 0.247;
 const OPEN_SIDE: f64 = 1.26;
 /// The target white in em for a font whose `n` advances `TARGET_N` em; it grows by
 /// `TARGET_WIDTH` per em of a wider `n`.
-const TARGET: f64 = 0.1045;
+const TARGET: f64 = 0.162;
 const TARGET_N: f64 = 0.55;
-const TARGET_WIDTH: f64 = 0.251;
+const TARGET_WIDTH: f64 = 0.05;
 /// How far a pair moves towards the target: closing an open pair, opening a tight one.
-const CLOSE: f64 = 0.141;
-const OPEN: f64 = 0.289;
+const CLOSE: f64 = 0.27;
+const OPEN: f64 = 0.45;
 /// The extra close-up per em of white the bands hold between `DEPTH` and `DEEP`.
-const DEEP_CLOSE: f64 = 2.0;
+const DEEP_CLOSE: f64 = 0.7;
 /// The ink gap a pair keeps at least, in em.
 const FLOOR: f64 = 0.05;
 /// Tightest and loosest adjustment, in em.
@@ -360,5 +360,15 @@ mod tests {
         }
         // Hyphenated and dashed words still kern on their letters.
         assert!(kernable('A') && kernable('.') && kernable('\u{2019}'));
+    }
+
+    #[test]
+    fn tight_pairs_open_and_moderate_gaps_stay_near_target() {
+        // A tight stem gap (0.13 em, like dense serif lowercase) opens mildly rather than closing.
+        let tight = adjustment(TARGET * 1000.0, 130.0, 130.0, 60.0, 1000.0);
+        assert!(tight > 5.0 && tight < MAX_LOOSEN * 1000.0, "tight: {tight:.2}");
+        // A moderate gap (0.19 em) closes only slightly instead of over-tightening.
+        let moderate = adjustment(TARGET * 1000.0, 190.0, 190.0, 100.0, 1000.0);
+        assert!(moderate < 0.0 && moderate > -15.0, "moderate: {moderate:.2}");
     }
 }
