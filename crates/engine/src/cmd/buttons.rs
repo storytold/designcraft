@@ -134,15 +134,30 @@ pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Op
     if path.is_empty() || std::path::Path::new(path).is_absolute() || !designcraft_doc::is_safe_file_path(path) {
         return path.to_string();
     }
-    // `..` steps are taken here: `document_ref` compares the paths component by component.
+    // `document_ref` compares the paths component by component, so the leading `..` steps are taken
+    // here, against `from_dir`. A `..` after a folder `path` names stays: that folder may be a link,
+    // and the system resolves the step from the link's target.
     let mut full = PathBuf::new();
-    for c in from_dir.join(path).components() {
+    for c in from_dir.components() {
         match c {
             Component::ParentDir => {
                 full.pop();
             }
             Component::CurDir => {}
             c => full.push(c),
+        }
+    }
+    let mut kept = false;
+    for c in std::path::Path::new(path).components() {
+        match c {
+            Component::ParentDir if !kept => {
+                full.pop();
+            }
+            Component::CurDir => {}
+            c => {
+                kept = true;
+                full.push(c);
+            }
         }
     }
     document_ref(&full.to_string_lossy(), to_doc)
@@ -847,6 +862,26 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// A `..` after a folder that is a link steps out of the link's target, not out of the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_rebased_path_through_a_linked_folder_names_the_same_file() {
+        let root = std::env::temp_dir().join(format!("fnd-inter-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["a/docs", "b", "shared/sub"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("shared/x.pdf"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("shared/sub"), root.join("a/docs/link")).unwrap();
+        let original = root.join("a").join("docs/link/../x.pdf");
+        let dest = root.join("b/b.designcraft");
+        let rebased = super::rebase_file_ref("docs/link/../x.pdf", &root.join("a"), Some(&dest.to_string_lossy()));
+        let named = root.join("b").join(&rebased);
+        assert_eq!(named.canonicalize().ok(), original.canonicalize().ok(), "{rebased}");
+        assert!(named.exists(), "{rebased}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn buttons_become_pdf_links() {

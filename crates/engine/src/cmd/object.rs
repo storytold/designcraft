@@ -1464,21 +1464,27 @@ struct CopiedButtons {
     dropped: usize,
 }
 
-/// Where the objects on the clipboard came from. The clipping is a copy of its document, so it keeps that
-/// document's creation time and title; the title tells apart two documents made in the same second. A document
-/// saved under a new name since the copy is still found when it is the one being pasted into. A source no longer
-/// open is treated as another document that was never saved.
 impl CopySource {
     /// Objects copied from `src`, another document saved at `path` (`None`: never saved), into the document saved
     /// at `dst_path`.
     pub(in crate::cmd) fn other(src: &Document, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        Self::other_with_anchors(anchor_names(src), path, dst_path)
+    }
+
+    /// [`CopySource::other`] for a source known by its anchors, id to name.
+    fn other_with_anchors(anchors: HashMap<u64, String>, path: Option<&str>, dst_path: Option<&str>) -> Self {
         CopySource::OtherDocument {
             document: path.map(|p| super::buttons::document_ref(p, dst_path)),
-            anchors: src.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect(),
+            anchors,
             from_dir: path.and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
             to_doc: dst_path.map(str::to_string),
         }
     }
+}
+
+/// The text anchors of `doc`, id to name.
+pub(in crate::cmd) fn anchor_names(doc: &Document) -> HashMap<u64, String> {
+    doc.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect()
 }
 
 /// [`duplicate_from_placed`] for objects from another document, also returning the map from each copied story
@@ -1494,19 +1500,33 @@ pub(super) fn duplicate_from_other_with_story_map(
     duplicate_placed_with_story_map(dst, src, entries, op)
 }
 
-pub(in crate::cmd) fn clip_source(s: &Session, clip: &Document) -> CopySource {
-    let docs: Vec<(usize, &crate::DocState)> = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.created).collect();
-    // The active document first: a file open twice (a copy of it on disk) has two documents that match.
-    let from = docs
-        .iter()
-        .find(|(i, st)| Some(*i) == s.active && st.doc.title == clip.title)
-        .or_else(|| docs.iter().find(|(_, st)| st.doc.title == clip.title))
-        .or_else(|| docs.iter().find(|(i, _)| Some(*i) == s.active))
-        .or_else(|| if docs.len() == 1 { docs.first() } else { None });
+/// Where the objects on the session's clipboard came from. A copy made in this session names its source
+/// document, open, closed or opened again from its file, by the source's file and anchors as they were at the copy. A
+/// clipping from another process is a copy of its document, so it keeps that document's creation time and title,
+/// and an open document with both (the active one first: a file open twice has two) is taken as its source; with
+/// none, it is another document that was never saved.
+pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
+    let unknown = || CopySource::OtherDocument { document: None, anchors: HashMap::new(), from_dir: None, to_doc: None };
+    let Some(clip) = &s.clipboard else { return unknown() };
+    let to_doc = s.active().and_then(|a| a.path.as_deref());
+    if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
+        // The source's file opened again (after a close, or a second time) is a new document with the same file
+        // and creation time.
+        let same =
+            |st: &crate::DocState| st.uid == origin.uid || (origin.path.is_some() && st.path == origin.path && st.doc.created == clip.doc.created);
+        if s.active().is_some_and(same) {
+            return CopySource::SameDocument;
+        }
+        // The clipping's relative paths and anchors are as they were at the copy, even if the source has been saved
+        // elsewhere since.
+        return CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc);
+    }
+    let mut matching = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.doc.created && st.doc.title == clip.doc.title);
+    let from = matching.clone().find(|(i, _)| Some(*i) == s.active).or_else(|| matching.next());
     match from {
-        Some((i, _)) if Some(*i) == s.active => CopySource::SameDocument,
-        Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), s.active().and_then(|a| a.path.as_deref())),
-        None => CopySource::OtherDocument { document: None, anchors: HashMap::new(), from_dir: None, to_doc: None },
+        Some((i, _)) if Some(i) == s.active => CopySource::SameDocument,
+        Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), to_doc),
+        None => unknown(),
     }
 }
 

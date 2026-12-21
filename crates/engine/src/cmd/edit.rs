@@ -313,7 +313,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
             if graphic_cell {
                 return Err(super::bad("edit.paste", "this cell holds a graphic; convert it to a text cell first"));
             }
-            let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &items));
+            let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
             return s.edit(|d, sel| {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
@@ -1045,7 +1045,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
-                let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &clip));
+                let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
@@ -1192,7 +1192,9 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let st = s.doc()?;
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
     let origin = spread.map_or(0.0, paste_origin);
-    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: Arc::new(clip), origin });
+    let clip = Arc::new(clip);
+    s.clip_origin = Some(crate::clipboard::ClipOrigin::new(&clip, st.uid, st.path.clone(), super::object::anchor_names(&st.doc)));
+    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: clip, origin });
     Ok(())
 }
 
@@ -1367,7 +1369,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(clip) => clip,
         Err(question) => return Ok(question),
     };
-    let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s, &clip));
+    let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
     s.edit(|d, sel| {
         let loc = d.find(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         let frame = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(target))?.clone();

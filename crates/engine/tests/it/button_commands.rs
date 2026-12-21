@@ -255,3 +255,118 @@ fn pasting_into_a_document_in_another_folder_keeps_relative_paths_naming_the_sam
     assert_eq!(actions[0]["action"]["document"], "../a/target.designcraft", "{actions}");
     assert_eq!(actions[1]["action"]["path"], "../a/docs/x.pdf", "{actions}");
 }
+
+/// `path` with its `.` and `..` parts worked out, without reading the file system.
+fn lexical(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A file closed after a copy and opened again is a new document, but the same one: a paste into it keeps the
+/// actions on objects that stayed behind.
+#[test]
+fn a_paste_into_its_source_file_opened_again_keeps_actions_on_objects_left_behind() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-reopen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.designcraft").to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (shower, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.close", &json!({})).unwrap();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    // The file open a second time is the same document too.
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let again = s.execute("edit.paste", &json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    for r in [&r, &again] {
+        assert!(r.get("droppedActions").is_none(), "{r}");
+    }
+    let pasted = again["ids"][0].as_u64().unwrap();
+    assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
+}
+
+/// Two documents made in the same second (always, on the web) with different titles: a copy from one that is
+/// closed before the paste is still another document's copy in the other.
+#[test]
+fn a_paste_after_its_source_closed_drops_actions_on_objects_left_behind() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "title": "A"})).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).created = 0;
+    let (shower, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({"pages": 1, "title": "B"})).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).created = 0;
+    s.execute("file.close", &json!({"index": 0})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r}");
+    let pasted = r["ids"][0].as_u64().unwrap();
+    assert!(kinds(&events(&mut s, pasted), "releaseOrTap").is_empty(), "{:?}", events(&mut s, pasted));
+}
+
+#[test]
+fn a_paste_after_its_source_closed_keeps_relative_paths_naming_the_same_files() {
+    let root = std::env::temp_dir().join("fnd-inter-paths-closed");
+    let (from, to) = (root.join("a"), root.join("b"));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.doc_mut().unwrap().path = Some(from.join("a.designcraft").to_string_lossy().into_owned());
+    let b = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "destination", "document": "target.designcraft", "anchorName": "Intro"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "openFile", "path": "docs/x.pdf"})).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.doc_mut().unwrap().path = Some(to.join("b.designcraft").to_string_lossy().into_owned());
+    s.execute("file.close", &json!({"index": 0})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = r["ids"][0].as_u64().unwrap();
+    let actions = button(&mut s, pasted)["events"][0]["actions"].clone();
+    let named = |key: &str, i: usize| lexical(&to.join(actions[i]["action"][key].as_str().unwrap()));
+    assert_eq!(named("document", 0), lexical(&from.join("target.designcraft")), "{actions}");
+    assert_eq!(named("path", 1), lexical(&from.join("docs/x.pdf")), "{actions}");
+}
+
+/// A button press runs on the preview beside the document, so it leaves the IME's marked text to the IME.
+#[test]
+fn button_preview_commands_leave_an_ime_composition_open() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let b = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "lastPage"})).unwrap();
+    let story = s.execute("frame.create", &json!({"rect": [36, 200, 300, 400], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.set_tool("type");
+    s.tool_preedit("Marked", Some(0..6), designcraft_engine::ViewInfo::default()).unwrap();
+    let (revision, steps) = (s.doc().unwrap().revision, undo_depth(&s));
+    for (id, params) in [("button.press", json!({"id": b})), ("button.resetPreview", json!({}))] {
+        s.execute(id, &params).unwrap();
+        assert!(s.tool_composing(), "{id} ended the composition");
+        assert_eq!(s.doc().unwrap().revision, revision, "{id} changed the document");
+    }
+    assert_eq!(undo_depth(&s), steps);
+    s.tool_ime_commit("Committed", designcraft_engine::ViewInfo::default()).unwrap();
+    assert!(!s.tool_composing());
+    let text = s.execute("story.get", &json!({"story": story})).unwrap()["text"].clone();
+    assert_eq!(text, "Committed");
+    assert_eq!(undo_depth(&s), steps + 1, "the commit is one undo step");
+}

@@ -734,7 +734,7 @@ fn draw_action_buttons(app: &DesignApp, ui: &mut Ui, v: &ActionsView, editable: 
                     label = format!("{label} {}", tr(app, "(not in {format})").replace("{format}", short));
                 }
                 if MenuItem::new(label).id_salt(*kind).enabled(editable).show(ui).ran && editable {
-                    edits.push(if *kind == "openFile" { ActionEdit::ChooseFile(None) } else { ActionEdit::Add(kind) });
+                    edits.push(if *kind == "openFile" && PATH_PICKER { ActionEdit::ChooseFile(None) } else { ActionEdit::Add(kind) });
                 }
             }
         });
@@ -940,7 +940,7 @@ fn draw_action_settings(
             {
                 edits.push(ActionEdit::Change(i, B::OpenFile { path: draft.value.clone() }));
             }
-            if action_button_at(ui, s.id("choose"), &tr(app, "Choose…"), None, true) {
+            if PATH_PICKER && action_button_at(ui, s.id("choose"), &tr(app, "Choose…"), None, true) {
                 edits.push(ActionEdit::ChooseFile(Some(i)));
             }
         }
@@ -973,8 +973,15 @@ fn action_button_at(ui: &mut Ui, id: egui::Id, name: &str, painted: Option<&str>
     button.show(ui).clicked() && enabled
 }
 
+/// Whether "Choose…" can give a file's path. The browser's picker gives a file's bytes, not a path an
+/// Open File action can name, so there the path is typed in "File to open".
+const PATH_PICKER: bool = !cfg!(target_arch = "wasm32");
+
+/// The file a new Open File action names when no picker chose one, for the user to replace.
+const SAMPLE_FILE: &str = "file.pdf";
+
 /// The params of `button.addAction` for a new action of `kind` on the chosen event: page 1, the first text anchor,
-/// the first multi-state object and its first state, a URL to complete.
+/// the first multi-state object and its first state, a URL or file path to complete.
 fn add_params(v: &ActionsView, kind: &str) -> Value {
     let mut p = serde_json::Map::new();
     p.insert("event".into(), json!(v.event.id()));
@@ -985,6 +992,9 @@ fn add_params(v: &ActionsView, kind: &str) -> Value {
         }
         "url" => {
             p.insert("url".into(), json!("https://"));
+        }
+        "openFile" => {
+            p.insert("path".into(), json!(SAMPLE_FILE));
         }
         "destination" => {
             if let Some((anchor, _)) = v.anchors.first() {
