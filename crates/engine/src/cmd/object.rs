@@ -1501,7 +1501,7 @@ pub(super) fn duplicate_from_other_with_story_map(
 }
 
 /// Where the objects on the session's clipboard came from. A copy made in this session names its source
-/// document, open or closed: the source's file and anchors as they were at the copy stand in for a closed one. A
+/// document, open, closed or opened again from its file, by the source's file and anchors as they were at the copy. A
 /// clipping from another process is a copy of its document, so it keeps that document's creation time and title,
 /// and an open document with both (the active one first: a file open twice has two) is taken as its source; with
 /// none, it is another document that was never saved.
@@ -1510,10 +1510,13 @@ pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
     let Some(clip) = &s.clipboard else { return unknown() };
     let to_doc = s.active().and_then(|a| a.path.as_deref());
     if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
-        return match s.docs.iter().enumerate().find(|(_, st)| st.uid == origin.uid) {
-            Some((i, _)) if Some(i) == s.active => CopySource::SameDocument,
-            Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), to_doc),
-            None => CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc),
+        // A file closed after the copy and opened again is a new document with the same file and creation time.
+        let reopened = |st: &crate::DocState| origin.path.is_some() && st.path == origin.path && st.doc.created == clip.doc.created;
+        return match s.docs.iter().position(|st| st.uid == origin.uid).or_else(|| s.docs.iter().position(reopened)) {
+            Some(i) if Some(i) == s.active => CopySource::SameDocument,
+            // The clipping's relative paths and anchors are as they were at the copy, even if the source has been
+            // saved elsewhere since.
+            _ => CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc),
         };
     }
     let mut matching = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.doc.created && st.doc.title == clip.doc.title);

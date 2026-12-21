@@ -271,6 +271,31 @@ fn lexical(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
+/// A file closed after a copy and opened again is a new document, but the same one: a paste into it keeps the
+/// actions on objects that stayed behind.
+#[test]
+fn a_paste_into_its_source_file_opened_again_keeps_actions_on_objects_left_behind() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-reopen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.designcraft").to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (shower, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.close", &json!({})).unwrap();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(r.get("droppedActions").is_none(), "{r}");
+    let pasted = r["ids"][0].as_u64().unwrap();
+    assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
+}
+
 /// Two documents made in the same second (always, on the web) with different titles: a copy from one that is
 /// closed before the paste is still another document's copy in the other.
 #[test]
