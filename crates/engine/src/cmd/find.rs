@@ -107,6 +107,48 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// The scopes of a Text, GREP or Glyph search.
+const SCOPES: [&str; 4] = ["document", "story", "selection", "allDocuments"];
+
+/// Refuses a Text, GREP or Glyph request whose params have the wrong type, before the readers
+/// below fall back to a default: a dropped `scope`, `story`, `wholeWord` or `caseSensitive` widens
+/// a Change, and a `change` that isn't text deletes what it finds. Null is absent. Run first by
+/// `find.find`, `find.next` and `find.change` (`change`: also the keys only a Change reads); the
+/// keys a glyph search ignores are not checked.
+fn check_params(p: &Value, cmd: &str, change: bool) -> Result<()> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let glyph = glyph::requested(p);
+    if !glyph {
+        for key in ["grep", "caseSensitive", "wholeWord"] {
+            objects::bool_param(p, key, cmd)?;
+        }
+    }
+    let texts: &[&str] = match (glyph, change) {
+        (false, false) => &["find"],
+        (false, true) => &["find", "change", "charStyle", "paraStyle", "clipboard"],
+        (true, false) => &[],
+        (true, true) => &["clipboard"],
+    };
+    for &key in texts {
+        if let Some(v) = given(key).filter(|v| !v.is_string()) {
+            return Err(bad(cmd, format!("`{key}` is text (a string), not {v}")));
+        }
+    }
+    if change
+        && !glyph
+        && let Some(v) = given("attrs").filter(|v| !v.is_object())
+    {
+        return Err(bad(cmd, format!("`attrs` is an object of character attributes, not {v}")));
+    }
+    if let Some(v) = given("scope").filter(|v| !v.as_str().is_some_and(|s| SCOPES.contains(&s))) {
+        return Err(bad(cmd, format!("`scope` is one of {}, not {v}", SCOPES.join(", "))));
+    }
+    if let Some(v) = given("story").filter(|v| v.as_u64().is_none()) {
+        return Err(bad(cmd, format!("`story` is a story id (a whole number), not {v}")));
+    }
+    Ok(())
+}
+
 /// `caseSensitive` as asked; unsaid, a GREP search minds case and a text search does not.
 fn case_sensitive(p: &Value) -> bool {
     bool_or(p, "caseSensitive", bool_or(p, "grep", false))
@@ -435,6 +477,7 @@ impl Domain {
         if let Some(id) = p.get("story").and_then(Value::as_u64) {
             return Self::Explicit(StoryId(id));
         }
+        // `check_params` lets only the four scopes through.
         match str_param(p, "scope").unwrap_or("document") {
             "story" => Self::Story,
             "selection" => Self::Selection,
@@ -676,6 +719,7 @@ fn cell_targets(sid: StoryId, st: &Story, depth: usize, out: &mut Vec<Target>) {
 const MAX_MATCHES: usize = 10_000;
 
 fn find(s: &mut Session, original: &Value) -> Result<Value> {
+    check_params(original, "find.find", false)?;
     let rewritten = glyph::params(&s.doc()?.doc, original, false)?;
     let p = rewritten.as_ref().unwrap_or(original);
     let re = search(p, &s.doc()?.doc)?;
@@ -905,6 +949,7 @@ fn format_only(p: &Value) -> Result<bool> {
 }
 
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
+    check_params(p, "find.change", true)?;
     // Change All in every document; Change (`found`) acts on the active one's selection.
     let found_only = objects::bool_param(p, "found", "find.change")?.unwrap_or(false);
     if all_documents::requested(p) && !found_only {
@@ -1117,6 +1162,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
+    check_params(p, "find.next", false)?;
     let rewritten = glyph::params(&s.doc()?.doc, p, false)?;
     let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, &s.doc()?.doc)?;
