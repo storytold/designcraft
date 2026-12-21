@@ -43,6 +43,33 @@ fn layer_delete_takes_several_layers_in_one_step() {
     assert_eq!(layer_ids(&s), ids, "one undo brings both layers back");
 }
 
+/// A state on a deleted layer leaves its multi-state object with one state name per child, still
+/// showing the state that was shown.
+#[test]
+fn layer_delete_of_a_state_keeps_the_states_matching_their_objects() {
+    let mut s = new_session();
+    let frame = |s: &mut Session, x: f64| s.execute("frame.create", &json!({"rect": [x, 10, x + 20.0, 30]})).unwrap()["id"].as_u64().unwrap();
+    let kept = layer_ids(&s)[0];
+    let a = frame(&mut s, 10.0);
+    let gone = s.execute("layer.new", &json!({"name": "Gone"})).unwrap()["id"].as_u64().unwrap();
+    let b = frame(&mut s, 40.0);
+    s.execute("layer.activate", &json!({"id": kept})).unwrap();
+    let c = frame(&mut s, 70.0);
+    let group = s.execute("states.create", &json!({"ids": [a, b, c]})).unwrap()["id"].as_u64().unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let index =
+        |doc: &designcraft_doc::Document, id: u64| doc.item(designcraft_doc::ItemId(group)).unwrap().children().iter().position(|k| k.id.0 == id);
+    let shown = index(doc, c).unwrap();
+    s.execute("states.show", &json!({"id": group, "index": shown})).unwrap();
+
+    s.execute("layer.delete", &json!({"ids": [gone]})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let it = doc.item(designcraft_doc::ItemId(group)).unwrap();
+    assert!(index(doc, b).is_none(), "the state on the deleted layer went");
+    assert_eq!(it.states.len(), it.children().len(), "one state name per remaining object");
+    assert_eq!(Some(it.active_state), index(doc, c), "the shown state is still the one that was shown");
+}
+
 /// A list with a special swatch or a non-string entry deletes nothing.
 #[test]
 fn swatch_delete_names_is_all_or_nothing() {

@@ -75,6 +75,14 @@ impl<K: Clone + Eq + Hash> ListSelection<K> {
         self
     }
 
+    /// Forgets the selections of documents `live` no longer lists: closed ones, and old identities of one reloaded.
+    fn retain_docs(&mut self, live: &[DocKey]) {
+        self.kept.retain(|(doc, ..)| live.contains(doc));
+        if self.doc.is_some_and(|doc| !live.contains(&doc)) {
+            *self = Self::default();
+        }
+    }
+
     /// The selection a list binds (`List::selection(Bind::bound(..))`). Call [`Self::settle`] after the list.
     pub fn bound(&mut self) -> &mut Selection<K> {
         &mut self.selection
@@ -207,6 +215,13 @@ pub struct LayerPick {
     pub active: Option<LayerId>,
 }
 
+impl LayerPick {
+    /// Whether picked layer rows still show: neither the object selection nor the active layer changed since the pick.
+    pub fn holds(&self, over: &[u64], active: LayerId) -> bool {
+        self.over == over && self.active.is_none_or(|picked| picked == active)
+    }
+}
+
 impl ListSelections {
     /// The rows of the style panel of `kind`.
     pub fn styles(&mut self, kind: StyleKind) -> &mut ListSelection<StyleRow> {
@@ -219,12 +234,26 @@ impl ListSelections {
         }
     }
 
+    /// Forgets the selections of documents `live` no longer lists.
+    pub fn retain_docs(&mut self, live: &[DocKey]) {
+        for list in [&mut self.paragraph_styles, &mut self.character_styles, &mut self.object_styles, &mut self.cell_styles, &mut self.table_styles] {
+            list.retain_docs(live);
+        }
+        self.swatches.retain_docs(live);
+        self.layers.retain_docs(live);
+        self.layer_picks.retain(|doc, _| live.contains(doc));
+    }
+
     /// `ui.inspect`'s `listSelections`: the rows of `doc` in pick order (style and swatch names, layer ids) that the
-    /// document still has, also while their panel is hidden.
-    pub fn report(&self, doc: Option<(DocKey, &designcraft_doc::Document)>) -> Value {
-        let Some((key, d)) = doc else {
+    /// document still has, also while their panel is hidden. Layer rows count only while their pick holds
+    /// ([`LayerPick::holds`]), as the Layers list shows them.
+    pub fn report(&self, doc: Option<&designcraft_engine::DocState>) -> Value {
+        let Some(st) = doc else {
             return json!({"paragraphStyles": [], "characterStyles": [], "objectStyles": [], "cellStyles": [], "tableStyles": [], "swatches": [], "layers": []});
         };
+        let (key, d) = ((st.uid, st.identity_epoch), &*st.doc);
+        let over: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
+        let picks_hold = self.layer_picks.get(&key).is_none_or(|pick| pick.holds(&over, st.active_layer));
         let styles = |list: &ListSelection<StyleRow>, kind: StyleKind| -> Vec<String> {
             let has = |name: &str| kind.is_builtin(name) || d.styles.has(kind, name);
             list.keys_of(Some(key)).iter().filter_map(StyleRow::style).filter(|name| has(name)).map(str::to_owned).collect()
@@ -236,7 +265,7 @@ impl ListSelections {
             "cellStyles": styles(&self.cell_styles, StyleKind::Cell),
             "tableStyles": styles(&self.table_styles, StyleKind::Table),
             "swatches": self.swatches.keys_of(Some(key)).iter().filter_map(RowKey::swatch).filter(|name| d.swatch(name).is_some()).collect::<Vec<_>>(),
-            "layers": self.layers.keys_of(Some(key)).iter().filter(|id| d.layer(**id).is_some()).map(|id| id.0).collect::<Vec<_>>(),
+            "layers": self.layers.keys_of(Some(key)).iter().filter(|id| picks_hold && d.layer(**id).is_some()).map(|id| id.0).collect::<Vec<_>>(),
         })
     }
 }

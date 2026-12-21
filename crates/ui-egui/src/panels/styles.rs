@@ -1498,7 +1498,7 @@ mod tests {
     fn picked_paragraph_styles(h: &Harness<'_, DesignApp>) -> Vec<String> {
         let app = h.state();
         let st = app.session.active().unwrap();
-        let report = app.ui.lists.report(Some(((st.uid, st.identity_epoch), &*st.doc)));
+        let report = app.ui.lists.report(Some(st));
         report["paragraphStyles"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     }
 
