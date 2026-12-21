@@ -572,6 +572,30 @@ fn a_scaled_down_childs_shadow_fits_in_the_effects_image() {
     assert!(image.union(shadow) == image, "the image takes in the shadow, 30 pt away whichever way it falls: {image:?} {shadow:?}");
 }
 
+/// A group's effects image covers what prints: a hidden object far away in the group doesn't
+/// widen it.
+#[test]
+fn a_hidden_object_in_a_group_does_not_widen_its_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 500, 200, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [a], "on": true, "distance": 8, "size": 6})).unwrap();
+    s.execute("object.group", &json!({"ids": [a, b]})).unwrap();
+    {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        d.item_mut(designcraft_doc::ItemId(b)).unwrap().hidden = true;
+    }
+
+    let d = &s.doc().unwrap().doc;
+    let hidden = d.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the group is one effects image");
+    let image = fx.unwrap().spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
+    assert!(image.y1 < hidden.y0, "the image stops above the hidden object: {image:?} {hidden:?}");
+}
+
 /// An effects image has no widget, so a group holding a button stays as it is and the PDF keeps
 /// the button.
 #[test]

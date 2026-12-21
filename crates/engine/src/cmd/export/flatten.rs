@@ -225,11 +225,13 @@ pub(super) fn threaded_within(d: &designcraft_doc::Document, it: &designcraft_do
 /// The area an image of `it`'s whole appearance covers (spread space): what it and each object a
 /// printing render draws inside it paint, each grown by its stroke, which scales with the object,
 /// and then by its soft effects, which the renderer offsets and blurs in spread space. A group's
-/// own shadow or glow is cast by everything inside it, its objects' effects included.
+/// reach takes in its objects' reach before its own effects grow it, so it can only be too large.
+/// Glyphs that overhang a text frame are not counted.
 fn effects_reach(it: &designcraft_doc::Item) -> designcraft_geom::Rect {
     fn reach(x: &designcraft_doc::Item, parent: designcraft_geom::Affine, depth: usize) -> designcraft_geom::Rect {
         let xf = parent * x.xf;
-        let s = x.stroke.extent();
+        // A group has no stroke of its own; its local bounds would take in states and objects that don't print.
+        let s = if x.is_group() || x.stroke.is_none() { 0.0 } else { x.stroke.extent() };
         let mut r = if x.is_group() { None } else { x.bounds_under(parent) };
         let mut add = |b: designcraft_geom::Rect| r = Some(r.map_or(b, |have| have.union(b)));
         if s > 0.0 {
@@ -241,7 +243,8 @@ fn effects_reach(it: &designcraft_doc::Item) -> designcraft_geom::Rect {
             }
         }
         let o = designcraft_render::effect_outset_through(x, xf) + 2.0;
-        r.unwrap_or_else(|| xf.transform_rect_bbox(x.local_bounds())).inflate(o, o)
+        // A group that prints nothing paints nothing: only its place counts.
+        r.unwrap_or_else(|| xf.transform_rect_bbox(designcraft_geom::Rect::ZERO)).inflate(o, o)
     }
     reach(it, designcraft_geom::Affine::IDENTITY, 0)
 }
