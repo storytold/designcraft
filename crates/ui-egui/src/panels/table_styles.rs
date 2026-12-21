@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use super::styles::framework::{Act, CURRENT, finish, glyph_button, item};
 use crate::DesignApp;
 use crate::dialogs::table_style_forms;
+use crate::panels::table_read;
 use crate::theme::Tokens;
 
 /// The Table Styles panel.
@@ -343,7 +344,14 @@ struct Panel<'a> {
 fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    let (current, found, target_now) = match current(app, kind) {
+    // Both read the table and its owner cells, so they run again only when the document or selection changes.
+    let (current, can_redefine) = table_read::per_state(app, ui.ctx(), ("table-style-current", kind), |app| {
+        let current = current(app, kind);
+        let can_redefine = designcraft_engine::cmd::find_command(kind.redefine()).is_some_and(|c| (c.enabled)(&app.session).is_ok())
+            && current.as_ref().and_then(|(c, _)| c.name()).is_some_and(|n| n != designcraft_doc::NO_TABLE_STYLE);
+        (current, can_redefine)
+    });
+    let (current, found, target_now) = match current {
         Some((c, target)) => (Some(c), overrides(app, ui.ctx(), target), Some(target)),
         None => (None, Overrides::default(), None),
     };
@@ -385,8 +393,6 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let deletable = current_name.clone().filter(|n| !kind.built_in(n));
     // [No table style] (a table whose link was broken) is no style to edit, copy or redefine.
     let editable_current = current_name.clone().filter(|n| kind.editable(n) && n != designcraft_doc::NO_TABLE_STYLE);
-    let can_redefine = designcraft_engine::cmd::find_command(kind.redefine()).is_some_and(|c| (c.enabled)(&app.session).is_ok())
-        && current_name.as_deref().is_some_and(|n| n != designcraft_doc::NO_TABLE_STYLE);
     // Whether Break Link to Style applies, and the style it breaks from: any table style but [No table style]
     // ([Basic Table] too, so its edits stop reaching the table), or the cells' cell style, their own or their
     // region's. Mixed cells have one at least, with no single name.
