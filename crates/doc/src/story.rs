@@ -619,10 +619,17 @@ impl Story {
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
     pub fn delete(&mut self, range: std::ops::Range<usize>) {
+        self.delete_with_returns(range);
+    }
+
+    /// [`Story::delete`], returning the byte offsets (in the text after the deletion, before the
+    /// returns, ascending) where the table fix-up inserted paragraph returns: a merged paragraph
+    /// holding two table anchors is split again before the later one.
+    pub(crate) fn delete_with_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {
-            return;
+            return Vec::new();
         }
         self.points_deleted(a, b);
         let pi = self.para_at(a);
@@ -653,8 +660,9 @@ impl Story {
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
-        self.fix_tables_with(&claims);
+        let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
+        returns
     }
 
     /// Replace a range with text (delete + insert using the format at the start of the range).

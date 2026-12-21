@@ -392,27 +392,27 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     s.edit(|d, sel| {
-        let (piece_len, at, before) = {
+        let (piece_len, at, before, report) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             let before = crate::cmd::edit::anchored_table_ids(st);
-            let (piece_len, moved) = if copy {
+            let (piece_len, moved, report) = if copy {
                 let piece = st.extract(r.clone());
                 let end = st.insert_story(b, &piece);
-                (piece.text.len(), b..end)
+                (piece.text.len(), b..end, None)
             } else {
                 // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
                 // Its tables are inserted again under ids free only in the receiving text.
                 let piece_len = st.slice(r.clone()).len();
-                (piece_len, st.move_text(r.clone(), b))
+                let report = st.move_text_reporting(r.clone(), b);
+                (piece_len, report.range.clone(), Some(report))
             };
             sel.text = Some(TextSel { story: sid, anchor: moved.start, focus: moved.end, frame: Some(frame), cell });
-            (piece_len, moved.start, before)
+            (piece_len, moved.start, before, report)
         };
         if cell.is_none() {
-            if copy {
-                d.adjust_text_ranges(sid, at..at, piece_len);
-            } else {
-                d.move_text_ranges(sid, r, at);
+            match &report {
+                None => d.adjust_text_ranges(sid, at..at, piece_len),
+                Some(m) => d.moved_text_ranges(sid, r, m),
             }
         }
         // Copied and moved tables get ids free in the whole story's tree, not only in the
