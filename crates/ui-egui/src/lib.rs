@@ -295,7 +295,7 @@ pub struct DesignApp {
     injected_events: Vec<egui::Event>,
     /// The batch came from the control channel (private clipboard and provenance).
     injected_private: bool,
-    /// The text of injected batches that no UI pass has seen yet, each with the number of equal
+    /// The text of injected batches that no UI pass (settled or discarded) has seen yet, each with the number of equal
     /// texts that were ahead of it in the input it joined: those are not the batch's. It outlives
     /// its batch: the framework holds what follows a press for the next frame.
     injected_text: Vec<(String, usize)>,

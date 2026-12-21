@@ -4785,6 +4785,32 @@ fn a_space_typed_ahead_of_the_click_is_not_taken_for_the_automation_space() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000} ");
 }
 
+/// A frame's text reaches only its first pass. When that pass is discarded, the automation space
+/// it typed is still delivered: the user's next Space is the input method's.
+#[test]
+fn an_automation_space_typed_in_a_discarded_pass_is_forgotten() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    let mut passes = 0;
+    let mut output = ctx.run_ui(raw, |ui| {
+        passes += 1;
+        if passes == 1 {
+            ui.ctx().request_discard("the pass that typed the space is discarded");
+        }
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    output.textures_delta.clear();
+    assert!(passes > 1, "the first pass was discarded");
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {

@@ -320,7 +320,9 @@ impl DesignApp {
             ctx.request_repaint();
             return;
         }
-        self.injected_text_now = ctx.input(|i| self.injected_text_in(&i.events)).0;
+        // A frame's events reach only its first pass, so what this pass has of the injected text
+        // is delivered now, whether or not the pass is discarded.
+        (self.injected_text_now, self.injected_text) = ctx.input(|i| self.injected_text_in(&i.events));
         crate::control::object_style_witness::begin(&ctx, self.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == crate::object_style_dialog::ID));
         self.settle_live_preview();
         // Input consumers run once, in the live first UI pass, before layout. Hidden logic ticks
@@ -465,8 +467,6 @@ impl DesignApp {
             self.injected_events.clear();
             self.injected_pending.store(false, std::sync::atomic::Ordering::Relaxed);
             self.injected_settled.store(false, std::sync::atomic::Ordering::Relaxed);
-            // What this pass saw of the injected text is delivered; a discarded pass sees it again.
-            self.injected_text = ctx.input(|i| self.injected_text_in(&i.events)).1;
             self.ui_frame_end(&ctx);
         }
         self.perf.frame_ms = now_ms() - t0;
