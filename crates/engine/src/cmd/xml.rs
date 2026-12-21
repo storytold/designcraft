@@ -24,6 +24,14 @@ fn safe_name(n: &str, fallback: &str) -> String {
     if valid_name(n) { n.to_string() } else { fallback.to_string() }
 }
 
+/// The name the XML export writes for a structure node.
+fn written_tag(n: &StructNode) -> String {
+    match n.content {
+        XmlContent::Story { .. } | XmlContent::Item { .. } => safe_name(&n.tag, "Object"),
+        XmlContent::None | XmlContent::Unknown => safe_name(&n.tag, "Element"),
+    }
+}
+
 /// The XML 1.0 (5th ed.) `Name` production, without `:` (no namespaces).
 fn valid_name(n: &str) -> bool {
     let mut c = n.chars();
@@ -157,7 +165,7 @@ fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
     match n.content {
         XmlContent::Story { story } => {
             let Some(st) = d.story(story) else { return };
-            let tag = safe_name(&n.tag, "Object");
+            let tag = written_tag(n);
             let attrs = attrs_xml(&[], &n.attrs);
             let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| safe_name(t, "Paragraph"));
             // Paragraph text with inline tags already escaped.
@@ -184,7 +192,7 @@ fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
         }
         XmlContent::Item { item } => {
             let Some(it) = d.item(item) else { return };
-            let tag = safe_name(&n.tag, "Object");
+            let tag = written_tag(n);
             let generated = match &it.content {
                 Content::Graphic(g) => {
                     let name = d.assets.get(&g.asset).map(|a| a.link.clone().unwrap_or_else(|| a.name.clone())).unwrap_or_default();
@@ -195,7 +203,7 @@ fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
             out.push_str(&format!("{pad}<{tag}{}/>\n", attrs_xml(&generated, &n.attrs)));
         }
         XmlContent::None | XmlContent::Unknown => {
-            let tag = safe_name(&n.tag, "Element");
+            let tag = written_tag(n);
             let attrs = attrs_xml(&[], &n.attrs);
             if n.children.iter().all(|c| c.derived) {
                 out.push_str(&format!("{pad}<{tag}{attrs}/>\n"));
@@ -1065,7 +1073,8 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     // inside it with it (`parse` reads only the root's children), so a later element never fills
     // them. It is matched only by an element holding one of its direct children's tags, or by
     // an empty element when it has no children, so flat text still fills a story inside a
-    // same-named wrapper. (A story whose paragraphs map to those tags reads as the wrapper.)
+    // same-named wrapper. (While the wrapper is untaken, an element whose paragraphs or inline
+    // runs carry those tags reads as it.) Tags are compared as the export writes them.
     struct Slot {
         tag: String,
         story: Option<StoryId>,
@@ -1077,12 +1086,12 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let mut slots = Vec::new();
     for (root, n) in structure.iter().enumerate() {
         if matches!(n.content, XmlContent::None | XmlContent::Unknown) {
-            let inner = n.children.iter().filter(|c| !c.derived).map(|c| c.tag.clone()).collect();
-            slots.push(Slot { tag: n.tag.clone(), story: None, root, used: false, inner });
+            let inner = n.children.iter().filter(|c| !c.derived).map(written_tag).collect();
+            slots.push(Slot { tag: written_tag(n), story: None, root, used: false, inner });
         }
         for leaf in leaves(std::slice::from_ref(n)) {
             if let XmlContent::Story { story } = leaf.content {
-                slots.push(Slot { tag: leaf.tag.clone(), story: Some(story), root, used: false, inner: Vec::new() });
+                slots.push(Slot { tag: written_tag(leaf), story: Some(story), root, used: false, inner: Vec::new() });
             }
         }
     }
