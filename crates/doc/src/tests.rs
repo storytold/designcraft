@@ -1033,3 +1033,15 @@ fn a_table_turned_to_text_keeps_what_its_cells_marks_carry() {
     assert!(st.anchors.iter().any(|a| a.id == anchor && a.name == "Cell anchor"), "{:?}", st.anchors);
     assert!(st.xrefs.iter().any(|x| x.target == anchor), "{:?}", st.xrefs);
 }
+
+/// A device or namespace prefix reaches another host (`\??\UNC\h\s`) or a system device; a drive letter
+/// without a root names a folder the path doesn't. Local paths of every other form stay accepted.
+#[test]
+fn file_paths_that_name_a_host_or_device_are_refused() {
+    for path in [r"\??\UNC\h\s", r"\\?\UNC\h\s", "/??/UNC/h", r"\.\pipe\x", "//./pipe/x", r"\?\C:\x", "C:x.pdf"] {
+        assert!(!is_safe_file_path(path), "{path} is accepted");
+    }
+    for path in ["docs/a.pdf", r"docs\a.pdf", "../a.pdf", "./a.pdf", r"C:\a.pdf", "C:/a.pdf", "/home/a.pdf", r"\home\a.pdf", "/../a.pdf"] {
+        assert!(is_safe_file_path(path), "{path} is refused");
+    }
+}

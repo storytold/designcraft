@@ -214,10 +214,13 @@ impl Session {
                     }
                 }
                 let entries = frame.map(|f| f.entries).unwrap_or_default();
-                let mut live: std::collections::HashMap<u64, crate::History> = self.docs.drain(..).map(|d| (d.uid, d.history)).collect();
+                // The document goes back as it was, but ids the command handed out stay taken.
+                let mut live: std::collections::HashMap<u64, (crate::History, u64)> =
+                    self.docs.drain(..).map(|d| (d.uid, (d.history, d.id_floor.max(d.doc.next_id)))).collect();
                 for d in &mut docs {
-                    if let Some(h) = live.remove(&d.uid) {
+                    if let Some((h, floor)) = live.remove(&d.uid) {
                         d.history = h;
+                        d.id_floor = d.id_floor.max(floor);
                     }
                 }
                 for entry in entries.into_iter().rev() {

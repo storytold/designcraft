@@ -426,8 +426,12 @@ fn action_caption(app: &DesignApp, v: &ActionsView, a: &ButtonAction) -> String 
         B::GoToPage { page, .. } => format!("{label} {}", page + 1),
         B::GoToUrl { url } if !url.is_empty() => format!("{label} {url}"),
         B::GoToDestination { anchor, document, anchor_name, .. } => {
-            let name =
-                if document.is_empty() { v.anchors.iter().find(|(id, _)| id == anchor).map(|(_, n)| n.clone()) } else { Some(anchor_name.clone()) };
+            // A this-document anchor must keep its id and name, as `Document::destination_anchor` resolves it.
+            let name = if document.is_empty() {
+                v.anchors.iter().find(|(id, n)| id == anchor && n == anchor_name).map(|(_, n)| n.clone())
+            } else {
+                Some(anchor_name.clone())
+            };
             match name.filter(|n| !n.is_empty()) {
                 Some(name) => format!("{label} {name}"),
                 None => label,
@@ -512,7 +516,8 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView>
     }
     let anchors = app.session.execute("anchor.list", &json!({})).map(|v| anchor_rows(&v)).unwrap_or_default();
     let documents: Vec<String> = app.session.documents().iter().filter(|d| d.uid != uid).filter_map(|d| d.path.clone()).collect();
-    // A path the export won't write (a network share or URL) is not read either: the row shows a missing target.
+    // A path that could reach another host or a device (a network share, a URL, a device prefix) is not read:
+    // the row shows a missing target.
     let other = selected.and_then(|i| match &rows.get(i)?.action {
         ButtonAction::GoToDestination { document, .. } if !document.is_empty() && designcraft_doc::is_safe_file_path(document) => {
             Some(resolve_path(doc_path.as_deref(), document))
@@ -570,7 +575,7 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView>
             .map(|x| x.reason)
             .or_else(|| (!entry.enabled && (!event.supported(target) || !entry.action.supported(target))).then_some(IssueReason::Unsupported));
         let (marker, suffix) = match reason {
-            Some(IssueReason::Unsupported) => (
+            Some(IssueReason::Unsupported | IssueReason::Placement) => (
                 Some(tr(app, "(not in {format})").replace("{format}", short)),
                 format!(", {}", tr(app, "not in {format}").replace("{format}", short)),
             ),
@@ -590,8 +595,15 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView>
 /// The formats the selected action works in, or why it doesn't run.
 fn support_note(app: &DesignApp, v: &ActionsView, i: usize) -> Option<String> {
     let entry = v.rows.get(i)?;
-    if v.reasons.get(i).copied().flatten() == Some(IssueReason::Broken) {
-        return Some(tr(app, "Its target is missing, so it is skipped."));
+    match v.reasons.get(i).copied().flatten() {
+        Some(IssueReason::Broken) => return Some(tr(app, "Its target is missing, so it is skipped.")),
+        Some(IssueReason::Placement) => {
+            return Some(tr(
+                app,
+                "The button, or an object it shows or hides, is on a parent page or anchored in text, which PDF export leaves out.",
+            ));
+        }
+        _ => {}
     }
     let formats: Vec<String> = TARGETS.iter().filter(|t| v.event.supported(t.0) && entry.action.supported(t.0)).map(|t| tr(app, t.1)).collect();
     Some(if formats.is_empty() {
@@ -860,7 +872,7 @@ fn draw_action_settings(
                     .show(ui);
             } else {
                 let names: Vec<String> = anchors.iter().map(|(_, n)| n.clone()).collect();
-                let current = anchors.iter().position(|(id, n)| if this { id == anchor } else { n == anchor_name }).unwrap_or(usize::MAX);
+                let current = anchors.iter().position(|(id, n)| n == anchor_name && (!this || id == anchor)).unwrap_or(usize::MAX);
                 let missing = (current == usize::MAX).then(|| tr(app, "(missing target)"));
                 if let Some(pick) = select_at(ui, s.id("anchor"), &tr(app, "Anchor"), current, &names, missing)
                     && let Some((id, name)) = anchors.get(pick)

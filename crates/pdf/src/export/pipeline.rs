@@ -285,6 +285,66 @@ fn never_shown_warnings(doc: &Document, sheets: &[Sheet]) -> Vec<String> {
         .collect()
 }
 
+/// The items that start hidden until triggered but that an interactive PDF draws where it can't
+/// hide them, each once: on a parent page an exported page shows, or anchored in text a drawn
+/// frame holds. Show/hide groups are made only for the spreads' own items.
+fn never_hidden<'d>(doc: &'d Document, sheets: &[Sheet]) -> Vec<&'d Item> {
+    let starts_hidden = crate::forms::actions::starts_hidden;
+    let mut drawn: std::collections::HashSet<designcraft_doc::ItemId> = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for sh in sheets {
+        drawn.extend(exported_items(doc, sh.spread).into_iter().map(|(_, it)| it.id));
+        let Some(sp) = doc.spreads.get(sh.spread) else { continue };
+        for (pi, page) in sp.pages.iter().enumerate() {
+            if page.bounds().intersect(sh.trim).area() <= 0.0 {
+                continue;
+            }
+            let mut stack: Vec<&Item> = shown_parent_items(doc, sh.spread, pi).into_iter().map(|(_, it)| &**it).collect();
+            while let Some(it) = stack.pop() {
+                if !item_exported(it) {
+                    continue;
+                }
+                drawn.insert(it.id);
+                if starts_hidden(it) && seen.insert(it.id) {
+                    out.push(it);
+                }
+                stack.extend(it.shown_children().map(|c| &**c));
+            }
+        }
+    }
+    // An anchored item is drawn when a drawn frame shows its story. An anchored text frame shows a
+    // story of its own, so this repeats until a pass finds no more; each pass adds one at least.
+    let anchored = doc.anchored_items();
+    let mut found = true;
+    while found {
+        found = false;
+        for (sid, it) in &anchored {
+            if drawn.contains(&it.id) || !item_exported(it) || !doc.story(*sid).is_some_and(|st| st.frames.iter().any(|f| drawn.contains(f))) {
+                continue;
+            }
+            drawn.insert(it.id);
+            found = true;
+            if starts_hidden(it) && seen.insert(it.id) {
+                out.push(*it);
+            }
+        }
+    }
+    out
+}
+
+/// One warning per item that starts hidden until triggered that an interactive PDF draws visible,
+/// because it is on a parent page or anchored in text.
+fn never_hidden_warnings(doc: &Document, sheets: &[Sheet]) -> Vec<String> {
+    never_hidden(doc, sheets)
+        .into_iter()
+        .map(|it| {
+            let name = if it.name.is_empty() { format!("Object {}", it.id.0) } else { it.name.clone() };
+            format!("\"{name}\" is hidden until triggered, but it is on a parent page or anchored in text, so this PDF shows it")
+        })
+        .collect()
+}
+
 /// The warning for the button actions a PDF without push-button fields leaves out, if any.
 /// `failed`: the PDF was to be interactive, but its fields couldn't be added.
 fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed: bool) -> Option<String> {
@@ -498,6 +558,7 @@ fn export_with_form_fields(
     let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts, interactive);
     if interactive {
         warnings.extend(never_shown_warnings(doc, &sheets));
+        warnings.extend(never_hidden_warnings(doc, &sheets));
     } else {
         warnings.extend(left_out_warning(doc, &sheets, opts, buttons_interactive(opts)));
     }

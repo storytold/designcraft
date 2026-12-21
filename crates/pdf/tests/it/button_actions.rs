@@ -66,3 +66,159 @@ fn button_actions_are_event_actions_in_interactive_pdf_and_a_link_in_pdfx() {
     assert!(x4_text.contains("/Link") && !x4_text.contains("/AA"), "PDF/X-4 keeps a link, no event actions");
     assert!(x4.warnings.iter().any(|w| w.contains("button actions")), "the left-out actions are reported: {:?}", x4.warnings);
 }
+
+/// A button anchored in text that starts hidden, shown by a button on the page, and a button on a
+/// parent page: each either goes into the interactive PDF (the anchored one behind its show/hide
+/// group, the parent one as a field) or the PDF issues list its actions.
+#[test]
+fn an_anchored_hidden_until_triggered_button_is_hidden_or_reported() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ExportTarget, ParaFormat, button_issues};
+    let mut d = Document::new(&NewDocument { pages: 2, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 300.0, 400.0, 500.0), lid, "Host text", ParaFormat::default()).unwrap();
+    let on = |action| ActionEntry { action, enabled: true };
+    let release = |actions| vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }];
+    let (pop, go, back) = (ItemId(d.alloc()), ItemId(d.alloc()), ItemId(d.alloc()));
+
+    let mut it = Item::new(pop, lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 30.0)));
+    it.name = "Pop".into();
+    it.button = Some(Button { events: release(vec![on(ButtonAction::GoToUrl { url: "https://example.com/pop".into() })]) });
+    it.hidden_until_triggered = true;
+    d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 }));
+
+    let mut it = Item::new(go, lid, Shape::Rectangle, shapes::rectangle(Rect::new(72.0, 72.0, 200.0, 120.0)));
+    it.name = "Go".into();
+    it.button = Some(Button { events: release(vec![on(ButtonAction::ShowHide { targets: vec![VisibilityTarget { id: pop, show: true }] })]) });
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let mut it = Item::new(back, lid, Shape::Rectangle, shapes::rectangle(Rect::new(72.0, 600.0, 200.0, 640.0)));
+    it.name = "Back".into();
+    it.button = Some(Button { events: release(vec![on(ButtonAction::GoToFirstPage { zoom: Zoom::Inherit })]) });
+    d.insert_item(SpreadRef::Parent(0), it, None).unwrap();
+    assert!(d.anchored_item(pop).is_some() && d.parents.first().is_some_and(|p| p.items.iter().any(|i| i.id == back)), "the setup places them");
+
+    let (_, text) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
+    let issues = button_issues(&d, ExportTarget::Pdf);
+    let reported = |id: ItemId, kind: &str| issues.iter().any(|i| i.id == id && i.kind == kind);
+    let pop_hidden = text.contains(&format!("dc-show:{pop}"));
+    assert!(pop_hidden || reported(go, "showHide"), "the show/hide of an anchored button is written or reported: {issues:?}");
+    assert!(pop_hidden || reported(pop, "goToUrl"), "the anchored button is in the PDF, hidden, or its actions are reported: {issues:?}");
+    assert!(text.contains("(Back)") || reported(back, "goToFirstPage"), "the parent-page button is in the PDF or reported: {issues:?}");
+}
+
+/// A button that starts hidden but sits where the PDF can't hide it (anchored in text, or on a
+/// parent page) is drawn visible; the export says so even when no action names it.
+#[test]
+fn a_hidden_until_triggered_button_the_pdf_cant_hide_is_reported() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ParaFormat};
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 300.0, 400.0, 500.0), lid, "Host text", ParaFormat::default()).unwrap();
+    let hidden_button = |id, name: &str, r| {
+        let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
+        it.name = name.into();
+        it.button = Some(Button { events: Vec::new() });
+        it.hidden_until_triggered = true;
+        it
+    };
+    let (pop, back) = (ItemId(d.alloc()), ItemId(d.alloc()));
+    let it = hidden_button(pop, "Pop", Rect::new(0.0, 0.0, 60.0, 30.0));
+    d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 }));
+    // On the parent page that page 1 shows (a facing-pages parent has a left and a right page).
+    let (ppi, ppage) = d.shown_parent_pages(SpreadRef::Doc(0), 0).into_iter().last().expect("page 1 shows a parent page");
+    let pb = d.parents[ppi].pages[ppage].bounds();
+    let it = hidden_button(back, "Back", Rect::new(pb.x0 + 72.0, pb.y0 + 600.0, pb.x0 + 200.0, pb.y0 + 640.0));
+    d.insert_item(SpreadRef::Parent(ppi), it, None).unwrap();
+    assert!(d.spreads[0].pages[0].show_parent_items && d.anchored_item(pop).is_some(), "the page shows its parent, and Pop is anchored");
+
+    let (report, _) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
+    let names = |name: &str| report.warnings.iter().any(|w| w.contains(&format!("\"{name}\"")) && w.contains("hidden until triggered"));
+    assert!(names("Pop"), "the anchored button is drawn visible, and the export says so: {:?}", report.warnings);
+    assert!(names("Back"), "so is the parent-page one: {:?}", report.warnings);
+}
+
+/// A Show/Hide with one target gone is skipped whole, as the preview skips it and as the export
+/// warning says.
+#[test]
+fn a_show_hide_with_a_gone_target_is_not_written() {
+    use designcraft_doc::{ExportTarget, IssueReason, button_issues};
+    let with_targets = |gone: bool| {
+        let mut d = document(None);
+        let note = d.spreads[0].items.iter().find(|i| i.name == "Note").unwrap().id;
+        let go = d.spreads[0].items.iter().find(|i| i.name == "Go").unwrap().id;
+        let mut targets = vec![VisibilityTarget { id: note, show: true }];
+        if gone {
+            targets.push(VisibilityTarget { id: ItemId(d.alloc()), show: true });
+        }
+        let actions = vec![ActionEntry::new(ButtonAction::ShowHide { targets })];
+        d.update_placed_items(
+            |it| it.id == go,
+            |it| it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions: actions.clone() }] }),
+        );
+        (d, go)
+    };
+    let interactive = || PdfOptions { media: true, ..PdfOptions::default() };
+    let (whole, _) = with_targets(false);
+    let (part, go) = with_targets(true);
+    let (_, written) = export(&whole, interactive());
+    let (report, skipped) = export(&part, interactive());
+    assert!(written.contains("/SetOCGState"), "with its target there the Show/Hide is written");
+    assert!(!skipped.contains("/SetOCGState"), "with one target gone the Show/Hide is skipped whole, as in the preview");
+    assert!(report.warnings.iter().any(|w| w.contains("\"Note\"")), "Note is then never shown, and the export says so: {:?}", report.warnings);
+    assert!(button_issues(&part, ExportTarget::Pdf).iter().any(|i| i.id == go && i.kind == "showHide" && i.reason == IssueReason::Broken));
+}
+
+/// Next and Previous Page from the last and the first page have no page to go to; the PDF writes
+/// nothing for them, and its issues say so.
+#[test]
+fn a_page_step_past_either_end_is_reported() {
+    use designcraft_doc::{ExportTarget, IssueReason, button_issues};
+    let mut d = document(None);
+    let go = d.spreads[0].items.iter().find(|i| i.name == "Go").unwrap().id;
+    let actions = vec![
+        ActionEntry::new(ButtonAction::GoToPreviousPage { zoom: Zoom::Inherit }),
+        ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }),
+    ];
+    d.update_placed_items(
+        |it| it.id == go,
+        |it| it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions: actions.clone() }] }),
+    );
+    assert_eq!(d.page_of_item(go), Some(0), "Go is on the first of two pages");
+    let broken = |d: &Document| -> Vec<&'static str> {
+        button_issues(d, ExportTarget::Pdf).into_iter().filter(|i| i.id == go && i.reason == IssueReason::Broken).map(|i| i.kind).collect()
+    };
+    assert_eq!(broken(&d), ["goToPreviousPage"], "Previous Page on the first page goes nowhere; Next Page goes to page 2");
+}
+
+/// A PDF file specification `/a/b` names volume `a`, which a viewer may take as a network host: a stored path
+/// with a root but no drive letter is left out and reported, and relative and drive paths are still written.
+#[test]
+fn a_file_path_with_a_root_and_no_drive_is_not_written_as_a_file_specification() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let id = ItemId(d.alloc());
+    let on = |action| ActionEntry { action, enabled: true };
+    let open = |path: &str| on(ButtonAction::OpenFile { path: path.into() });
+    let actions = vec![
+        open("/host/share/x.pdf"),
+        open("\\host\\share\\run.exe"),
+        on(ButtonAction::GoToDestination {
+            anchor: 0,
+            document: "/host/share/doc.designcraft".into(),
+            anchor_name: "Intro".into(),
+            zoom: Zoom::Inherit,
+        }),
+        open("docs/near.pdf"),
+        open("C:\\docs\\far.pdf"),
+    ];
+    let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(72.0, 72.0, 200.0, 120.0)));
+    it.name = "Open".into();
+    it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }] });
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let (_, text) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
+    assert!(!text.contains("(/host"), "a root-absolute path is written as a file specification");
+    assert!(text.contains("(docs/near.pdf)") && text.contains("(/C/docs/far.pdf)"), "relative and drive paths are written");
+    let issues = designcraft_doc::button_issues(&d, designcraft_doc::ExportTarget::Pdf);
+    assert_eq!(issues.iter().map(|i| i.index).collect::<Vec<_>>(), [0, 1, 2], "the paths left out are reported: {issues:?}");
+}

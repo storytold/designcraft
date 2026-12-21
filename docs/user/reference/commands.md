@@ -473,7 +473,7 @@ How to read an entry:
 **Button Action Issues**
 
 ```text
-{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)
+{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken|placement}] — the enabled actions that won't run there: unsupported by the target, broken (what they act on is gone), or placement (PDF: the button, or an object it shows or hides, is on a parent page or anchored in text)
 ```
 
 ### `button.list`
@@ -497,7 +497,7 @@ How to read an entry:
 **Press Button**
 
 ```text
-{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change
+{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap), page?: page index the preview starts on when none is running (default 0)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change
 ```
 
 ### `button.previewState`
@@ -521,7 +521,7 @@ How to read an entry:
 **Reset Button Preview**
 
 ```text
-{} — the button preview goes back to the document's own state
+{page?: page index the preview starts on (default 0)} — the button preview goes back to the document's own state
 ```
 
 ### `button.set`

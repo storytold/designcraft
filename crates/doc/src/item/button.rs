@@ -307,7 +307,9 @@ impl ButtonAction {
         }
     }
 
-    /// Whether `target` carries this action kind in this build.
+    /// Whether `target` carries this action kind in this build. A PDF carries a file path only as a
+    /// file specification ([`crate::pdf_file_path`]); an Open File with no path chosen yet stands for
+    /// its kind.
     pub fn supported(&self, target: ExportTarget) -> bool {
         use ExportTarget::{Epub, EpubFixed, Html, Pdf, Preview};
         match self {
@@ -318,14 +320,14 @@ impl ButtonAction {
             | ButtonAction::GoToPreviousPage { .. }
             | ButtonAction::GoToUrl { .. } => matches!(target, Pdf | Preview),
             ButtonAction::GoToDestination { document, .. } if document.is_empty() => matches!(target, Pdf | Preview),
-            ButtonAction::GoToDestination { .. } => matches!(target, Pdf),
+            ButtonAction::GoToDestination { document, .. } => matches!(target, Pdf) && crate::pdf_file_path(document).is_some(),
             ButtonAction::ShowHide { .. } => matches!(target, Pdf | Preview),
             // PDF output of states comes with multi-state objects as PDF layers (EXP-P11).
             ButtonAction::GoToState { .. } | ButtonAction::GoToNextState { .. } | ButtonAction::GoToPreviousState { .. } => {
                 matches!(target, Preview)
             }
             ButtonAction::GoToPreviousView | ButtonAction::GoToNextView => matches!(target, Pdf | Preview),
-            ButtonAction::OpenFile { .. } => matches!(target, Pdf),
+            ButtonAction::OpenFile { path } => matches!(target, Pdf) && (path.is_empty() || crate::pdf_file_path(path).is_some()),
             ButtonAction::ViewZoom { view } => match target {
                 Pdf => true,
                 Preview => view.is_zoom(),
@@ -439,11 +441,16 @@ pub enum ExportTarget {
 pub enum IssueReason {
     /// Its event or kind is not carried by the target.
     Unsupported,
-    /// Its target is gone: a page past the last, a Show/Hide object (or no longer a button or form
+    /// Its target is gone: a page past the last (also the page after the last or before the first
+    /// for Next and Previous Page on a button on that page), a Show/Hide object (or no longer a button or form
     /// field), a state object (or no longer multi-state, or the state index past its count), a
-    /// text anchor, or another document named by a path that is not a relative or local one
-    /// ([`crate::is_safe_file_path`]).
+    /// text anchor (or one that no longer has the name the action was made with, see
+    /// [`Document::destination_anchor`]), or another document named by a path that is not a
+    /// relative or local one ([`crate::is_safe_file_path`]).
     Broken,
+    /// PDF only: its button, or an object it shows or hides, is on a parent page or anchored in
+    /// text. The PDF gives such items no widget, link or show/hide group.
+    Placement,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -487,12 +494,23 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         })
         .collect();
     buttons.sort_by_key(|(page, _)| *page);
-    // Anchors resolve to a page only in top-level stories.
-    let anchors: HashSet<u64> = doc.stories.values().flat_map(|st| st.anchors.iter().map(|a| a.id)).collect();
-    let broken = |a: &ButtonAction| match a {
+    let mut unplaced: HashSet<ItemId> = HashSet::new();
+    if target == ExportTarget::Pdf {
+        unplaced.extend(owners.keys());
+        for it in doc.parents.iter().flat_map(|sp| &sp.items) {
+            it.walk(&mut |i| {
+                unplaced.insert(i.id);
+            });
+        }
+    }
+    let left_out = |it: &Item, a: &ButtonAction| {
+        unplaced.contains(&it.id) || matches!(a, ButtonAction::ShowHide { targets } if targets.iter().any(|t| unplaced.contains(&t.id)))
+    };
+    // `page`: the button's own page (`usize::MAX` for none), which Next and Previous Page count from.
+    let broken = |page: usize, a: &ButtonAction| match a {
         ButtonAction::GoToDestination { anchor, document, anchor_name, .. } => {
             if document.is_empty() {
-                !anchors.contains(anchor)
+                doc.destination_anchor(*anchor, anchor_name).is_none()
             } else {
                 // A path the export won't write (a network share or URL) is left out of it.
                 anchor_name.is_empty() || !crate::is_safe_file_path(document)
@@ -501,6 +519,8 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         // A target that stopped being a button or form field is gone for every target, as for authoring.
         ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.get(&t.id).is_some_and(|it| it.is_visibility_target())),
         ButtonAction::GoToPage { page, .. } => *page >= doc.page_count(),
+        ButtonAction::GoToNextPage { .. } => page != usize::MAX && page.saturating_add(1) >= doc.page_count(),
+        ButtonAction::GoToPreviousPage { .. } => page == 0,
         ButtonAction::GoToState { object, state } => by_id.get(object).is_none_or(|o| *state >= o.states.len()),
         ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. } => {
             by_id.get(object).is_none_or(|o| o.states.is_empty())
@@ -508,14 +528,16 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         _ => false,
     };
     let mut out = Vec::new();
-    for (_, it) in buttons {
+    for (page, it) in buttons {
         let Some(b) = &it.button else { continue };
         for e in &b.events {
             for (index, a) in e.actions.iter().enumerate().filter(|(_, a)| a.enabled) {
-                let reason = if broken(&a.action) {
+                let reason = if broken(page, &a.action) {
                     IssueReason::Broken
                 } else if !e.event.supported(target) || !a.action.supported(target) {
                     IssueReason::Unsupported
+                } else if left_out(it, &a.action) {
+                    IssueReason::Placement
                 } else {
                     continue;
                 };
@@ -534,6 +556,13 @@ impl Item {
 }
 
 impl Document {
+    /// The text anchor a Go To Destination in this document goes to: anchor `id`, while it still
+    /// has the name `name` the action was made with. A deleted anchor's id goes to the next anchor
+    /// made in its story, so the id alone could name that other anchor.
+    pub fn destination_anchor(&self, id: u64, name: &str) -> Option<&crate::TextAnchor> {
+        self.anchor(id).filter(|a| a.name == name)
+    }
+
     /// The page item `id` sits on: its own, or for an item anchored in text, the page of its
     /// story's first frame. None on parent pages and the pasteboard.
     pub fn page_of_placed_item(&self, id: ItemId) -> Option<usize> {

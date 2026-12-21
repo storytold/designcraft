@@ -168,6 +168,65 @@ fn a_stored_destination_on_a_network_share_is_broken_and_never_read() {
     assert!(s.execute("anchor.list", &json!({"path": share})).is_err(), "the share's anchors are not read");
 }
 
+/// A deleted anchor's id can go to the next anchor made in its story; the destination named the
+/// deleted one, so it stays broken instead of jumping to the newcomer.
+#[test]
+fn a_destination_stays_broken_after_a_new_anchor_takes_the_deleted_ones_place() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let tf = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Intro and more"})).unwrap();
+    let select = |s: &mut Session, from: usize, to: usize| {
+        s.execute("text.select", &json!({"story": tf["story"].clone(), "anchor": from, "focus": to})).unwrap();
+    };
+    select(&mut s, 0, 0);
+    let intro = s.execute("anchor.create", &json!({"name": "Intro"})).unwrap()["id"].clone();
+    let b = frame(&mut s, 450.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "anchor": intro})).unwrap();
+    let broken = |s: &mut Session| -> bool {
+        let r = s.execute("button.issues", &json!({})).unwrap();
+        r.as_array().unwrap().iter().any(|i| i["id"] == b && i["reason"] == "broken" && i["action"] == "goToDestination")
+    };
+    assert!(!broken(&mut s), "the anchor is there");
+
+    // Delete the anchor's mark, then make another anchor in the same story.
+    select(&mut s, 0, designcraft_doc::ANCHOR_MARK.len_utf8());
+    s.execute("text.delete", &json!({})).unwrap();
+    assert!(broken(&mut s), "the anchor is gone");
+    select(&mut s, 5, 5);
+    let unrelated = s.execute("anchor.create", &json!({"name": "Unrelated"})).unwrap()["id"].clone();
+    assert_eq!(unrelated, intro, "the new anchor takes the deleted one's id (what this test is about)");
+
+    assert!(broken(&mut s), "the action named Intro, so it stays broken");
+    let press = s.execute("button.press", &json!({"id": b})).unwrap().to_string();
+    assert!(press.contains("skipped") && !press.contains("goToPage"), "the preview doesn't jump to the new anchor: {press}");
+}
+
+#[test]
+fn a_zoom_edit_that_resends_a_broken_destination_keeps_it_broken() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let tf = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Intro and more"})).unwrap();
+    let select = |s: &mut Session, from: usize, to: usize| {
+        s.execute("text.select", &json!({"story": tf["story"].clone(), "anchor": from, "focus": to})).unwrap();
+    };
+    select(&mut s, 0, 0);
+    let intro = s.execute("anchor.create", &json!({"name": "Intro"})).unwrap()["id"].clone();
+    let b = frame(&mut s, 450.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "anchor": intro})).unwrap();
+    select(&mut s, 0, designcraft_doc::ANCHOR_MARK.len_utf8());
+    s.execute("text.delete", &json!({})).unwrap();
+    select(&mut s, 5, 5);
+    let unrelated = s.execute("anchor.create", &json!({"name": "Unrelated"})).unwrap()["id"].clone();
+    assert_eq!(unrelated, intro, "the new anchor takes the deleted one's id (what this test is about)");
+
+    // The panel's zoom row sends the whole stored action with the new zoom.
+    let resend = json!({"ids": [b], "index": 0, "action": "destination", "anchor": intro, "document": "", "anchorName": "Intro", "zoom": "fitPage"});
+    s.execute("button.editAction", &resend).unwrap();
+    let issues = s.execute("button.issues", &json!({})).unwrap();
+    let broken = issues.as_array().unwrap().iter().any(|i| i["id"] == b && i["reason"] == "broken" && i["action"] == "goToDestination");
+    assert!(broken, "resending the stored anchor doesn't point the action at the new anchor: {issues}");
+}
+
 #[test]
 fn hostile_action_params_are_errors_that_leave_the_document_alone() {
     let mut s = Session::new();
@@ -346,6 +405,92 @@ fn a_paste_after_a_revert_drops_actions_on_objects_left_behind() {
     assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r}");
 }
 
+/// Undo takes objects away but not their ids: an object made after the undo never gets the id of one a copy still
+/// names, so the pasted action can't act on it.
+#[test]
+fn a_paste_after_undo_gave_a_target_id_to_a_new_object_does_not_target_it() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let target = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    let shower = frame(&mut s, 200.0);
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": false}]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    while undo_depth(&s) > 0 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+
+    let new = frame(&mut s, 300.0);
+    s.execute("button.set", &json!({"ids": [new], "action": "nextPage"})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = r["ids"][0].as_u64().unwrap();
+    let actions = button(&mut s, pasted)["events"][0]["actions"].clone();
+    let targets: Vec<u64> = actions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a["action"]["targets"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t["id"].as_u64())
+        .collect();
+    assert!(!targets.contains(&new), "the paste acts on {new}, made after the undo: {actions}");
+}
+
+/// The same for a cross-reference: a text anchor made after an undo never takes the id of one a copied
+/// cross-reference names.
+#[test]
+fn a_cross_reference_pasted_after_undo_does_not_find_an_anchor_made_after_it() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let text_frame = |s: &mut Session, y: f64, text: &str| {
+        let r = s.execute("frame.create", &json!({"rect": [36.0, y, 300.0, y + 60.0], "content": "text", "text": text})).unwrap();
+        (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap())
+    };
+    let anchor_at_start = |s: &mut Session, story: u64, name: &str| {
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("anchor.create", &json!({"name": name})).unwrap();
+        let anchors = s.execute("anchor.list", &json!({})).unwrap();
+        anchors.as_array().unwrap().iter().find(|a| a["name"] == name).unwrap()["id"].as_u64().unwrap()
+    };
+    let (_, destination) = text_frame(&mut s, 36.0, "Destination paragraph");
+    let first = anchor_at_start(&mut s, destination, "first");
+    let (referrer, story) = text_frame(&mut s, 120.0, "See ");
+    s.execute("text.select", &json!({"story": story, "anchor": 4, "focus": 4})).unwrap();
+    s.execute("xref.insert", &json!({"anchor": first})).unwrap();
+    s.execute("selection.set", &json!({"ids": [referrer]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    while undo_depth(&s) > 0 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+
+    let (_, unrelated) = text_frame(&mut s, 36.0, "Unrelated paragraph");
+    let later = anchor_at_start(&mut s, unrelated, "later");
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let pasted = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["ids"][0].as_u64().unwrap())).and_then(|i| i.text_frame()).unwrap().story.0;
+    let xrefs = s.execute("xref.list", &json!({})).unwrap();
+    let pasted_xref = xrefs.as_array().unwrap().iter().find(|x| x["story"] == pasted).cloned().unwrap();
+    assert_ne!(pasted_xref["target"].as_u64(), Some(later), "the pasted cross-reference finds the anchor made after the undo: {pasted_xref}");
+}
+
+/// A file saved after an undo keeps the ids the undo put aside taken, so the file opened again doesn't give them
+/// to new objects either.
+#[test]
+fn a_file_saved_after_undo_does_not_reuse_the_ids_undo_put_aside() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-undo-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("u.designcraft").to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let undone = frame(&mut s, 72.0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let new = frame(&mut s, 200.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(new > undone, "the reopened file gives {new} to a new object; undo put aside {undone}");
+}
+
 /// A clipboard manager may take the clipboard over, so a copy comes back as the private flavour: pasted into the
 /// document it came from, it keeps its actions on objects left behind.
 #[test]
@@ -464,4 +609,166 @@ fn button_preview_commands_leave_an_ime_composition_open() {
     let text = s.execute("story.get", &json!({"story": story})).unwrap()["text"].clone();
     assert_eq!(text, "Committed");
     assert_eq!(undo_depth(&s), steps + 1, "the commit is one undo step");
+}
+
+/// What the actions of `it`'s button name, in order: Show/Hide targets, state objects and destination anchors.
+fn named_by(it: &designcraft_doc::Item) -> Vec<u64> {
+    use designcraft_doc::ButtonAction;
+    let actions = it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions);
+    actions
+        .flat_map(|a| match &a.action {
+            ButtonAction::ShowHide { targets } => targets.iter().map(|t| t.id.0).collect(),
+            ButtonAction::GoToState { object, .. } => vec![object.0],
+            ButtonAction::GoToDestination { anchor, .. } => vec![*anchor],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// Duplicate Layer gives every copy ids of its own, so a copied button acts on the copies of the objects and text
+/// anchor it names (anchored ones included), and the original keeps its own.
+#[test]
+fn duplicate_layer_points_copied_actions_at_the_copied_targets() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let layer = s.doc().unwrap().active_layer;
+    let parts = [frame(&mut s, 72.0), frame(&mut s, 144.0)];
+    let m = s.execute("states.create", &json!({"ids": parts})).unwrap()["id"].as_u64().unwrap();
+    let b = frame(&mut s, 300.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "firstPage"})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Host"})).unwrap();
+    s.execute("text.select", &json!({"story": host["story"], "anchor": 4, "focus": 4})).unwrap();
+    let anchor = s.execute("anchor.create", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap();
+    let c = frame(&mut s, 400.0);
+    s.execute("anchored.insert", &json!({"ids": [c], "story": host["story"], "pos": 0})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [c], "action": "showHide", "targets": [{"id": b, "show": true}]})).unwrap();
+    let a = frame(&mut s, 500.0);
+    let targets = json!([{"id": b, "show": false}, {"id": c, "show": true}]);
+    s.execute("button.addAction", &json!({"ids": [a], "action": "showHide", "targets": targets})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [a], "action": "state", "object": m, "state": 1})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [a], "action": "destination", "anchor": anchor})).unwrap();
+
+    let copy_layer = s.execute("layer.duplicate", &json!({"id": layer.0})).unwrap()["id"].as_u64().unwrap();
+    let d = &s.doc().unwrap().doc;
+    let item = |id: u64| d.placed_items().into_iter().find(|i| i.id.0 == id).unwrap();
+    let copies: Vec<&designcraft_doc::Item> = d.placed_items().into_iter().filter(|i| i.layer.0 == copy_layer).collect();
+    let only = |pick: &dyn Fn(&designcraft_doc::Item) -> bool| -> &designcraft_doc::Item {
+        let found: Vec<_> = copies.iter().copied().filter(|i| pick(i)).collect();
+        assert_eq!(found.len(), 1, "one copy matches");
+        found[0]
+    };
+    let m_copy = only(&|i| !i.states.is_empty()).id.0;
+    let b_copy = only(&|i| i.button.is_some() && named_by(i).is_empty()).id.0;
+    let c_copy = only(&|i| i.button.is_some() && named_by(i).len() == 1);
+    let a_copy = only(&|i| named_by(i).len() == 4);
+    let host_copy = only(&|i| i.text_frame().is_some()).text_frame().unwrap().story;
+    let anchor_copy = d.story(host_copy).unwrap().anchors[0].id;
+    assert!(![m, b, c, anchor].iter().any(|old| [m_copy, b_copy, c_copy.id.0, anchor_copy].contains(old)), "the copies have ids of their own");
+
+    assert_eq!(named_by(a_copy), [b_copy, c_copy.id.0, m_copy, anchor_copy], "the copy acts on the copies");
+    assert_eq!(named_by(c_copy), [b_copy], "so does the copy of the button anchored in text");
+    assert_eq!(named_by(item(a)), [b, c, m, anchor], "the original keeps its targets");
+    assert_eq!(named_by(item(c)), [b]);
+}
+
+/// Each record of a data merge gets its own copies of the template, so a copied button acts on its own record's
+/// copies.
+#[test]
+fn data_merge_points_each_records_actions_at_its_own_copies() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    let b = frame(&mut s, 300.0);
+    s.execute("button.set", &json!({"ids": [b], "action": "firstPage"})).unwrap();
+    let a = frame(&mut s, 400.0);
+    s.execute("button.addAction", &json!({"ids": [a], "action": "showHide", "targets": [{"id": b, "show": false}]})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 200, 300, 260], "content": "text", "text": ""})).unwrap();
+    s.execute("data.source.select", &json!({"bytes": "TmFtZQpBZGEKR3JhY2UK", "name": "people.csv"})).unwrap();
+    s.execute("data.placeholder.add", &json!({"field": "Name"})).unwrap();
+    let merged = s.execute("data.merge", &json!({})).unwrap();
+    assert_eq!(merged["records"], 2);
+
+    let d = &s.doc().unwrap().doc;
+    let buttons: Vec<&designcraft_doc::Item> = d.placed_items().into_iter().filter(|i| i.button.is_some()).collect();
+    let on_page = |pick: &dyn Fn(&designcraft_doc::Item) -> bool, page: usize| {
+        let found: Vec<u64> = buttons.iter().filter(|i| pick(i) && d.page_of_placed_item(i.id) == Some(page)).map(|i| i.id.0).collect();
+        assert_eq!(found.len(), 1, "one per record");
+        found[0]
+    };
+    for page in 0..2 {
+        let shower = on_page(&|i| !named_by(i).is_empty(), page);
+        let target = on_page(&|i| named_by(i).is_empty(), page);
+        let item = d.placed_items().into_iter().find(|i| i.id.0 == shower).unwrap();
+        assert_eq!(named_by(item), [target], "record {page} acts on its own copy");
+    }
+}
+
+/// An edit checks what it gives and keeps the rest as stored: a destination whose anchor is gone and a state action
+/// whose object is gone still take a new zoom or loop setting.
+#[test]
+fn an_action_whose_target_is_gone_can_still_be_edited() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Host"})).unwrap();
+    s.execute("text.select", &json!({"story": host["story"], "anchor": 4, "focus": 4})).unwrap();
+    let anchor = s.execute("anchor.create", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap();
+    let parts = [frame(&mut s, 72.0), frame(&mut s, 144.0)];
+    let m = s.execute("states.create", &json!({"ids": parts})).unwrap()["id"].as_u64().unwrap();
+    let b = frame(&mut s, 400.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "anchor": anchor})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "nextState", "object": m})).unwrap();
+    s.execute("edit.clear", &json!({"ids": [host["id"], m]})).unwrap();
+    let issues = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
+    assert_eq!(issues.as_array().unwrap().iter().filter(|i| i["reason"] == "broken").count(), 2, "{issues}");
+
+    s.execute("button.editAction", &json!({"id": b, "index": 0, "zoom": "fitPage"})).unwrap();
+    s.execute("button.editAction", &json!({"id": b, "index": 1, "wrap": true})).unwrap();
+    let actions = button(&mut s, b)["events"][0]["actions"].clone();
+    assert_eq!((actions[0]["action"]["anchor"].as_u64(), &actions[0]["action"]["zoom"]), (Some(anchor), &json!("fitPage")), "{actions}");
+    assert_eq!((actions[1]["action"]["object"].as_u64(), &actions[1]["action"]["wrap"]), (Some(m), &json!(true)), "{actions}");
+    // The stored anchor resent unchanged is no change; another anchor that doesn't exist is refused.
+    s.execute("button.editAction", &json!({"id": b, "index": 0, "anchor": anchor, "zoom": "fitWidth"})).unwrap();
+    assert!(s.execute("button.editAction", &json!({"id": b, "index": 0, "anchor": anchor + 7})).is_err(), "a given anchor is checked");
+}
+
+/// Buttons that show and hide each other hold one list together, each without itself, and edit it as one.
+#[test]
+fn buttons_that_name_each_other_edit_their_shared_list_together() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (a, b, c) = (frame(&mut s, 72.0), frame(&mut s, 200.0), frame(&mut s, 300.0));
+    s.execute("button.set", &json!({"ids": [a, b, c], "action": "firstPage"})).unwrap();
+    let targets = json!([{"id": a, "show": false}, {"id": c, "show": true}, {"id": b, "show": false}]);
+    s.execute("button.addAction", &json!({"ids": [a, b], "action": "showHide", "targets": targets})).unwrap();
+    let shows = |s: &mut Session, id: u64| -> Vec<u64> {
+        let actions = button(s, id)["events"][0]["actions"].clone();
+        let show = actions.as_array().unwrap().iter().find(|e| e["action"]["kind"] == "showHide").unwrap()["action"]["targets"].clone();
+        show.as_array().unwrap().iter().map(|t| t["id"].as_u64().unwrap()).collect()
+    };
+    assert_eq!((shows(&mut s, a), shows(&mut s, b)), (vec![c, b], vec![a, c]), "each leaves itself out");
+
+    s.execute("button.editAction", &json!({"ids": [a, b], "index": 1, "enabled": false})).unwrap();
+    s.execute("button.moveAction", &json!({"ids": [a, b], "from": 1, "to": 0})).unwrap();
+    assert_eq!((shows(&mut s, a), shows(&mut s, b)), (vec![c, b], vec![a, c]), "the edits keep each button's own targets");
+    for id in [a, b] {
+        assert_eq!(events(&mut s, id)[0].1, [("showHide".to_string(), false), ("goToFirstPage".to_string(), true)]);
+    }
+    s.execute("button.removeAction", &json!({"ids": [a, b], "index": 0})).unwrap();
+    assert_eq!(kinds(&events(&mut s, a), "releaseOrTap"), ["goToFirstPage"]);
+    assert_eq!(kinds(&events(&mut s, b), "releaseOrTap"), ["goToFirstPage"]);
+
+    // Lists that differ by more than the button itself are still refused.
+    s.execute("button.addAction", &json!({"ids": [a], "action": "showHide", "targets": [{"id": c}]})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "showHide", "targets": [{"id": a}]})).unwrap();
+    assert!(s.execute("button.removeAction", &json!({"ids": [a, b], "index": 1})).is_err());
+}
+
+/// Buttons on parent pages are listed with the others.
+#[test]
+fn the_button_list_holds_buttons_on_parent_pages() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let on_parent =
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [10, 50, 30, 70]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("button.set", &json!({"ids": [on_parent], "action": "nextPage"})).unwrap();
+    assert_eq!(kinds(&events(&mut s, on_parent), "releaseOrTap"), ["goToNextPage"]);
 }
