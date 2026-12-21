@@ -298,7 +298,9 @@ impl Styles {
     /// no region styles (no cell can change region) or a cell already holds a mark.
     fn mark_region_cells(&self, t: &mut Table) -> Option<RegionMarks> {
         let ts = self.table_style_of(t);
-        let any_region = [&ts.body, &ts.header, &ts.footer, &ts.left_column, &ts.right_column].into_iter().any(|r| r.as_deref().is_some_and(|n| n != NO_CELL_STYLE));
+        let any_region = [&ts.body, &ts.header, &ts.footer, &ts.left_column, &ts.right_column]
+            .into_iter()
+            .any(|r| r.as_deref().is_some_and(|n| n != NO_CELL_STYLE));
         if !any_region || t.cells.iter().any(|c| c.style.starts_with(REGION_MARK)) {
             return None;
         }

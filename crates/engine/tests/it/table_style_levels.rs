@@ -278,7 +278,12 @@ fn converted_rows_take_the_region_style_of_their_new_region() {
         let (r, c) = case.moved_to;
         let found = s.execute("table.styleOverrides", &json!({"table": table, "row": r, "col": c})).unwrap();
         let cells = &found["cells"];
-        assert_eq!((cells["region"].as_str(), cells["style"].as_str()), (Some(case.region), Some(case.region)), "{}: the moved cell takes its new region", case.name);
+        assert_eq!(
+            (cells["region"].as_str(), cells["style"].as_str()),
+            (Some(case.region), Some(case.region)),
+            "{}: the moved cell takes its new region",
+            case.name
+        );
         let region_fill = if case.region == "Head" { "[Paper]" } else { "[Black]" };
         assert_eq!(cell(&s, sid, table, r, c).fill, region_fill, "{}: with the region's fill", case.name);
         let (dr, dc) = case.direct_to;
