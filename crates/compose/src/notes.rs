@@ -26,6 +26,7 @@ use crate::shape::{Glyph, SubstCtx};
 use crate::{ComposeOptions, ComposedStory, Deco, FrameSpec, PlacedNote};
 
 /// A footnote assigned to a column.
+#[derive(Clone)]
 pub(crate) struct Placed {
     k: usize,
     fi: usize,
@@ -98,6 +99,21 @@ impl Notes {
             key: None,
             placed: Vec::new(),
             cache: HashMap::new(),
+            notes: story.notes.clone(),
+            span: doc.footnote_options.span_columns,
+            floor: HashMap::new(),
+        }
+    }
+
+    pub fn seeded(&self, doc: &Document, story: &Story, refs: Arc<[usize]>, note_snap: (u32, Option<usize>, usize), from_fi: usize) -> Notes {
+        let (num, key, placed_len) = note_snap;
+        Notes {
+            numbers: self.numbers.clone(),
+            refs,
+            num,
+            key,
+            placed: self.placed[..placed_len.min(self.placed.len())].iter().filter(|p| p.fi >= from_fi).cloned().collect(),
+            cache: if story.notes.is_empty() { HashMap::new() } else { self.cache.clone() },
             notes: story.notes.clone(),
             span: doc.footnote_options.span_columns,
             floor: HashMap::new(),

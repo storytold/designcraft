@@ -1465,7 +1465,7 @@ fn center_aligned_grid_scores_against_unquantized_usable_bottom() {
 #[test]
 fn wrap_vj_budget_cap_falls_back_to_legacy_alignment_for_remaining_frames() {
     use designcraft_doc::{StartParagraph, VerticalJustification::Bottom};
-    let n = 80usize;
+    let n = 150usize;
     let text = (0..n).map(|i| format!("Frame {i} line")).collect::<Vec<_>>().join("\n");
     let frame0 = Rect::new(0.0, 0.0, 160.0, 120.0);
     let (mut d, sid, first_fid) = doc_with(&text, frame0, ParaAttrs::default());
@@ -1827,6 +1827,143 @@ fn wrap_vj_failed_zero_shift_trial_falls_back_to_legacy_alignment() {
             );
         }
     }
+}
+
+/// Finding #1: A Center-aligned frame with a top side wrap must include the next visible
+/// paragraph in its trial so shifting below the wrap (making text set wider in fewer lines)
+/// cannot pull paragraph 1 into frame 0 during the final pass.
+#[test]
+fn center_aligned_wrap_vj_does_not_pull_next_paragraph_into_frame() {
+    use designcraft_doc::VerticalJustification::Center;
+    let p0 = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon";
+    let p1 = "Next paragraph must stay in frame two";
+    let text = format!("{p0}\n{p1}");
+    let frame0 = Rect::new(0.0, 0.0, 180.0, 100.0);
+    let wrap = Rect::new(0.0, 0.0, 110.0, 60.0);
+    let (mut d, sid, fid1) = doc_with(&text, frame0, ParaAttrs::default());
+    let lid = d.default_layer();
+    let (fid2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(220.0, 0.0, 400.0, 160.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(fid1, fid2).unwrap();
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    // Confirm on Top alignment that para 0 fills frame 0 beside the wrap and para 1 starts in frame 1.
+    let top_cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!top_cs.is_overset());
+    let top_f1 = &top_cs.frame(fid1).unwrap().lines;
+    let top_f2 = &top_cs.frame(fid2).unwrap().lines;
+    assert!(top_f1.iter().all(|l| l.para == 0) && top_f2.first().is_some_and(|l| l.para == 1), "setup should push para 1 to frame 1");
+    let top_first_baseline = top_f1[0].baseline;
+
+    d.item_mut(fid1).unwrap().text_frame_mut().unwrap().options.vertical_justification = Center;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let f1 = &cs.frame(fid1).unwrap().lines;
+    let f2 = &cs.frame(fid2).unwrap().lines;
+    assert!(!f1.is_empty());
+    assert!(f1.iter().all(|l| l.para == 0), "Center wrap-VJ pulled next paragraph into frame 0: {f1:?}");
+    assert!(f2.first().is_some_and(|l| l.para == 1), "para 1 did not stay at start of frame 1: {f2:?}");
+    for l in f1 {
+        let band_overlaps = (l.baseline - l.ascent) < wrap.y1 - 1e-6 && l.baseline > wrap.y0 + 1e-6;
+        if band_overlaps {
+            assert!(l.x1 <= wrap.x0 + 1e-6 || l.x0 >= wrap.x1 - 1e-6, "line overlaps wrap: {l:?}");
+        }
+    }
+    let top_gap = (f1[0].baseline - top_first_baseline).max(0.0);
+    let bottom_gap = (frame0.y1 - f1.last().unwrap().baseline).max(0.0);
+    assert!((top_gap - bottom_gap).abs() < 0.05, "Center frame is not centered (top_gap={top_gap}, bottom_gap={bottom_gap}): {f1:?}");
+}
+
+/// Finding #2: In a balanced multi-column Bottom/Center frame where only one column intersects a
+/// text wrap, columns stay balanced and the unwrapped column is aligned independently instead of
+/// sharing the wrapped column's shift.
+#[test]
+fn balanced_multi_column_wrap_vj_aligns_unwrapped_column_independently() {
+    use designcraft_doc::VerticalJustification::{Bottom, Center};
+    for vj in [Bottom, Center] {
+        let text = ["Line one", "Line two", "Line three", "Line four", "Line five"].join("\n");
+        let frame = Rect::new(0.0, 0.0, 260.0, 180.0);
+        let (mut d, sid, fid) = doc_with(&text, frame, ParaAttrs::default());
+        {
+            let opts = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+            opts.columns = 2;
+            opts.balance_columns = true;
+            opts.vertical_justification = vj;
+        }
+        // Lower-left side wrap intersects column 0 only (column 1 starts past x=130).
+        let lid = d.default_layer();
+        let mut it = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            lid,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(0.0, 80.0, 40.0, 180.0)),
+        );
+        it.wrap.mode = WrapMode::BoundingBox;
+        it.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "{vj:?}: story went overset");
+        let ft = cs.frame(fid).unwrap();
+        let col0: Vec<_> = ft.lines.iter().filter(|l| l.column == 0).collect();
+        let col1: Vec<_> = ft.lines.iter().filter(|l| l.column == 1).collect();
+        assert_eq!((col0.len(), col1.len()), (3, 2), "{vj:?}: expected balanced 3/2 split, got {}/{}", col0.len(), col1.len());
+        assert!(col0.last().unwrap().x0 >= 40.0 - 1e-3, "{vj:?}: col 0 did not reflow beside wrap: {col0:?}");
+        if vj == Bottom {
+            let c1_bottom = col1.last().unwrap().baseline + col1.last().unwrap().descent;
+            assert!(
+                (c1_bottom - frame.y1).abs() < 1e-3,
+                "Bottom unwrapped balanced column did not align to frame bottom ({c1_bottom} vs {})",
+                frame.y1
+            );
+        } else {
+            let top_first = col1[0].ascent;
+            let top_gap = (col1[0].baseline - top_first).max(0.0);
+            let bottom_gap = (frame.y1 - col1.last().unwrap().baseline).max(0.0);
+            assert!(
+                (top_gap - bottom_gap).abs() < 0.05,
+                "Center unwrapped balanced column is not centered (top_gap={top_gap}, bottom_gap={bottom_gap})"
+            );
+        }
+    }
+}
+
+/// Finding #4: A wrapped Bottom-aligned frame near the end of a long story (2000 paragraphs) must
+/// still reflow around its wrap rather than exhausting the shared trial budget on the prefix.
+#[test]
+fn wrap_vj_reflows_late_frame_in_long_story() {
+    use designcraft_doc::{StartParagraph, VerticalJustification::Bottom};
+    let prefix_paras = 2000usize;
+    let mut parts: Vec<String> = (0..prefix_paras).map(|i| format!("P{i}")).collect();
+    parts.push("Late frame text".to_string());
+    let text = parts.join("\n");
+    let frame0 = Rect::new(0.0, 0.0, 160.0, 40_000.0);
+    let (mut d, sid, fid0) = doc_with(&text, frame0, ParaAttrs::default());
+    let lid = d.default_layer();
+    let frame1 = Rect::new(200.0, 0.0, 360.0, 120.0);
+    let (fid1, _) = d.add_text_frame(SpreadRef::Doc(0), frame1, lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(fid1).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    d.thread(fid0, fid1).unwrap();
+    d.story_mut(sid).unwrap().paras[prefix_paras].para.start_paragraph = Some(StartParagraph::NextFrame);
+    let mut wrap = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(200.0, 80.0, 240.0, 120.0)),
+    );
+    wrap.wrap.mode = WrapMode::BoundingBox;
+    wrap.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), wrap, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let late = &cs.frame(fid1).unwrap().lines[0];
+    assert!(
+        late.x0 >= 240.0 - 1e-3 && (late.baseline + late.descent - frame1.y1).abs() < 1e-3,
+        "late frame in 2000-paragraph story failed to reflow beside lower-left wrap: {late:?}"
+    );
 }
 
 /// An Alpha Channel contour counts only where the graphic's clipping path shows the image: here
