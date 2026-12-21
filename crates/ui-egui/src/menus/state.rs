@@ -312,7 +312,20 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
 /// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
+    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || (presentation_allows(app, id) && menu_enabled(app, id))
+}
+
+/// Whether a key or the macOS menu bar may run command `id` now. Presentation is for viewing: there they run only the
+/// View commands that leave the document as it is (screen modes, zoom, pages, Presentation's own), Save, Quit and the
+/// window controls; Go to Page, Save and Quit still open their dialogs. Editing, tools and panels wait until it ends.
+/// Automation (`DesignApp::run`, the control channel) is not limited.
+pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
+    if app.ui.screen_mode != crate::ScreenMode::Presentation || matches!(id, "app.save" | "app.quit") || is_window_control(id) {
+        return true;
+    }
+    // The zero point and its lock are saved with the document.
+    let edits = matches!(id, "view.zeroPoint" | "view.lockZeroPoint") || designcraft_engine::command_specs().iter().any(|c| c.id == id && c.undoable);
+    id.starts_with("view.") && !edits
 }
 
 #[cfg(test)]

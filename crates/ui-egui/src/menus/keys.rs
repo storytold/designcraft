@@ -182,9 +182,11 @@ struct StylePress {
 fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) {
     for key in keys.presentation {
         match key {
-            PresentationKey::Leave => {
+            // A second Esc in the same pass must not enter Presentation again.
+            PresentationKey::Leave if app.ui.screen_mode == ScreenMode::Presentation => {
                 let _ = app.run("view.togglePresentation", json!({}));
             }
+            PresentationKey::Leave => {}
             PresentationKey::Step(step) => crate::canvas::step_spread(app, step),
             PresentationKey::Background(bg) => {
                 let _ = app.run("view.presentationBackground", json!({"color": bg.name()}));
@@ -192,6 +194,12 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
         }
     }
     for hit in keys.hits {
+        // No editing, tool or panel change while presenting, also after a Shift+W earlier in the pass: the press was taken
+        // and does nothing.
+        let presenting = app.ui.screen_mode == ScreenMode::Presentation;
+        if presenting && (!hit.cycle.is_empty() || !super::state::presentation_allows(app, &crate::keys::runs(&hit.command).0)) {
+            continue;
+        }
         if !hit.cycle.is_empty() {
             // Tools sharing a key: the press after the group's current tool selects the next one.
             let current = app.session.tool_id();
@@ -218,7 +226,7 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
     // A style shortcut applies the style as a menu item does.
     // App commands run first; one that changed the active document (Close, Next Window) leaves the style unapplied.
     for press in keys.styles {
-        if app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
+        if app.ui.screen_mode == ScreenMode::Presentation || app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
             continue;
         }
         let id = if press.paragraph { "style.paragraph.apply" } else { "style.character.apply" };

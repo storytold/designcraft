@@ -1947,6 +1947,36 @@ fn screen_mode_and_presentation_keys() {
     // Back to Normal, where Esc's usual meaning is checked.
     frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
 
+    // Presentation is for viewing: a tool key, Undo by key or menu bar do nothing there; a View shortcut still works.
+    let frames = |app: &crate::DesignApp| app.session.active().map_or(0, |d| d.doc.spreads.iter().map(|s| s.items.len()).sum::<usize>());
+    let count = frames(&app);
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
+    let guides = app.ui.guides;
+    let tool = app.session.tool_id().to_string();
+    frame(&mut app, key(egui::Key::P, egui::Modifiers::NONE));
+    frame(&mut app, key(egui::Key::Z, command_modifier()));
+    crate::menus::activate_native(&mut app, &ctx, "edit.undo", &Value::Null);
+    frame(&mut app, key(egui::Key::Semicolon, command_modifier()));
+    assert_eq!(app.session.tool_id(), tool, "P picks no tool in Presentation");
+    assert_eq!(frames(&app), count, "Undo doesn't run in Presentation");
+    assert_ne!(app.ui.guides, guides, "Show/Hide Guides runs in Presentation");
+    assert!(!native_menu_enabled(&app, &ctx, "edit.undo"), "the menu bar greys Undo in Presentation");
+    assert!(native_menu_enabled(&app, &ctx, "view.guides"), "and keeps the View items");
+    // Two Esc presses in one pass leave once.
+    let mut escapes = key(egui::Key::Escape, egui::Modifiers::NONE);
+    escapes.extend(key(egui::Key::Escape, egui::Modifiers::NONE));
+    frame(&mut app, escapes);
+    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "a second Esc doesn't enter Presentation again");
+    // A tool key after Shift+W in the same pass comes once Presentation has begun.
+    let mut enter_then_tool = key(egui::Key::W, egui::Modifiers::SHIFT);
+    enter_then_tool.extend(key(egui::Key::P, egui::Modifiers::NONE));
+    frame(&mut app, enter_then_tool);
+    assert_eq!(app.ui.screen_mode, ScreenMode::Presentation);
+    assert_eq!(app.session.tool_id(), tool, "P after Shift+W in one pass picks no tool");
+    frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
+    frame(&mut app, key(egui::Key::Z, command_modifier()));
+    assert!(frames(&app) < count, "Undo runs once Presentation ends");
+
     // Outside Presentation, Esc keeps its usual meaning.
     frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
     assert_eq!(app.ui.screen_mode, ScreenMode::Normal);
