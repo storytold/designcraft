@@ -332,12 +332,6 @@ const MOVED: NameMap = NameMap {
     section: "preset_legacy_moved",
 };
 
-/// The string entries of a JSON map; anything else reads as no default.
-fn defaults_of(v: Option<Value>) -> Defaults {
-    let Some(Value::Object(map)) = v else { return Defaults::new() };
-    map.into_iter().filter_map(|(kind, name)| Some((kind, name.as_str()?.to_owned()))).collect()
-}
-
 fn load_defaults(place: &Place) -> Defaults {
     load_map(place, &DEFAULTS).unwrap_or_else(|e| {
         log::warn!("presets: {e}");
@@ -345,8 +339,8 @@ fn load_defaults(place: &Place) -> Defaults {
     })
 }
 
-/// The map as the place holds it: empty when it has none. An error when the file is there but can't be read or
-/// parsed, so a write never replaces what it couldn't read.
+/// The map as the place holds it: empty when it has none. An error when the file or settings section is there but
+/// can't be read as a map of names, so a write never replaces what it couldn't read.
 fn load_map(place: &Place, map: &NameMap) -> std::result::Result<Defaults, String> {
     match place {
         #[cfg(not(target_arch = "wasm32"))]
@@ -361,7 +355,12 @@ fn load_map(place: &Place, map: &NameMap) -> std::result::Result<Defaults, Strin
                 Ok(bytes) => serde_json::from_slice::<Defaults>(&bytes).map_err(|e| format!("could not read {}: {e}", path.display())),
             }
         }
-        Place::Sections(store) => Ok(defaults_of(store.read(map.section).and_then(|t| serde_json::to_value(t).ok()))),
+        Place::Sections(store) => match store.read(map.section) {
+            None => Ok(Defaults::new()),
+            Some(table) => serde_json::to_value(table)
+                .and_then(serde_json::from_value::<Defaults>)
+                .map_err(|e| format!("could not read the {} settings: {e}", map.section)),
+        },
     }
 }
 
@@ -437,7 +436,8 @@ fn legacy_alias<T: PresetKind>(s: &Session, old: &str) -> Option<String> {
 }
 
 /// Changes kind `T`'s entries of `map` (as [`kind_entries`] gives them) with `edit` and keeps them in the place. Works
-/// on the map as the place holds it now, so what another window wrote stays, and never writes over one it can't read.
+/// on the map as the place holds it now, so what another window wrote before this edit stays, and never writes over
+/// one it can't read.
 fn edit_kind_entries<T: PresetKind>(place: &Place, map: &NameMap, edit: impl FnOnce(&mut Defaults)) -> std::result::Result<(), String> {
     let prefix = format!("{}/", T::ID);
     let (ours, mut rest): (Defaults, Defaults) = load_map(place, map)?.into_iter().partition(|(key, _)| key.starts_with(&prefix));
@@ -661,8 +661,13 @@ fn same_settings<T: PresetKind>(a: &T, b: &T, name: &str) -> bool {
 /// (without a word: `<name> 2`, `<name> 3`…), the base cut at a character boundary so the whole
 /// stays within the name limit.
 fn free_name(name: &str, word: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    free_name_from(name, word, 0, taken).map(|(free, _)| free)
+}
+
+/// [`free_name`] trying only the numbers from `from` on, with the number of the name it gives.
+fn free_name_from(name: &str, word: &str, from: u32, taken: impl Fn(&str) -> bool) -> Option<(String, u32)> {
     let first = if word.is_empty() { 2 } else { 1 };
-    (first..=10_000u32)
+    (first.max(from)..=10_000u32)
         .map(|n| {
             let suffix = match (word.is_empty(), n) {
                 (false, 1) => format!(" {word}"),
@@ -670,9 +675,9 @@ fn free_name(name: &str, word: &str, taken: impl Fn(&str) -> bool) -> Option<Str
                 (true, _) => format!(" {n}"),
             };
             let base: String = name.trim().chars().take(MAX_NAME_CHARS.saturating_sub(suffix.chars().count())).collect();
-            format!("{}{suffix}", base.trim_end())
+            (format!("{}{suffix}", base.trim_end()), n)
         })
-        .find(|candidate| !taken(candidate))
+        .find(|(candidate, _)| !taken(candidate))
 }
 
 impl<T: PresetKind> KindOps for Kind<T> {
@@ -950,7 +955,8 @@ pub fn migrate_legacy(s: &mut Session) {
 
 /// Whether every entry is in the folder, recorded in [`MOVED`], or can never be (its settings are refused). Each entry
 /// gets a name the rules allow ([`legacy_name`]); names are given out the same way on every start, so a migration that
-/// runs again finds what it wrote, and leaves alone what an earlier start recorded, also when its preset is gone.
+/// runs again finds what it wrote, and leaves alone what an earlier start recorded, also when its preset is gone. When
+/// the record can't be written, the presets this start wrote are deleted again.
 fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
     let folder = folder::<T>(s);
     // Without the record a start can't tell a preset moved and deleted since from one never moved, so nothing moves.
@@ -964,6 +970,9 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
     let mut done = true;
     let mut taken: Vec<String> = Vec::new();
     let mut aliases = Vec::new();
+    // This start's record entries (stored name, old name) and the presets it wrote.
+    let mut record = Vec::new();
+    let mut written = Vec::new();
     for v in legacy {
         let Some((old, mut value)) = T::from_legacy(v) else { continue };
         let Some(name) = legacy_name::<T>(&old, &taken) else {
@@ -986,14 +995,12 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
             done = false;
             continue;
         } else {
+            written.push(name.clone());
             true
         };
-        // Recorded only once the preset holds the entry or another preset keeps the name. A preset written but not
-        // recorded is found by the next start, which records it.
-        if !earlier && let Err(e) = edit_kind_entries::<T>(&s.preset_place, &MOVED, |record| _ = record.insert(name.clone(), old.clone())) {
-            log::warn!("presets: the moved {} presets could not be recorded: {e}", T::ID);
-            done = false;
-            break;
+        // Recorded once the preset holds the entry or another preset keeps the name.
+        if !earlier {
+            record.push((name.clone(), old.clone()));
         }
         if name != old.trim() {
             log::info!("presets: `{old}` ({}) moves into the preset store as `{name}`", T::ID);
@@ -1002,6 +1009,22 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
                 aliases.push((old.clone(), name.clone()));
             }
         }
+    }
+    let kept = edit_kind_entries::<T>(&s.preset_place, &MOVED, |entries| {
+        for (name, old) in record {
+            entries.insert(name, old);
+        }
+    });
+    if let Err(e) = kept {
+        // A preset written but not recorded would come back on the next start after the user deleted it, so this
+        // start keeps none of the presets it wrote; the next start writes them again.
+        log::warn!("presets: the moved {} presets could not be recorded, so they stay in the old list for now: {e}", T::ID);
+        done = false;
+        let removed: Vec<String> = written
+            .into_iter()
+            .filter(|name| folder.delete(name).inspect_err(|e| log::warn!("presets: `{name}` ({}) could not be taken back: {e}", T::ID)).is_ok())
+            .collect();
+        aliases.retain(|(_, name)| !removed.contains(name));
     }
     let recorded = edit_kind_entries::<T>(&s.preset_place, &LEGACY_NAMES, |records| {
         for (old, name) in &aliases {

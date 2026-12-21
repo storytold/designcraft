@@ -10,7 +10,7 @@ use designcraft_doc::presets::{PresetEntry, same_name};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, load_live, not_found,
+    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name_from, kind, load_live, not_found,
     not_in_document, noun, partly_done, same_settings, stored_name, user_exists, user_name,
 };
 use crate::cmd::bad;
@@ -170,6 +170,8 @@ fn plan<T: PresetKind>(
     let mut writes: Vec<(String, T)> = Vec::new();
     // `writes` by name ignoring case, as `same_name` compares them: an import may list many thousands of entries.
     let mut index: HashMap<String, usize> = HashMap::new();
+    // Per name ignoring case, the number its next rename tries first: the names before it stay taken while planning.
+    let mut next_free: HashMap<String, u32> = HashMap::new();
     let push = |writes: &mut Vec<(String, T)>, index: &mut HashMap<String, usize>, name: String, value: T| {
         index.insert(name.to_lowercase(), writes.len());
         writes.push((name, value));
@@ -199,8 +201,10 @@ fn plan<T: PresetKind>(
             }
             _ => {
                 let taken = |n: &str| reserved(n) || index.contains_key(&n.to_lowercase()) || current(n).is_some();
-                match free_name(&name, "", taken) {
-                    Some(to) => {
+                let key = name.to_lowercase();
+                match free_name_from(&name, "", next_free.get(&key).copied().unwrap_or(0), taken) {
+                    Some((to, n)) => {
+                        next_free.insert(key, n + 1);
                         report.renamed.push(Renamed { from: name, to: to.clone() });
                         push(&mut writes, &mut index, to, value);
                     }

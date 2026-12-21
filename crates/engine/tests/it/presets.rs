@@ -161,6 +161,49 @@ fn a_retried_migration_brings_back_no_deleted_preset() {
     assert_eq!(presets::get::<NewDocument>(&s, "Flyer 2"), kept);
 }
 
+/// A start that can't record which legacy presets it moved leaves none it could bring back: whatever it leaves and
+/// the user deletes stays deleted after the next start, which moves the rest. Unix only: permissions are how the test
+/// makes the record unwritable, and root writes through them, so under root the test returns.
+#[cfg(unix)]
+#[test]
+fn a_migration_that_cannot_record_its_moves_brings_back_no_deleted_preset() {
+    use std::os::unix::fs::PermissionsExt;
+    let legacy = json!({"documentPresets": [
+        {"title": "Flyer", "width": 400, "height": 600, "pages": 3, "facingPages": false},
+        {"title": "Poster", "width": 500, "height": 700, "pages": 1, "facingPages": false},
+    ]});
+    let dir = tempfile::tempdir().unwrap();
+    let start_in = |dir: &std::path::Path| {
+        let mut s = Session::new();
+        s.set_preset_place(Place::Folder(Some(dir.to_owned())));
+        s.prefs = serde_json::from_value(legacy.clone()).unwrap();
+        presets::migrate_legacy(&mut s);
+        s
+    };
+    // The preset files can be written, the files beside them (the record among them) can't.
+    let presets_dir = dir.path().join("presets");
+    std::fs::create_dir_all(presets_dir.join(NewDocument::ID)).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(&presets_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(presets_dir.join("probe"), "").is_ok() {
+        eprintln!("running as root: read-only folders are writable, nothing to test");
+        set_mode(0o755);
+        return;
+    }
+    let mut s = start_in(dir.path());
+    set_mode(0o755);
+    let left: Vec<String> = presets::saved::<NewDocument>(&s).into_iter().map(|(name, _)| name).collect();
+    if !left.is_empty() {
+        run(&mut s, "preset.delete", json!({"kind": "document", "names": left}));
+    }
+
+    let s = start_in(dir.path());
+    for name in ["Flyer", "Poster"] {
+        let deleted = left.iter().any(|l| l == name);
+        assert_eq!(presets::get::<NewDocument>(&s, name).is_some(), !deleted, "`{name}`, deleted after the first start: {deleted}");
+    }
+}
+
 /// An old name finds only a preset made from it: not a user preset that already had the spelling the store would
 /// give it, which a save under the old name leaves alone, and never a user preset when it is a built-in's name. A
 /// rename takes the old name along.
